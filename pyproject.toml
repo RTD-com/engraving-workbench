@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "engraving-workbench"
-version = "1.1.0"
+version = "1.1.1"
 description = "Windows 2D CAD workbench for contour editing, image centerline tracing, and R12 DXF export"
 readme = "README.md"
 requires-python = ">=3.12"
