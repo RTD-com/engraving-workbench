@@ -88,6 +88,6 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 
 测试覆盖几何编辑、图片描线、分层、撤销、工程重开、DXF 回读和 stdio 桥接。需要原版软件历史保存件的可选测试会检查本机案例数据。
 
-主分支更新后，GitHub Actions 先在 Windows 上运行测试，再生成版本号、变更日志、Git 标签、Wheel 和 SHA-256。用于提交的约定是 `feat:` 提升次版本，带 `!` 或 `BREAKING CHANGE` 的变更提升主版本，其他变更提升修订版本。发布提交可能领先本地分支，下次修改前用 `git pull --ff-only` 同步。[GitHub Actions](https://github.com/RTD-com/engraving-workbench/actions)
+更新 `main` 或提交 PR 时，GitHub Actions 只运行 Windows 回归测试，不创建版本、标签或安装包。准备发布时，在 GitHub 的 **Actions → Windows tests and release → Run workflow** 中选择 `main` 后手动运行；只有这次手动运行通过 Windows 回归后，才生成版本号、变更日志、Git 标签、Wheel 和 SHA-256。用于提交的约定是 `feat:` 提升次版本，带 `!` 或 `BREAKING CHANGE` 的变更提升主版本，其他变更提升修订版本。发布提交可能领先本地分支，下次修改前用 `git pull --ff-only` 同步。[GitHub Actions](https://github.com/RTD-com/engraving-workbench/actions)
 
 开发改动在独立分支完成，通过 Pull Request 提交到 `main`。公开贡献者可从 Fork 发起 PR，受邀协作者可推送同仓库的开发分支。合并前通过 `Windows regression` 检查。[分支协作说明](CONTRIBUTING.md)
