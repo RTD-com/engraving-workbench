@@ -1,0 +1,484 @@
+"""Stdio tools for the active local workbench document."""
+
+import argparse
+from inspect import signature
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
+from PySide6.QtCore import QCoreApplication
+
+from .local_ipc import request_tool
+from .precision import AlignMode, SnapKind
+
+type Position = list[StrictFloat]
+type TracePixelPoint = Annotated[Position, Field(min_length=2, max_length=2)]
+type NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
+
+
+class TraceCalibrationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    p0_px: TracePixelPoint
+    p1_px: TracePixelPoint
+    length_mm: Annotated[StrictFloat, Field(gt=0)]
+    origin_mm: TracePixelPoint = Field(default_factory=lambda: [0.0, 0.0])
+    target_angle_deg: StrictFloat | None = None
+
+
+class TraceCheckInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    p0_px: TracePixelPoint
+    p1_px: TracePixelPoint
+    length_mm: Annotated[StrictFloat, Field(gt=0)]
+    label: str = "独立尺寸"
+
+
+class TraceSettingsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    roi: Annotated[list[NonNegativeInt], Field(min_length=4, max_length=4)] | None = None
+    threshold: Annotated[StrictInt, Field(ge=0, le=255)] | None = None
+    invert: StrictBool = False
+    calibration: TraceCalibrationInput | None = None
+    checks: list[TraceCheckInput] = Field(default_factory=list)
+    tolerance_px: Annotated[StrictFloat, Field(gt=0)] = 0.85
+
+
+class WorkbenchMCPServer(MCPServer):
+    def __init__(self):
+        super().__init__("二维精雕工作台")
+        self._strict_fields: dict[str, frozenset[str]] = {}
+
+    def strict_tool(self, function):
+        self._strict_fields[function.__name__] = frozenset(signature(function).parameters)
+        self.add_tool(function, structured_output=True)
+        return function
+
+    async def list_tools(self):
+        tools = await super().list_tools()
+        for tool in tools:
+            if tool.name in self._strict_fields:
+                tool.input_schema = {**tool.input_schema, "additionalProperties": False}
+        return tools
+
+    async def call_tool(self, name, arguments, context=None):
+        allowed = self._strict_fields.get(name)
+        if allowed is not None:
+            unexpected = arguments.keys() - allowed
+            if unexpected:
+                raise ToolError(f"未识别的工具参数 {', '.join(sorted(unexpected))}。")
+        return await super().call_tool(name, arguments, context)
+
+
+def make_server(workspace: Path) -> MCPServer:
+    server = WorkbenchMCPServer()
+
+    def call(tool_name: str, /, **arguments) -> dict:
+        return request_tool(workspace, tool_name, arguments)
+
+    @server.tool(structured_output=True)
+    def get_document() -> dict[str, Any]:
+        """读取当前桌面文档。写操作需要返回的 document_id 和 revision。"""
+        return call("get_document")
+
+    @server.tool(structured_output=True)
+    def import_dxf(path: str, document_id: str, expected_revision: int, source_unit: str | None = None,
+                   preserve_layer_state: StrictBool = False) -> dict[str, Any]:
+        """导入项目内的二维 DXF。文件无单位时传 mm、cm、m、in 或 ft。"""
+        return call("import_dxf", path=path, document_id=document_id,
+                    expected_revision=expected_revision, source_unit=source_unit,
+                    preserve_layer_state=preserve_layer_state)
+
+    @server.tool(structured_output=True)
+    def open_project(path: str, document_id: str, expected_revision: int) -> dict[str, Any]:
+        """打开项目内的 .cad.json 工作台工程。"""
+        return call("open_project", path=path, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def import_jdp(path: str, document_id: str, expected_revision: StrictInt,
+                   source_unit: Literal["mm"] | None = None) -> dict[str, Any]:
+        """只读导入支持的 JDPaint 5.21 二维 0x5021 工程。"""
+        return call("import_jdp", path=path, document_id=document_id, expected_revision=expected_revision,
+                    source_unit=source_unit)
+
+    @server.tool(structured_output=True)
+    def get_selection(document_id: str) -> dict[str, Any]:
+        """读取当前画布的选区及对象 ID、类型。"""
+        return call("get_selection", document_id=document_id)
+
+    @server.tool(structured_output=True)
+    def get_entity(document_id: str, entity_id: str) -> dict[str, Any]:
+        """读取单个对象的图层、ACI 色号、闭合状态或二维几何参数。"""
+        return call("get_entity", document_id=document_id, entity_id=entity_id)
+
+    @server.tool(structured_output=True)
+    def measure_bounds(document_id: str, entity_ids: list[str] | None = None) -> dict[str, Any]:
+        """测量指定对象的精确毫米外框。省略 entity_ids 时测量全图。"""
+        return call("measure_bounds", document_id=document_id, entity_ids=entity_ids)
+
+    @server.tool(structured_output=True)
+    def create_line(start_mm: list[float], end_mm: list[float],
+                    document_id: str, expected_revision: int, layer: str = "0") -> dict[str, Any]:
+        """用两个二维工件坐标创建一条直线。"""
+        return call("create_line", start_mm=start_mm, end_mm=end_mm,
+                    document_id=document_id, expected_revision=expected_revision, layer=layer)
+
+    @server.strict_tool
+    def construct_line(spec: dict[str, Any], document_id: str, expected_revision: StrictInt,
+                       layer: str = "0", preview: StrictBool = False) -> dict[str, Any]:
+        """约束绘线。mode 为 angle、bisector、parallel_distance、parallel_point、common_tangent、
+        arc_perpendicular 或 parallel_arc。参照包含 entity_id，可附 segment_index 和 pick_mm。
+        preview 列出候选，提交多解时在 spec 中提供零基 solution。角度用度，尺寸用毫米。
+        """
+        return call("construct_line", spec=spec, document_id=document_id, expected_revision=expected_revision,
+                    layer=layer, preview=preview)
+
+    @server.strict_tool
+    def construct_arc(spec: dict[str, Any], document_id: str, expected_revision: StrictInt,
+                      layer: str = "0", preview: StrictBool = False) -> dict[str, Any]:
+        """约束画弧。mode 为 two_point、center_angles、center_length、tangent_one、
+        tangent_two、tangent_three 或 two_lines。用 preview 返回候选，用零基 solution 提交。
+        """
+        return call("construct_arc", spec=spec, document_id=document_id, expected_revision=expected_revision,
+                    layer=layer, preview=preview)
+
+    @server.tool(structured_output=True)
+    def create_circle(center_mm: list[float], radius_mm: float,
+                      document_id: str, expected_revision: int, layer: str = "0") -> dict[str, Any]:
+        """按毫米圆心和半径创建圆。用户给出直径时先除以二。"""
+        return call("create_circle", center_mm=center_mm, radius_mm=radius_mm,
+                    document_id=document_id, expected_revision=expected_revision, layer=layer)
+
+    @server.tool(structured_output=True)
+    def create_polyline(vertices_mm: list[list[float]], document_id: str,
+                        expected_revision: int, closed: bool = False, layer: str = "0",
+                        preview: StrictBool = False) -> dict[str, Any]:
+        """创建二维多段线。顶点为 [X, Y] 或 [X, Y, bulge]。preview 返回几何并保留工程状态。"""
+        return call("create_polyline", vertices_mm=vertices_mm, closed=closed,
+                    document_id=document_id, expected_revision=expected_revision, layer=layer, preview=preview)
+
+    @server.strict_tool
+    def create_polyline_from_segments(start_mm: Position, segments: list[dict[str, Any]],
+                                      document_id: str, expected_revision: StrictInt, layer: str = "0",
+                                      closed: StrictBool = False, preview: StrictBool = False,
+                                      smooth: StrictBool = False, auto_connect: StrictBool = False) -> dict[str, Any]:
+        """用连续段绘制一条多义线。段模式为 line、three_point、center_sweep、chord_sweep、chord_radius、spline。
+        各段从当前末点接续，圆弧方向由带符号扫角或 direction 指定。
+        """
+        return call("create_polyline_from_segments", start_mm=start_mm, segments=segments, closed=closed,
+                    document_id=document_id, expected_revision=expected_revision, layer=layer, preview=preview,
+                    smooth=smooth, auto_connect=auto_connect)
+
+    @server.strict_tool
+    def create_spline(points_mm: list[Position], document_id: str, expected_revision: StrictInt,
+                      layer: str = "0", closed: StrictBool = False, start_tangent_mm: Position | None = None,
+                      end_tangent_mm: Position | None = None, preview: StrictBool = False) -> dict[str, Any]:
+        """绘制通过所给坐标的样条。开放曲线可给两个端矢量，成品为 0.005 mm 弦差的多段线。"""
+        return call("create_spline", points_mm=points_mm, closed=closed, start_tangent_mm=start_tangent_mm,
+                    end_tangent_mm=end_tangent_mm, document_id=document_id, expected_revision=expected_revision,
+                    layer=layer, preview=preview)
+
+    @server.strict_tool
+    def create_double_line(points_mm: list[Position], width_mm: StrictFloat, document_id: str,
+                           expected_revision: StrictInt, layer: str = "0", preview: StrictBool = False) -> dict[str, Any]:
+        """沿所给路径绘制两条边线，宽度以毫米计。"""
+        return call("create_double_line", points_mm=points_mm, width_mm=width_mm, document_id=document_id,
+                    expected_revision=expected_revision, layer=layer, preview=preview)
+
+    @server.strict_tool
+    def create_arc(start_mm: Position, through_mm: Position, end_mm: Position,
+                   document_id: str, expected_revision: StrictInt, layer: str = "0") -> dict[str, Any]:
+        """创建穿过起点、中间点及终点的解析圆弧。"""
+        return call("create_arc", start_mm=start_mm, through_mm=through_mm, end_mm=end_mm,
+                    document_id=document_id, expected_revision=expected_revision, layer=layer)
+
+    @server.strict_tool
+    def create_polygon(center_mm: Position, radius_mm: StrictFloat, sides: StrictInt,
+                       document_id: str, expected_revision: StrictInt, angle_deg: StrictFloat = 0,
+                       layer: str = "0") -> dict[str, Any]:
+        """按外接圆半径和首个顶点角度创建闭合正多边形。"""
+        return call("create_polygon", center_mm=center_mm, radius_mm=radius_mm, sides=sides, angle_deg=angle_deg,
+                    document_id=document_id, expected_revision=expected_revision, layer=layer)
+
+    @server.strict_tool
+    def inspect_contours(entity_ids: list[str], document_id: str,
+                         tolerance_mm: StrictFloat = 0.01) -> dict[str, Any]:
+        """检查开放轮廓的近端断口、分叉和未连接端点。"""
+        return call("inspect_contours", entity_ids=entity_ids, document_id=document_id, tolerance_mm=tolerance_mm)
+
+    @server.strict_tool
+    def join_contours(entity_ids: list[str], document_id: str, expected_revision: StrictInt,
+                      tolerance_mm: StrictFloat = 0.01, preview: StrictBool = False) -> dict[str, Any]:
+        """按毫米容差拼接开放轮廓。预览返回结果几何。"""
+        return call("join_contours", entity_ids=entity_ids, tolerance_mm=tolerance_mm,
+                    document_id=document_id, expected_revision=expected_revision, preview=preview)
+
+    @server.strict_tool
+    def close_contour(entity_id: str, document_id: str, expected_revision: StrictInt,
+                      preview: StrictBool = False) -> dict[str, Any]:
+        """用直边连接轮廓首尾并设置闭合。"""
+        return call("close_contour", entity_id=entity_id, document_id=document_id,
+                    expected_revision=expected_revision, preview=preview)
+
+    @server.strict_tool
+    def edit_node(entity_id: str, operation: Literal["move", "insert", "delete"], index: StrictInt,
+                  document_id: str, expected_revision: StrictInt, point_mm: Position | None = None,
+                  preview: StrictBool = False) -> dict[str, Any]:
+        """编辑零基编号的多段线节点。插入时 index 为原段起点。"""
+        return call("edit_node", entity_id=entity_id, operation=operation, index=index, point_mm=point_mm,
+                    document_id=document_id, expected_revision=expected_revision, preview=preview)
+
+    @server.strict_tool
+    def break_contour(entity_id: str, point_mm: Position, document_id: str, expected_revision: StrictInt,
+                      preview: StrictBool = False) -> dict[str, Any]:
+        """在投影到轮廓的点处打断，闭合路径在该处打开。"""
+        return call("break_contour", entity_id=entity_id, point_mm=point_mm, document_id=document_id,
+                    expected_revision=expected_revision, preview=preview)
+
+    @server.strict_tool
+    def explode_contours(entity_ids: list[str], document_id: str, expected_revision: StrictInt,
+                         preview: StrictBool = False) -> dict[str, Any]:
+        """将多段线拆为解析直线和圆弧，一次提交。"""
+        return call("explode_contours", entity_ids=entity_ids, document_id=document_id,
+                    expected_revision=expected_revision, preview=preview)
+
+    @server.strict_tool
+    def trim_contour(entity_id: str, boundary_ids: list[str], point_mm: Position, document_id: str,
+                     expected_revision: StrictInt, preview: StrictBool = False) -> dict[str, Any]:
+        """移除拾取点所在的修剪段。"""
+        return call("trim_contour", entity_id=entity_id, boundary_ids=boundary_ids, point_mm=point_mm,
+                    document_id=document_id, expected_revision=expected_revision, preview=preview)
+
+    @server.strict_tool
+    def extend_contour(entity_id: str, boundary_ids: list[str], endpoint: Literal["start", "end"],
+                       document_id: str, expected_revision: StrictInt, preview: StrictBool = False) -> dict[str, Any]:
+        """沿现有轮廓的解析直线或圆弧将指定端点延伸至最近的边界。"""
+        return call("extend_contour", entity_id=entity_id, boundary_ids=boundary_ids, endpoint=endpoint,
+                    document_id=document_id, expected_revision=expected_revision, preview=preview)
+
+    @server.strict_tool
+    def edit_corner(first_id: str, second_id: str, point_mm: Position, document_id: str,
+                    expected_revision: StrictInt, radius_mm: StrictFloat | None = None,
+                    distances_mm: Position | None = None, preview: StrictBool = False) -> dict[str, Any]:
+        """对两条邻接直线或同一多段线的角点做圆角或两边长度倒角。"""
+        return call("edit_corner", first_id=first_id, second_id=second_id, point_mm=point_mm,
+                    radius_mm=radius_mm, distances_mm=distances_mm, document_id=document_id,
+                    expected_revision=expected_revision, preview=preview)
+
+    @server.strict_tool
+    def offset_contours(entity_ids: list[str], distance_mm: StrictFloat,
+                        side: Literal["inside", "outside", "left", "right", "point"],
+                        document_id: str, expected_revision: StrictInt, side_point_mm: Position | None = None,
+                        join: Literal["miter", "round"] = "miter", keep_original: StrictBool = True,
+                        preview: StrictBool = False) -> dict[str, Any]:
+        """沿所选方向偏移解析轮廓。side 为 point 时须提供拾取点。"""
+        return call("offset_contours", entity_ids=entity_ids, distance_mm=distance_mm, side=side,
+                    side_point_mm=side_point_mm, join=join, keep_original=keep_original, preview=preview,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def boolean_contours(subject_ids: list[str], tool_ids: list[str], operation: Literal["union", "intersection", "difference"],
+                         document_id: str, expected_revision: StrictInt, keep_original: StrictBool = True,
+                         preview: StrictBool = False) -> dict[str, Any]:
+        """对主体和工具闭合轮廓做并、交、差运算，识别嵌套孔洞。"""
+        return call("boolean_contours", subject_ids=subject_ids, tool_ids=tool_ids, operation=operation,
+                    keep_original=keep_original, preview=preview,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def list_layers(document_id: str) -> dict[str, Any]:
+        """读取图层的名称、色号、关闭、冻结和锁定状态。"""
+        return call("list_layers", document_id=document_id)
+
+    @server.strict_tool
+    def create_layer(name: str, document_id: str, expected_revision: StrictInt, color: StrictInt = 7) -> dict[str, Any]:
+        """新建 ACI 图层。"""
+        return call("create_layer", name=name, color=color, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def update_layer(name: str, document_id: str, expected_revision: StrictInt, new_name: str | None = None,
+                     color: StrictInt | None = None, off: StrictBool | None = None, frozen: StrictBool | None = None,
+                     locked: StrictBool | None = None) -> dict[str, Any]:
+        """一次修改图层名称、色号、关闭、冻结和锁定状态。"""
+        return call("update_layer", name=name, new_name=new_name, color=color, off=off, frozen=frozen, locked=locked,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def delete_layer(name: str, document_id: str, expected_revision: StrictInt) -> dict[str, Any]:
+        """删除空的自定义图层。"""
+        return call("delete_layer", name=name, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def set_entity_style(entity_ids: list[str], document_id: str, expected_revision: StrictInt,
+                         layer: str | None = None, color: StrictInt | None = None) -> dict[str, Any]:
+        """改变选定对象的图层或 ACI 色号。256 表示按图层。"""
+        return call("set_entity_style", entity_ids=entity_ids, layer=layer, color=color,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def measure_geometry(document_id: str, entity_ids: list[str] | None = None,
+                         points_mm: list[Position] | None = None) -> dict[str, Any]:
+        """测量两点距离或对象总长度与闭合选区净面积。"""
+        return call("measure_geometry", document_id=document_id, entity_ids=entity_ids, points_mm=points_mm)
+
+    @server.strict_tool
+    def create_text_outlines(text: str, font_family: str, height_mm: StrictFloat, baseline_mm: Position,
+                             document_id: str, expected_revision: StrictInt, layer: str = "0",
+                             preview: StrictBool = False) -> dict[str, Any]:
+        """把本机字体的单行文字转换为闭合轮廓，字高以毫米计。"""
+        return call("create_text_outlines", text=text, font_family=font_family, height_mm=height_mm,
+                    baseline_mm=baseline_mm, layer=layer, preview=preview,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.tool(structured_output=True)
+    def move_entities(entity_ids: list[str], delta_mm: list[float],
+                      document_id: str, expected_revision: int) -> dict[str, Any]:
+        """按毫米 X、Y 位移移动指定对象。"""
+        return call("move_entities", entity_ids=entity_ids, delta_mm=delta_mm,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def copy_entities(entity_ids: list[str], delta_mm: list[StrictFloat],
+                      document_id: str, expected_revision: StrictInt) -> dict[str, Any]:
+        """按毫米 X、Y 位移复制指定对象，返回新对象 ID。"""
+        return call("copy_entities", entity_ids=entity_ids, delta_mm=delta_mm,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def rotate_entities(entity_ids: list[str], pivot_mm: list[StrictFloat], angle_deg: StrictFloat,
+                        document_id: str, expected_revision: StrictInt,
+                        keep_original: StrictBool = False) -> dict[str, Any]:
+        """绕给定毫米基点旋转，逆时针角度为正。保留原件时返回新对象 ID。"""
+        return call("rotate_entities", entity_ids=entity_ids, pivot_mm=pivot_mm, angle_deg=angle_deg,
+                    document_id=document_id, expected_revision=expected_revision, keep_original=keep_original)
+
+    @server.strict_tool
+    def mirror_entities(entity_ids: list[str], axis_start_mm: list[StrictFloat], axis_end_mm: list[StrictFloat],
+                        document_id: str, expected_revision: StrictInt,
+                        keep_original: StrictBool = False) -> dict[str, Any]:
+        """沿两个毫米坐标定义的轴线镜像。保留原件时返回新对象 ID。"""
+        return call("mirror_entities", entity_ids=entity_ids, axis_start_mm=axis_start_mm, axis_end_mm=axis_end_mm,
+                    document_id=document_id, expected_revision=expected_revision, keep_original=keep_original)
+
+    @server.strict_tool
+    def scale_entities(entity_ids: list[str], pivot_mm: list[StrictFloat], factor: StrictFloat,
+                       document_id: str, expected_revision: StrictInt,
+                       keep_original: StrictBool = False) -> dict[str, Any]:
+        """绕给定毫米基点等比缩放。factor 是正倍率，例如 2 表示 200%。"""
+        return call("scale_entities", entity_ids=entity_ids, pivot_mm=pivot_mm, factor=factor,
+                    document_id=document_id, expected_revision=expected_revision, keep_original=keep_original)
+
+    @server.strict_tool
+    def snap_point(document_id: str, point_mm: list[StrictFloat], tolerance_mm: StrictFloat,
+                   kinds: list[SnapKind] | None = None) -> dict[str, Any]:
+        """查询毫米容差内的端点、中点、圆心，或通过 kinds 指定交点。"""
+        return call("snap_point", document_id=document_id, point_mm=point_mm, tolerance_mm=tolerance_mm, kinds=kinds)
+
+    @server.strict_tool
+    def align_entities(document_id: str, expected_revision: StrictInt, entity_ids: list[str],
+                       reference_id: str, mode: AlignMode, as_group: StrictBool = False) -> dict[str, Any]:
+        """按选区中的固定基准对齐其他对象，返回实际移动的对象 ID。"""
+        return call("align_entities", document_id=document_id, expected_revision=expected_revision,
+                    entity_ids=entity_ids, reference_id=reference_id, mode=mode, as_group=as_group)
+
+    @server.strict_tool
+    def array_rectangular(document_id: str, expected_revision: StrictInt, entity_ids: list[str],
+                          rows: StrictInt, columns: StrictInt, step_x_mm: StrictFloat,
+                          step_y_mm: StrictFloat, spacing_mode: Literal["step", "gap"] = "step") -> dict[str, Any]:
+        """行列包含原件。step 模式使用有符号步距，gap 模式使用非负净间隙。"""
+        return call("array_rectangular", document_id=document_id, expected_revision=expected_revision,
+                    entity_ids=entity_ids, rows=rows, columns=columns, step_x_mm=step_x_mm, step_y_mm=step_y_mm,
+                    spacing_mode=spacing_mode)
+
+    @server.strict_tool
+    def array_polar(entity_ids: list[str], center_mm: Position, count: StrictInt,
+                    document_id: str, expected_revision: StrictInt, sweep_deg: StrictFloat = 360,
+                    rotate_items: StrictBool = True) -> dict[str, Any]:
+        """创建环形阵列。数量包含原件，整圈的首尾位置不重复。"""
+        return call("array_polar", entity_ids=entity_ids, center_mm=center_mm, count=count,
+                    sweep_deg=sweep_deg, rotate_items=rotate_items,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def distribute_entities(entity_ids: list[str], axis: Literal["x", "y"],
+                            document_id: str, expected_revision: StrictInt) -> dict[str, Any]:
+        """固定两端对象，按边缘净间隙均匀分布中间对象。"""
+        return call("distribute_entities", entity_ids=entity_ids, axis=axis, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def check_layout_frame(document_id: str, minimum_mm: Position, maximum_mm: Position,
+                           entity_ids: list[str] | None = None) -> dict[str, Any]:
+        """按工件框的两个角核对轮廓外框，返回越界对象。"""
+        return call("check_layout_frame", document_id=document_id, minimum_mm=minimum_mm, maximum_mm=maximum_mm,
+                    entity_ids=entity_ids)
+
+    @server.tool(structured_output=True)
+    def undo(document_id: str, expected_revision: int) -> dict[str, Any]:
+        """撤销活动工程的上一次几何编辑。"""
+        return call("undo", document_id=document_id, expected_revision=expected_revision)
+
+    @server.tool(structured_output=True)
+    def redo(document_id: str, expected_revision: int) -> dict[str, Any]:
+        """重做活动工程已撤销的几何编辑。"""
+        return call("redo", document_id=document_id, expected_revision=expected_revision)
+
+    @server.tool(structured_output=True)
+    def save_project_as(path: str, document_id: str, expected_revision: int) -> dict[str, Any]:
+        """把活动工程写到项目中新建的 .cad.json 文件，保留对象 ID。"""
+        return call("save_project_as", path=path, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def start_image_trace(path: str, document_id: str, expected_revision: NonNegativeInt,
+                          settings: TraceSettingsInput | None = None) -> dict[str, Any]:
+        """在活动桌面中异步描线工作区图片。ROI 是原图的 [左, 上, 右, 下] 像素边界。
+        标定使用原图的 p0_px、p1_px 和实际 length_mm。返回 job_id，用于查询复核状态。
+        """
+        options = settings.model_dump(exclude_unset=True) if settings is not None else None
+        return call("start_image_trace", path=path, document_id=document_id,
+                    expected_revision=expected_revision, settings=options)
+
+    @server.strict_tool
+    def get_image_trace(job_id: str, offset: NonNegativeInt = 0,
+                        limit: Annotated[StrictInt, Field(ge=1, le=500)] = 100) -> dict[str, Any]:
+        """查询与桌面共享的描线作业、标定及复核提示，按零基偏移量返回路径。"""
+        return call("get_image_trace", job_id=job_id, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def apply_image_trace(job_id: str, document_id: str, expected_revision: NonNegativeInt,
+                          expected_review_revision: NonNegativeInt,
+                          role_overrides: dict[str, Literal["body", "annotation", "ignored"]] | None = None,
+                          confirm_issues: StrictBool = False) -> dict[str, Any]:
+        """应用已复核和已标定的候选。按路径 ID 指定主体、标注或忽略。
+        复核提示后传 confirm_issues=true。查询作业的 applied 结果可取得生成对象和图层。
+        """
+        return call("apply_image_trace", job_id=job_id, document_id=document_id, expected_revision=expected_revision,
+                    expected_review_revision=expected_review_revision, role_overrides=role_overrides,
+                    confirm_issues=confirm_issues)
+
+    @server.strict_tool
+    def export_dxf(path: str, document_id: str, expected_revision: StrictInt,
+                   layer_names: list[str] | None = None) -> dict[str, Any]:
+        """将活动工程导出为新的毫米 R12 DXF。提供 layer_names 时仅导出指定图层。"""
+        return call("export_dxf", path=path, document_id=document_id, expected_revision=expected_revision,
+                    layer_names=layer_names)
+
+    return server
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workspace", type=Path, required=True)
+    args = parser.parse_args()
+    application = QCoreApplication([])
+    make_server(args.workspace.resolve()).run(transport="stdio")
+    application.quit()
+
+
+if __name__ == "__main__":
+    main()
+

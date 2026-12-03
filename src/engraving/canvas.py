@@ -1,0 +1,458 @@
+"""Qt rendering and selection for the workbench canvas."""
+
+from math import ceil, floor, log10
+
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Signal, Qt, QSignalBlocker
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen
+from PySide6.QtWidgets import QGraphicsPathItem, QGraphicsScene, QGraphicsView
+
+from .document import Drawing
+from .geometry import Arc, Circle, Line, Polyline, arc_span, bulge_span
+
+CANVAS_COLOR = QColor("#ffffff")
+GRID_COLOR = QColor("#edf0f4")
+AXIS_COLOR = QColor("#b6c7dd")
+SELECTED_COLOR = QColor("#1760be")
+DEFAULT_LINE = QColor("#263548")
+SNAP_PIXELS = 8
+
+ACI = {
+    1: "#b54148", 2: "#8a6d18", 3: "#247553", 4: "#277681",
+    5: "#374f9a", 6: "#984978", 7: "#263548", 8: "#5a626e", 9: "#747d8b",
+}
+
+
+def _pt(position) -> QPointF:
+    return QPointF(position[0], -position[1])
+
+
+def _rect(center, radius) -> QRectF:
+    return QRectF(center[0] - radius, -center[1] - radius, 2 * radius, 2 * radius)
+
+
+def drawing_path(geometry) -> QPainterPath:
+    path = QPainterPath()
+    match geometry:
+        case Line(start, end):
+            path.moveTo(_pt(start))
+            path.lineTo(_pt(end))
+        case Circle(center, radius):
+            path.addEllipse(_rect(center, radius))
+        case Arc():
+            span = arc_span(geometry)
+            rectangle = _rect(span.center, span.radius)
+            path.arcMoveTo(rectangle, span.start)
+            path.arcTo(rectangle, span.start, span.sweep)
+        case Polyline():
+            path.moveTo(_pt(geometry.vertices[0].xy))
+            for first, second in geometry.segments():
+                span = bulge_span(first, second)
+                if span is None:
+                    path.lineTo(_pt(second.xy))
+                else:
+                    path.arcTo(_rect(span.center, span.radius), span.start, span.sweep)
+    return path
+
+
+def line_color(color: int) -> QColor:
+    if color in ACI:
+        return QColor(ACI[color])
+    if 10 <= color < 250:
+        hue = ((color - 10) // 10) * 15
+        saturation = 160 if color % 2 else 215
+        value = max(92, 156 - (color % 10 // 2) * 16)
+        return QColor.fromHsv(hue % 360, saturation, value)
+    return DEFAULT_LINE
+
+
+class ContourItem(QGraphicsPathItem):
+    def __init__(self, item, color: QColor):
+        super().__init__(drawing_path(item.geometry))
+        self.entity_id = item.id
+        self.color = color
+        self.setFlag(self.GraphicsItemFlag.ItemIsSelectable)
+        pen = QPen(color, 0.9)
+        pen.setCosmetic(True)
+        self.setPen(pen)
+
+    def paint(self, painter, option, widget=None):
+        painter.setPen(QPen(SELECTED_COLOR, 2.0) if self.isSelected() else self.pen())
+        if self.isSelected():
+            pen = painter.pen()
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(self.path())
+
+
+class Canvas(QGraphicsView):
+    selection_updated = Signal(list)
+    position_updated = Signal(float, float)
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("canvas")
+        self.setAccessibleName("二维图形画布")
+        self.setScene(QGraphicsScene(self))
+        self.scene().selectionChanged.connect(self._selection_changed)
+        self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setDragMode(self.DragMode.RubberBandDrag)
+        self.setRubberBandSelectionMode(Qt.ItemSelectionMode.ContainsItemShape)
+        self.setTransformationAnchor(self.ViewportAnchor.AnchorUnderMouse)
+        self.setResizeAnchor(self.ViewportAnchor.AnchorViewCenter)
+        self.setMouseTracking(True)
+        self.items_by_id: dict[str, ContourItem] = {}
+        self._drawing = None
+        self._pan_from = None
+        self._pick_callback = None
+        self._snap_query = None
+        self._reference_ids = None
+        self._reference_points = False
+        self._reference_filter = None
+        self._snap_marker = None
+        self._accept_pick = None
+        self._preview = ()
+        self._marked = ()
+        self._frame = None
+        self._trace_image = None
+        self._trace_image_transform = None
+        self._trace_image_bounds = None
+        self._trace_opacity = 0.55
+        self._trace_paths = ()
+
+    @property
+    def picking(self) -> bool:
+        return self._pick_callback is not None
+
+    def begin_pick(self, callback, *, snap_query=None, reference_ids=None, reference_points=False,
+                   reference_filter=None, accept=None):
+        self._pick_callback = callback
+        self._snap_query = snap_query
+        self._reference_ids = reference_ids
+        self._reference_points = reference_points
+        self._reference_filter = reference_filter
+        self._accept_pick = accept
+        self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+        self.setFocus()
+
+    def cancel_pick(self) -> bool:
+        if not self.picking:
+            return False
+        self._finish_pick(None)
+        return True
+
+    def _finish_pick(self, value):
+        callback = self._pick_callback
+        self._reset_pick()
+        callback(value)
+
+    def _reset_pick(self):
+        self._pick_callback = None
+        self._snap_query = None
+        self._reference_ids = None
+        self._reference_points = False
+        self._reference_filter = None
+        self._accept_pick = None
+        self._set_snap_marker(None)
+        self.viewport().unsetCursor()
+
+    def set_preview(self, geometries=(), *, fit=False):
+        self._preview = tuple(drawing_path(geometry) for geometry in geometries)
+        if fit and self._preview:
+            bounds = self._preview[0].boundingRect()
+            for path in self._preview[1:]:
+                bounds = bounds.united(path.boundingRect())
+            if not self.viewport().rect().contains(self.mapFromScene(bounds).boundingRect()):
+                target = self._fit_bounds(bounds)
+                self.setSceneRect(self.sceneRect().united(target))
+                self.fitInView(target, Qt.AspectRatioMode.KeepAspectRatio)
+        self.viewport().update()
+
+    def mark_positions(self, points=()):
+        self._marked = tuple(_pt(position) for position in points)
+        self.viewport().update()
+
+    def set_trace_image(self, image=None, transform=None, *, opacity=0.55, fit=False):
+        bounds = transform.mapRect(QRectF(image.rect())) if image is not None else None
+        changed_bounds = bounds != self._trace_image_bounds
+        self._trace_image = image
+        self._trace_image_transform = transform
+        self._trace_image_bounds = bounds
+        self._trace_opacity = opacity
+        if changed_bounds:
+            self._update_scene_rect()
+        if fit and bounds is not None:
+            self.fitInView(self._fit_bounds(bounds), Qt.AspectRatioMode.KeepAspectRatio)
+        self.viewport().update()
+
+    def set_trace_paths(self, paths=()):
+        self._trace_paths = tuple(paths)
+        self.viewport().update()
+
+    def set_layout_frame(self, minimum=None, maximum=None):
+        self._frame = None if minimum is None else QRectF(_pt(minimum), _pt(maximum)).normalized()
+        self._update_scene_rect()
+        self.viewport().update()
+
+    def _set_snap_marker(self, hit):
+        if hit != self._snap_marker:
+            self._snap_marker = hit
+            self.viewport().update()
+
+    def clear_snap_marker(self):
+        self._set_snap_marker(None)
+
+    def _world_position(self, viewport_position):
+        scene_point = self.viewportTransform().inverted()[0].map(viewport_position)
+        return (scene_point.x(), -scene_point.y())
+
+    def _snap_at(self, point):
+        if self._snap_query is None:
+            return None
+        return self._snap_query(point, SNAP_PIXELS / self.transform().m11())
+
+    def _reference_at(self, viewport_position):
+        position = viewport_position.toPoint()
+        search = QRect(position - QPoint(4, 4), position + QPoint(4, 4))
+        stroker = QPainterPathStroker()
+        stroker.setWidth(8)
+        stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+        workpiece_point = self._world_position(viewport_position)
+        tolerance = SNAP_PIXELS / self.transform().m11()
+        for item in self.items(search):
+            if isinstance(item, ContourItem) and item.entity_id in self._reference_ids:
+                path = self.mapFromScene(item.mapToScene(item.path()))
+                if (stroker.createStroke(path).contains(viewport_position)
+                        and (self._reference_filter is None
+                             or self._reference_filter(item.entity_id, workpiece_point, tolerance))):
+                    return item.entity_id
+        return None
+
+    def render(self, drawing: Drawing, selection: tuple[str, ...], *, fit: bool):
+        if drawing is not self._drawing:
+            self.set_preview()
+            self.mark_positions()
+            with QSignalBlocker(self.scene()):
+                self.scene().clear()
+                layers = {layer.name.casefold(): layer for layer in drawing.layers}
+                self.items_by_id.clear()
+                for entity in drawing.entities:
+                    layer = layers[entity.layer.casefold()]
+                    if not layer.visible:
+                        continue
+                    aci = entity.color if 1 <= entity.color <= 255 else layer.color
+                    item = ContourItem(entity, line_color(aci))
+                    self.scene().addItem(item)
+                    self.items_by_id[entity.id] = item
+                for entity_id in selection:
+                    if entity_id in self.items_by_id:
+                        self.items_by_id[entity_id].setSelected(True)
+            self._drawing = drawing
+            self._update_scene_rect()
+        else:
+            selected = set(selection)
+            with QSignalBlocker(self.scene()):
+                for item in self.scene().selectedItems():
+                    if item.entity_id not in selected:
+                        item.setSelected(False)
+                for entity_id in selected:
+                    if entity_id in self.items_by_id:
+                        self.items_by_id[entity_id].setSelected(True)
+        if fit:
+            self.fit_all()
+
+    def _selection_changed(self):
+        selected = {item.entity_id for item in self.scene().selectedItems()}
+        self.selection_updated.emit([entity_id for entity_id in self.items_by_id if entity_id in selected])
+
+    def select_all(self):
+        if self.picking:
+            return
+        with QSignalBlocker(self.scene()):
+            for item in self.items_by_id.values():
+                item.setSelected(True)
+        self._selection_changed()
+
+    def _extents(self) -> QRectF:
+        bounds = self.scene().itemsBoundingRect() if self.items_by_id else None
+        for extra in (self._frame, self._trace_image_bounds):
+            if extra is not None:
+                bounds = extra if bounds is None else bounds.united(extra)
+        return bounds if bounds is not None else QRectF(-100, -80, 200, 160)
+
+    def _update_scene_rect(self):
+        extents = self._extents()
+        margin = max(extents.width(), extents.height(), 100)
+        self.setSceneRect(extents.adjusted(-margin, -margin, margin, margin))
+
+    @staticmethod
+    def _fit_bounds(bounds):
+        margin = max(bounds.width(), bounds.height(), 5) * 0.1
+        return bounds.adjusted(-margin, -margin, margin, margin)
+
+    def fit_all(self):
+        self.fitInView(self._fit_bounds(self._extents()), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def zoom(self, factor: float):
+        scale = self.transform().m11()
+        if 0.00001 <= scale * factor <= 10000:
+            self.scale(factor, factor)
+
+    def wheelEvent(self, event):
+        self.zoom(1.2 ** (event.angleDelta().y() / 120))
+        if self.picking:
+            self._set_snap_marker(self._snap_at(self._world_position(event.position())))
+        event.accept()
+
+    def mousePressEvent(self, event):
+        if self.picking and event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            return
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self._pan_from = event.position()
+            self.clear_snap_marker()
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._pan_from is not None:
+            delta = event.position() - self._pan_from
+            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - round(delta.x()))
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - round(delta.y()))
+            self._pan_from = event.position()
+        else:
+            super().mouseMoveEvent(event)
+        point = self._world_position(event.position())
+        if self.picking and self._pan_from is None:
+            hit = self._snap_at(point)
+            self._set_snap_marker(hit)
+            if hit is not None:
+                point = hit["point_mm"]
+        self.position_updated.emit(*point)
+
+    def mouseReleaseEvent(self, event):
+        if self.picking and event.button() == Qt.MouseButton.LeftButton:
+            if self._reference_ids is None:
+                point = self._world_position(event.position())
+                hit = self._snap_at(point)
+                self._finish_pick(tuple(hit["point_mm"]) if hit is not None else point)
+            else:
+                reference_id = self._reference_at(event.position())
+                if reference_id is not None:
+                    if self._reference_points:
+                        where = self._world_position(event.position())
+                        self._finish_pick((reference_id, where, SNAP_PIXELS / self.transform().m11()))
+                    else:
+                        self._finish_pick(reference_id)
+            event.accept()
+            return
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self._pan_from = None
+            if self.picking:
+                self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+            else:
+                self.viewport().unsetCursor()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._accept_pick is not None:
+            accept = self._accept_pick
+            self._reset_pick()
+            accept()
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_Escape and self.cancel_pick():
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def leaveEvent(self, event):
+        self.clear_snap_marker()
+        super().leaveEvent(event)
+
+    def drawForeground(self, painter, rect):
+        super().drawForeground(painter, rect)
+        if self._trace_paths:
+            painter.save()
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            for path, color, width in self._trace_paths:
+                trace_pen = QPen(color, width)
+                trace_pen.setCosmetic(True)
+                painter.setPen(trace_pen)
+                painter.drawPath(path)
+            painter.restore()
+        if self._preview or self._frame or self._marked:
+            painter.save()
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            pen = QPen(QColor("#0e8075"), 1.8, Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            for path in self._preview:
+                painter.drawPath(path)
+            if self._frame:
+                painter.drawRect(self._frame)
+            pen = QPen(QColor("#a33b31"), 1.6)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            radius = 5 / self.transform().m11()
+            for point in self._marked:
+                painter.drawEllipse(point, radius, radius)
+            painter.restore()
+        if self._snap_marker is None:
+            return
+        center = _pt(self._snap_marker["point_mm"])
+        radius = 5 / self.transform().m11()
+        painter.save()
+        pen = QPen(SELECTED_COLOR, 1.5)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        if self._snap_marker["kind"] == "endpoint":
+            painter.drawRect(QRectF(center.x() - radius, center.y() - radius, 2 * radius, 2 * radius))
+        elif self._snap_marker["kind"] == "midpoint":
+            marker = QPainterPath(center + QPointF(0, -radius))
+            marker.lineTo(center + QPointF(radius, radius))
+            marker.lineTo(center + QPointF(-radius, radius))
+            marker.closeSubpath()
+            painter.drawPath(marker)
+        elif self._snap_marker["kind"] == "intersection":
+            painter.drawLine(center + QPointF(-radius, -radius), center + QPointF(radius, radius))
+            painter.drawLine(center + QPointF(radius, -radius), center + QPointF(-radius, radius))
+        else:
+            painter.drawEllipse(center, radius, radius)
+        painter.restore()
+
+    def drawBackground(self, painter, rect):
+        painter.fillRect(rect, CANVAS_COLOR)
+        scale = max(self.transform().m11(), 1e-10)
+        spacing = 10 ** floor(log10(48 / scale))
+        if spacing * scale < 14:
+            spacing *= 5
+        spacing = max(spacing, rect.width() / 180, rect.height() / 180)
+        grid = QPen(GRID_COLOR, 1)
+        grid.setCosmetic(True)
+        painter.setPen(grid)
+        for column in range(floor(rect.left() / spacing), ceil(rect.right() / spacing) + 1):
+            x = column * spacing
+            painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
+        for row in range(floor(rect.top() / spacing), ceil(rect.bottom() / spacing) + 1):
+            y = row * spacing
+            painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
+        axis = QPen(AXIS_COLOR, 1)
+        axis.setCosmetic(True)
+        painter.setPen(axis)
+        if rect.left() <= 0 <= rect.right():
+            painter.drawLine(QPointF(0, rect.top()), QPointF(0, rect.bottom()))
+        if rect.top() <= 0 <= rect.bottom():
+            painter.drawLine(QPointF(rect.left(), 0), QPointF(rect.right(), 0))
+        if self._trace_image is not None and self._trace_opacity > 0:
+            painter.save()
+            painter.setOpacity(self._trace_opacity)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.setWorldTransform(self._trace_image_transform, True)
+            painter.drawImage(QPointF(), self._trace_image)
+            painter.restore()
+

@@ -1,0 +1,270 @@
+"""Read supported DXF geometry and commit project files atomically."""
+
+import json
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from uuid import uuid4
+
+import ezdxf
+from ezdxf import units
+from ezdxf.lldxf.const import DXFError
+
+from .document import Drawing, Entity, Layer, WorkbenchError
+from .geometry import (
+    Arc, Circle, Line, Polyline, Vertex, geometry_from_dict, number,
+    positive_radius, validate_extents,
+)
+
+UNIT_CODES = {"mm": 4, "cm": 5, "m": 6, "in": 1, "ft": 2}
+PLANAR_TYPES = {"LINE", "CIRCLE", "ARC", "POLYLINE", "LWPOLYLINE"}
+
+
+def _input_file(path: Path, suffix: str) -> None:
+    if not path.name.lower().endswith(suffix):
+        raise WorkbenchError("INVALID_FILE", f"请选择 {suffix} 文件。")
+    if not path.is_file():
+        raise WorkbenchError("FILE_NOT_FOUND", f"找不到文件 {path.name}。")
+
+
+def _display_color(value: object, *, layer: bool = False) -> int:
+    minimum, maximum = (1, 255) if layer else (0, 256)
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise ValueError("ACI 色号超出范围。")
+    return value
+
+
+def _scale(document, source_unit: str | None) -> float:
+    file_unit = document.header.get("$INSUNITS", 0)
+    explicit = UNIT_CODES.get(source_unit.lower()) if isinstance(source_unit, str) else None
+    if source_unit is not None and explicit is None:
+        raise WorkbenchError("UNIT_REQUIRED", "请选择毫米、厘米、米、英寸或英尺。")
+    if not file_unit and explicit is None:
+        raise WorkbenchError("UNIT_REQUIRED", "DXF 缺少单位。请明确选择来源单位。")
+    if file_unit and explicit is not None and file_unit != explicit:
+        raise WorkbenchError("UNIT_MISMATCH", "所选单位与 DXF 文件标注的单位不同。")
+    try:
+        return units.conversion_factor(file_unit or explicit, units.MM)
+    except (TypeError, ValueError, KeyError, IndexError, ZeroDivisionError) as error:
+        raise WorkbenchError("UNIT_REQUIRED", "无法换算 DXF 标注的单位。") from error
+
+
+def _xy(vector, scale: float) -> tuple[float, float]:
+    if abs(vector.z) > 1e-9:
+        raise ValueError("含非零 Z 坐标。")
+    return (number(vector.x * scale), number(vector.y * scale))
+
+
+def _geometry(entity, scale: float):
+    kind = entity.dxftype()
+    if entity.dxf.hasattr("true_color"):
+        raise ValueError("含 R12 无法保留的真彩色。")
+    if tuple(entity.dxf.get("extrusion", (0, 0, 1))) != (0, 0, 1):
+        raise ValueError("实体平面法向不是 +Z。")
+    if entity.dxf.get("thickness", 0):
+        raise ValueError("实体具有三维厚度。")
+
+    match kind:
+        case "LINE":
+            geometry = Line(_xy(entity.dxf.start, scale), _xy(entity.dxf.end, scale))
+        case "CIRCLE":
+            geometry = Circle(_xy(entity.dxf.center, scale), positive_radius(entity.dxf.radius * scale))
+        case "ARC":
+            geometry = Arc(_xy(entity.dxf.center, scale), positive_radius(entity.dxf.radius * scale),
+                           number(entity.dxf.start_angle), number(entity.dxf.end_angle))
+        case "POLYLINE":
+            if not entity.is_2d_polyline or entity.dxf.flags & 6:
+                raise ValueError("需要普通二维多段线。")
+            if entity.dxf.elevation.z or entity.dxf.default_start_width or entity.dxf.default_end_width:
+                raise ValueError("多段线包含标高或线宽。")
+            vertices = []
+            for vertex in entity.vertices:
+                if vertex.dxf.start_width or vertex.dxf.end_width:
+                    raise ValueError("顶点包含线宽。")
+                vertices.append(Vertex(*_xy(vertex.dxf.location, scale), number(vertex.dxf.bulge)))
+            geometry = Polyline(tuple(vertices), entity.is_closed)
+        case "LWPOLYLINE":
+            if entity.dxf.elevation or entity.dxf.const_width:
+                raise ValueError("多段线包含标高或线宽。")
+            vertices = []
+            for x, y, start, end, bulge in entity.get_points("xyseb"):
+                if start or end:
+                    raise ValueError("顶点包含线宽。")
+                vertices.append(Vertex(number(x * scale), number(y * scale), number(bulge)))
+            geometry = Polyline(tuple(vertices), entity.closed)
+        case _:
+            raise ValueError("首版未实现该实体。")
+    if isinstance(geometry, Polyline) and len(geometry.vertices) < 2:
+        raise ValueError("多段线缺少顶点。")
+    validate_extents(geometry)
+    return geometry
+
+
+def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False) -> Drawing:
+    _input_file(path, ".dxf")
+    try:
+        source = ezdxf.readfile(path)
+        scale = _scale(source, source_unit)
+        layers = {}
+        for layer in source.layers:
+            layers[layer.dxf.name.casefold()] = Layer(
+                layer.dxf.name, _display_color(layer.color, layer=True),
+                off=layer.is_off(), frozen=layer.is_frozen(), locked=layer.is_locked(),
+            )
+        entities = []
+        omissions = set()
+        for item in source.modelspace():
+            kind = item.dxftype()
+            if kind not in PLANAR_TYPES:
+                omissions.add(kind)
+                continue
+            try:
+                layer_name = item.dxf.layer
+                layer = layers.setdefault(layer_name.casefold(), Layer(layer_name))
+                if item.dxf.get("invisible", 0) or (not preserve_layer_state and not layer.visible):
+                    raise ValueError("含隐藏或冻结的轮廓。")
+                geometry = _geometry(item, scale)
+                entities.append(Entity(uuid4().hex, geometry, layer_name, _display_color(item.dxf.color)))
+            except (DXFError, TypeError, ValueError, OverflowError) as error:
+                omissions.add(f"{kind}（{error}）")
+        if omissions:
+            names = "、".join(sorted(omissions))
+            raise WorkbenchError("UNSUPPORTED_GEOMETRY", f"无法按 R12 覆盖范围导入 {names}。")
+        return Drawing(tuple(layers.values()), tuple(entities))
+    except WorkbenchError:
+        raise
+    except (DXFError, OSError, ValueError, UnicodeError, TypeError, OverflowError) as error:
+        raise WorkbenchError("INVALID_FILE", f"无法读取 DXF 文件 {path.name}。") from error
+
+
+def read_project(path: Path) -> Drawing:
+    _input_file(path, ".cad.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        version = data["schema_version"]
+        if type(version) is not int or version not in (1, 2) or data["units"] != "mm":
+            raise ValueError("未知工程版本或单位。")
+        layers = []
+        names = set()
+        for row in data["layers"]:
+            name = row["name"]
+            if not isinstance(name, str) or not name or name.casefold() in names:
+                raise ValueError("层名为空或重复。")
+            names.add(name.casefold())
+            flags = {} if version == 1 else {field: row[field] for field in ("off", "frozen", "locked")}
+            if any(type(value) is not bool for value in flags.values()):
+                raise ValueError("图层状态必须是布尔值。")
+            layers.append(Layer(name, _display_color(row["color"], layer=True), **flags))
+        if "0" not in names:
+            raise ValueError("工程缺少默认图层。")
+        entities = []
+        identifiers = set()
+        for row in data["entities"]:
+            entity_id, layer = row["id"], row["layer"]
+            if not isinstance(entity_id, str) or not entity_id or entity_id in identifiers:
+                raise ValueError("对象 ID 为空或重复。")
+            if not isinstance(layer, str) or layer.casefold() not in names:
+                raise ValueError("对象引用了缺失图层。")
+            geometry = geometry_from_dict(row["type"], row)
+            validate_extents(geometry)
+            entities.append(Entity(entity_id, geometry, layer, _display_color(row["color"])))
+            identifiers.add(entity_id)
+        return Drawing(tuple(layers), tuple(entities))
+    except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError) as error:
+        raise WorkbenchError("INVALID_FILE", f"无法打开工程 {path.name}。{error}") from error
+
+
+def _atomic_write(path: Path, write, *, encoding: str = "utf-8", newline: str = "",
+                  overwrite: bool = False, verify=None) -> int:
+    if not overwrite and path.exists():
+        raise WorkbenchError("OUTPUT_EXISTS", f"目标已存在，请选择新文件名。{path.name}")
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", dir=path.parent, prefix=".engraving-",
+                                suffix=path.suffix if verify is not None else ".tmp",
+                                encoding=encoding, newline=newline, delete=False) as stream:
+            temporary = Path(stream.name)
+            write(stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if verify is not None:
+            verify(temporary)
+        size = temporary.stat().st_size
+        if overwrite:
+            os.replace(temporary, path)
+        elif os.name == "nt":
+            os.rename(temporary, path)
+        else:
+            os.link(temporary, path)
+        return size
+    except FileExistsError as error:
+        raise WorkbenchError("OUTPUT_EXISTS", f"目标已存在，请选择新文件名。{path.name}") from error
+    except (DXFError, OSError, ValueError, UnicodeError) as error:
+        raise WorkbenchError("IO_ERROR", f"无法写入 {path.name}。{error}") from error
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> int:
+    if not path.name.lower().endswith(".cad.json"):
+        raise WorkbenchError("INVALID_FILE", "工程文件名应以 .cad.json 结尾。")
+    data = {"schema_version": 2, "units": "mm",
+            "layers": [layer.as_dict() for layer in drawing.layers],
+            "entities": [item.as_dict() for item in drawing.entities]}
+
+    def write(stream):
+        json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)
+        stream.write("\n")
+
+    return _atomic_write(path, write, overwrite=overwrite)
+
+
+def export_dxf(drawing: Drawing, path: Path) -> int:
+    if path.suffix.lower() != ".dxf":
+        raise WorkbenchError("INVALID_FILE", "导出文件名应以 .dxf 结尾。")
+    try:
+        target = ezdxf.new("R12")
+        target.encoding = "gbk"
+        target.header["$DWGCODEPAGE"] = "ANSI_936"
+        for layer in drawing.layers:
+            record = target.layers.get(layer.name) if layer.name in target.layers else target.layers.new(layer.name)
+            record.color = layer.color
+            if layer.off:
+                record.off()
+            if layer.frozen:
+                record.freeze()
+            if layer.locked:
+                record.lock()
+        space = target.modelspace()
+        for item in drawing.entities:
+            attrs = {"layer": item.layer, "color": item.color}
+            match item.geometry:
+                case Line(start, end):
+                    space.add_line(start, end, dxfattribs=attrs)
+                case Circle(center, radius):
+                    space.add_circle(center, radius, dxfattribs=attrs)
+                case Arc(center, radius, start, end):
+                    space.add_arc(center, radius, start, end, dxfattribs=attrs)
+                case Polyline(vertices, closed):
+                    space.add_polyline2d([(v.x, v.y, v.bulge) for v in vertices], format="xyb",
+                                          close=closed, dxfattribs=attrs)
+        return _atomic_write(path, target.write, encoding=target.encoding, newline="\r\n",
+                             verify=lambda temporary: _verify_dxf(drawing, temporary))
+    except (DXFError, UnicodeError, ValueError) as error:
+        raise WorkbenchError("IO_ERROR", f"无法写出 R12 DXF。{error}") from error
+
+
+def _verify_dxf(expected: Drawing, path: Path) -> None:
+    try:
+        actual = read_dxf(path, "mm", preserve_layer_state=True)
+    except WorkbenchError as error:
+        raise WorkbenchError("DXF_VERIFY_FAILED", f"导出文件回读失败。{error}") from error
+    layers = {layer.name: layer for layer in actual.layers}
+    if any(layers.get(layer.name) != layer for layer in expected.layers):
+        raise WorkbenchError("DXF_VERIFY_FAILED", "回读的图层、色号或状态与工程不一致。")
+    before = [(item.geometry, item.layer, item.color) for item in expected.entities]
+    after = [(item.geometry, item.layer, item.color) for item in actual.entities]
+    if before != after:
+        raise WorkbenchError("DXF_VERIFY_FAILED", "回读的图形、图层或色号与工程不一致。")
+

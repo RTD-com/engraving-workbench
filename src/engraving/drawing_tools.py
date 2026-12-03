@@ -1,0 +1,388 @@
+"""Numeric and canvas-pick forms for CAD drawing constructions."""
+
+from PySide6.QtCore import QSignalBlocker
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
+    QPushButton, QStackedWidget, QWidget,
+)
+
+from .constructions import reference_segment_at
+from .document import WorkbenchError
+from .geometry import geometry_from_dict, point
+
+
+LINE_FORMS = (
+    ("angle", "角度直线", (("start_mm", "起点 (mm)", "point", "0, 0"),
+                          ("angle_deg", "相对 +X 的角度 (°)", "number", 30),
+                          ("length_mm", "有向长度 (mm)", "number", 10))),
+    ("bisector", "角平分线", (("first", "第一条直线", "ref:line", None),
+                              ("second", "第二条直线", "ref:line", None),
+                              ("length_mm", "长度 (mm)", "number", 10))),
+    ("parallel_distance", "平行线 · 距离", (("line", "参照直线", "ref:line", None),
+                                             ("distance_mm", "左正右负的距离 (mm)", "number", 5))),
+    ("parallel_point", "平行线 · 过点", (("line", "参照直线", "ref:line", None),
+                                          ("point_mm", "通过点 (mm)", "point", "0, 5"))),
+    ("common_tangent", "圆弧圆弧切线", (("first", "第一个圆或圆弧", "ref:curve", None),
+                                        ("second", "第二个圆或圆弧", "ref:curve", None))),
+    ("arc_perpendicular", "圆弧直线垂线", (("curve", "圆或圆弧", "ref:curve", None),
+                                            ("line", "垂足所在直线", "ref:line", None))),
+    ("parallel_arc", "平行线 · 圆弧", (("line", "参照直线", "ref:line", None),
+                                        ("curve", "切触圆或圆弧", "ref:curve", None))),
+)
+
+SEGMENT_FORMS = (
+    ("line", "直线", (("end_mm", "末点 (mm)", "point", "20, 0"),)),
+    ("three_point", "三点弧", (("through_mm", "弧中点 (mm)", "point", "24, 1"),
+                               ("end_mm", "末点 (mm)", "point", "30, 10"))),
+    ("center_sweep", "起点圆心角度弧", (("center_mm", "圆心 (mm)", "point", "20, 10"),
+                                      ("sweep_deg", "扫角 (°)", "number", 90))),
+    ("chord_sweep", "首末点角度弧", (("end_mm", "末点 (mm)", "point", "30, 10"),
+                                     ("sweep_deg", "扫角 (°)", "number", 90))),
+    ("chord_radius", "首末点半径弧", (("end_mm", "末点 (mm)", "point", "30, 10"),
+                                      ("radius_mm", "半径 (mm)", "number", 10),
+                                      ("direction", "方向", "choice",
+                                       (("逆时针", "counterclockwise"), ("顺时针", "clockwise"))),
+                                      ("major", "长弧", "flag", False))),
+    ("spline", "样条曲线", (("points_mm", "后续通过点", "points", "30, 10\n40, 0"),)),
+)
+
+ARC_FORMS = (
+    ("two_point", "两点圆弧", (("start_mm", "起点 (mm)", "point", "0, 0"),
+                              ("end_mm", "末点 (mm)", "point", "10, 0"),
+                              ("radius_mm", "半径 (mm)", "number", 10))),
+    ("center_angles", "圆心半径角度", (("center_mm", "圆心 (mm)", "point", "0, 0"),
+                                      ("radius_mm", "半径 (mm)", "number", 10),
+                                      ("start_deg", "起始极角 (°)", "number", 0),
+                                      ("end_deg", "终止极角 (°)", "number", 90))),
+    ("center_length", "圆心半径弧长", (("center_mm", "圆心 (mm)", "point", "0, 0"),
+                                      ("radius_mm", "半径 (mm)", "number", 10),
+                                      ("length_mm", "有向弧长 (mm)", "number", 15),
+                                      ("start_mm", "起点方向 (mm)", "point", "10, 0"),
+                                      ("direction_point_mm", "方向参考点（可空）", "optional_point", ""))),
+    ("tangent_one", "与 1 图形相切", (("first", "相切参照", "ref:any", None),
+                                     ("point_mm", "参照曲线上的切点 (mm)", "point", "0, 0"),
+                                     ("radius_mm", "半径 (mm)", "number", 10),
+                                     ("circle", "整圆", "flag", False))),
+    ("tangent_two", "与 2 图形相切", (("first", "第一条参照", "ref:any", None),
+                                     ("second", "第二条参照", "ref:any", None),
+                                     ("radius_mm", "半径 (mm)", "number", 10),
+                                     ("circle", "整圆", "flag", False))),
+    ("tangent_three", "与 3 图形相切", (("first", "第一条参照", "ref:any", None),
+                                       ("second", "第二条参照", "ref:any", None),
+                                       ("third", "第三条参照", "ref:any", None),
+                                       ("circle", "整圆", "flag", False))),
+    ("two_lines", "两直线圆弧", (("first", "相切直线", "ref:line", None),
+                                ("second", "圆心所在直线", "ref:line", None),
+                                ("radius_mm", "半径 (mm)", "number", 10))),
+)
+
+
+def point_text(text: str):
+    text = text.replace("，", ",").strip()
+    tokens = text.split(",") if "," in text else text.split()
+    return point([float(token) for token in tokens])
+
+
+class DrawingTools:
+    def __init__(self, editor):
+        self.editor = editor
+        self.window = editor.window
+        self.commands = editor.commands
+
+    def _reference(self, dialog, form, guard, key, label, kind):
+        chosen = None
+        button = QPushButton(f"拾取{label}")
+        button.setObjectName(key)
+        button.setAutoDefault(False)
+        form.addRow(label, button)
+
+        def picked(hit):
+            nonlocal chosen
+            entity_id, position, tolerance = hit
+            item = next(entity for entity in self.commands.document.drawing.entities if entity.id == entity_id)
+            try:
+                index = reference_segment_at(item.geometry, position, kind, tolerance)
+            except ValueError as error:
+                chosen = None
+                button.setText(str(error))
+                return
+            chosen = {"entity_id": entity_id, "pick_mm": position}
+            if index is not None:
+                chosen["segment_index"] = index
+            button.setText("已拾取" if index is None else f"已拾取第 {index + 1} 段")
+            self.window.canvas.set_preview()
+
+        def pick():
+            visible = frozenset(self.window.canvas.items_by_id)
+            geometries = {item.id: item.geometry for item in self.commands.document.drawing.entities
+                          if item.id in visible}
+
+            def match(entity_id, position, tolerance):
+                try:
+                    reference_segment_at(geometries[entity_id], position, kind, tolerance)
+                except ValueError:
+                    return False
+                return True
+
+            self.window._start_form_pick(dialog, guard, f"在画布拾取{label} · Esc 取消", picked,
+                                         reference_ids=visible, reference_points=True, reference_filter=match)
+
+        def read():
+            if chosen is None:
+                raise WorkbenchError("INVALID_ARGUMENT", f"请先拾取{label}。")
+            return chosen
+
+        button.clicked.connect(pick)
+        return read
+
+    def _field(self, dialog, form, guard, key, label, kind, default):
+        if kind.startswith("ref:"):
+            return self._reference(dialog, form, guard, key, label, kind.split(":")[1])
+        if kind == "choice":
+            field = self.editor._choice(form, label, default)
+            field.setObjectName(key)
+            return field.currentData
+        if kind == "flag":
+            field = QCheckBox(label, objectName=key)
+            field.setChecked(default)
+            form.addRow(field)
+            return field.isChecked
+        if kind == "points":
+            field = QPlainTextEdit(str(default), objectName=key)
+            field.setAccessibleName(label)
+            field.setTabChangesFocus(True)
+            form.addRow(label, field)
+            field.textChanged.connect(self.window.canvas.set_preview)
+            return lambda: [point_text(line) for line in field.toPlainText().splitlines() if line.strip()]
+        field = QLineEdit(str(default), objectName=key)
+        field.setAccessibleName(label)
+        if kind in ("point", "optional_point"):
+            row = QWidget()
+            fields = QHBoxLayout(row)
+            fields.setContentsMargins(0, 0, 0, 0)
+            fields.addWidget(field, 1)
+            picker = QPushButton("拾取")
+            picker.setObjectName(f"{key}_pick")
+            picker.setAccessibleName(f"拾取{label}")
+            picker.setAutoDefault(False)
+            fields.addWidget(picker)
+            form.addRow(label, row)
+            picker.clicked.connect(lambda: self.window._start_form_pick(
+                dialog, guard, f"在画布拾取{label} · Esc 取消",
+                lambda position: field.setText(f"{position[0]}, {position[1]}")
+            ))
+            return lambda: None if kind == "optional_point" and not field.text().strip() else point_text(field.text())
+        form.addRow(label, field)
+        return lambda: float(field.text())
+
+    def _mode_pages(self, dialog, form, guard, definitions, *, prefix=False):
+        modes = QComboBox(objectName="constructionMode")
+        modes.setAccessibleName("绘制方式")
+        pages = QStackedWidget()
+        readers = {}
+        for code, title, fields in definitions:
+            modes.addItem(title, code)
+            page = QWidget()
+            controls = QFormLayout(page)
+            controls.setContentsMargins(0, 0, 0, 0)
+            readers[code] = {
+                key: self._field(dialog, controls, guard, f"{code}_{key}" if prefix else key, label, kind, default)
+                for key, label, kind, default in fields
+            }
+            pages.addWidget(page)
+        form.addRow("绘制方式", modes)
+        form.addRow(pages)
+        modes.currentIndexChanged.connect(pages.setCurrentIndex)
+
+        def read():
+            mode = modes.currentData()
+            return {"mode": mode, **{key: value() for key, value in readers[mode].items()}}
+        return read
+
+    def _constructor(self, title, definitions, command):
+        def configure(dialog, form, guard):
+            read = self._mode_pages(dialog, form, guard, definitions)
+            choices = QComboBox(objectName="constructionSolution")
+            choices.setAccessibleName("候选")
+            choices.setEnabled(False)
+            form.addRow("候选", choices)
+            last_spec = None
+            previews = []
+
+            def show_choice(index):
+                if 0 <= index < len(previews):
+                    item = previews[index]
+                    self.window.canvas.set_preview([geometry_from_dict(item["type"], item)], fit=True)
+
+            choices.activated.connect(show_choice)
+
+            def apply(preview):
+                nonlocal last_spec, previews
+                spec = read()
+                if preview:
+                    result = command(spec, preview=True, layer=self.window.active_layer(), **guard)
+                    previews = result["preview"]
+                    last_spec = spec
+                    with QSignalBlocker(choices):
+                        choices.clear()
+                        for index in range(len(previews)):
+                            choices.addItem(f"候选 {index + 1}", index)
+                    choices.setEnabled(len(previews) > 1)
+                    return {**result, "preview": previews[:1]}
+                if spec == last_spec and choices.currentIndex() >= 0:
+                    spec["solution"] = choices.currentData()
+                return command(spec, layer=self.window.active_layer(), **guard)
+
+            return apply
+
+        self.editor._show(title, configure, preview=True, fit_preview=True)
+
+    def line(self):
+        self._constructor("约束直线", LINE_FORMS, self.commands.construct_line)
+
+    def arc(self):
+        self._constructor("约束圆弧", ARC_FORMS, self.commands.construct_arc)
+
+    def polyline(self):
+        def configure(dialog, form, guard):
+            origin = self._field(dialog, form, guard, "origin_mm", "起点 (mm)", "point", "0, 0")
+            count = QLabel("已添加 0 段")
+            form.addRow(count)
+            controls = QWidget()
+            row = QHBoxLayout(controls)
+            row.setContentsMargins(0, 0, 0, 0)
+            step = QPushButton("添加当前段", objectName="appendSegment")
+            show_step = QPushButton("预览当前段", objectName="previewSegment")
+            undo = QPushButton("撤回上一段", objectName="undoSegment")
+            for button in (step, show_step, undo):
+                button.setAutoDefault(False)
+                row.addWidget(button)
+            form.addRow(controls)
+            undo.setEnabled(False)
+            closed = QCheckBox("闭合结束")
+            smooth = QCheckBox("平滑连接")
+            automatic = QCheckBox("自动连接")
+            for option in (smooth, automatic):
+                option.setProperty("refreshesPreview", True)
+            options = QWidget()
+            option_row = QHBoxLayout(options)
+            option_row.setContentsMargins(0, 0, 0, 0)
+            for box in (closed, smooth, automatic):
+                option_row.addWidget(box)
+            form.addRow(options)
+            read = self._mode_pages(dialog, form, guard, SEGMENT_FORMS, prefix=True)
+            draft = []
+
+            def validate(segments, *, finish=False, closed_path=False):
+                return self.commands.create_polyline_from_segments(
+                    origin(), segments, closed_path, preview=not finish, layer=self.window.active_layer(),
+                    smooth=smooth.isChecked(), auto_connect=automatic.isChecked(), **guard
+                )
+
+            def show_state(result):
+                items = result["preview"] if result else []
+                self.window.canvas.set_preview([geometry_from_dict(item["type"], item) for item in items], fit=True)
+                text = f"已添加 {len(draft)} 段"
+                if items:
+                    x, y, _ = items[0]["vertices"][-1]
+                    text += f" · 末点 {x:.6g}, {y:.6g} mm"
+                    if result["consumed_entity_ids"]:
+                        text += f" · 连接 {len(result['consumed_entity_ids'])} 条多义线"
+                count.setText(text)
+                undo.setEnabled(bool(draft))
+                dialog.findChild(QLineEdit, "origin_mm").setReadOnly(bool(draft))
+                dialog.findChild(QPushButton, "origin_mm_pick").setEnabled(not draft)
+
+            def update(append):
+                error_label = dialog.findChild(QLabel, "error")
+                try:
+                    candidates = [*draft, read()] if append else draft[:-1]
+                    result = validate(candidates) if candidates else None
+                except (ValueError, OverflowError, WorkbenchError) as error:
+                    error_label.setText(str(error))
+                    return
+                draft[:] = candidates
+                error_label.clear()
+                show_state(result)
+
+            def preview_current():
+                error_label = dialog.findChild(QLabel, "error")
+                try:
+                    result = validate([*draft, read()])
+                    item, = result["preview"]
+                    self.window.canvas.set_preview([geometry_from_dict(item["type"], item)], fit=True)
+                    error_label.setText("当前段尚待添加。")
+                except (ValueError, OverflowError, WorkbenchError) as error:
+                    error_label.setText(str(error))
+
+            step.clicked.connect(lambda: update(True))
+            show_step.clicked.connect(preview_current)
+            undo.clicked.connect(lambda: update(False))
+            # A change to either connection option replays the draft without an edit.
+            def refresh_draft(_):
+                if draft:
+                    try:
+                        show_state(validate(draft))
+                        dialog.findChild(QLabel, "error").clear()
+                    except (ValueError, OverflowError, WorkbenchError) as error:
+                        self.window.canvas.set_preview()
+                        dialog.findChild(QLabel, "error").setText(str(error))
+
+            smooth.toggled.connect(refresh_draft)
+            automatic.toggled.connect(refresh_draft)
+            return lambda preview: validate(draft, finish=not preview, closed_path=closed.isChecked())
+
+        self.editor._show("逐段多义线", configure, preview=True, fit_preview=True)
+
+    def _point_chain(self, dialog, form, guard):
+        field = QPlainTextEdit(objectName="drawingPoints")
+        field.setAccessibleName("通过点坐标")
+        field.setPlaceholderText("每行输入 X, Y (mm)，也可从画布添加。")
+        field.setTabChangesFocus(True)
+        field.setMaximumHeight(140)
+        form.addRow("通过点", field)
+        field.textChanged.connect(self.window.canvas.set_preview)
+        controls = QWidget()
+        row = QHBoxLayout(controls)
+        row.setContentsMargins(0, 0, 0, 0)
+        pick = QPushButton("添加画布点")
+        undo = QPushButton("撤回上一点")
+        for button in (pick, undo):
+            button.setAutoDefault(False)
+            row.addWidget(button)
+        form.addRow(controls)
+        pick.clicked.connect(lambda: self.window._start_form_pick(dialog, guard, "拾取通过点 · Esc 取消",
+            lambda position: field.appendPlainText(f"{position[0]}, {position[1]}")))
+        undo.clicked.connect(lambda: field.setPlainText("\n".join(field.toPlainText().rstrip().splitlines()[:-1])))
+        return lambda: [point_text(line) for line in field.toPlainText().splitlines() if line.strip()]
+
+    def spline(self):
+        def configure(dialog, form, guard):
+            read = self._point_chain(dialog, form, guard)
+            closed = QCheckBox("闭合曲线")
+            tangent = QCheckBox("指定端点切矢")
+            form.addRow(closed)
+            form.addRow(tangent)
+            first = QLineEdit("1, 0")
+            last = QLineEdit("1, 0")
+            form.addRow("起点切矢 X, Y", first)
+            form.addRow("末点切矢 X, Y", last)
+            for field in (first, last):
+                field.setEnabled(False)
+                tangent.toggled.connect(field.setEnabled)
+            closed.toggled.connect(lambda checked: tangent.setChecked(False) if checked else None)
+            closed.toggled.connect(tangent.setDisabled)
+            form.addRow(QLabel("以 0.005 mm 弦差生成可编辑多段线。"))
+            return lambda preview: self.commands.create_spline(
+                read(), closed=closed.isChecked(), start_tangent_mm=point_text(first.text()) if tangent.isChecked() else None,
+                end_tangent_mm=point_text(last.text()) if tangent.isChecked() else None, preview=preview,
+                layer=self.window.active_layer(), **guard)
+        self.editor._show("样条曲线", configure, preview=True, fit_preview=True)
+
+    def double_line(self):
+        def configure(dialog, form, guard):
+            read_width = self._field(dialog, form, guard, "width_mm", "两边线间距 (mm)", "number", 2)
+            read = self._point_chain(dialog, form, guard)
+            return lambda preview: self.commands.create_double_line(
+                read(), read_width(), preview=preview, layer=self.window.active_layer(), **guard)
+        self.editor._show("双线", configure, preview=True, fit_preview=True)

@@ -1,0 +1,1063 @@
+"""Shared commands for desktop actions and the local MCP bridge."""
+
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import replace
+from math import cos, dist, fsum, radians, sin
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable
+from uuid import uuid4
+
+from ezdxf.lldxf.validator import is_valid_layer_name
+
+from .document import Document, Drawing, Entity, Layer, WorkbenchError
+from .geometry import (
+    Arc, Circle, Geometry, Line, Polyline, Vertex, bounds_of, combined_bounds, geometry_dict, geometry_from_dict,
+    geometry_type, make_polyline, mirror, number, point, positive_radius, rotate, scale_uniform, translate,
+    validate_extents,
+)
+from . import arc_constructions, constructions, contours, drawing_curves, regions, storage
+from .precision import (
+    ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
+    intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
+)
+from .segments import EPSILON, arc_through, is_closed, segments_of
+
+if TYPE_CHECKING:
+    from .trace_session import TraceSession
+
+TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
+FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace"}
+PUBLIC_TOOLS = FILE_TOOLS | {
+    "get_document", "get_selection", "get_entity", "measure_bounds",
+    "create_line", "create_circle", "create_polyline", "move_entities", "undo", "redo",
+    "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
+    "snap_point", "align_entities", "array_rectangular",
+    "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours",
+    "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
+    "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
+    "offset_contours", "boolean_contours", "list_layers", "create_layer", "update_layer", "delete_layer",
+    "set_entity_style", "measure_geometry", "create_text_outlines", "array_polar", "distribute_entities",
+    "check_layout_frame",
+} | TRACE_TOOLS
+
+
+class Commands:
+    def __init__(self, on_change: Callable[[], None] | None = None):
+        self.document = Document()
+        self.on_change = on_change
+        self.trace_session: TraceSession | None = None
+        self._snap_drawing = None
+        self._snap_candidates: tuple[SnapCandidate, ...] = ()
+        self._intersection_drawing = None
+        self._intersection_segments = ()
+
+    def _changed(self) -> None:
+        if self.on_change is not None:
+            self.on_change()
+
+    def get_document(self) -> dict:
+        doc = self.document
+        path = doc.project_path or doc.source_path
+        return {
+            "document_id": doc.id, "revision": doc.revision,
+            "path": str(path) if path is not None else None,
+            "project_path": str(doc.project_path) if doc.project_path is not None else None,
+            "units": "mm", "dirty": doc.dirty,
+            "entity_count": len(doc.drawing.entities),
+            "entity_counts": dict(Counter(geometry_type(e.geometry) for e in doc.drawing.entities)),
+            "can_undo": doc.can_undo, "can_redo": doc.can_redo,
+        }
+
+    def guard(self) -> dict:
+        return {"document_id": self.document.id, "expected_revision": self.document.revision}
+
+    def _check(self, document_id: str, expected_revision: int | None = None) -> Document:
+        doc = self.document
+        if doc.id != document_id or (expected_revision is not None and doc.revision != expected_revision):
+            raise WorkbenchError("STALE_DOCUMENT", "工程或版本已变化，请重新读取当前状态。")
+        return doc
+
+    def _write_guard(self, document_id: str, expected_revision: int) -> Document:
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要当前工程的非负整数版本。")
+        return self._check(document_id, expected_revision)
+
+    def _replace_guard(self, document_id: str, expected_revision: int) -> None:
+        if self._write_guard(document_id, expected_revision).dirty:
+            raise WorkbenchError("UNSAVED_CHANGES", "先保存当前编辑，再打开其他图纸。")
+
+    def import_dxf(self, path: Path | str, *, document_id: str, expected_revision: int,
+                   source_unit: str | None = None, preserve_layer_state: bool = False) -> dict:
+        self._replace_guard(document_id, expected_revision)
+        if type(preserve_layer_state) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "保留图层状态需要布尔值。")
+        source = Path(path).resolve()
+        drawing = storage.read_dxf(source, source_unit, preserve_layer_state=preserve_layer_state)
+        self.document = Document(drawing, source_path=source)
+        self._changed()
+        return self.get_document()
+
+    def open_project(self, path: Path | str, *, document_id: str, expected_revision: int) -> dict:
+        self._replace_guard(document_id, expected_revision)
+        source = Path(path).resolve()
+        drawing = storage.read_project(source)
+        self.document = Document(drawing, source_path=source, project_path=source)
+        self._changed()
+        return self.get_document()
+
+    def import_jdp(self, path: Path | str, *, document_id: str, expected_revision: int,
+                   source_unit: str | None = None) -> dict:
+        from .jdp import read_jdp
+
+        self._replace_guard(document_id, expected_revision)
+        source = Path(path).resolve()
+        drawing = read_jdp(source, source_unit)
+        self.document = Document(drawing, source_path=source)
+        self._changed()
+        return self.get_document()
+
+    @staticmethod
+    def _entities(doc: Document, entity_ids: list[str] | tuple[str, ...]) -> list[Entity]:
+        if not isinstance(entity_ids, (list, tuple)) or any(not isinstance(key, str) for key in entity_ids):
+            raise WorkbenchError("INVALID_ARGUMENT", "对象 ID 需要字符串列表。")
+        by_id = {entity.id: entity for entity in doc.drawing.entities}
+        try:
+            return [by_id[key] for key in dict.fromkeys(entity_ids)]
+        except KeyError as error:
+            raise WorkbenchError("UNKNOWN_ENTITY", "有对象已不在当前文档中。") from error
+
+    def select_entities(self, entity_ids: list[str]) -> None:
+        doc = self.document
+        hidden = {layer.name.casefold() for layer in doc.drawing.layers if not layer.visible}
+        doc.selection = tuple(entity.id for entity in self._entities(doc, entity_ids)
+                              if entity.layer.casefold() not in hidden)
+        self._changed()
+
+    def get_selection(self, document_id: str) -> dict:
+        doc = self._check(document_id)
+        entities = [{"id": item.id, "type": geometry_type(item.geometry)}
+                    for item in self._entities(doc, doc.selection)]
+        return {"document_id": doc.id, "revision": doc.revision,
+                "count": len(entities), "entities": entities}
+
+    def get_entity(self, document_id: str, entity_id: str) -> dict:
+        doc = self._check(document_id)
+        return self._entities(doc, [entity_id])[0].as_dict()
+
+    @staticmethod
+    def _require_editable(doc: Document, entities: list[Entity]) -> None:
+        layers = {layer.name.casefold(): layer for layer in doc.drawing.layers}
+        for entity in entities:
+            layer = layers[entity.layer.casefold()]
+            if layer.locked or not layer.visible:
+                raise WorkbenchError("LAYER_NOT_EDITABLE", f"图层 {layer.name} 已锁定或隐藏。")
+
+    def measure_bounds(self, document_id: str, entity_ids: list[str] | None = None) -> dict:
+        doc = self._check(document_id)
+        entities = doc.drawing.entities if entity_ids is None else self._entities(doc, entity_ids)
+        bounds = combined_bounds(item.geometry for item in entities)
+        return {"document_id": doc.id, "revision": doc.revision, "units": "mm",
+                "count": len(entities), "bounds": bounds.as_dict() if bounds is not None else None}
+
+    def snap_point(self, document_id: str, point_mm, tolerance_mm, kinds=None) -> dict:
+        doc = self._check(document_id)
+        if kinds is None:
+            kinds = DEFAULT_SNAP_KINDS
+        elif not isinstance(kinds, (list, tuple)) or any(
+            not isinstance(kind, str) or kind not in SNAP_ORDER for kind in kinds
+        ):
+            raise WorkbenchError("INVALID_ARGUMENT", "捕捉类型应为端点、中点、圆心或交点列表。")
+        try:
+            position = point(point_mm)
+            tolerance = number(tolerance_mm)
+            if tolerance < 0:
+                raise ValueError("捕捉容差不能小于零。")
+        except (ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+        if doc.drawing is not self._snap_drawing:
+            self._snap_candidates = snap_candidates(doc.drawing)
+            self._snap_drawing = doc.drawing
+        hit = nearest_snap(self._snap_candidates, position, tolerance, set(kinds))
+        if "intersection" in kinds and (hit is None or hit["distance_mm"] > 0):
+            if doc.drawing is not self._intersection_drawing:
+                self._intersection_segments = intersection_segments(doc.drawing)
+                self._intersection_drawing = doc.drawing
+            limit = tolerance if hit is None else hit["distance_mm"]
+            crossing = nearest_intersection(self._intersection_segments, position, limit)
+            if crossing is not None and (hit is None or crossing["distance_mm"] < hit["distance_mm"]):
+                hit = crossing
+        return {"document_id": doc.id, "revision": doc.revision, "hit": hit}
+
+    @staticmethod
+    def _find_layer(doc: Document, layer_name: str) -> Layer:
+        if not isinstance(layer_name, str):
+            raise WorkbenchError("INVALID_ARGUMENT", "图层名必须为文字。")
+        layer = next((row for row in doc.drawing.layers if row.name.casefold() == layer_name.casefold()), None)
+        if layer is None:
+            raise WorkbenchError("UNKNOWN_LAYER", f"图层 {layer_name} 不存在。")
+        return layer
+
+    @classmethod
+    def _target_layer(cls, doc: Document, layer_name: str) -> Layer:
+        layer = cls._find_layer(doc, layer_name)
+        if layer.locked or not layer.visible:
+            raise WorkbenchError("LAYER_NOT_EDITABLE", f"图层 {layer.name} 已锁定或隐藏。")
+        return layer
+
+    def _create(self, make_geometry, document_id: str, expected_revision: int, layer_name: str, *,
+                preview: bool = False) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        layer = self._target_layer(doc, layer_name)
+        if type(preview) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "预览选项需要布尔值。")
+        try:
+            geometry = make_geometry()
+            validate_extents(geometry)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+        if preview:
+            return {**self.get_document(), "preview": [
+                {"type": geometry_type(geometry), **geometry_dict(geometry)}
+            ]}
+        item = Entity(uuid4().hex, geometry, layer.name)
+        doc.edit(replace(doc.drawing, entities=doc.drawing.entities + (item,)))
+        doc.selection = (item.id,)
+        self._changed()
+        return {"entity_id": item.id, "document_id": doc.id, "revision": doc.revision}
+
+    def create_line(self, start_mm, end_mm, *, document_id: str, expected_revision: int, layer: str = "0") -> dict:
+        return self._create(lambda: Line(point(start_mm), point(end_mm)), document_id, expected_revision, layer)
+
+    def _construction_reference(self, doc: Document, ref: object):
+        if not isinstance(ref, dict) or not isinstance(ref.get("entity_id"), str):
+            raise ValueError("几何参照需要对象 ID。")
+        entity, = self._entities(doc, [ref["entity_id"]])
+        if not self._find_layer(doc, entity.layer).visible:
+            raise WorkbenchError("INVALID_ARGUMENT", "隐藏图层上的对象不能用作绘制参照。")
+        return constructions.reference_part(entity.geometry, ref.get("segment_index"))
+
+    def _constructed(self, spec, solve, *, document_id: str, expected_revision: int, layer: str,
+                     preview: bool) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        self._target_layer(doc, layer)
+        if not isinstance(spec, dict) or type(preview) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要绘制参数对象和布尔值预览选项。")
+        try:
+            options = solve(spec, lambda ref: self._construction_reference(doc, ref))
+            for option in options:
+                validate_extents(option)
+        except KeyError as error:
+            raise WorkbenchError("INVALID_ARGUMENT", f"缺少绘制参数 {error.args[0]}。") from error
+        except (TypeError, ValueError, OverflowError, ZeroDivisionError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+        if not options:
+            raise WorkbenchError("NO_SOLUTION", "参照之间不存在满足条件的几何。")
+        selected = spec.get("solution")
+        if selected is not None and (type(selected) is not int or not 0 <= selected < len(options)):
+            raise WorkbenchError("INVALID_ARGUMENT", "候选序号超出范围。")
+        if preview:
+            return {**self.get_document(), "preview": [
+                {"type": geometry_type(option), **geometry_dict(option)} for option in options
+            ], "candidate_count": len(options)}
+        if selected is None and len(options) > 1:
+            raise WorkbenchError("AMBIGUOUS_CONSTRUCTION", "请预览并指定要保留的候选序号。")
+        return self._create(lambda: options[0 if selected is None else selected], document_id, expected_revision, layer)
+
+    def construct_line(self, spec, *, document_id: str, expected_revision: int, layer: str = "0",
+                       preview: bool = False) -> dict:
+        return self._constructed(spec, constructions.construct_lines, document_id=document_id,
+                                 expected_revision=expected_revision, layer=layer, preview=preview)
+
+    def construct_arc(self, spec, *, document_id: str, expected_revision: int, layer: str = "0",
+                      preview: bool = False) -> dict:
+        return self._constructed(spec, arc_constructions.construct_arcs, document_id=document_id,
+                                 expected_revision=expected_revision, layer=layer, preview=preview)
+
+    def create_circle(self, center_mm, radius_mm, *, document_id: str, expected_revision: int, layer: str = "0") -> dict:
+        return self._create(lambda: Circle(point(center_mm), positive_radius(radius_mm)),
+                            document_id, expected_revision, layer)
+
+    def create_polyline(self, vertices_mm, closed: bool = False, *, document_id: str,
+                        expected_revision: int, layer: str = "0", preview: bool = False) -> dict:
+        return self._create(lambda: make_polyline(vertices_mm, closed), document_id, expected_revision, layer,
+                            preview=preview)
+
+    def commit_image_trace(self, items: Sequence[tuple[str, Geometry]], *, document_id: str,
+                           expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        if not isinstance(items, Sequence) or isinstance(items, (str, bytes)) or not items:
+            raise WorkbenchError("INVALID_ARGUMENT", "描线批次需要至少一个待提交的图元。")
+        suffixes = {"body": "BODY", "annotation": "NOTE"}
+        validated = []
+        for index, item in enumerate(items, 1):
+            try:
+                if not isinstance(item, Sequence) or len(item) != 2:
+                    raise ValueError("每个描线条目需要角色和图元。")
+                role, geometry = item
+                if not isinstance(role, str) or role not in suffixes:
+                    raise ValueError("角色必须为主体或标注。")
+                if not isinstance(geometry, (Line, Circle, Arc, Polyline)):
+                    raise ValueError("需要二维直线、圆、圆弧或多段线。")
+                geometry = geometry_from_dict(geometry_type(geometry), geometry_dict(geometry))
+                match geometry:
+                    case Line(start, end) if start == end:
+                        raise ValueError("直线起点和终点重合。")
+                    case Arc(_, _, start, end) if not number(end - start):
+                        raise ValueError("圆弧的扫掠角为零。")
+                    case Polyline() if any(a.xy == b.xy for a, b in geometry.segments()):
+                        raise ValueError("多段线包含重合的相邻顶点。")
+                validate_extents(geometry)
+            except (AttributeError, TypeError, ValueError, OverflowError) as error:
+                raise WorkbenchError("INVALID_ARGUMENT", f"描线图元 {index} 无效。{error}") from error
+            validated.append((role, geometry))
+
+        drawing = doc.drawing
+        occupied = {layer.name.casefold() for layer in drawing.layers}
+        roles = {role for role, _ in validated}
+        batch = 1
+        while True:
+            names = {role: f"TRACE_{batch:03d}_{suffix}" for role, suffix in suffixes.items()}
+            if occupied.isdisjoint(name.casefold() for name in names.values()):
+                break
+            batch += 1
+        layer_names = {role: name for role, name in names.items() if role in roles}
+        layers = drawing.layers + tuple(Layer(name) for name in layer_names.values())
+        added = tuple(Entity(uuid4().hex, geometry, layer_names[role]) for role, geometry in validated)
+        entities = drawing.entities + added
+        self._verify_extent(entity.geometry for entity in entities)
+        doc.edit(Drawing(layers, entities))
+        entity_ids = [entity.id for entity in added]
+        doc.selection = tuple(entity_ids)
+        self._changed()
+        return {"entity_ids": entity_ids, "layer_names": layer_names, "document_id": doc.id,
+                "revision": doc.revision}
+
+    def create_polyline_from_segments(self, start_mm, segments, closed: bool = False, *, document_id: str,
+                                      expected_revision: int, layer: str = "0", preview: bool = False,
+                                      smooth: bool = False, auto_connect: bool = False) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        target = self._target_layer(doc, layer)
+        if type(auto_connect) is not bool or type(preview) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "自动连接和预览选项需要布尔值。")
+        consumed = []
+        open_paths = []
+        if auto_connect:
+            layers = {row.name.casefold(): row for row in doc.drawing.layers}
+            for item in doc.drawing.entities:
+                if not isinstance(item.geometry, Polyline) or item.geometry.closed:
+                    continue
+                state = layers[item.layer.casefold()]
+                if state.visible:
+                    edges = segments_of(item.geometry)
+                    if edges and dist(edges[0].start, edges[-1].end) > EPSILON:
+                        open_paths.append((item.id, state.locked, edges))
+
+        def connect(at, prepend):
+            matches = []
+            for key, locked, edges in open_paths:
+                if key in consumed:
+                    continue
+                if dist(at, edges[0].start) <= EPSILON:
+                    matches.append((key, locked, edges, prepend))
+                if dist(at, edges[-1].end) <= EPSILON:
+                    matches.append((key, locked, edges, not prepend))
+            if not matches:
+                return ()
+            if len(matches) > 1:
+                raise ValueError("多条现有多义线共享该端点，请先确认需要连接的对象。")
+            key, locked, edges, reverse = matches[0]
+            if locked:
+                raise WorkbenchError("LAYER_NOT_EDITABLE", "连接对象在锁定图层上。")
+            consumed.append(key)
+            return tuple(edge.reversed() for edge in reversed(edges)) if reverse else edges
+
+        shape = self._calculate(lambda: constructions.build_polyline(
+            start_mm, segments, closed, smooth=smooth, connect=connect if auto_connect else None
+        ))
+        self._calculate(lambda: validate_extents(shape))
+        existing = tuple(item for item in doc.drawing.entities if item.id not in consumed)
+        if preview:
+            self._verify_extent((*[item.geometry for item in existing], shape))
+            return {**self.get_document(), "preview": [
+                {"type": "POLYLINE", **geometry_dict(shape)}
+            ], "consumed_entity_ids": consumed}
+        new_entity = Entity(uuid4().hex, shape, target.name)
+        self._publish(doc, (*existing, new_entity), [new_entity.id], removed=consumed)
+        return {"entity_id": new_entity.id, "document_id": doc.id, "revision": doc.revision,
+                "consumed_entity_ids": consumed}
+
+    def create_spline(self, points_mm, *, closed=False, start_tangent_mm=None, end_tangent_mm=None,
+                      document_id: str, expected_revision: int, layer: str = "0", preview: bool = False) -> dict:
+        return self._create(lambda: drawing_curves.spline_shape(points_mm, closed=closed,
+                            start_tangent_mm=start_tangent_mm, end_tangent_mm=end_tangent_mm),
+                            document_id, expected_revision, layer, preview=preview)
+
+    def create_double_line(self, points_mm, width_mm, *, document_id: str, expected_revision: int,
+                           layer: str = "0", preview: bool = False) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        target = self._target_layer(doc, layer)
+        shapes = self._calculate(lambda: drawing_curves.double_line_shapes(points_mm, width_mm))
+        template = Entity("", shapes[0], target.name)
+        return self._edit_paths(doc, [(template, shapes)], preview=preview, keep_original=True)
+
+    def create_arc(self, start_mm, through_mm, end_mm, *, document_id: str, expected_revision: int,
+                   layer: str = "0") -> dict:
+        return self._create(lambda: arc_through(point(start_mm), point(through_mm), point(end_mm)),
+                            document_id, expected_revision, layer)
+
+    def create_polygon(self, center_mm, radius_mm, sides: int, angle_deg=0, *,
+                       document_id: str, expected_revision: int, layer: str = "0") -> dict:
+        def polygon() -> Polyline:
+            if type(sides) is not int or not 3 <= sides <= ARRAY_LIMIT:
+                raise ValueError(f"正多边形边数须为 3 至 {ARRAY_LIMIT:,} 的整数。")
+            x, y = point(center_mm)
+            radius = positive_radius(radius_mm)
+            start = number(angle_deg) % 360
+            angles = (radians(start + index * 360 / sides) for index in range(sides))
+            vertices = tuple(Vertex(x + radius * cos(angle), y + radius * sin(angle)) for angle in angles)
+            if len({vertex.xy for vertex in vertices}) != sides:
+                raise ValueError("正多边形在当前坐标精度下退化。")
+            return Polyline(vertices, True)
+
+        return self._create(polygon, document_id, expected_revision, layer)
+
+    @staticmethod
+    def _calculate(operation):
+        try:
+            return operation()
+        except (TypeError, ValueError, OverflowError, ZeroDivisionError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+
+    def _edit_paths(self, doc: Document, edits: list[tuple[Entity, tuple[Geometry, ...]]], *,
+                    preview: bool, keep_original: bool = False, fresh_ids: bool = False) -> dict:
+        if type(preview) is not bool or type(keep_original) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "预览及保留原件选项需要布尔值。")
+        shapes = tuple(geometry for _, pieces in edits for geometry in pieces)
+        for geometry in shapes:
+            self._calculate(lambda: validate_extents(geometry))
+        if preview:
+            consumed = set() if keep_original else {item.id for item, _ in edits}
+            unedited = (item.geometry for item in doc.drawing.entities if item.id not in consumed)
+            self._verify_extent((*unedited, *shapes))
+            return {**self.get_document(), "preview": [
+                {"type": geometry_type(geometry), **geometry_dict(geometry)} for geometry in shapes
+            ]}
+        replacements = {}
+        added = []
+        result_ids = []
+        for entity, pieces in edits:
+            if keep_original:
+                results = [replace(entity, id=uuid4().hex, geometry=geometry) for geometry in pieces]
+                added.extend(results)
+            else:
+                results = [
+                    replace(entity, id=uuid4().hex if fresh_ids or index else entity.id, geometry=geometry)
+                    for index, geometry in enumerate(pieces)
+                ]
+                replacements[entity.id] = tuple(results)
+            result_ids.extend(result.id for result in results)
+        updated = tuple(result for item in doc.drawing.entities for result in replacements.get(item.id, (item,)))
+        updated += tuple(added)
+        removed = [entity_id for entity_id in replacements if entity_id not in result_ids]
+        return self._publish(doc, updated, result_ids, removed=removed)
+
+    @staticmethod
+    def _verify_extent(geometries) -> None:
+        bounds = combined_bounds(geometries)
+        try:
+            if bounds is not None:
+                number(bounds.width)
+                number(bounds.height)
+        except ValueError as error:
+            raise WorkbenchError("INVALID_ARGUMENT", "编辑后的全图外框超过有限坐标范围。") from error
+
+    def _publish(self, doc: Document, entities: tuple[Entity, ...], result_ids: list[str],
+                 *, removed: list[str] | None = None, selection: tuple[str, ...] | None = None) -> dict:
+        if entities != doc.drawing.entities:
+            self._verify_extent(item.geometry for item in entities)
+            doc.edit(replace(doc.drawing, entities=entities))
+            doc.selection = tuple(result_ids) if selection is None else selection
+            self._changed()
+        result = {**self.get_document(), "entity_ids": result_ids}
+        if removed is not None:
+            result["removed_entity_ids"] = removed
+        return result
+
+    def inspect_contours(self, document_id: str, entity_ids: list[str], tolerance_mm=0.01) -> dict:
+        doc = self._check(document_id)
+
+        def inspect():
+            tolerance = number(tolerance_mm)
+            if tolerance < 0:
+                raise ValueError("拼接容差不能小于零。")
+            opened = [item for item in self._entities(doc, entity_ids) if not is_closed(item.geometry)]
+            usable = [(item, pieces) for item in opened if (pieces := segments_of(item.geometry))]
+            ends, links = contours.endpoint_links([pieces for _, pieces in usable], tolerance)
+            gaps = []
+            branches = []
+            unpaired = []
+            for key, matches in links.items():
+                left = usable[key[0]][0].id
+                if not matches:
+                    unpaired.append({"entity_id": left, "point_mm": list(ends[key])})
+                if len(matches) > 1:
+                    branches.append({"entity_id": left, "point_mm": list(ends[key])})
+                for other in matches:
+                    separation = dist(ends[key], ends[other])
+                    if key < other and separation > 0:
+                        gaps.append({"entity_ids": [left, usable[other[0]][0].id],
+                                     "points_mm": [list(ends[key]), list(ends[other])],
+                                     "distance_mm": separation})
+            return {"document_id": doc.id, "revision": doc.revision, "open_entity_ids": [e.id for e in opened],
+                    "gaps": gaps, "branches": branches, "unpaired_endpoints": unpaired}
+
+        return self._calculate(inspect)
+
+    def join_contours(self, entity_ids: list[str], tolerance_mm=0.01, *, document_id: str, expected_revision: int,
+                      preview: bool = False) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        selected = self._entities(doc, entity_ids)
+        self._require_editable(doc, selected)
+
+        def join():
+            tolerance = number(tolerance_mm)
+            if tolerance < 0:
+                raise ValueError("拼接容差不能小于零。")
+            return contours.join_paths([item.geometry for item in selected], tolerance)
+
+        joined = self._calculate(join)
+        return self._edit_paths(doc, [(selected[0], (joined,)), *((item, ()) for item in selected[1:])],
+                                preview=preview)
+
+    def _edit_one_path(self, entity_id: str, make_pieces, *, document_id: str, expected_revision: int,
+                       preview: bool) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        items = self._entities(doc, [entity_id])
+        self._require_editable(doc, items)
+        item = items[0]
+        pieces = self._calculate(lambda: make_pieces(item.geometry))
+        return self._edit_paths(doc, [(item, pieces)], preview=preview)
+
+    def close_contour(self, entity_id: str, *, document_id: str, expected_revision: int, preview=False) -> dict:
+        return self._edit_one_path(entity_id, lambda geometry: (contours.close_path(geometry),),
+                                   document_id=document_id, expected_revision=expected_revision, preview=preview)
+
+    def edit_node(self, entity_id: str, operation: str, index: int, point_mm=None, *, document_id: str,
+                  expected_revision: int, preview=False) -> dict:
+        def edit(geometry):
+            return (contours.edit_path_node(geometry, operation, index, None if point_mm is None else point(point_mm)),)
+
+        return self._edit_one_path(entity_id, edit, document_id=document_id,
+                                   expected_revision=expected_revision, preview=preview)
+
+    def break_contour(self, entity_id: str, point_mm, *, document_id: str, expected_revision: int,
+                      preview=False) -> dict:
+        return self._edit_one_path(entity_id, lambda geometry: contours.break_path(geometry, point(point_mm)),
+                                   document_id=document_id, expected_revision=expected_revision, preview=preview)
+
+    def explode_contours(self, entity_ids: list[str], *, document_id: str, expected_revision: int,
+                         preview=False) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        selected = self._entities(doc, entity_ids)
+        self._require_editable(doc, selected)
+        if not selected or any(not isinstance(item.geometry, Polyline) for item in selected):
+            raise WorkbenchError("INVALID_ARGUMENT", "请选择要分解的多段线。")
+
+        def explode():
+            return [(item, tuple(piece.as_geometry() for piece in contours.require_segments(item.geometry)))
+                    for item in selected]
+
+        return self._edit_paths(doc, self._calculate(explode), preview=preview)
+
+    def _edit_with_boundary(self, entity_id, boundary_ids, make_pieces, *, document_id, expected_revision,
+                            preview):
+        doc = self._write_guard(document_id, expected_revision)
+        boundaries = self._entities(doc, boundary_ids)
+        if not boundaries or any(item.id == entity_id for item in boundaries):
+            raise WorkbenchError("INVALID_ARGUMENT", "请选择独立的边界对象。")
+        geometries = [item.geometry for item in boundaries]
+        return self._edit_one_path(entity_id, lambda geometry: make_pieces(geometry, geometries),
+                                   document_id=document_id, expected_revision=expected_revision, preview=preview)
+
+    def trim_contour(self, entity_id: str, boundary_ids: list[str], point_mm, *, document_id: str,
+                     expected_revision: int, preview=False) -> dict:
+        return self._edit_with_boundary(entity_id, boundary_ids,
+                                        lambda geometry, edges: contours.trim_path(geometry, edges, point(point_mm)),
+                                        document_id=document_id, expected_revision=expected_revision, preview=preview)
+
+    def extend_contour(self, entity_id: str, boundary_ids: list[str], endpoint: str, *, document_id: str,
+                       expected_revision: int, preview=False) -> dict:
+        return self._edit_with_boundary(entity_id, boundary_ids,
+                                        lambda geometry, edges: (contours.extend_path(geometry, edges, endpoint),),
+                                        document_id=document_id, expected_revision=expected_revision, preview=preview)
+
+    def edit_corner(self, first_id: str, second_id: str, point_mm, *, radius_mm=None, distances_mm=None,
+                    document_id: str, expected_revision: int, preview=False) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        selected = self._entities(doc, [first_id, second_id])
+        self._require_editable(doc, selected)
+        first, last = selected[0], selected[-1]
+
+        def make_corner():
+            if (radius_mm is None) == (distances_mm is None):
+                raise ValueError("圆角半径与倒角双边长度应选择一种。")
+            radius = None if radius_mm is None else positive_radius(radius_mm)
+            distances = None if distances_mm is None else point(distances_mm)
+            picked = point(point_mm)
+            if first.id == last.id and isinstance(first.geometry, Polyline):
+                return [(first, (contours.polyline_corner(first.geometry, picked, radius, distances),))]
+            if first.id != last.id and isinstance(first.geometry, Line) and isinstance(last.geometry, Line):
+                a, b, cap = contours.line_corner(first.geometry, last.geometry, picked, radius, distances)
+                return [(first, (a,)), (last, (b, cap))]
+            raise ValueError("角部编辑需要一条多段线或两条相邻直线。")
+
+        return self._edit_paths(doc, self._calculate(make_corner), preview=preview)
+
+    def offset_contours(self, entity_ids: list[str], distance_mm, side: str, *, side_point_mm=None,
+                        join="miter", keep_original=True, preview=False, document_id: str,
+                        expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        selected = self._entities(doc, entity_ids)
+        self._require_editable(doc, selected)
+        if not selected:
+            raise WorkbenchError("INVALID_ARGUMENT", "请选择要偏移的轮廓。")
+
+        def offset():
+            distance = positive_radius(distance_mm)
+            side_point = None if side_point_mm is None else point(side_point_mm)
+            return [(item, regions.offset_contour(item.geometry, distance_mm=distance, side=side,
+                                                  side_point_mm=side_point, join=join)) for item in selected]
+
+        edits = self._calculate(offset)
+        if any(not pieces for _, pieces in edits):
+            raise WorkbenchError("EMPTY_RESULT", "偏移后的轮廓为空，请调整偏移距离。")
+        return self._edit_paths(doc, edits, preview=preview, keep_original=keep_original)
+
+    def boolean_contours(self, subject_ids: list[str], tool_ids: list[str], operation: str, *,
+                         keep_original=True, preview=False, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        if type(preview) is not bool or type(keep_original) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "预览及保留原件选项需要布尔值。")
+        subjects = self._entities(doc, subject_ids)
+        tools = self._entities(doc, tool_ids)
+        if not subjects or not tools or set(subject_ids) & set(tool_ids):
+            raise WorkbenchError("INVALID_ARGUMENT", "主体和工具各需至少一个独立的闭合轮廓。")
+        self._require_editable(doc, subjects if keep_original else [*subjects, *tools])
+        results = self._calculate(lambda: regions.boolean_contours(
+            (item.geometry for item in subjects), (item.geometry for item in tools), operation
+        ))
+        if not results:
+            return {**self.get_document(), ("preview" if preview else "entity_ids"): [],
+                    "notice": "布尔结果为空，图形已保留。"}
+        edits = [(subjects[0], results), *((item, ()) for item in [*subjects[1:], *tools])]
+        return self._edit_paths(doc, edits, preview=preview, keep_original=keep_original, fresh_ids=True)
+
+    def list_layers(self, document_id: str) -> dict:
+        doc = self._check(document_id)
+        return {"document_id": doc.id, "revision": doc.revision,
+                "layers": [layer.as_dict() for layer in doc.drawing.layers]}
+
+    @staticmethod
+    def _valid_layer_name(name):
+        if not isinstance(name, str) or not name.strip() or not is_valid_layer_name(name):
+            raise WorkbenchError("INVALID_ARGUMENT", "请输入可用于 DXF 的图层名。")
+        return name
+
+    @staticmethod
+    def _valid_aci(color, *, minimum, maximum):
+        if type(color) is not int or not minimum <= color <= maximum:
+            raise WorkbenchError("INVALID_ARGUMENT", f"ACI 色号须为 {minimum} 至 {maximum} 的整数。")
+        return color
+
+    def _update_drawing(self, doc, drawing) -> None:
+        if drawing != doc.drawing:
+            doc.edit(drawing)
+            self._changed()
+
+    def create_layer(self, name: str, color: int = 7, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        self._valid_layer_name(name)
+        self._valid_aci(color, minimum=1, maximum=255)
+        if any(layer.name.casefold() == name.casefold() for layer in doc.drawing.layers):
+            raise WorkbenchError("LAYER_EXISTS", f"已有图层 {name}。")
+        layers = doc.drawing.layers + (Layer(name, color),)
+        self._update_drawing(doc, replace(doc.drawing, layers=layers))
+        return self.list_layers(doc.id)
+
+    def update_layer(self, name: str, *, new_name: str | None = None, color=None, off=None, frozen=None, locked=None,
+                     document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        layer = self._find_layer(doc, name)
+        changes = {}
+        if new_name is not None and new_name != layer.name:
+            self._valid_layer_name(new_name)
+            if layer.name == "0":
+                raise WorkbenchError("INVALID_ARGUMENT", "默认图层 0 的名称固定。")
+            if any(row is not layer and row.name.casefold() == new_name.casefold() for row in doc.drawing.layers):
+                raise WorkbenchError("LAYER_EXISTS", f"已有图层 {new_name}。")
+            changes["name"] = new_name
+        if color is not None:
+            changes["color"] = self._valid_aci(color, minimum=1, maximum=255)
+        for key, value in (("off", off), ("frozen", frozen), ("locked", locked)):
+            if value is not None:
+                if type(value) is not bool:
+                    raise WorkbenchError("INVALID_ARGUMENT", "图层状态需要布尔值。")
+                changes[key] = value
+        modified = replace(layer, **changes)
+        layers = tuple(modified if row is layer else row for row in doc.drawing.layers)
+        entities = doc.drawing.entities
+        if modified.name != layer.name:
+            entities = tuple(replace(item, layer=modified.name) if item.layer.casefold() == layer.name.casefold()
+                             else item for item in entities)
+        self._update_drawing(doc, replace(doc.drawing, layers=layers, entities=entities))
+        return self.list_layers(doc.id)
+
+    def delete_layer(self, name: str, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        layer = self._find_layer(doc, name)
+        if (layer.name.casefold() in {"0", "defpoints"}
+                or any(item.layer.casefold() == layer.name.casefold() for item in doc.drawing.entities)):
+            raise WorkbenchError("LAYER_IN_USE", "只能删除空的自定义图层。")
+        layers = tuple(row for row in doc.drawing.layers if row is not layer)
+        self._update_drawing(doc, replace(doc.drawing, layers=layers))
+        return self.list_layers(doc.id)
+
+    def set_entity_style(self, entity_ids: list[str], *, layer=None, color=None, document_id: str,
+                         expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        selected = self._entities(doc, entity_ids)
+        self._require_editable(doc, selected)
+        if not selected:
+            raise WorkbenchError("INVALID_ARGUMENT", "请选择要调整的对象。")
+        changes = {}
+        if layer is not None:
+            changes["layer"] = self._target_layer(doc, layer).name
+        if color is not None:
+            changes["color"] = self._valid_aci(color, minimum=0, maximum=256)
+        updates = {item.id: replace(item, **changes) for item in selected}
+        entities = tuple(updates.get(item.id, item) for item in doc.drawing.entities)
+        return self._publish(doc, entities, list(updates))
+
+    def measure_geometry(self, document_id: str, entity_ids: list[str] | None = None, *, points_mm=None) -> dict:
+        doc = self._check(document_id)
+
+        def measure():
+            context = {"document_id": doc.id, "revision": doc.revision, "units": "mm"}
+            if points_mm is not None:
+                if not isinstance(points_mm, (list, tuple)) or len(points_mm) != 2:
+                    raise ValueError("两点距离需要两个坐标。")
+                return {**context, "distance_mm": number(dist(point(points_mm[0]), point(points_mm[1])))}
+            entities = doc.drawing.entities if entity_ids is None else self._entities(doc, entity_ids)
+            lengths = (edge.length for item in entities for edge in segments_of(item.geometry))
+            area = None
+            if entities and all(is_closed(item.geometry) for item in entities):
+                area = regions.net_area(item.geometry for item in entities)
+            return {**context, "count": len(entities), "length_mm": number(fsum(lengths)), "area_mm2": area}
+
+        return self._calculate(measure)
+
+    def check_layout_frame(self, document_id: str, entity_ids: list[str] | None, minimum_mm, maximum_mm) -> dict:
+        doc = self._check(document_id)
+
+        def check():
+            xmin, ymin = point(minimum_mm)
+            xmax, ymax = point(maximum_mm)
+            if xmin >= xmax or ymin >= ymax:
+                raise ValueError("工件框需要两个对角及正的边长。")
+            entities = doc.drawing.entities if entity_ids is None else self._entities(doc, entity_ids)
+            outside = []
+            for item in entities:
+                bounds = bounds_of(item.geometry)
+                if bounds.min_x < xmin or bounds.min_y < ymin or bounds.max_x > xmax or bounds.max_y > ymax:
+                    outside.append(item.id)
+            return {"document_id": doc.id, "revision": doc.revision, "count": len(entities),
+                    "within_frame": not outside, "outside_entity_ids": outside}
+
+        return self._calculate(check)
+
+    def create_text_outlines(self, text: str, font_family: str, height_mm, baseline_mm, *, layer="0",
+                             preview=False, document_id: str, expected_revision: int) -> dict:
+        from .glyphs import text_contours
+
+        doc = self._write_guard(document_id, expected_revision)
+        destination = self._target_layer(doc, layer)
+        shapes = self._calculate(lambda: text_contours(text, font_family, positive_radius(height_mm), point(baseline_mm)))
+        template = Entity("", shapes[0], destination.name)
+        return self._edit_paths(doc, [(template, shapes)], preview=preview, keep_original=True)
+
+    def move_entities(self, entity_ids: list[str], delta_mm, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        selected = self._entities(doc, entity_ids)
+        if not selected:
+            raise WorkbenchError("INVALID_ARGUMENT", "请选择要移动的对象。")
+        self._require_editable(doc, selected)
+        try:
+            delta = point(delta_mm)
+            moved = {}
+            for item in selected:
+                geometry = translate(item.geometry, delta)
+                validate_extents(geometry)
+                moved[item.id] = replace(item, geometry=geometry)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+        entities = tuple(moved.get(item.id, item) for item in doc.drawing.entities)
+        self._publish(doc, entities, list(moved), selection=doc.selection)
+        return self.get_document()
+
+    def _transform_entities(self, entity_ids: list[str], transform: Callable[[Geometry], Geometry], *,
+                            keep_original: bool, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        selected = self._entities(doc, entity_ids)
+        if not selected:
+            raise WorkbenchError("INVALID_ARGUMENT", "请选择要变换的对象。")
+        self._require_editable(doc, selected)
+        if not isinstance(keep_original, bool):
+            raise WorkbenchError("INVALID_ARGUMENT", "保留原件需要布尔值。")
+        results = []
+        try:
+            for entity in selected:
+                geometry = transform(entity.geometry)
+                validate_extents(geometry)
+                if keep_original or geometry != entity.geometry:
+                    results.append(replace(entity, id=uuid4().hex if keep_original else entity.id, geometry=geometry))
+        except (TypeError, ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+        return self._commit_entities(doc, results, append=keep_original)
+
+    def _commit_entities(self, doc: Document, results: list[Entity], *, append: bool,
+                         selection: tuple[str, ...] | None = None) -> dict:
+        if not results:
+            return {**self.get_document(), "entity_ids": []}
+        if append:
+            entities = doc.drawing.entities + tuple(results)
+        else:
+            updated = {item.id: item for item in results}
+            entities = tuple(updated.get(item.id, item) for item in doc.drawing.entities)
+        return self._publish(doc, entities, [entity.id for entity in results], selection=selection)
+
+    def copy_entities(self, entity_ids: list[str], delta_mm, *, document_id: str, expected_revision: int) -> dict:
+        return self._transform_entities(entity_ids, lambda geometry: translate(geometry, point(delta_mm)),
+                                        keep_original=True, document_id=document_id, expected_revision=expected_revision)
+
+    def rotate_entities(self, entity_ids: list[str], pivot_mm, angle_deg, *, document_id: str,
+                        expected_revision: int, keep_original: bool = False) -> dict:
+        return self._transform_entities(entity_ids, lambda geometry: rotate(geometry, point(pivot_mm), angle_deg),
+                                        keep_original=keep_original, document_id=document_id,
+                                        expected_revision=expected_revision)
+
+    def mirror_entities(self, entity_ids: list[str], axis_start_mm, axis_end_mm, *, document_id: str,
+                        expected_revision: int, keep_original: bool = False) -> dict:
+        return self._transform_entities(
+            entity_ids, lambda geometry: mirror(geometry, point(axis_start_mm), point(axis_end_mm)),
+            keep_original=keep_original, document_id=document_id, expected_revision=expected_revision,
+        )
+
+    def scale_entities(self, entity_ids: list[str], pivot_mm, factor, *, document_id: str,
+                       expected_revision: int, keep_original: bool = False) -> dict:
+        return self._transform_entities(entity_ids, lambda geometry: scale_uniform(geometry, point(pivot_mm), factor),
+                                        keep_original=keep_original, document_id=document_id,
+                                        expected_revision=expected_revision)
+
+    def align_entities(self, entity_ids: list[str], reference_id: str, mode: str, *,
+                       document_id: str, expected_revision: int, as_group: bool = False) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        selected = self._entities(doc, entity_ids)
+        reference = next((item for item in selected if item.id == reference_id), None)
+        if len(selected) < 2 or reference is None:
+            raise WorkbenchError("INVALID_ARGUMENT", "至少选择两个对象，并从选区中指定基准。")
+        self._require_editable(doc, [item for item in selected if item is not reference])
+        if type(as_group) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "整体对齐选项需要布尔值。")
+        ref_bounds = bounds_of(reference.geometry)
+        group_bounds = combined_bounds(item.geometry for item in selected if item is not reference) if as_group else None
+        moved = []
+        try:
+            for item in selected:
+                if item is reference:
+                    continue
+                delta = alignment_delta(ref_bounds, group_bounds or bounds_of(item.geometry), mode)
+                if delta != (0, 0):
+                    geometry = translate(item.geometry, delta)
+                    if geometry != item.geometry:
+                        validate_extents(geometry)
+                        moved.append(replace(item, geometry=geometry))
+        except (ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+        return self._commit_entities(doc, moved, append=False, selection=tuple(item.id for item in selected))
+
+    def array_rectangular(self, entity_ids: list[str], rows: int, columns: int, step_x_mm, step_y_mm, *,
+                          document_id: str, expected_revision: int, spacing_mode: str = "step") -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        selected = self._entities(doc, entity_ids)
+        if not selected:
+            raise WorkbenchError("INVALID_ARGUMENT", "请选择阵列原件。")
+        self._require_editable(doc, selected)
+        try:
+            count = array_copy_count(rows, columns, len(selected))
+            if count > ARRAY_LIMIT:
+                raise ValueError(f"预计新增 {count:,} 个对象，单次上限为 {ARRAY_LIMIT:,}。")
+            dx, dy = point((step_x_mm, step_y_mm))
+            if spacing_mode == "gap":
+                if dx < 0 or dy < 0:
+                    raise ValueError("净间隙不能为负数。")
+                bounds = combined_bounds(item.geometry for item in selected)
+                dx, dy = number(bounds.width + dx), number(bounds.height + dy)
+            elif spacing_mode != "step":
+                raise ValueError("阵列间距类型应为步距或净间隙。")
+            if (columns > 1 and dx == 0) or (rows > 1 and dy == 0):
+                raise ValueError("重复方向的步距必须为非零毫米数。")
+            copies = []
+            for row in range(rows):
+                for column in range(columns):
+                    if row == 0 and column == 0:
+                        continue
+                    delta = (column * dx, row * dy)
+                    for item in selected:
+                        geometry = translate(item.geometry, delta)
+                        validate_extents(geometry)
+                        copies.append(replace(item, id=uuid4().hex, geometry=geometry))
+        except (ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+        return self._commit_entities(doc, copies, append=True)
+
+    def array_polar(self, entity_ids: list[str], center_mm, count: int, sweep_deg=360, *, rotate_items=True,
+                    document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        selected = self._entities(doc, entity_ids)
+        self._require_editable(doc, selected)
+
+        def copies():
+            if not selected or type(count) is not int or count < 2 or (count - 1) * len(selected) > ARRAY_LIMIT:
+                raise ValueError(f"环形阵列需至少两个位置，单次最多新增 {ARRAY_LIMIT:,} 个对象。")
+            if type(rotate_items) is not bool:
+                raise ValueError("随阵列旋转选项需要布尔值。")
+            center = point(center_mm)
+            sweep = number(sweep_deg)
+            if not 0 < abs(sweep) <= 360:
+                raise ValueError("环形阵列的总角度绝对值须大于 0° 且不超过 360°。")
+            step = sweep / (count if abs(sweep) == 360 else count - 1)
+            limits = combined_bounds(item.geometry for item in selected)
+            anchor = (limits.min_x / 2 + limits.max_x / 2, limits.min_y / 2 + limits.max_y / 2)
+            items = []
+            for index in range(1, count):
+                angle = index * step
+                if not rotate_items:
+                    destination = rotate(Line(anchor, anchor), center, angle).start
+                    delta = destination[0] - anchor[0], destination[1] - anchor[1]
+                for item in selected:
+                    geometry = rotate(item.geometry, center, angle) if rotate_items else translate(item.geometry, delta)
+                    validate_extents(geometry)
+                    items.append(replace(item, id=uuid4().hex, geometry=geometry))
+            return items
+
+        return self._commit_entities(doc, self._calculate(copies), append=True)
+
+    def distribute_entities(self, entity_ids: list[str], axis: str, *, document_id: str,
+                            expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        selected = self._entities(doc, entity_ids)
+        self._require_editable(doc, selected)
+
+        def distribute():
+            if len(selected) < 3 or axis not in {"x", "y"}:
+                raise ValueError("等净距分布需要至少三个对象和一个方向。")
+            rows = []
+            for item in selected:
+                limits = bounds_of(item.geometry)
+                start, end = (limits.min_x, limits.max_x) if axis == "x" else (limits.min_y, limits.max_y)
+                rows.append((start, end, item))
+            rows.sort(key=lambda row: (row[0], row[1]))
+            leading, trailing = rows[0][1], rows[-1][0]
+            middle = rows[1:-1]
+            gap = (trailing - leading - fsum(end - start for start, end, _ in middle)) / (len(rows) - 1)
+            if gap < 0:
+                raise ValueError("两端对象之间的空间不足以做等净距分布。")
+            moved = []
+            position = leading
+            for start, end, item in middle:
+                position += gap
+                delta = position - start
+                updated = translate(item.geometry, (delta, 0) if axis == "x" else (0, delta))
+                if updated != item.geometry:
+                    validate_extents(updated)
+                    moved.append(replace(item, geometry=updated))
+                position += end - start
+            return moved
+
+        return self._commit_entities(doc, self._calculate(distribute), append=False,
+                                     selection=tuple(item.id for item in selected))
+
+    def undo(self, *, document_id: str, expected_revision: int) -> dict:
+        self._write_guard(document_id, expected_revision).undo()
+        self._changed()
+        return self.get_document()
+
+    def redo(self, *, document_id: str, expected_revision: int) -> dict:
+        self._write_guard(document_id, expected_revision).redo()
+        self._changed()
+        return self.get_document()
+
+    @staticmethod
+    def _written(doc: Document, path: Path, size: int) -> dict:
+        return {"path": str(path), "bytes": size, "document_id": doc.id,
+                "revision": doc.revision, "units": "mm", "entity_count": len(doc.drawing.entities)}
+
+    def save_project_as(self, path: Path | str, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        path = Path(path).resolve()
+        size = storage.save_project(doc.drawing, path)
+        doc.saved(path)
+        self._changed()
+        return self._written(doc, path, size)
+
+    def save_current_project(self) -> dict:
+        doc = self.document
+        if doc.project_path is None:
+            raise WorkbenchError("MISSING_PROJECT_PATH", "请先另存为工程文件。")
+        size = storage.save_project(doc.drawing, doc.project_path, overwrite=True)
+        doc.saved(doc.project_path)
+        self._changed()
+        return self._written(doc, doc.project_path, size)
+
+    def export_dxf(self, path: Path | str, *, document_id: str, expected_revision: int,
+                   layer_names: Sequence[str] | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if layer_names is not None:
+            if not isinstance(layer_names, Sequence) or isinstance(layer_names, (str, bytes)):
+                raise WorkbenchError("INVALID_ARGUMENT", "导出范围需要一组图层名。")
+            if not layer_names:
+                raise WorkbenchError("INVALID_ARGUMENT", "请至少选择一个图层。")
+            selected = {self._find_layer(doc, name).name.casefold() for name in layer_names}
+            entities = tuple(entity for entity in drawing.entities if entity.layer.casefold() in selected)
+            if not entities:
+                raise WorkbenchError("INVALID_ARGUMENT", "所选图层没有可导出的对象。")
+            referenced = {"0", *(entity.layer.casefold() for entity in entities)}
+            layers = tuple(layer for layer in drawing.layers if layer.name.casefold() in referenced)
+            drawing = Drawing(layers, entities)
+        path = Path(path).resolve()
+        size = storage.export_dxf(drawing, path)
+        return {**self._written(doc, path, size), "entity_count": len(drawing.entities)}
+
+    def call_local(self, name: str, arguments: dict, workspace: Path) -> dict:
+        if name not in PUBLIC_TOOLS:
+            raise WorkbenchError("UNKNOWN_TOOL", "命令不在二维工作台的工具列表中。")
+        try:
+            params = arguments.copy()
+            if name in FILE_TOOLS:
+                supplied = params["path"]
+                if not isinstance(supplied, str) or not supplied.strip():
+                    raise WorkbenchError("INVALID_ARGUMENT", "文件路径必须为非空文字。")
+                path = (workspace / supplied).resolve()
+                if not path.is_relative_to(workspace):
+                    raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请选择当前项目中的路径。")
+                params["path"] = path
+            if name in TRACE_TOOLS:
+                if self.trace_session is None:
+                    raise WorkbenchError("TRACE_UNAVAILABLE", "当前工作台没有图片描线会话。")
+                return getattr(self.trace_session, name)(**params)
+            return getattr(self, name)(**params)
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", f"工具参数无效。{error}") from error
+

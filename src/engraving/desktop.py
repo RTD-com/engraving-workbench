@@ -1,0 +1,933 @@
+"""Windows desktop entry point for the engraving workbench."""
+
+import argparse
+from collections import Counter
+from pathlib import Path
+import sys
+
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtGui import QAction, QFont, QKeySequence
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QFrame,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
+    QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+)
+
+from .canvas import Canvas
+from .commands import Commands
+from .document import WorkbenchError
+from .editor_tools import EditorTools
+from .geometry import geometry_from_dict
+from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count
+from .theme import STYLE, toolbar_icon
+from .trace_panel import TracePanel
+from .trace_session import TraceSession
+
+
+def label(text: str, style: str = "") -> QLabel:
+    result = QLabel(text)
+    if style:
+        result.setObjectName(style)
+    return result
+
+
+def rule() -> QFrame:
+    line = QFrame()
+    line.setObjectName("rule")
+    line.setFixedHeight(1)
+    return line
+
+
+class WorkbenchWindow(QMainWindow):
+    def __init__(self, workspace: Path):
+        super().__init__()
+        self.workspace = workspace.resolve()
+        self.commands = Commands(self.refresh)
+        self.canvas = Canvas()
+        self.canvas.selection_updated.connect(self.commands.select_entities)
+        self.canvas.position_updated.connect(self.show_position)
+        self._rendered_id = None
+        self._inspector_preference = None
+        self._operation_form = None
+        self._pick_guard = None
+        self.editor = EditorTools(self)
+        self.trace = TraceSession(self.commands, self)
+        self.commands.trace_session = self.trace
+        self._presented_trace_id = None
+        self.setMinimumSize(820, 460)
+        self.setStyleSheet(STYLE)
+        self._build()
+        self.trace_panel = TracePanel(self, self.trace)
+        trace_scroll = QScrollArea()
+        trace_scroll.setWidgetResizable(True)
+        trace_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        trace_scroll.setWidget(self.trace_panel)
+        self.trace_dock = QDockWidget("图片逆向描线", self)
+        self.trace_dock.setObjectName("imageTraceDock")
+        self.trace_dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
+        self.trace_dock.setWidget(trace_scroll)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.trace_dock)
+        self.trace_dock.hide()
+        self.trace_dock.visibilityChanged.connect(self._trace_panel_visibility)
+        self.trace.changed.connect(self._trace_changed)
+        self.resize(1380, 880)
+        self.refresh()
+
+    def _action(self, menu, title, callback, shortcut=None, *, icon=None):
+        action = QAction(title, self)
+        if icon:
+            action.setIcon(toolbar_icon(icon))
+        action.triggered.connect(callback)
+        if shortcut:
+            action.setShortcut(QKeySequence(shortcut))
+            action.setToolTip(f"{title} · {shortcut}")
+        self.addAction(action)
+        menu.addAction(action)
+        return action
+
+    def _button(self, action, *, primary=False):
+        button = QToolButton()
+        button.setDefaultAction(action)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        button.setAccessibleName(action.text())
+        if primary:
+            button.setObjectName("primary")
+        return button
+
+    def _build(self):
+        file_menu, edit_menu, self.transform_menu, draw_menu, view_menu = (
+            self.menuBar().addMenu(title) for title in ("文件", "编辑", "变换", "绘制", "视图")
+        )
+        open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open")
+        save = self._action(file_menu, "保存", self.save, "Ctrl+S", icon="save")
+        self._action(file_menu, "另存为", self.save_as, "Ctrl+Shift+S")
+        file_menu.addSeparator()
+        import_dxf = self._action(file_menu, "导入 DXF", self.import_dxf, "Ctrl+I", icon="import")
+        self._action(file_menu, "导入 JDP 5.21", self.import_jdp)
+        export_dxf = self._action(file_menu, "导出 DXF", self.export, "Ctrl+E", icon="export")
+        self._action(file_menu, "按图层导出 DXF", lambda: self.export_layers())
+        self._action(file_menu, "导入图片描线…", self.open_trace_image)
+        self.undo_action = self._action(edit_menu, "撤销", lambda: self.history(self.commands.undo),
+                                        "Ctrl+Z", icon="undo")
+        self.redo_action = self._action(edit_menu, "重做", lambda: self.history(self.commands.redo),
+                                        "Ctrl+Shift+Z", icon="redo")
+        select_all = self._action(edit_menu, "全选", self.canvas.select_all, "Ctrl+A")
+        clear = self._action(edit_menu, "清空选区", self._cancel_pick_or_clear, "Esc")
+        self.move_action = self._action(self.transform_menu, "移动所选", self.move)
+        copy = self._action(self.transform_menu, "定距复制", self.copy_selection)
+        self.align_action = self._action(self.transform_menu, "对齐", self.align_selection)
+        array_action = self._action(self.transform_menu, "矩形阵列", self.array_selection)
+        self.transform_actions = (
+            self.move_action,
+            copy,
+            self._action(self.transform_menu, "旋转", self.rotate_selection),
+            self._action(self.transform_menu, "镜像", self.mirror_selection),
+            self._action(self.transform_menu, "等比缩放", self.scale_selection),
+            array_action,
+        )
+        drawing = [
+            self._action(draw_menu, title, callback)
+            for title, callback in (("直线", self.add_line), ("圆", self.add_circle), ("矩形", self.add_rectangle))
+        ]
+        drawing.extend(self.editor.setup_menus(edit_menu, self.transform_menu, draw_menu, view_menu))
+        fit = self._action(view_menu, "适合窗口", self.canvas.fit_all, "F")
+        zoom_in = self._action(view_menu, "放大", lambda: self.canvas.zoom(1.2))
+        zoom_out = self._action(view_menu, "缩小", lambda: self.canvas.zoom(1 / 1.2))
+        self.inspector_action = self._action(view_menu, "显示属性面板", self._toggle_inspector)
+        self.inspector_action.setCheckable(True)
+        self.inspector_action.setChecked(True)
+
+        shell = QWidget()
+        layout = QVBoxLayout(shell)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.setCentralWidget(shell)
+
+        header = QFrame(objectName="header")
+        row = QHBoxLayout(header)
+        row.setContentsMargins(14, 7, 14, 7)
+        row.setSpacing(5)
+        self.file_name = label("", "documentName")
+        self.file_name.setTextFormat(Qt.TextFormat.PlainText)
+        self.file_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        row.addWidget(self.file_name, 1)
+        for action in (open_project, save, self.undo_action, self.redo_action, export_dxf, import_dxf):
+            row.addWidget(self._button(action, primary=action is import_dxf))
+        layout.addWidget(header)
+
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        tools = QScrollArea(objectName="tools")
+        tools.setWidgetResizable(True)
+        tools.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        tool_contents = QWidget()
+        tool_layout = QVBoxLayout(tool_contents)
+        tool_layout.setContentsMargins(12, 15, 12, 12)
+        tool_layout.setSpacing(5)
+        tool_layout.addWidget(label("绘制与编辑", "section"))
+        for action in (*drawing, self.move_action, copy, self.align_action, array_action):
+            tool_layout.addWidget(self._button(action))
+        tool_layout.addSpacing(10)
+        tool_layout.addWidget(rule())
+        tool_layout.addWidget(label("视图与选择", "section"))
+        for action in (fit, zoom_in, zoom_out, select_all, clear):
+            tool_layout.addWidget(self._button(action))
+        tool_layout.addStretch()
+        hint = label("滚轮缩放\n中键拖动平移", "caption")
+        tool_layout.addWidget(hint)
+        tools.setWidget(tool_contents)
+        tools.setFixedWidth(132)
+        body.addWidget(tools)
+        body.addWidget(self.canvas, 1)
+
+        self.inspector = QFrame(objectName="inspector")
+        self.inspector.setAccessibleName("对象属性与测量")
+        panel = QVBoxLayout(self.inspector)
+        panel.setContentsMargins(16, 16, 16, 14)
+        panel.setSpacing(8)
+        panel.addWidget(label("工程统计", "section"))
+        self.entity_label = label("", "count")
+        panel.addWidget(self.entity_label)
+        self.type_label = label("", "caption")
+        self.type_label.setWordWrap(True)
+        panel.addWidget(self.type_label)
+        panel.addSpacing(11)
+        panel.addWidget(rule())
+        panel.addWidget(label("选区", "section"))
+        self.selection_label = label("", "count")
+        panel.addWidget(self.selection_label)
+        self.selection_details = label("", "caption")
+        self.selection_details.setTextFormat(Qt.TextFormat.PlainText)
+        self.selection_details.setWordWrap(True)
+        panel.addWidget(self.selection_details)
+        self.measure_title = label("", "caption")
+        panel.addWidget(self.measure_title)
+        self.measure_label = label("", "dimensions")
+        panel.addWidget(self.measure_label)
+        panel.addSpacing(11)
+        panel.addWidget(rule())
+        panel.addWidget(label("图层", "section"))
+        self.layers_label = label("", "caption")
+        self.layers_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.layers_label.setWordWrap(True)
+        panel.addWidget(self.layers_label)
+        self.active_layer_box = QComboBox()
+        self.active_layer_box.setAccessibleName("绘制图层")
+        panel.addWidget(label("绘制图层", "caption"))
+        panel.addWidget(self.active_layer_box)
+        panel.addStretch()
+        panel.addWidget(label("单位  毫米", "caption"))
+        self.inspector.setFixedWidth(232)
+        body.addWidget(self.inspector)
+        layout.addLayout(body, 1)
+
+        status_frame = QFrame(objectName="status")
+        status_box = QHBoxLayout(status_frame)
+        status_box.setContentsMargins(14, 6, 14, 6)
+        self.status = label("就绪", "caption")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.bridge = label("Codex MCP  未启动", "caption")
+        self.coordinates = label("X —     Y —    mm", "caption")
+        self.coordinates.setMinimumWidth(173)
+        self.snap_enabled = QCheckBox("捕捉", objectName="snap")
+        self.snap_enabled.setChecked(True)
+        self.snap_enabled.setToolTip("拾取时寻找端点、中点和圆心")
+        self.snap_enabled.toggled.connect(lambda _: self.canvas.clear_snap_marker())
+        self.intersection_enabled = QCheckBox("交点", objectName="intersectionSnap")
+        self.intersection_enabled.setToolTip("捕捉图线的交点")
+        self.intersection_enabled.toggled.connect(lambda _: self.canvas.clear_snap_marker())
+        self.snap_enabled.toggled.connect(self.intersection_enabled.setEnabled)
+        status_box.addWidget(self.status, 1)
+        status_box.addWidget(self.snap_enabled)
+        status_box.addWidget(self.intersection_enabled)
+        status_box.addWidget(self.bridge)
+        status_box.addSpacing(16)
+        status_box.addWidget(self.coordinates)
+        layout.addWidget(status_frame)
+
+    def _toggle_inspector(self, visible: bool):
+        self._inspector_preference = visible
+        self.inspector.setVisible(visible)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._inspector_preference is None:
+            visible = event.size().width() >= 1050 and not (
+                hasattr(self, "trace_dock") and self.trace_dock.isVisible()
+            )
+            self.inspector.setVisible(visible)
+            self.inspector_action.setChecked(visible)
+
+    def _trace_panel_visibility(self, visible):
+        self.trace_panel.set_active(visible)
+        inspector_visible = self._inspector_preference
+        if inspector_visible is None:
+            inspector_visible = self.width() >= 1050
+        visible_inspector = bool(inspector_visible and not visible)
+        self.inspector.setVisible(visible_inspector)
+        self.inspector_action.setChecked(visible_inspector)
+
+    def _trace_changed(self):
+        job = self.trace.job
+        if job and job.id != self._presented_trace_id and job.guard["document_id"] == self.commands.document.id:
+            self._presented_trace_id = job.id
+            self.trace_dock.show()
+        if job and job.applied:
+            self.status.setText(f"已应用 {len(job.applied['entity_ids'])} 个线稿对象")
+
+    def refresh(self):
+        state = self.commands.get_document()
+        document = self.commands.document
+        new_document = document.id != self._rendered_id
+        self._rendered_id = document.id
+        selection = document.selection
+        name = Path(state["path"]).name if state["path"] else "未命名工程"
+        suffix = " · 未保存" if state["dirty"] else ""
+        self.file_name.setText(f"{name}{suffix}    版本 {state['revision']}")
+        self.file_name.setToolTip(self.file_name.text())
+        self.setWindowTitle(f"{name} | 二维精雕工作台")
+        if new_document:
+            self.canvas.set_layout_frame()
+        self.canvas.render(document.drawing, selection, fit=new_document)
+        self.entity_label.setText(f"{state['entity_count']} 个对象")
+        names = {"LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线"}
+        summary = "  ·  ".join(f"{count} {names[kind]}" for kind, count in state["entity_counts"].items())
+        self.type_label.setText(summary)
+        self.selection_label.setText(f"{len(selection)} 个对象")
+        if len(selection) == 1:
+            entity = self.commands.get_entity(document.id, selection[0])
+            self.selection_details.setText(f"{names[entity['type']]}  ·  图层 {entity['layer']}")
+        self.selection_details.setVisible(len(selection) == 1)
+        self.measure_title.setText("选区外框" if selection else "全图外框")
+        measured = list(selection) if selection else list(self.canvas.items_by_id)
+        bounds = self.commands.measure_bounds(document.id, measured)["bounds"]
+        self.measure_label.setText(
+            f"{bounds['width']:.2f} × {bounds['height']:.2f} mm" if bounds is not None else "—"
+        )
+        layers = document.drawing.layers
+        used = {entity.layer.casefold() for entity in document.drawing.entities}
+        visible = [layer.name for layer in layers if layer.visible and layer.name.casefold() in used]
+        shown = "、".join(visible) if visible else "—"
+        self.layers_label.setText(shown if len(shown) <= 45 else f"{shown[:42]}…")
+        self.layers_label.setToolTip(shown)
+        editable = [layer.name for layer in layers if layer.visible and not layer.locked]
+        if new_document or editable != [self.active_layer_box.itemText(index)
+                                        for index in range(self.active_layer_box.count())]:
+            chosen = "0" if new_document else self.active_layer_box.currentText()
+            with QSignalBlocker(self.active_layer_box):
+                self.active_layer_box.clear()
+                self.active_layer_box.addItems(editable)
+                if chosen in editable:
+                    self.active_layer_box.setCurrentText(chosen)
+        for action in self.transform_actions:
+            action.setEnabled(bool(selection))
+        self.align_action.setEnabled(len(selection) >= 2)
+        self.undo_action.setEnabled(state["can_undo"])
+        self.redo_action.setEnabled(state["can_redo"])
+        if self._pick_guard is not None and self._pick_guard != self.commands.guard():
+            self.canvas.cancel_pick()
+        self.trace.refresh_document()
+        if new_document:
+            self.trace_panel.refresh()
+
+    def _cancel_pick_or_clear(self):
+        if not self.canvas.cancel_pick():
+            self.commands.select_entities([])
+
+    def active_layer(self) -> str:
+        return self.active_layer_box.currentText() or "0"
+
+    def snap(self, guard, position, tolerance):
+        if self.snap_enabled.isChecked():
+            kinds = tuple(SNAP_ORDER) if self.intersection_enabled.isChecked() else DEFAULT_SNAP_KINDS
+            return self.commands.snap_point(guard["document_id"], position, tolerance, kinds)["hit"]
+        return None
+
+    def show_position(self, x: float, y: float):
+        self.coordinates.setText(f"X {x:.2f}    Y {y:.2f}    mm")
+
+    def show_error(self, error):
+        self.status.setText(str(error))
+        QMessageBox.warning(self, "无法完成操作", str(error))
+
+    def set_bridge_ready(self):
+        self.bridge.setObjectName("ready")
+        self.bridge.style().unpolish(self.bridge)
+        self.bridge.style().polish(self.bridge)
+        self.bridge.setText("Codex MCP  可连接")
+
+    def _permit_replace(self) -> bool:
+        if not self.commands.document.dirty:
+            return True
+        guard = self.commands.guard()
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("保存修改")
+        dialog.setText("当前工程有未保存的编辑。")
+        save = dialog.addButton("保存", QMessageBox.ButtonRole.AcceptRole)
+        dialog.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        dialog.exec()
+        if dialog.clickedButton() is not save:
+            return False
+        if self.commands.guard() != guard:
+            self.show_error(WorkbenchError("STALE_DOCUMENT", "当前工程已变化，请重新确认保存。"))
+            return False
+        return self.save()
+
+    def import_dxf(self):
+        if not self._permit_replace():
+            return
+        guard = self.commands.guard()
+        filename, _ = QFileDialog.getOpenFileName(self, "导入 DXF", str(self.workspace), "DXF (*.dxf)")
+        if filename:
+            self.load_dxf(filename, guard)
+
+    def load_dxf(self, filename: Path | str, guard: dict, source_unit: str | None = None):
+        try:
+            try:
+                self.commands.import_dxf(filename, source_unit=source_unit, preserve_layer_state=True, **guard)
+            except WorkbenchError as error:
+                if error.code != "UNIT_REQUIRED" or source_unit is not None:
+                    raise
+                options = {"毫米 (mm)": "mm", "厘米 (cm)": "cm", "米 (m)": "m",
+                           "英寸 (in)": "in", "英尺 (ft)": "ft"}
+                unit, chosen = QInputDialog.getItem(self, "DXF 来源单位",
+                                                  "请指定图纸的来源单位", list(options), editable=False)
+                if not chosen:
+                    return
+                self.commands.import_dxf(filename, source_unit=options[unit], preserve_layer_state=True, **guard)
+            self.status.setText(f"已导入 {Path(filename).name}")
+        except WorkbenchError as error:
+            self.show_error(error)
+
+    def import_jdp(self):
+        if not self._permit_replace():
+            return
+        guard = self.commands.guard()
+        filename, _ = QFileDialog.getOpenFileName(self, "导入 JDP 5.21", str(self.workspace), "JDP (*.jdp)")
+        if filename:
+            self.load_jdp(filename, guard)
+
+    def load_jdp(self, filename, guard, source_unit=None):
+        try:
+            self.commands.import_jdp(filename, source_unit=source_unit, **guard)
+            self.status.setText(f"已读入 {Path(filename).name} · 可另存为工作台工程")
+        except WorkbenchError as error:
+            self.show_error(error)
+
+    def open_project(self):
+        if not self._permit_replace():
+            return
+        guard = self.commands.guard()
+        filename, _ = QFileDialog.getOpenFileName(self, "打开工程", str(self.workspace),
+                                                  "工作台工程 (*.cad.json)")
+        if filename:
+            try:
+                self.commands.open_project(filename, **guard)
+                self.status.setText(f"已打开 {Path(filename).name}")
+            except WorkbenchError as error:
+                self.show_error(error)
+
+    def _target(self, title: str, suffix: str, filter_: str) -> Path | None:
+        source = self.commands.document.project_path or self.commands.document.source_path
+        stem = source.name.removesuffix(".cad.json") if source and source.name.endswith(".cad.json") else (
+            source.stem if source else "我的工程"
+        )
+        name, _ = QFileDialog.getSaveFileName(
+            self, title, str(self.workspace / f"{stem}{suffix}"), filter_,
+            options=QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if not name:
+            return None
+        return Path(name if name.lower().endswith(suffix) else name + suffix)
+
+    def save_as(self) -> bool:
+        guard = self.commands.guard()
+        target = self._target("另存工程", ".cad.json", "工作台工程 (*.cad.json)")
+        if target is None:
+            return False
+        try:
+            self.commands.save_project_as(target, **guard)
+            self.status.setText(f"已保存 {target.name}")
+            return True
+        except WorkbenchError as error:
+            self.show_error(error)
+            return False
+
+    def save(self) -> bool:
+        if self.commands.document.project_path is None:
+            return self.save_as()
+        try:
+            result = self.commands.save_current_project()
+            self.status.setText(f"已保存 {Path(result['path']).name}")
+            return True
+        except WorkbenchError as error:
+            self.show_error(error)
+            return False
+
+    def export(self):
+        guard = self.commands.guard()
+        target = self._target("导出 DXF R12", ".dxf", "DXF (*.dxf)")
+        if target is not None:
+            try:
+                self.commands.export_dxf(target, **guard)
+                self.status.setText(f"已导出 {target.name} · 坐标单位为毫米")
+            except WorkbenchError as error:
+                self.show_error(error)
+
+    def open_trace_image(self):
+        guard = self.commands.guard()
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "导入图片描线", str(self.workspace), "图纸图片 (*.png *.jpg *.jpeg *.bmp)",
+        )
+        if filename:
+            try:
+                self.load_trace_image(filename, guard=guard)
+            except WorkbenchError as error:
+                self.show_error(error)
+
+    def load_trace_image(self, filename, *, settings=None, guard=None):
+        return self.trace.start_image_trace(
+            filename, **(self.commands.guard() if guard is None else guard), settings=settings,
+        )
+
+    def export_layers(self, default_layer=None):
+        doc = self.commands.document
+        guard = self.commands.guard()
+        counts = Counter(entity.layer.casefold() for entity in doc.drawing.entities)
+        if not counts:
+            self.show_error(WorkbenchError("EMPTY_EXPORT", "当前工程没有可导出的对象。"))
+            return
+        job = self.trace.job
+        if default_layer is None and job and job.applied and job.guard["document_id"] == doc.id:
+            default_layer = job.applied["layer_names"].get("body")
+        requested = default_layer.casefold() if default_layer else None
+        if requested not in counts:
+            requested = None
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("按图层导出 DXF R12")
+        dialog.resize(380, 305)
+        layout = QVBoxLayout(dialog)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        group = QWidget()
+        group_layout = QVBoxLayout(group)
+        checkboxes = {}
+        for layer in doc.drawing.layers:
+            key = layer.name.casefold()
+            if key not in counts:
+                continue
+            states = (["冻结"] if layer.frozen else ["隐藏"] if layer.off else [])
+            if layer.locked:
+                states.append("锁定")
+            detail = f" · {'、'.join(states)}" if states else ""
+            box = QCheckBox(f"{layer.name} · {counts[key]} 个对象{detail}")
+            box.setChecked(key == requested if requested else layer.visible)
+            checkboxes[layer.name] = box
+            group_layout.addWidget(box)
+        group_layout.addStretch()
+        scroll.setWidget(group)
+        layout.addWidget(scroll, 1)
+        total = QLabel()
+        layout.addWidget(total)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        submit = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        submit.setText("导出所选图层")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+
+        def update_count():
+            count = sum(counts[name.casefold()] for name, box in checkboxes.items() if box.isChecked())
+            total.setText(f"将写入 {count} 个对象 · 毫米")
+            submit.setEnabled(count > 0)
+
+        for box in checkboxes.values():
+            box.toggled.connect(update_count)
+        update_count()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        selected = [name for name, box in checkboxes.items() if box.isChecked()]
+        target = self._target("按图层导出 DXF R12", ".dxf", "DXF (*.dxf)")
+        if target:
+            try:
+                result = self.commands.export_dxf(target, **guard, layer_names=selected)
+                self.status.setText(f"已导出 {target.name} · {result['entity_count']} 个对象 · 毫米")
+            except WorkbenchError as error:
+                self.show_error(error)
+
+    def _command_form(self, title):
+        if self._operation_form is not None:
+            self.canvas.cancel_pick()
+            self._operation_form.raise_()
+            self._operation_form.activateWindow()
+            return None
+        self.canvas.cancel_pick()
+        self.canvas.set_preview()
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.setMinimumWidth(300)
+        self._operation_form = dialog
+
+        def finished(_):
+            self._operation_form = None
+            self.canvas.cancel_pick()
+            self.canvas.set_preview()
+            dialog.deleteLater()
+
+        dialog.finished.connect(finished)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 18, 20, 18)
+        form = QFormLayout()
+        layout.addLayout(form)
+        return dialog, layout, form
+
+    def _command_buttons(self, dialog, layout, operation, *, preview=None, fit_preview=False):
+        error_label = label("", "error")
+        error_label.setWordWrap(True)
+        layout.addWidget(error_label)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("确定")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        layout.addWidget(buttons)
+
+        def execute():
+            try:
+                result = operation()
+            except (ValueError, OverflowError, WorkbenchError) as error:
+                error_label.setText(str(error) if isinstance(error, WorkbenchError) else "请输入有效数字。")
+            else:
+                self.status.setText((result or {}).get("notice", f"已完成{dialog.windowTitle()}"))
+                dialog.accept()
+
+        buttons.accepted.connect(execute)
+        buttons.rejected.connect(dialog.reject)
+        if preview is not None:
+            def show_preview():
+                self.canvas.set_preview()
+                try:
+                    result = preview()
+                    geometries = [geometry_from_dict(row["type"], row) for row in result["preview"]]
+                    self.canvas.set_preview(geometries, fit=fit_preview)
+                    error_label.setText(result.get("notice", ""))
+                    self.status.setText(f"预览 · {len(geometries)} 个轮廓")
+                except (ValueError, OverflowError, WorkbenchError) as error:
+                    error_label.setText(str(error))
+
+            preview_button = buttons.addButton("预览", QDialogButtonBox.ButtonRole.ActionRole)
+            preview_button.setAutoDefault(False)
+            preview_button.clicked.connect(show_preview)
+            for field in dialog.findChildren(QLineEdit):
+                field.textChanged.connect(lambda _: self.canvas.set_preview())
+            for field in dialog.findChildren(QComboBox):
+                field.currentIndexChanged.connect(lambda _: self.canvas.set_preview())
+            for field in dialog.findChildren(QCheckBox):
+                if not field.property("refreshesPreview"):
+                    field.toggled.connect(lambda _: self.canvas.set_preview())
+        return buttons.button(QDialogButtonBox.StandardButton.Ok)
+
+    @staticmethod
+    def _invalidate_form(dialog):
+        dialog.findChild(QLabel, "error").setText("工程或版本已变化，请关闭并重新打开此命令。")
+        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+
+    def _start_form_pick(self, dialog, guard, prompt, apply, *, reference_ids=None, reference_points=False,
+                         reference_filter=None):
+        if self.commands.guard() != guard:
+            self._invalidate_form(dialog)
+            return
+
+        def finished(value):
+            self._pick_guard = None
+            if self._operation_form is not dialog:
+                return
+            if self.commands.guard() != guard:
+                self._invalidate_form(dialog)
+                self.status.setText("工程或版本已变化")
+            elif value is None:
+                self.status.setText("已取消拾取")
+            else:
+                apply(value)
+                self.status.setText("已完成拾取")
+            dialog.open()
+
+        dialog.hide()
+        self._pick_guard = guard
+        self.status.setText(prompt)
+        self.canvas.begin_pick(finished, snap_query=(lambda point, tolerance: self.snap(guard, point, tolerance))
+                               if reference_ids is None else None,
+                               reference_ids=reference_ids, reference_points=reference_points,
+                               reference_filter=reference_filter)
+
+    def parameters(self, title, fields, operation, *, allow_copy=False, pick_pairs=None, preview=False):
+        widgets = self._command_form(title)
+        if widgets is None:
+            return
+        dialog, layout, form = widgets
+        guard = self.commands.guard()
+        inputs = []
+        pick_pairs = {} if pick_pairs is None else pick_pairs
+        for index, (name, value, *units) in enumerate(fields):
+            unit = units[0] if units else "mm"
+            caption = f"{name} ({unit})" if unit else name
+            field = QLineEdit(str(value))
+            field.setAccessibleName(caption)
+            inputs.append(field)
+            pick_name = pick_pairs.get(index - 1)
+            if pick_name is None:
+                form.addRow(caption, field)
+                continue
+            coordinate_row = QWidget()
+            row = QHBoxLayout(coordinate_row)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.addWidget(field, 1)
+            picker = QPushButton("拾取")
+            picker.setAccessibleName(f"拾取{pick_name}")
+            picker.setAutoDefault(False)
+            row.addWidget(picker)
+            form.addRow(caption, coordinate_row)
+
+            def pick(_, name=pick_name, x_field=inputs[index - 1], y_field=field):
+                def refill(position):
+                    x_field.setText(str(position[0]))
+                    y_field.setText(str(position[1]))
+
+                self._start_form_pick(dialog, guard, f"点击画布拾取{name} · Esc 取消", refill)
+
+            picker.clicked.connect(pick)
+
+        keep_original = None
+        if allow_copy:
+            keep_original = QCheckBox("保留原件")
+            layout.addWidget(keep_original)
+
+        def apply(show_preview=False):
+            options = {} if keep_original is None else {"keep_original": keep_original.isChecked()}
+            if preview:
+                options["preview"] = show_preview
+            return operation([float(field.text()) for field in inputs], guard, **options)
+
+        self._command_buttons(dialog, layout, apply, preview=(lambda: apply(True)) if preview else None)
+        inputs[0].selectAll()
+        dialog.open()
+
+    def add_line(self):
+        self.parameters("绘制直线", [("起点 X", 0), ("起点 Y", 0), ("终点 X", 20), ("终点 Y", 0)],
+                        lambda values, guard: self.commands.create_line(values[:2], values[2:],
+                                                                         layer=self.active_layer(), **guard),
+                        pick_pairs={0: "起点", 2: "终点"})
+
+    def add_circle(self):
+        self.parameters("绘制圆", [("圆心 X", 0), ("圆心 Y", 0), ("直径", 10)],
+                        lambda values, guard: self.commands.create_circle(values[:2], values[2] / 2,
+                                                                           layer=self.active_layer(), **guard),
+                        pick_pairs={0: "圆心"})
+
+    def add_rectangle(self):
+        def draw(values, guard):
+            x, y, width, height = values
+            if width <= 0 or height <= 0:
+                raise WorkbenchError("INVALID_ARGUMENT", "矩形宽度和高度必须大于零。")
+            self.commands.create_polyline([(x, y), (x + width, y),
+                                           (x + width, y + height), (x, y + height)],
+                                          closed=True, layer=self.active_layer(), **guard)
+
+        self.parameters("绘制矩形", [("左下角 X", 0), ("左下角 Y", 0), ("宽度", 20), ("高度", 10)], draw,
+                        pick_pairs={0: "左下角"})
+
+    def move(self):
+        selection = list(self.commands.document.selection)
+        self.parameters("移动选区", [("X 位移", 0), ("Y 位移", 0)],
+                        lambda values, guard: self.commands.move_entities(selection, values, **guard))
+
+    def copy_selection(self):
+        selection = list(self.commands.document.selection)
+        self.parameters("定距复制", [("X 位移", 0), ("Y 位移", 0)],
+                        lambda values, guard: self.commands.copy_entities(selection, values, **guard))
+
+    def _selection_center(self, selection):
+        bounds = self.commands.measure_bounds(self.commands.document.id, selection)["bounds"]
+        if bounds is None:
+            return (0, 0)
+        return ((bounds["min_x"] + bounds["max_x"]) / 2, (bounds["min_y"] + bounds["max_y"]) / 2)
+
+    def rotate_selection(self):
+        selection = list(self.commands.document.selection)
+        x, y = self._selection_center(selection)
+        self.parameters(
+            "旋转", [("基点 X", x), ("基点 Y", y), ("逆时针角度", 90, "°")],
+            lambda values, guard, **options: self.commands.rotate_entities(
+                selection, values[:2], values[2], **guard, **options),
+            allow_copy=True, pick_pairs={0: "基点"},
+        )
+
+    def mirror_selection(self):
+        selection = list(self.commands.document.selection)
+        x, y = self._selection_center(selection)
+        self.parameters(
+            "镜像", [("轴线起点 X", x), ("轴线起点 Y", y), ("轴线终点 X", x), ("轴线终点 Y", y + 1)],
+            lambda values, guard, **options: self.commands.mirror_entities(
+                selection, values[:2], values[2:], **guard, **options),
+            allow_copy=True, pick_pairs={0: "轴线起点", 2: "轴线终点"},
+        )
+
+    def scale_selection(self):
+        selection = list(self.commands.document.selection)
+        x, y = self._selection_center(selection)
+        self.parameters(
+            "等比缩放", [("基点 X", x), ("基点 Y", y), ("倍率（2 = 200%）", 1, "")],
+            lambda values, guard, **options: self.commands.scale_entities(
+                selection, values[:2], values[2], **guard, **options),
+            allow_copy=True, pick_pairs={0: "基点"},
+        )
+
+    def align_selection(self):
+        widgets = self._command_form("对齐")
+        if widgets is None:
+            return
+        dialog, layout, form = widgets
+        guard = self.commands.guard()
+        selection = list(self.commands.document.selection)
+        direction = QComboBox()
+        direction.setAccessibleName("对齐方向")
+        for title, mode in (("靠左", "left"), ("水平居中", "center_x"), ("靠右", "right"),
+                            ("底部", "bottom"), ("垂直居中", "center_y"), ("顶部", "top")):
+            direction.addItem(title, mode)
+        form.addRow("方向", direction)
+        group = QCheckBox("作为整体移动")
+        form.addRow(group)
+        reference = label("在选区中指定固定对象", "caption")
+        reference.setWordWrap(True)
+        picker = QPushButton("点选基准")
+        picker.setAutoDefault(False)
+        form.addRow(reference, picker)
+        reference_id = None
+
+        def apply():
+            self.commands.align_entities(selection, reference_id, direction.currentData(),
+                                         as_group=group.isChecked(), **guard)
+
+        accept = self._command_buttons(dialog, layout, apply)
+        accept.setEnabled(False)
+
+        def set_reference(entity_id):
+            nonlocal reference_id
+            reference_id = entity_id
+            reference.setText(f"已选基准 · 选区第 {selection.index(entity_id) + 1} 个对象")
+            accept.setEnabled(True)
+
+        picker.clicked.connect(lambda: self._start_form_pick(
+            dialog, guard, "在选区中点选固定基准 · Esc 取消", set_reference, reference_ids=frozenset(selection)
+        ))
+        dialog.open()
+
+    def array_selection(self):
+        widgets = self._command_form("矩形阵列")
+        if widgets is None:
+            return
+        dialog, layout, form = widgets
+        guard = self.commands.guard()
+        selection = list(self.commands.document.selection)
+        rows, columns, step_x, step_y = (QLineEdit(value) for value in ("2", "2", "", ""))
+        for title, field in (("行数", rows), ("列数", columns), ("X 步距 (mm)", step_x), ("Y 步距 (mm)", step_y)):
+            field.setAccessibleName(title)
+            form.addRow(title, field)
+        spacing = QComboBox()
+        spacing.setAccessibleName("间距类型")
+        spacing.addItem("按步距", "step")
+        spacing.addItem("按净间隙", "gap")
+        form.insertRow(2, "间距类型", spacing)
+
+        def change_spacing():
+            word = "净间隙" if spacing.currentData() == "gap" else "步距"
+            for axis, field in (("X", step_x), ("Y", step_y)):
+                caption = f"{axis} {word} (mm)"
+                form.labelForField(field).setText(caption)
+                field.setAccessibleName(caption)
+
+        spacing.currentIndexChanged.connect(change_spacing)
+        preview = label("", "arrayCount")
+        layout.addWidget(preview)
+
+        def apply():
+            self.commands.array_rectangular(selection, int(rows.text()), int(columns.text()),
+                                            float(step_x.text() or 0), float(step_y.text() or 0),
+                                            spacing_mode=spacing.currentData(), **guard)
+
+        accept = self._command_buttons(dialog, layout, apply)
+
+        def update_preview():
+            try:
+                count = array_copy_count(int(rows.text()), int(columns.text()), len(selection))
+                message = f"预计新增 {count:,} 个对象"
+            except ValueError:
+                preview.setText("行数和列数需要正整数")
+                accept.setEnabled(False)
+                return
+            if count > ARRAY_LIMIT:
+                message += f" · 单次上限 {ARRAY_LIMIT:,}"
+            preview.setText(message)
+            accept.setEnabled(count <= ARRAY_LIMIT)
+
+        rows.textChanged.connect(update_preview)
+        columns.textChanged.connect(update_preview)
+        update_preview()
+        dialog.open()
+
+    def history(self, operation):
+        try:
+            operation(**self.commands.guard())
+        except WorkbenchError as error:
+            self.show_error(error)
+
+    def closeEvent(self, event):
+        if self._permit_replace():
+            if self._operation_form is not None:
+                self._operation_form.reject()
+            self.trace.close()
+            event.accept()
+        else:
+            event.ignore()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workspace", type=Path, required=True)
+    parser.add_argument("--open", type=Path, help="Open a DXF, JDP or workbench project on startup.")
+    parser.add_argument("--source-unit", default=None, help="Source unit for an imported drawing.")
+    parser.add_argument("--announce-ready", action="store_true", help="Print the local bridge's initial document ID.")
+    args = parser.parse_args()
+    from .local_ipc import BRIDGE_READY, LocalCommandServer
+
+    app = QApplication([])
+    app.setApplicationName("Engraving Workbench")
+    app.setFont(QFont("Microsoft YaHei UI", 10))
+    window = WorkbenchWindow(args.workspace)
+    try:
+        bridge = LocalCommandServer(window.commands, args.workspace, parent=window)
+    except WorkbenchError as error:
+        print(str(error), file=sys.stderr)
+        raise SystemExit(1)
+    app.aboutToQuit.connect(bridge.close)
+    window.set_bridge_ready()
+    window.show()
+    if args.open:
+        if args.open.suffix.lower() == ".dxf":
+            window.load_dxf(args.open, window.commands.guard(), source_unit=args.source_unit)
+        elif args.open.suffix.lower() == ".jdp":
+            window.load_jdp(args.open, window.commands.guard(), source_unit=args.source_unit)
+        else:
+            try:
+                window.commands.open_project(args.open, **window.commands.guard())
+            except WorkbenchError as error:
+                window.show_error(error)
+    if args.announce_ready:
+        print(BRIDGE_READY + window.commands.document.id, flush=True)
+    raise SystemExit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
+

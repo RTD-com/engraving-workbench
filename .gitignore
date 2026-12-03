@@ -1,0 +1,30 @@
+# Python environments, caches, and build output
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+build/
+dist/
+
+# Workspace configuration and local application data
+/.codex/
+/.agents/
+/artifacts/
+/work/
+.engraving.lock
+.env
+.env.*
+
+# CAD jobs, installed programs, and credentials
+*.cad.json
+*.dxf
+*.jdp
+*.dwg
+*.exe
+*.dll
+*.pem
+*.pfx
+*.key
