@@ -7,7 +7,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import ezdxf
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QPoint, QPointF, QTimer, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QInputDialog,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from fixture_support import bamboo_or_sample_dxf
-from engraving.desktop import WorkbenchWindow
+from engraving.desktop import CommandTab, WorkbenchWindow
 from engraving.document import WorkbenchError
 from engraving.local_ipc import LocalCommandServer
 
@@ -271,9 +271,35 @@ class DesktopTests(unittest.TestCase):
         self.application.processEvents()
         self.assertEqual(window.size().toTuple(), (820, 460))
         self.assertFalse(window.inspector.isVisible())
-        sidebar = window.findChild(QScrollArea, "tools")
-        self.assertGreater(sidebar.verticalScrollBar().maximum(), 0)
-        self.assertGreater(window.canvas.width(), 600)
+        self.assertIsNone(window.findChild(QScrollArea, "tools"))
+        self.assertGreater(window.canvas.width(), 770)
+        self.assertTrue(all(not tab.visibleRegion().isEmpty() for tab in window.findChildren(CommandTab)))
+
+    def test_top_command_tabs_open_on_hover_and_share_original_actions(self):
+        window = WorkbenchWindow(ROOT)
+        self.addCleanup(window.deleteLater)
+        window.show()
+        self.application.processEvents()
+        drawing, view = window.findChildren(CommandTab)
+        self.assertEqual((drawing.text(), view.text()), ("绘制与编辑", "视图与选择"))
+        draw_actions = window.menuBar().actions()[3].menu().actions()
+        line = next(action for action in draw_actions if action.text() == "直线")
+        self.assertIn(line, drawing.menu().actions())
+        self.assertFalse(drawing.menu().isVisible())
+        QTest.mouseMove(window.canvas.viewport(), QPoint(10, 10))
+        QTest.mouseMove(drawing, drawing.rect().center())
+        QTest.qWait(290)
+        self.assertTrue(drawing.menu().isVisible())
+        QTest.keyClick(drawing.menu(), Qt.Key.Key_Escape)
+        self.assertFalse(drawing.menu().isVisible())
+        # Keyboard access must not depend on hover; schedule Escape for Qt's menu loop.
+        QTest.mouseMove(window.canvas.viewport(), QPoint(10, 10))
+        view.setFocus()
+        shown = []
+        view.menu().aboutToShow.connect(lambda: shown.append(True))
+        QTimer.singleShot(50, lambda: QTest.keyClick(view.menu(), Qt.Key.Key_Escape))
+        QTest.keyClick(view, Qt.Key.Key_Space)
+        self.assertTrue(shown)
 
     def test_canvas_and_commands_share_geometry_and_selection(self):
         window = WorkbenchWindow(ROOT)

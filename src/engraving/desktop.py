@@ -5,11 +5,11 @@ from collections import Counter
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtCore import QPoint, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import QAction, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QFrame,
-    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -19,7 +19,7 @@ from .document import WorkbenchError
 from .editor_tools import EditorTools
 from .geometry import geometry_from_dict
 from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count
-from .theme import STYLE, toolbar_icon
+from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .trace_panel import TracePanel
 from .trace_session import TraceSession
 
@@ -36,6 +36,46 @@ def rule() -> QFrame:
     line.setObjectName("rule")
     line.setFixedHeight(1)
     return line
+
+
+class CommandTab(QToolButton):
+    """Toolbar tool group with deliberate hover and standard keyboard/click access."""
+
+    def __init__(self, title, groups):
+        super().__init__()
+        self.setObjectName("commandTab")
+        self.setText(title)
+        self.setAccessibleName(title)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.setToolTip("停留或点击展开工具")
+        menu = QMenu(self)
+        menu.setAccessibleName(title)
+        for index, group in enumerate(groups):
+            if index:
+                menu.addSeparator()
+            for action in group:
+                menu.addAction(action)
+        self.setMenu(menu)
+        self._hover = QTimer(self)
+        self._hover.setSingleShot(True)
+        self._hover.setInterval(200)
+        self._hover.timeout.connect(self._open_on_hover)
+        menu.aboutToShow.connect(self._hover.stop)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self._hover.start()
+
+    def leaveEvent(self, event):
+        self._hover.stop()
+        super().leaveEvent(event)
+
+    def _open_on_hover(self):
+        if (self.isVisible() and self.isEnabled() and self.underMouse()
+                and QApplication.activePopupWidget() is None
+                and QApplication.activeModalWidget() is None):
+            self.menu().popup(self.mapToGlobal(QPoint(0, self.height())))
 
 
 class WorkbenchWindow(QMainWindow):
@@ -137,10 +177,10 @@ class WorkbenchWindow(QMainWindow):
         self.inspector_action.setCheckable(True)
         self.inspector_action.setChecked(True)
 
-        shell = QWidget()
+        shell = WorkbenchBackdrop()
         layout = QVBoxLayout(shell)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        layout.setContentsMargins(8, 4, 8, 8)
+        layout.setSpacing(7)
         self.setCentralWidget(shell)
 
         header = QFrame(objectName="header")
@@ -150,34 +190,19 @@ class WorkbenchWindow(QMainWindow):
         self.file_name = label("", "documentName")
         self.file_name.setTextFormat(Qt.TextFormat.PlainText)
         self.file_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        row.addWidget(CommandTab("绘制与编辑", (drawing, (self.move_action, copy, self.align_action, array_action))))
+        row.addWidget(CommandTab("视图与选择", ((fit, zoom_in, zoom_out), (select_all, clear))))
+        row.addSpacing(6)
         row.addWidget(self.file_name, 1)
-        for action in (open_project, save, self.undo_action, self.redo_action, export_dxf, import_dxf):
-            row.addWidget(self._button(action, primary=action is import_dxf))
+        for group in ((open_project, save), (self.undo_action, self.redo_action), (export_dxf, import_dxf)):
+            if group[0] is not open_project:
+                row.addSpacing(5)
+            for action in group:
+                row.addWidget(self._button(action, primary=action is import_dxf))
         layout.addWidget(header)
 
         body = QHBoxLayout()
-        body.setSpacing(0)
-        tools = QScrollArea(objectName="tools")
-        tools.setWidgetResizable(True)
-        tools.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        tool_contents = QWidget()
-        tool_layout = QVBoxLayout(tool_contents)
-        tool_layout.setContentsMargins(12, 15, 12, 12)
-        tool_layout.setSpacing(5)
-        tool_layout.addWidget(label("绘制与编辑", "section"))
-        for action in (*drawing, self.move_action, copy, self.align_action, array_action):
-            tool_layout.addWidget(self._button(action))
-        tool_layout.addSpacing(10)
-        tool_layout.addWidget(rule())
-        tool_layout.addWidget(label("视图与选择", "section"))
-        for action in (fit, zoom_in, zoom_out, select_all, clear):
-            tool_layout.addWidget(self._button(action))
-        tool_layout.addStretch()
-        hint = label("滚轮缩放\n中键拖动平移", "caption")
-        tool_layout.addWidget(hint)
-        tools.setWidget(tool_contents)
-        tools.setFixedWidth(132)
-        body.addWidget(tools)
+        body.setSpacing(7)
         body.addWidget(self.canvas, 1)
 
         self.inspector = QFrame(objectName="inspector")
