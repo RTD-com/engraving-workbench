@@ -137,3 +137,91 @@ def round_raster_lines(boundary: Entity, tool_radius: float, stepover: float,
                 raise WorkbenchError("POCKET_CLEARANCE", "当前坐标精度无法保留圆形口袋的刀具余量。")
             rows.append((row, Line((x1, y), (x2, y))))
     return Circle((cx, cy), circle.radius), rows
+
+
+def identify_convex(entities: list[Entity]) -> tuple[Entity, list[Point], list[tuple[float, float, float]]]:
+    """Return a single strictly convex straight ring in local XY and inward unit planes."""
+    if len(entities) != 1 or not isinstance(entities[0].geometry, Polyline):
+        raise WorkbenchError("CONVEX_POCKET_SELECTION", "凸多边形口袋只接受一条直边闭合多段线。")
+    border = entities[0]
+    geometry = border.geometry
+    if len(geometry.vertices) > 128:
+        raise WorkbenchError("TOO_COMPLEX", "凸多边形口袋最多支持 128 个顶点。")
+    if not geometry.closed or len(geometry.vertices) < 3 or any(v.bulge for v in geometry.vertices):
+        raise WorkbenchError("CONVEX_POCKET_SELECTION", "需要至少三个顶点的闭合无弧轮廓。")
+    anchor_x, anchor_y = geometry.vertices[0].xy
+    points = [(v.xy[0] - anchor_x, v.xy[1] - anchor_y) for v in geometry.vertices]
+    (ax, ay), (bx, by), (cx, cy) = points[:3]
+    orientation = 1 if (bx - ax) * (cy - ay) > (by - ay) * (cx - ax) else -1
+    planes = []
+    for i, (x, y) in enumerate(points):
+        j = (i + 1) % len(points)
+        dx, dy = points[j][0] - x, points[j][1] - y
+        length = hypot(dx, dy)
+        if not EPSILON < length < float("inf"):
+            raise WorkbenchError("CONVEX_POCKET_REQUIRED", "外框含退化边。")
+        nx, ny = -orientation * dy / length, orientation * dx / length
+        k = nx * x + ny * y
+        if any(not nx * px + ny * py - k > EPSILON
+               for n, (px, py) in enumerate(points) if n not in (i, j)):
+            raise WorkbenchError("CONVEX_POCKET_REQUIRED", "外框必须严格凸，并且不可自交或有共线顶点。")
+        planes.append((nx, ny, k))
+    return border, points, planes
+
+
+def _clip_inward(points: list[Point], planes: list[tuple[float, float, float]], inset: float) -> list[Point]:
+    for nx, ny, k in planes:
+        if not points:
+            break
+        clipped = []
+        previous = points[-1]
+        before = nx * previous[0] + ny * previous[1] - k - inset
+        for current in points:
+            after = nx * current[0] + ny * current[1] - k - inset
+            if (before >= 0) != (after >= 0):
+                t = before / (before - after)
+                clipped.append((previous[0] + (current[0] - previous[0]) * t,
+                                previous[1] + (current[1] - previous[1]) * t))
+            if after >= 0:
+                clipped.append(current)
+            previous, before = current, after
+        points = clipped
+    return points
+
+
+def convex_raster_lines(points: list[Point], planes: list[tuple[float, float, float]],
+                        tool_radius: float, stepover: float, shift: Point) -> list[tuple[int, Line]]:
+    inset = tool_radius + _CLEARANCE_MM
+    clipped = _clip_inward(points, planes, inset)
+    if len(clipped) < 3:
+        raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后凸多边形没有足够余量。")
+    bottom, top = min(p[1] for p in clipped), max(p[1] for p in clipped)
+    if top - bottom <= EPSILON:
+        raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后凸多边形没有足够余量。")
+    count = int(((Decimal(str(top)) - Decimal(str(bottom))) / Decimal(str(stepover)))
+                .to_integral_value(rounding=ROUND_CEILING))
+    if count > MAX_SCAN_ROWS:
+        raise WorkbenchError("TOO_COMPLEX", f"凸多边形口袋预览最多生成 {MAX_SCAN_ROWS} 行。")
+    min_x, max_x = min(p[0] for p in points), max(p[0] for p in points)
+    rows = []
+    sx, sy = shift
+    for row in range(count):
+        y = bottom + (top - bottom) * ((row + .5) / count)
+        left, right = min_x, max_x
+        for nx, ny, k in planes:
+            required = k + inset - ny * y
+            if nx > 0:
+                left = max(left, required / nx)
+            elif nx < 0:
+                right = min(right, required / nx)
+            elif required > 0:
+                raise WorkbenchError("POCKET_CLEARANCE", "扫描线不在有效工件范围内。")
+        x1, x2, at_y = left + sx, right + sx, y + sy
+        if (not x2 - x1 > EPSILON or
+                any(not nx * (x - sx) + ny * (at_y - sy) - k >= tool_radius
+                    for x in (x1, x2) for nx, ny, k in planes)):
+            raise WorkbenchError("POCKET_CLEARANCE", "当前坐标精度无法保留凸多边形的刀具余量。")
+        if row % 2:
+            x1, x2 = x2, x1
+        rows.append((row, Line((x1, at_y), (x2, at_y))))
+    return rows
