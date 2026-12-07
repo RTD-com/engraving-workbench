@@ -10,7 +10,7 @@ from PySide6.QtCore import QPoint, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import QAction, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QFrame,
-    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -142,6 +142,7 @@ class WorkbenchWindow(QMainWindow):
         cam_menu = self.menuBar().addMenu("加工")
         self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
+        self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
         open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open")
         save = self._action(file_menu, "保存", self.save, "Ctrl+S", icon="save")
         self._action(file_menu, "另存为", self.save_as, "Ctrl+Shift+S")
@@ -775,6 +776,55 @@ class WorkbenchWindow(QMainWindow):
         else:
             self._render_cam_level(row["preview"], depth)
         dock.show()
+
+    def open_cam_reorder(self):
+        guard = self.commands.guard()
+        entries = self.commands.cam_list(guard["document_id"])["operations"]
+        if len(entries) < 2:
+            self.status.setText("至少保存两道加工工序才能重排。")
+            return
+        widgets = self._command_form("调整工序顺序")
+        if widgets is None:
+            return
+        dialog, layout, form = widgets
+        operations = QListWidget(dialog)
+        operations.setAccessibleName("工序顺序")
+        for row in entries:
+            mode = row["parameters"]["mode"]
+            item = QListWidgetItem(f"{mode} · {row['operation_id'][:8]}" + (" · 已过期" if row["stale"] else ""))
+            item.setData(Qt.ItemDataRole.UserRole, row["operation_id"])
+            operations.addItem(item)
+        form.addRow("从上到下", operations)
+        buttons = QHBoxLayout()
+        up, down = QPushButton("上移"), QPushButton("下移")
+        buttons.addWidget(up)
+        buttons.addWidget(down)
+        layout.addLayout(buttons)
+
+        def update_buttons():
+            index = operations.currentRow()
+            up.setEnabled(index > 0)
+            down.setEnabled(0 <= index < operations.count() - 1)
+
+        def move(delta):
+            index = operations.currentRow()
+            if 0 <= index < operations.count() and 0 <= index + delta < operations.count():
+                item = operations.takeItem(index)
+                operations.insertItem(index + delta, item)
+                operations.setCurrentRow(index + delta)
+
+        operations.currentRowChanged.connect(update_buttons)
+        up.clicked.connect(lambda: move(-1))
+        down.clicked.connect(lambda: move(1))
+        operations.setCurrentRow(0)
+
+        def apply():
+            ids = [operations.item(i).data(Qt.ItemDataRole.UserRole) for i in range(operations.count())]
+            result = self.commands.cam_reorder(ids, **guard)
+            return {"notice": "已保存工序顺序。" if result["changed"] else "工序顺序未变化。"}
+
+        self._command_buttons(dialog, layout, apply)
+        dialog.open()
 
     def _command_form(self, title):
         if self._operation_form is not None:
