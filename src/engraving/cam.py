@@ -119,10 +119,11 @@ def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
     if len(entities) > MAX_SEGMENTS or sum(_segment_count(e.geometry) for e in entities) > MAX_SEGMENTS:
         raise WorkbenchError("TOO_COMPLEX", f"一次预览最多支持 {MAX_SEGMENTS} 个几何段。")
     if mode == "pocket_raster":
-        border, island = pocket.identify(entities)
+        border, islands = pocket.identify(entities)
         return {"units": "mm", "contours": [
             {"entity_id": border.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
-            {"entity_id": island.id, "closed": True, "nesting_depth": 1, "role": "pocket_island"},
+            *({"entity_id": island.id, "closed": True, "nesting_depth": 1, "role": "pocket_island"}
+              for island in islands),
         ]}
     shapes = [(e.id, e.geometry) for e in entities]
     for identifier, geometry in shapes:

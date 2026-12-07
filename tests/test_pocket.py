@@ -149,6 +149,21 @@ class PocketTests(unittest.TestCase):
             reopened.move_entities([self.island], (1,0), **reopened.guard())
             self.assertTrue(reopened.cam_get(reopened.document.id, saved["operation_id"])["stale"])
 
+    def test_inspection_reports_zero_one_and_multiple_islands(self):
+        c = self.commands
+        second = c.create_circle((47, 20), 4, **c.guard())["entity_id"]
+        for islands in ([], [self.island], [self.island, second]):
+            with self.subTest(count=len(islands)):
+                snapshot = c.get_document()
+                result = c.cam_inspect([*reversed(islands), self.border], mode="pocket_raster", **c.guard())
+                self.assertEqual([(r["entity_id"], r["nesting_depth"], r["role"]) for r in result["contours"]],
+                                 [(self.border, 0, "pocket_boundary")] +
+                                 [(island, 1, "pocket_island") for island in sorted(islands)])
+                self.assertEqual(c.get_document(), snapshot)
+        with self.assertRaises(WorkbenchError) as issue:
+            c.cam_inspect([second], mode="pocket_raster", **c.guard())
+        self.assertEqual(issue.exception.code, "POCKET_SELECTION")
+
     def test_two_islands_split_the_same_scan_and_reload(self):
         c = self.commands
         second = c.create_circle((47, 20), 4, **c.guard())["entity_id"]

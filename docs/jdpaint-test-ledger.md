@@ -21,5 +21,6 @@ $py = '.\.venv\Scripts\python.exe'
 | 003 | 无岛矩形 · `c70a7e05575a6992f1393f5134e0cd55c88d72d8` | `& $py -m unittest -v test_pocket.PocketTests.test_plain_rectangle_cli_round_trip_and_clearance` | 仅选外框可整行扫描；满足边界内缩、步距、换向，CLI 不改工程，保存重开所得刀路一致。 |
 | 004 | 回归测试稳定性修订 · `bf873f01869a3c6ed474609174d57393d39c01a0` | `& $py -m unittest -v test_desktop.DesktopTests.test_top_command_tabs_open_on_hover_and_share_original_actions test_trace_desktop.TraceDesktopTests.test_large_scan_stays_available_for_selecting_a_region` | 两菜单均实际展开并可关闭，大图 ROI 仍能进 review 并保留闭合轮廓；真实鼠标行为单独实测。 |
 | 005 | 矩形多圆岛 · `fa3dbbcb8e7fe97067c73aa3feb9b3c9f0b94b15` | `& $py -m unittest -v test_pocket.PocketTests.test_two_islands_split_the_same_scan_and_reload test_pocket.PocketTests.test_denies_multi_island_tangency_and_narrow_clearance test_pocket.PocketTests.test_mcp_schema_and_desktop_render_share_raster_geometry` | 双岛穿越行拆三段，保留余量，拒绝过窄或越界；桌面与 MCP 结果一致，重开保留预览。 |
+| 006 | 口袋 AI 预检 · 同批提交 `fix: inspect all pocket islands`（前置 005） | `& $py -m unittest -v test_pocket.PocketTests.test_inspection_reports_zero_one_and_multiple_islands` | 60×40 矩形选 0、1、2 圆岛，外框在前、岛按 ID 排序且不写工程；只选圆岛返回 POCKET_SELECTION。开发自测见本批，Windows 与原版待验。 |
 
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。
