@@ -51,7 +51,7 @@ def parameters(spec: dict) -> dict:
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数缺失或包含未知字段。")
     mode = spec["mode"]
     if mode not in ("on_line", "closed_profile", "pocket_raster"):
-        raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓和单圆岛口袋。")
+        raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓和矩形口袋。")
     compensation = spec.get("compensation", "auto" if mode == "closed_profile" else "none")
     if compensation not in ("auto", "inside", "outside", "none") or (mode != "closed_profile" and compensation != "none"):
         raise WorkbenchError("INVALID_ARGUMENT", "只有闭环轮廓支持显式补偿；口袋自动保留外框和岛。")
@@ -154,13 +154,17 @@ def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
 def preview(entities: list[Entity], spec: dict) -> dict:
     spec = parameters(spec)
     mode = spec["mode"]
+    verification = "cutter_center_xy_bounds_only"
     if mode == "pocket_raster":
         border, island, lines = pocket.raster_lines(entities, spec["tool_diameter_mm"] / 2,
                                                    spec["stepover_mm"], tuple(spec["work_origin_mm"]))
+        verification = ("analytic_2d_circle_island_clearance" if island is not None
+                        else "analytic_2d_rectangular_clearance")
+        island_fields = {"island_entity_id": island.id} if island is not None else {}
         coords = [
-            ({"entity_id": border.id, "island_entity_id": island.id, "scan_row": row,
+            ({"entity_id": border.id, **island_fields, "scan_row": row,
               "closed": False, "nesting_depth": None, "role": "pocket_scan"},
-             line, "keep_island", bounds_of(line))
+             line, "keep_island" if island is not None else "inside", bounds_of(line))
             for row, line in lines
         ]
     else:
@@ -226,6 +230,5 @@ def preview(entities: list[Entity], spec: dict) -> dict:
             last_xy = end
         levels.append({"z_mm": z, "paths": paths})
     return {"schema_version": 1, "scope": "offline_preview_only", "units": "mm",
-            "verification": ("analytic_2d_circle_island_clearance" if mode == "pocket_raster"
-                             else "cutter_center_xy_bounds_only"),
+            "verification": verification,
             "parameters": spec, "levels": levels}
