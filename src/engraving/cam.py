@@ -51,7 +51,7 @@ def parameters(spec: dict) -> dict:
     if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm"}:
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数缺失或包含未知字段。")
     mode = spec["mode"]
-    if mode not in ("on_line", "closed_profile", "pocket_raster", "round_pocket", "annular_pocket", "convex_pocket", "drill_points"):
+    if mode not in ("on_line", "closed_profile", "pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket", "drill_points"):
         raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓、不同外框的口袋和圆心钻孔。")
     compensation = spec.get("compensation", "auto" if mode == "closed_profile" else "none")
     if compensation not in ("auto", "inside", "outside", "none") or (mode != "closed_profile" and compensation != "none"):
@@ -69,7 +69,7 @@ def parameters(spec: dict) -> dict:
     result = dict(mode=mode, compensation=compensation, tool_diameter_mm=diameter, depth_mm=depth, max_stepdown_mm=step,
                 safety_z_mm=safe_z, stock_bounds_mm=list(_box(spec["stock_bounds_mm"])),
                 work_origin_mm=list(origin))
-    if mode in ("pocket_raster", "round_pocket", "annular_pocket", "convex_pocket"):
+    if mode in ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket"):
         try:
             stepover = number(spec.get("stepover_mm"))
         except (ValueError, OverflowError) as exc:
@@ -128,7 +128,7 @@ def _drill_targets(entities: list[Entity]) -> list[Entity]:
 
 
 def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
-    if mode not in ("on_line", "closed_profile", "pocket_raster", "round_pocket", "annular_pocket", "convex_pocket", "drill_points"):
+    if mode not in ("on_line", "closed_profile", "pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket", "drill_points"):
         raise WorkbenchError("INVALID_ARGUMENT", "未知刀路模式。")
     if not entities or len({e.id for e in entities}) != len(entities):
         raise WorkbenchError("INVALID_ARGUMENT", "请选择非空且不重复的对象。")
@@ -146,8 +146,9 @@ def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
         return {"units": "mm", "contours": [
             {"entity_id": boundary.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
         ]}
-    if mode == "annular_pocket":
-        boundary, island = pocket.identify_annular(entities)
+    if mode in ("annular_pocket", "eccentric_pocket"):
+        identify = pocket.identify_annular if mode == "annular_pocket" else pocket.identify_eccentric
+        boundary, island = identify(entities)
         return {"units": "mm", "contours": [
             {"entity_id": boundary.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
             {"entity_id": island.id, "closed": True, "nesting_depth": 1, "role": "pocket_island"},
@@ -224,10 +225,11 @@ def preview(entities: list[Entity], spec: dict) -> dict:
               "nesting_depth": None, "role": "pocket_scan"}, line, "inside", bounds_of(line))
             for row, line in lines
         ]
-    elif mode in ("round_pocket", "annular_pocket"):
-        if mode == "annular_pocket":
-            border, island = pocket.identify_annular(entities)
-            verification = "analytic_2d_annular_pocket_clearance"
+    elif mode in ("round_pocket", "annular_pocket", "eccentric_pocket"):
+        if mode != "round_pocket":
+            identify = pocket.identify_annular if mode == "annular_pocket" else pocket.identify_eccentric
+            border, island = identify(entities)
+            verification = f"analytic_2d_{mode}_clearance"
             fields = {"island_entity_id": island.id}
         else:
             border, island = pocket.identify_round(entities), None

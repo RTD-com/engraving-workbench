@@ -105,18 +105,33 @@ def identify_annular(entities: list[Entity]) -> tuple[Entity, Entity]:
     return boundary, island
 
 
+def identify_eccentric(entities: list[Entity]) -> tuple[Entity, Entity]:
+    if len(entities) != 2 or any(not isinstance(e.geometry, Circle) for e in entities):
+        raise WorkbenchError("ECCENTRIC_POCKET_SELECTION", "偏心圆岛口袋需要两个嵌套但不同心的圆。")
+    island, boundary = sorted(entities, key=lambda e: e.geometry.radius)
+    inner, outer = island.geometry, boundary.geometry
+    separation = hypot(inner.center[0] - outer.center[0], inner.center[1] - outer.center[1])
+    if separation <= EPSILON:
+        raise WorkbenchError("ECCENTRIC_POCKET_SELECTION", "同心圆请选择同心圆环口袋。")
+    if separation + inner.radius >= outer.radius - EPSILON:
+        raise WorkbenchError("POCKET_ISLAND_OUTSIDE", "圆岛必须严格位于圆形外框内部，不可接触外框。")
+    return boundary, island
+
+
 def round_raster_lines(boundary: Entity, tool_radius: float, stepover: float,
                        origin: Point, *, island: Entity | None = None) -> tuple[Circle, list[tuple[int, Line]]]:
     circle = boundary.geometry
     radius = circle.radius - tool_radius - _CLEARANCE_MM
     protection = island.geometry.radius + tool_radius if island is not None else 0.0
     inner_radius = protection + _CLEARANCE_MM if island is not None else 0.0
-    if radius - inner_radius <= EPSILON:
+    cx, cy = circle.center[0] - origin[0], circle.center[1] - origin[1]
+    ix, iy = (cx, cy) if island is None else (island.geometry.center[0] - origin[0],
+                                              island.geometry.center[1] - origin[1])
+    if radius - inner_radius - hypot(ix - cx, iy - cy) <= EPSILON:
         raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后圆形口袋没有足够余量。")
     count = int((2 * Decimal(str(radius)) / Decimal(str(stepover))).to_integral_value(rounding=ROUND_CEILING))
     if count > MAX_SCAN_ROWS:
         raise WorkbenchError("TOO_COMPLEX", f"圆形口袋预览最多生成 {MAX_SCAN_ROWS} 行。")
-    cx, cy = circle.center[0] - origin[0], circle.center[1] - origin[1]
     rows = []
     # Uniform lane centres avoid zero-length chords at exact tangencies.
     for row in range(count):
@@ -124,16 +139,18 @@ def round_raster_lines(boundary: Entity, tool_radius: float, stepover: float,
         dx = sqrt((radius - abs(dy)) * (radius + abs(dy)))
         y = cy + dy
         spans = [(cx - dx, cx + dx)]
-        if abs(dy) < inner_radius:
-            gap = sqrt((inner_radius - abs(dy)) * (inner_radius + abs(dy)))
-            spans = [(cx - dx, cx - gap), (cx + gap, cx + dx)]
+        # Preserve the same-centre calculation; a displaced island uses its own scan height.
+        island_dy = abs(dy if iy == cy else y - iy)
+        if island_dy < inner_radius:
+            gap = sqrt((inner_radius - island_dy) * (inner_radius + island_dy))
+            spans = [(cx - dx, ix - gap), (ix + gap, cx + dx)]
         if row % 2:
             spans = [(right, left) for left, right in reversed(spans)]
         for x1, x2 in spans:
-            closest = min(max(cx, min(x1, x2)), max(x1, x2))
-            if (abs(x2 - x1) <= EPSILON
+            closest = min(max(ix, min(x1, x2)), max(x1, x2))
+            if ((x2 - x1) * (-1 if row % 2 else 1) <= EPSILON
                     or max(hypot(x1 - cx, y - cy), hypot(x2 - cx, y - cy)) > circle.radius - tool_radius
-                    or hypot(closest - cx, y - cy) < protection):
+                    or hypot(closest - ix, y - iy) < protection):
                 raise WorkbenchError("POCKET_CLEARANCE", "当前坐标精度无法保留圆形口袋的刀具余量。")
             rows.append((row, Line((x1, y), (x2, y))))
     return Circle((cx, cy), circle.radius), rows

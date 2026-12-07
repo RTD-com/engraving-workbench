@@ -31,4 +31,6 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 013 | 原位重算过期离线工序 · 同批提交 `feat: refresh stale CAM operations`（前置 001、008） | `& $py -m unittest -v test_cam_refresh.CamRefreshTests` | 三条走线加目标线 (20,5)–(20,30)，Ø4、深 2 mm、每层 1 mm；目标线右移 3 mm 后预览起点 (23,5)，预览不写，确认后原 ID、位置、参数和创建请求重试保留。桌面在「查看保存的工序」重算后检查叠图，再点确认；验证撤销/重做与重开。错误令牌、跨工序、过期版本、超范围和缺失几何均拒绝。开发自测通过；Windows、原版待验。 |
 
+| 014 | 圆形外框加单个偏心圆岛 · 同批提交 `feat: preview eccentric circular island pockets`（前置 009、010、013） | `& $py -m unittest -v test_eccentric_pocket.EccentricPocketTests test_round_pocket.RoundPocketTests test_annular_pocket.AnnularPocketTests` | 外圆 (30,20) Ø28、岛 (34,23) Ø6，Ø4 刀具、最大步距 3 mm、原点 (10,−5)：八行，第 4–7 行各断为两段，端点距外圆心小于 12 mm，整段距岛心大于 5 mm，跨岛为空移。桌面选「圆形口袋：偏心圆岛」核对偏移方向与断行；预检、CLI、MCP、重开结果一致。相切、交叉、补偿后通道不足、超毛坯拒绝。同心和无岛原样件不变；开发自测通过，Windows、原版待验。 |
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。

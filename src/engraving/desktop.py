@@ -670,6 +670,7 @@ class WorkbenchWindow(QMainWindow):
             ("口袋：矩形外框（可选圆岛）", ("pocket_raster", "none")),
             ("圆形口袋：无岛", ("round_pocket", "none")),
             ("圆环口袋：同心圆", ("annular_pocket", "none")),
+            ("圆形口袋：偏心圆岛", ("eccentric_pocket", "none")),
             ("凸多边形口袋：无岛", ("convex_pocket", "none")),
             ("钻孔：等直径圆心", ("drill_points", "none")),
         ):
@@ -715,7 +716,7 @@ class WorkbenchWindow(QMainWindow):
                 spec = {key: ([float(v) for v in f.text().replace("，", ",").split(",")]
                               if key in ("work_origin_mm", "stock_bounds_mm") else float(f.text()))
                         for key, f in fields.items()
-                        if key != "stepover_mm" or mode.currentData()[0] in ("pocket_raster", "round_pocket", "annular_pocket", "convex_pocket")}
+                        if key != "stepover_mm" or mode.currentData()[0] in ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket")}
                 spec["mode"], spec["compensation"] = mode.currentData()
                 result = self.commands.cam_preview(ids, spec, **current)
             except (ValueError, OverflowError, WorkbenchError) as error:
@@ -748,7 +749,7 @@ class WorkbenchWindow(QMainWindow):
         for field in fields.values():
             field.textChanged.connect(invalidate)
         def mode_changed():
-            fields["stepover_mm"].setEnabled(mode.currentData()[0] in ("pocket_raster", "round_pocket", "annular_pocket", "convex_pocket"))
+            fields["stepover_mm"].setEnabled(mode.currentData()[0] in ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket"))
             invalidate()
 
         mode.currentIndexChanged.connect(mode_changed)
