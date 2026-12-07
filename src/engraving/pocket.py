@@ -1,4 +1,4 @@
-"""Conservative raster cutter-centre candidates for a rectangular pocket with optional round islands."""
+"""Conservative cutter-centre raster previews for rectangular and circular pockets."""
 from decimal import Decimal, ROUND_CEILING
 from math import hypot, sqrt
 
@@ -86,3 +86,36 @@ def raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
             if abs(x2 - x1) > EPSILON:
                 runs.append((row, Line((x1, y), (x2, y))))
     return boundary, islands, runs
+
+
+def identify_round(entities: list[Entity]) -> Entity:
+    if len(entities) != 1 or not isinstance(entities[0].geometry, Circle):
+        raise WorkbenchError("ROUND_POCKET_SELECTION", "圆形口袋仅接受单个无岛的圆形外框。")
+    return entities[0]
+
+
+def round_raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
+                       origin: Point) -> tuple[Entity, Circle, list[tuple[int, Line]]]:
+    boundary = identify_round(entities)
+    circle = boundary.geometry
+    radius = circle.radius - tool_radius - _CLEARANCE_MM
+    if radius <= EPSILON:
+        raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后圆形口袋没有足够余量。")
+    count = int((2 * Decimal(str(radius)) / Decimal(str(stepover))).to_integral_value(rounding=ROUND_CEILING))
+    if count > MAX_SCAN_ROWS:
+        raise WorkbenchError("TOO_COMPLEX", f"圆形口袋预览最多生成 {MAX_SCAN_ROWS} 行。")
+    cx, cy = circle.center[0] - origin[0], circle.center[1] - origin[1]
+    rows = []
+    # Uniform lane centres avoid zero-length chords at exact tangencies.
+    for row in range(count):
+        dy = radius * ((2 * row + 1) / count - 1)
+        dx = sqrt((radius - abs(dy)) * (radius + abs(dy)))
+        left, right = cx - dx, cx + dx
+        y = cy + dy
+        if (right - left <= EPSILON or
+                max(hypot(left - cx, y - cy), hypot(right - cx, y - cy)) > circle.radius - tool_radius):
+            raise WorkbenchError("POCKET_CLEARANCE", "当前坐标精度无法保留圆形口袋的刀具余量。")
+        if row % 2:
+            left, right = right, left
+        rows.append((row, Line((left, y), (right, y))))
+    return boundary, Circle((cx, cy), circle.radius), rows

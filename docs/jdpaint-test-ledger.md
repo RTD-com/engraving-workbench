@@ -24,5 +24,6 @@ $py = '.\.venv\Scripts\python.exe'
 | 006 | 口袋 AI 预检 · 同批提交 `fix: inspect all pocket islands`（前置 005） | `& $py -m unittest -v test_pocket.PocketTests.test_inspection_reports_zero_one_and_multiple_islands` | 60×40 矩形选 0、1、2 圆岛，外框在前、岛按 ID 排序且不写工程；只选圆岛返回 POCKET_SELECTION。开发自测见本批，Windows 与原版待验。 |
 | 007 | 等直径离线钻孔 · 同批提交 `feat: preview fixed diameter drilling`（前置 001、006） | `& $py -m unittest -v test_drill.DrillTests` | Ø4 两孔，工件原点 (10,5)，深度 2.5 mm、分层上限 1 mm。工作坐标 (10,10)/(35,20)，三深度、竖直预览且重开可读；非圆、圆心重复、径不符或投影越界拒绝。人工打开加工面板确认绿圈为投影；Windows、原版待验。 |
 | 008 | 保存工序显式排序 · 同批提交 `feat: reorder saved CAM operations`（前置 001、007） | `& $py -m unittest -v test_cam_order.CamOrderTests` | 保存三条离线走线工序，调顺序只增一次版本、刀路不变、可撤销重做及重开；重复、遗漏或过期版本拒绝。桌面上移/下移后取消不改工程，确定后与 MCP 列表同序。Windows、原版待验。 |
+| 009 | 圆形外框无岛口袋 · 同批提交 `feat: preview single round pockets`（前置 003、005） | `& $py -m unittest -v test_round_pocket.RoundPocketTests` | Ø20 圆、Ø4 刀具、3 mm 最大步距产生六条往返弦线，端点距圆心小于 8 mm；CLI、MCP、桌面一致并可回读。人工切到「圆形口袋：无岛」核对六行；多选、刀径过大和超毛坯拒绝，真实 Windows 与原版待验。 |
 
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。
