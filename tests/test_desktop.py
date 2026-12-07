@@ -1,13 +1,15 @@
 import os
 from pathlib import Path
 import tempfile
+from time import monotonic
 import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import ezdxf
-from PySide6.QtCore import QPoint, QPointF, QTimer, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QTimer, Qt
+from PySide6.QtGui import QEnterEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDockWidget, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QInputDialog,
@@ -314,15 +316,40 @@ class DesktopTests(unittest.TestCase):
         draw_actions = window.menuBar().actions()[3].menu().actions()
         line = next(action for action in draw_actions if action.text() == "直线")
         self.assertIn(line, drawing.menu().actions())
-        self.assertFalse(drawing.menu().isVisible())
-        QTest.mouseMove(window.canvas.viewport(), QPoint(10, 10))
-        QTest.mouseMove(drawing, drawing.rect().center())
-        QTest.qWait(290)
-        self.assertTrue(drawing.menu().isVisible())
-        QTest.keyClick(drawing.menu(), Qt.Key.Key_Escape)
-        self.assertFalse(drawing.menu().isVisible())
+        def enter(tab):
+            pos = tab.rect().center()
+            # Offscreen Qt has no dependable native cursor or window activation.
+            # Model the hover flag Qt sets during dispatch; run the real event and timer.
+            tab.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
+            QApplication.sendEvent(tab, QEnterEvent(
+                QPointF(pos), QPointF(tab.mapTo(window, pos)), QPointF(tab.mapToGlobal(pos)),
+            ))
+
+        def leave(tab):
+            tab.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
+            QApplication.sendEvent(tab, QEvent(QEvent.Type.Leave))
+
+        for tab in (drawing, view):
+            with self.subTest(tab=tab.text()):
+                self.addCleanup(tab.menu().close)
+                self.assertFalse(tab.menu().isVisible())
+                enter(tab)
+                self.assertTrue(tab._hover.isActive())
+                leave(tab)
+                self.assertFalse(tab._hover.isActive())
+                enter(tab)
+                try:
+                    deadline = monotonic() + 1.5
+                    while not tab.menu().isVisible() and monotonic() < deadline:
+                        QTest.qWait(10)
+                    self.assertTrue(tab.menu().isVisible())
+                    QTest.keyClick(tab.menu(), Qt.Key.Key_Escape)
+                    self.assertFalse(tab.menu().isVisible())
+                finally:
+                    tab.menu().close()
+                    leave(tab)
+
         # Keyboard access must not depend on hover; schedule Escape for Qt's menu loop.
-        QTest.mouseMove(window.canvas.viewport(), QPoint(10, 10))
         view.setFocus()
         shown = []
         view.menu().aboutToShow.connect(lambda: shown.append(True))
