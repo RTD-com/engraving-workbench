@@ -94,12 +94,24 @@ def identify_round(entities: list[Entity]) -> Entity:
     return entities[0]
 
 
-def round_raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
-                       origin: Point) -> tuple[Entity, Circle, list[tuple[int, Line]]]:
-    boundary = identify_round(entities)
+def identify_annular(entities: list[Entity]) -> tuple[Entity, Entity]:
+    if len(entities) != 2 or any(not isinstance(e.geometry, Circle) for e in entities):
+        raise WorkbenchError("ANNULAR_POCKET_SELECTION", "圆环口袋需要恰好两个同心圆。")
+    island, boundary = sorted(entities, key=lambda e: e.geometry.radius)
+    if island.geometry.center != boundary.geometry.center:
+        raise WorkbenchError("ANNULAR_POCKET_NONCONCENTRIC", "圆环口袋的内外圆中心必须相同。")
+    if boundary.geometry.radius - island.geometry.radius <= EPSILON:
+        raise WorkbenchError("ANNULAR_POCKET_SELECTION", "圆环口袋的内外半径必须不同。")
+    return boundary, island
+
+
+def round_raster_lines(boundary: Entity, tool_radius: float, stepover: float,
+                       origin: Point, *, island: Entity | None = None) -> tuple[Circle, list[tuple[int, Line]]]:
     circle = boundary.geometry
     radius = circle.radius - tool_radius - _CLEARANCE_MM
-    if radius <= EPSILON:
+    protection = island.geometry.radius + tool_radius if island is not None else 0.0
+    inner_radius = protection + _CLEARANCE_MM if island is not None else 0.0
+    if radius - inner_radius <= EPSILON:
         raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后圆形口袋没有足够余量。")
     count = int((2 * Decimal(str(radius)) / Decimal(str(stepover))).to_integral_value(rounding=ROUND_CEILING))
     if count > MAX_SCAN_ROWS:
@@ -110,12 +122,18 @@ def round_raster_lines(entities: list[Entity], tool_radius: float, stepover: flo
     for row in range(count):
         dy = radius * ((2 * row + 1) / count - 1)
         dx = sqrt((radius - abs(dy)) * (radius + abs(dy)))
-        left, right = cx - dx, cx + dx
         y = cy + dy
-        if (right - left <= EPSILON or
-                max(hypot(left - cx, y - cy), hypot(right - cx, y - cy)) > circle.radius - tool_radius):
-            raise WorkbenchError("POCKET_CLEARANCE", "当前坐标精度无法保留圆形口袋的刀具余量。")
+        spans = [(cx - dx, cx + dx)]
+        if abs(dy) < inner_radius:
+            gap = sqrt((inner_radius - abs(dy)) * (inner_radius + abs(dy)))
+            spans = [(cx - dx, cx - gap), (cx + gap, cx + dx)]
         if row % 2:
-            left, right = right, left
-        rows.append((row, Line((left, y), (right, y))))
-    return boundary, Circle((cx, cy), circle.radius), rows
+            spans = [(right, left) for left, right in reversed(spans)]
+        for x1, x2 in spans:
+            closest = min(max(cx, min(x1, x2)), max(x1, x2))
+            if (abs(x2 - x1) <= EPSILON
+                    or max(hypot(x1 - cx, y - cy), hypot(x2 - cx, y - cy)) > circle.radius - tool_radius
+                    or hypot(closest - cx, y - cy) < protection):
+                raise WorkbenchError("POCKET_CLEARANCE", "当前坐标精度无法保留圆形口袋的刀具余量。")
+            rows.append((row, Line((x1, y), (x2, y))))
+    return Circle((cx, cy), circle.radius), rows
