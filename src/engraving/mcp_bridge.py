@@ -262,6 +262,12 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision)
 
     @server.strict_tool
+    def cam_delete(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """删除一条已保存的离线预览工序；可撤销，不删除图形或文件。"""
+        return call("cam_delete", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
     def join_contours(entity_ids: list[str], document_id: str, expected_revision: StrictInt,
                       tolerance_mm: StrictFloat = 0.01, preview: StrictBool = False) -> dict[str, Any]:
         """按毫米容差拼接开放轮廓。预览返回结果几何。"""

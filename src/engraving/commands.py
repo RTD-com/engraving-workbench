@@ -39,7 +39,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "offset_contours", "boolean_contours", "list_layers", "create_layer", "update_layer", "delete_layer",
     "set_entity_style", "measure_geometry", "create_text_outlines", "array_polar", "distribute_entities",
-    "check_layout_frame", "cam_inspect", "cam_preview", "cam_commit", "cam_get", "cam_list", "cam_reorder",
+    "check_layout_frame", "cam_inspect", "cam_preview", "cam_commit", "cam_get", "cam_list", "cam_reorder", "cam_delete",
 } | TRACE_TOOLS
 
 
@@ -590,6 +590,18 @@ class Commands:
             doc.edit(replace(doc.drawing, cam_operations=ordered))
             self._changed()
         return {"revision": doc.revision, "operation_ids": list(operation_ids), "changed": changed}
+
+    def cam_delete(self, operation_id: str, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        if not isinstance(operation_id, str) or not operation_id:
+            raise WorkbenchError("INVALID_ARGUMENT", "删除工序需要完整的工序 ID。")
+        previous = doc.drawing.cam_operations
+        remaining = tuple(operation for operation in previous if operation.id != operation_id)
+        if len(remaining) == len(previous):
+            raise WorkbenchError("UNKNOWN_OPERATION", "找不到加工预览工序。")
+        doc.edit(replace(doc.drawing, cam_operations=remaining))
+        self._changed()
+        return {"revision": doc.revision, "operation_id": operation_id, "deleted": True}
 
     def cam_get(self, document_id: str, operation_id: str) -> dict:
         doc = self._check(document_id)

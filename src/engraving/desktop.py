@@ -143,6 +143,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
+        self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)
         open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open")
         save = self._action(file_menu, "保存", self.save, "Ctrl+S", icon="save")
         self._action(file_menu, "另存为", self.save_as, "Ctrl+Shift+S")
@@ -779,6 +780,32 @@ class WorkbenchWindow(QMainWindow):
         else:
             self._render_cam_level(row["preview"], depth)
         dock.show()
+
+    def delete_saved_cam_operation(self):
+        guard = self.commands.guard()
+        entries = self.commands.cam_list(guard["document_id"])["operations"]
+        if not entries:
+            self.status.setText("当前工程没有保存的加工工序。")
+            return
+        choices = {f"{i}. {row['parameters']['mode']} · {row['operation_id'][:8]}"
+                   + (" · 已过期" if row["stale"] else ""): row["operation_id"]
+                   for i, row in enumerate(entries, 1)}
+        choice, selected = QInputDialog.getItem(self, "删除加工工序", "选择工序", list(choices), editable=False)
+        if not selected:
+            return
+        response = QMessageBox.question(
+            self, "删除加工工序", f"删除工序「{choice}」？只删除预览工序，不改变图纸。此操作可撤销。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if response != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.commands.cam_delete(choices[choice], **guard)
+        except WorkbenchError as error:
+            self.show_error(error)
+            return
+        self.status.setText("已删除一条加工工序，可撤销。")
 
     def open_cam_reorder(self):
         guard = self.commands.guard()

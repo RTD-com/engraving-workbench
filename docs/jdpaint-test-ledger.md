@@ -27,5 +27,6 @@ $py = '.\.venv\Scripts\python.exe'
 | 009 | 圆形外框无岛口袋 · 同批提交 `feat: preview single round pockets`（前置 003、005） | `& $py -m unittest -v test_round_pocket.RoundPocketTests` | Ø20 圆、Ø4 刀具、3 mm 最大步距产生六条往返弦线，端点距圆心小于 8 mm；CLI、MCP、桌面一致并可回读。人工切到「圆形口袋：无岛」核对六行；多选、刀径过大和超毛坯拒绝，真实 Windows 与原版待验。 |
 | 010 | 同心圆环口袋 · 同批提交 `feat: preview concentric annular pockets`（前置 005、009） | `& $py -m unittest -v test_annular_pocket.AnnularPocketTests` | Ø24 外圆、Ø8 同心岛、Ø4 刀具、3 mm 最大步距：七行，中间五行被拆成两段；各切削段距圆心大于 6 mm、端点小于 10 mm。人工选择「圆环口袋：同心圆」检查中间断开；偏心、余量不足和超毛坯拒绝，Windows、原版待验。 |
 | 011 | 凸直边无岛口袋 · 同批提交 `feat: preview convex polygon pockets`（前置 003、009） | `& $py -m unittest -v test_convex_pocket.ConvexPocketTests` | 三角形 (10,10)/(50,10)/(20,40) 和旋转矩形，Ø4 刀具、最大步距 3 mm。所有刀心端点离每条边至少 2 mm，重开及三入口结果一致；凹形、自交、弧段、塌缩、越界拒绝。人工选「凸多边形口袋：无岛」复核斜边内缩；Windows、原版待验。 |
+| 012 | 删除保存的离线工序 · 同批提交 `feat: delete saved CAM operations`（前置 001、008） | `& $py -m unittest -v test_cam_delete.CamDeleteTests` | 三条自制走线工序重排后删中间一条，其他工序顺序和刀路及图形不变，可撤销/重做及重开。人工在「加工」选删除，默认取消不写；完整 ID 才能通过 MCP，过期版本拒绝。Windows、原版待验。 |
 
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。
