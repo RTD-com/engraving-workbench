@@ -665,7 +665,7 @@ class WorkbenchWindow(QMainWindow):
             ("闭环：全部向外补偿", ("closed_profile", "outside")),
             ("闭环：不补偿", ("closed_profile", "none")),
             ("线上：单线 / 曲线", ("on_line", "none")),
-            ("口袋：矩形外框（可选单圆岛）", ("pocket_raster", "none")),
+            ("口袋：矩形外框（可选圆岛）", ("pocket_raster", "none")),
         ):
             mode.addItem(title, value)
         form.addRow("方式", mode)

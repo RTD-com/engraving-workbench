@@ -156,15 +156,21 @@ def preview(entities: list[Entity], spec: dict) -> dict:
     mode = spec["mode"]
     verification = "cutter_center_xy_bounds_only"
     if mode == "pocket_raster":
-        border, island, lines = pocket.raster_lines(entities, spec["tool_diameter_mm"] / 2,
+        border, islands, lines = pocket.raster_lines(entities, spec["tool_diameter_mm"] / 2,
                                                    spec["stepover_mm"], tuple(spec["work_origin_mm"]))
-        verification = ("analytic_2d_circle_island_clearance" if island is not None
-                        else "analytic_2d_rectangular_clearance")
-        island_fields = {"island_entity_id": island.id} if island is not None else {}
+        if len(islands) > 1:
+            verification = "analytic_2d_multiple_circle_island_clearance"
+            island_fields = {"island_entity_ids": [island.id for island in islands]}
+        elif islands:
+            verification = "analytic_2d_circle_island_clearance"
+            island_fields = {"island_entity_id": islands[0].id}
+        else:
+            verification = "analytic_2d_rectangular_clearance"
+            island_fields = {}
         coords = [
             ({"entity_id": border.id, **island_fields, "scan_row": row,
               "closed": False, "nesting_depth": None, "role": "pocket_scan"},
-             line, "keep_island" if island is not None else "inside", bounds_of(line))
+             line, "keep_island" if islands else "inside", bounds_of(line))
             for row, line in lines
         ]
     else:
