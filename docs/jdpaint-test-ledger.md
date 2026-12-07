@@ -1,0 +1,25 @@
+# JDPaint 复刻：按提交顺序执行的测试清单
+
+这是 [Codex 回归交接](jdpaint-codex-handoff.md) 的执行清单。每完成一个核心功能，提交并推送一次：功能代码、自动化用例和下一条清单同批提交，不把数个核心功能压在一起。已推送历史不重写。已有提交直接用表中哈希；新条目的「同批提交」用 `git log -1 --format=%H --grep='<功能标题>'` 定位，避免在提交内部引用自身哈希。仅开发自测，不代替用户安排的 Windows 真实回归或原版对照。
+
+## 测试准备
+
+使用独立测试工作区，先安装当前 checkout 的锁定依赖和项目。以下是仓库根目录 PowerShell 命令，测试模块不需要打包：
+
+```powershell
+$env:PYTHONPATH = (Join-Path (Get-Location) 'tests')
+$env:QT_QPA_PLATFORM = 'offscreen'
+$py = '.\.venv\Scripts\python.exe'
+```
+
+从最新草稿分支头按编号依次跑。失败就记录编号、SHA、入口、预期、实际、日志，再检出该条提交复跑以区分首次引入还是后续回归。失败项不能自动判通过；不依赖该项的后续行继续执行，并单独标结果。逐项过后在最新分支跑完整回归，再到原版和有真实窗口的 Windows 做对应的验收。
+
+| 顺序 | 核心功能和首个提交 | 执行 | 成功标准 |
+|---|---|---|---|
+| 001 | 二维轮廓与 AI 调用 · `bfc00c24afb56db7fc5b27649f801e91787f8ee4` | `& $py -m unittest -v test_cam.CamTests` | 四孔板外刀心 104×64 mm，孔刀心直径 6 mm；孔优先、三层深度；非法轮廓无写入，CLI/MCP、保存重开、撤销及过期均有覆盖。 |
+| 002 | 矩形加单圆岛 · `3ce1b0af845f250935f7c29ffef2e6b638dc9e08` | `& $py -m unittest -v test_pocket.PocketTests.test_independent_minimum_distance_and_noncutting_transfers test_pocket.PocketTests.test_offset_origin_persists_and_move_marks_old_preview_stale` | 穿过岛的扫描行断开；切削段不侵入保护圆，跨段仅在预览安全平面，移动岛后工序标过期。 |
+| 003 | 无岛矩形 · `c70a7e05575a6992f1393f5134e0cd55c88d72d8` | `& $py -m unittest -v test_pocket.PocketTests.test_plain_rectangle_cli_round_trip_and_clearance` | 仅选外框可整行扫描；满足边界内缩、步距、换向，CLI 不改工程，保存重开所得刀路一致。 |
+| 004 | 回归测试稳定性修订 · `bf873f01869a3c6ed474609174d57393d39c01a0` | `& $py -m unittest -v test_desktop.DesktopTests.test_top_command_tabs_open_on_hover_and_share_original_actions test_trace_desktop.TraceDesktopTests.test_large_scan_stays_available_for_selecting_a_region` | 两菜单均实际展开并可关闭，大图 ROI 仍能进 review 并保留闭合轮廓；真实鼠标行为单独实测。 |
+| 005 | 矩形多圆岛 · `fa3dbbcb8e7fe97067c73aa3feb9b3c9f0b94b15` | `& $py -m unittest -v test_pocket.PocketTests.test_two_islands_split_the_same_scan_and_reload test_pocket.PocketTests.test_denies_multi_island_tangency_and_narrow_clearance test_pocket.PocketTests.test_mcp_schema_and_desktop_render_share_raster_geometry` | 双岛穿越行拆三段，保留余量，拒绝过窄或越界；桌面与 MCP 结果一致，重开保留预览。 |
+
+每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。
