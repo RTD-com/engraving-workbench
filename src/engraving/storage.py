@@ -10,7 +10,7 @@ import ezdxf
 from ezdxf import units
 from ezdxf.lldxf.const import DXFError
 
-from .document import Drawing, Entity, Layer, WorkbenchError
+from .document import CamOperation, Drawing, Entity, Layer, WorkbenchError
 from .geometry import (
     Arc, Circle, Line, Polyline, Vertex, geometry_from_dict, number,
     positive_radius, validate_extents,
@@ -142,7 +142,7 @@ def read_project(path: Path) -> Drawing:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         version = data["schema_version"]
-        if type(version) is not int or version not in (1, 2) or data["units"] != "mm":
+        if type(version) is not int or version not in (1, 2, 3) or data["units"] != "mm":
             raise ValueError("未知工程版本或单位。")
         layers = []
         names = set()
@@ -169,7 +169,34 @@ def read_project(path: Path) -> Drawing:
             validate_extents(geometry)
             entities.append(Entity(entity_id, geometry, layer, _display_color(row["color"])))
             identifiers.add(entity_id)
-        return Drawing(tuple(layers), tuple(entities))
+        operations = []
+        if version == 3:
+            from .cam import parameters
+            rows = data["cam_operations"]
+            if not isinstance(rows, list) or len(rows) > 100:
+                raise ValueError("工序列表不可读或数量超限。")
+            operation_ids, requests = set(), set()
+            for row in rows:
+                oid, request = row["id"], row["request_id"]
+                refs = row["entity_ids"]
+                if (not isinstance(oid, str) or not 1 <= len(oid) <= 64 or oid in operation_ids
+                        or not isinstance(request, str) or not 1 <= len(request) <= 128 or request in requests
+                        or not isinstance(refs, list) or not 1 <= len(refs) <= 1000
+                        or any(not isinstance(item, str) or not item for item in refs)
+                        or len(set(refs)) != len(refs)
+                        or any(not isinstance(row[k], str) or len(row[k]) != 64
+                               or any(c not in "0123456789abcdef" for c in row[k])
+                               for k in ("plan_hash", "source_hash"))):
+                    raise ValueError("工序标识或引用无效。")
+                try:
+                    settings = parameters(row["parameters"])
+                except WorkbenchError as error:
+                    raise ValueError(str(error)) from error
+                operations.append(CamOperation(oid, request, row["plan_hash"], row["source_hash"],
+                                               tuple(refs), json.dumps(settings, sort_keys=True)))
+                operation_ids.add(oid)
+                requests.add(request)
+        return Drawing(tuple(layers), tuple(entities), tuple(operations))
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError) as error:
         raise WorkbenchError("INVALID_FILE", f"无法打开工程 {path.name}。{error}") from error
 
@@ -212,6 +239,14 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
     data = {"schema_version": 2, "units": "mm",
             "layers": [layer.as_dict() for layer in drawing.layers],
             "entities": [item.as_dict() for item in drawing.entities]}
+
+    if drawing.cam_operations:
+        data["schema_version"] = 3
+        data["cam_operations"] = [
+            {"id": o.id, "request_id": o.request_id, "plan_hash": o.plan_hash, "source_hash": o.source_hash,
+             "entity_ids": list(o.entity_ids), "parameters": json.loads(o.settings_json)}
+            for o in drawing.cam_operations
+        ]
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)

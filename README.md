@@ -70,9 +70,13 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 - `get_image_trace` 按作业 ID 查询。`offset` 和 `limit` 同时用于候选路径和提示的页。状态为 `loaded` 时底图已可显示，可调整选区或参数。状态为 `review` 时可核对分层与提示。
 - `apply_image_trace` 使用当前文档版本、候选的 `review_revision` 及已确认的路径角色。确认后查到 `applied`，用返回图层名传给 `export_dxf(layer_names=...)`。MCP 和桌面使用同一个作业。
 
+## 二维加工预览（开发中）
+
+支持桌面「加工」面板和 MCP 的离线二维刀心预览、分层及工序持久化。详见 [AI 二维加工预览](docs/ai-cam-preview.md)。不生成 NC/ENG，也不控制机床。
+
 ## 文件互通
 
-- `.cad.json` 读取 v1 和 v2，保存为 v2，保留对象 ID。可在「文件 → 导入 JDP 5.21」或用 `import_jdp` 只读迁移已验证的 `0x5021` 二维工程。遇到其他版本或未覆盖的对象时，可先在原版导出 R12 DXF。
+- `.cad.json` 读取 v1、v2 和 v3；含加工预览工序的工程保存为 v3，其余保存为 v2，保留对象 ID。可在「文件 → 导入 JDP 5.21」或用 `import_jdp` 只读迁移已验证的 `0x5021` 二维工程。遇到其他版本或未覆盖的对象时，可先在原版导出 R12 DXF。
 - DXF 支持二维直线、圆、圆弧和带凸度的二维多段线。工作台的 R12 导出使用毫米、GBK 和 Windows CRLF。原版导入时选择毫米，关闭自动连接断点，放于原始位置。
 - 桌面导入保留 DXF 图层状态。Codex 调用 `import_dxf` 时传 `preserve_layer_state: true` 可保留隐藏、冻结和锁定。JDPaint 5.21 会把 DXF 冻结层保存为隐藏层，图层名、颜色和几何仍可读回。
 - Codex 文件命令限项目内路径。保存副本和导出需要新的文件名。每个项目同时连接一个工作台窗口。

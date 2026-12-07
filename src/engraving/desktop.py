@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 from pathlib import Path
+from uuid import uuid4
 import sys
 
 from PySide6.QtCore import QPoint, QSignalBlocker, QTimer, Qt
@@ -17,7 +18,7 @@ from .canvas import Canvas
 from .commands import Commands
 from .document import WorkbenchError
 from .editor_tools import EditorTools
-from .geometry import geometry_from_dict
+from .geometry import Line, geometry_from_dict, translate
 from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .trace_panel import TracePanel
@@ -138,6 +139,9 @@ class WorkbenchWindow(QMainWindow):
         file_menu, edit_menu, self.transform_menu, draw_menu, view_menu = (
             self.menuBar().addMenu(title) for title in ("文件", "编辑", "变换", "绘制", "视图")
         )
+        cam_menu = self.menuBar().addMenu("加工")
+        self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
+        self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
         open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open")
         save = self._action(file_menu, "保存", self.save, "Ctrl+S", icon="save")
         self._action(file_menu, "另存为", self.save_as, "Ctrl+Shift+S")
@@ -315,6 +319,12 @@ class WorkbenchWindow(QMainWindow):
         if new_document:
             self.canvas.set_layout_frame()
         self.canvas.render(document.drawing, selection, fit=new_document)
+        active_stamp = getattr(self, "_cam_stamp", None)
+        if active_stamp and active_stamp != (document.id, document.revision):
+            self.canvas.set_cam_preview()
+            self._cam_stamp = None
+            if self._cam_dock.isVisible():
+                self._cam_status.setText("工程已变化，请重新计算预览。")
         self.entity_label.setText(f"{state['entity_count']} 个对象")
         names = {"LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线"}
         summary = "  ·  ".join(f"{count} {names[kind]}" for kind, count in state["entity_counts"].items())
@@ -582,6 +592,179 @@ class WorkbenchWindow(QMainWindow):
                 self.status.setText(f"已导出 {target.name} · {result['entity_count']} 个对象 · 毫米")
             except WorkbenchError as error:
                 self.show_error(error)
+
+    def _make_cam_panel(self):
+        old = getattr(self, "_cam_dock", None)
+        if old is not None:
+            old.hide()
+            self.removeDockWidget(old)
+            old.deleteLater()
+        self._cam_stamp = None
+        self.canvas.set_cam_preview()
+        dock = self._cam_dock = QDockWidget("加工 · 离线刀路预览", self)
+        dock.setObjectName("camPreviewDock")
+        dock.setAllowedAreas(Qt.DockWidgetArea.RightDockWidgetArea)
+        panel = QWidget(dock)
+        layout = QVBoxLayout(panel)
+        form = QFormLayout()
+        layout.addLayout(form)
+        depth = QComboBox()
+        depth.setAccessibleName("刀路深度")
+        self._cam_status = label("绿实线：刀心；紫虚线：安全平面空移。不是碰撞验证。")
+        self._cam_status.setWordWrap(True)
+        dock.setWidget(panel)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        dock.visibilityChanged.connect(lambda visible: None if visible else self.canvas.set_cam_preview())
+        return dock, layout, form, depth
+
+    def _render_cam_level(self, result, depth: QComboBox):
+        guard = self.commands.guard()
+        self._cam_stamp = (guard["document_id"], guard["expected_revision"])
+
+        def show_level(index):
+            guard = self.commands.guard()
+            if self._cam_stamp != (guard["document_id"], guard["expected_revision"]):
+                return
+            if not 0 <= index < len(result["levels"]):
+                return
+            offset = tuple(result["parameters"]["work_origin_mm"])
+            paths, travel = [], []
+            for item in result["levels"][index]["paths"]:
+                row = item["centerline"]
+                paths.append(translate(geometry_from_dict(row["type"], row), offset))
+                for motion in item["motions"]:
+                    if motion["kind"] == "travel":
+                        travel.append(translate(Line(tuple(motion["from_mm"][:2]),
+                                                     tuple(motion["to_mm"][:2])), offset))
+            self.canvas.set_cam_preview(paths, travel)
+
+        with QSignalBlocker(depth):
+            depth.clear()
+            depth.addItems([f"{level['z_mm']:g} mm" for level in result["levels"]])
+        # Only one preview callback may own the same layer picker.
+        old = getattr(depth, "_cam_show_level", None)
+        if old is not None:
+            depth.currentIndexChanged.disconnect(old)
+        depth._cam_show_level = show_level
+        depth.currentIndexChanged.connect(show_level)
+        show_level(0)
+
+    def open_cam_preview(self):
+        doc = self.commands.document
+        ids = list(doc.selection)
+        if not ids:
+            self.status.setText("先选中要预览的轮廓。")
+            return
+        box = self.commands.measure_bounds(doc.id, ids)["bounds"]
+        dock, layout, form, depth = self._make_cam_panel()
+        guard = self.commands.guard()
+        mode = QComboBox()
+        for title, value in (
+            ("闭环：外边外补偿、孔内补偿", ("closed_profile", "auto")),
+            ("闭环：全部向内补偿", ("closed_profile", "inside")),
+            ("闭环：全部向外补偿", ("closed_profile", "outside")),
+            ("闭环：不补偿", ("closed_profile", "none")),
+            ("线上：单线 / 曲线", ("on_line", "none")),
+        ):
+            mode.addItem(title, value)
+        form.addRow("方式", mode)
+        fields = {}
+        for key, title, initial in (
+                ("tool_diameter_mm", "刀径 (mm)", 4),
+                ("depth_mm", "总深度 (mm)", 2.5),
+                ("max_stepdown_mm", "单层上限 (mm)", 1),
+                ("safety_z_mm", "安全 Z (mm)", 5),
+                ("work_origin_mm", "工件原点 X,Y (mm)", "0, 0"),
+                ("stock_bounds_mm", "毛坯左,下,右,上 (mm)",
+                 ", ".join(f"{box[k]+d:.9g}" for k,d in
+                           (("min_x",-5),("min_y",-5),("max_x",5),("max_y",5))))):
+            field = fields[key] = QLineEdit(str(initial))
+            field.setAccessibleName(title)
+            form.addRow(title, field)
+        form.addRow("预览深度", depth)
+        preview_button, commit_button = QPushButton("计算预览"), QPushButton("保存工序")
+        layout.addWidget(preview_button)
+        layout.addWidget(commit_button)
+        layout.addWidget(self._cam_status)
+        layout.addStretch(1)
+        commit_button.setEnabled(False)
+        pending = {}
+
+        def invalidate():
+            pending.clear()
+            commit_button.setEnabled(False)
+            self._cam_stamp = None
+            self.canvas.set_cam_preview()
+            depth.clear()
+
+        def calculate():
+            invalidate()
+            current = self.commands.guard()
+            if current["document_id"] != guard["document_id"]:
+                self._cam_status.setText("当前工程已切换，请重新选择对象。")
+                return
+            try:
+                spec = {key: ([float(v) for v in f.text().replace("，", ",").split(",")]
+                              if key in ("work_origin_mm", "stock_bounds_mm") else float(f.text()))
+                        for key, f in fields.items()}
+                spec["mode"], spec["compensation"] = mode.currentData()
+                result = self.commands.cam_preview(ids, spec, **current)
+            except (ValueError, OverflowError, WorkbenchError) as error:
+                self._cam_status.setText(str(error))
+                return
+            pending.update(spec=spec, result=result, guard=current)
+            self._render_cam_level(result, depth)
+            self._cam_status.setText(f"{len(result['levels'])} 层 · 绿实线刀心，紫虚线空移。仅离线预览。")
+            commit_button.setEnabled(True)
+
+        def commit():
+            if not pending:
+                return
+            try:
+                result = self.commands.cam_commit(ids, pending["spec"], **pending["guard"],
+                                                  plan_hash=pending["result"]["plan_hash"],
+                                                  request_id=uuid4().hex)
+            except WorkbenchError as error:
+                invalidate()
+                self._cam_status.setText(str(error))
+                return
+            prev = pending["result"]
+            invalidate()
+            self._render_cam_level(prev, depth)
+            self._cam_status.setText(f"工序已加入工程：{result['operation_id'][:8]}。请保存工程。")
+
+        preview_button.clicked.connect(calculate)
+        commit_button.clicked.connect(commit)
+        for field in fields.values():
+            field.textChanged.connect(invalidate)
+        mode.currentIndexChanged.connect(invalidate)
+        dock.show()
+
+    def open_saved_cam_preview(self):
+        doc = self.commands.document
+        entries = self.commands.cam_list(doc.id)["operations"]
+        if not entries:
+            self.status.setText("当前工程没有保存的加工工序。")
+            return
+        choices = {f"{i}. {row['operation_id'][:8]}" + (" · 已过期" if row["stale"] else ""):
+                   row["operation_id"] for i, row in enumerate(entries, 1)}
+        chosen, accepted = QInputDialog.getItem(self, "保存的加工工序", "选择工序", list(choices), editable=False)
+        if not accepted:
+            return
+        try:
+            row = self.commands.cam_get(doc.id, choices[chosen])
+        except WorkbenchError as error:
+            self.show_error(error)
+            return
+        dock, layout, form, depth = self._make_cam_panel()
+        form.addRow("预览深度", depth)
+        layout.addWidget(self._cam_status)
+        layout.addStretch(1)
+        if row["stale"]:
+            self._cam_status.setText("引用几何已经变化或被删除；请重新生成。")
+        else:
+            self._render_cam_level(row["preview"], depth)
+        dock.show()
 
     def _command_form(self, title):
         if self._operation_form is not None:

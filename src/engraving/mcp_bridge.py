@@ -48,6 +48,19 @@ class TraceSettingsInput(BaseModel):
     tolerance_px: Annotated[StrictFloat, Field(gt=0)] = 0.85
 
 
+class CamPreviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    mode: Literal["on_line", "closed_profile"]
+    compensation: Literal["auto", "inside", "outside", "none"] | None = None
+    tool_diameter_mm: Annotated[StrictFloat, Field(gt=0)]
+    depth_mm: Annotated[StrictFloat, Field(gt=0)]
+    max_stepdown_mm: Annotated[StrictFloat, Field(gt=0)]
+    safety_z_mm: Annotated[StrictFloat, Field(gt=0)]
+    stock_bounds_mm: Annotated[Position, Field(min_length=4, max_length=4)]
+    work_origin_mm: TracePixelPoint = Field(default_factory=lambda: [0.0, 0.0])
+
+
 class WorkbenchMCPServer(MCPServer):
     def __init__(self):
         super().__init__("二维精雕工作台")
@@ -209,6 +222,37 @@ def make_server(workspace: Path) -> MCPServer:
                          tolerance_mm: StrictFloat = 0.01) -> dict[str, Any]:
         """检查开放轮廓的近端断口、分叉和未连接端点。"""
         return call("inspect_contours", entity_ids=entity_ids, document_id=document_id, tolerance_mm=tolerance_mm)
+
+    @server.strict_tool
+    def cam_inspect(entity_ids: list[str], document_id: str, expected_revision: NonNegativeInt,
+                    mode: Literal["on_line", "closed_profile"] = "closed_profile") -> dict[str, Any]:
+        """只读预检刀路选区；闭环模式按包含关系区分孔与外轮廓。"""
+        return call("cam_inspect", entity_ids=entity_ids, document_id=document_id,
+                    expected_revision=expected_revision, mode=mode)
+
+    @server.strict_tool
+    def cam_preview(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
+                    expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """生成离线刀心与分层预览。不写工程、不生成控制器程序。"""
+        return call("cam_preview", entity_ids=entity_ids, document_id=document_id,
+                    expected_revision=expected_revision, spec=spec.model_dump(exclude_none=True))
+
+    @server.strict_tool
+    def cam_commit(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
+                   expected_revision: NonNegativeInt, plan_hash: str, request_id: str) -> dict[str, Any]:
+        """保存与当前预览哈希匹配的离线工序，支持请求重试和撤销。"""
+        return call("cam_commit", entity_ids=entity_ids, document_id=document_id, expected_revision=expected_revision,
+                    spec=spec.model_dump(exclude_none=True), plan_hash=plan_hash, request_id=request_id)
+
+    @server.strict_tool
+    def cam_get(document_id: str, operation_id: str) -> dict[str, Any]:
+        """重算可用的已保存预览；依赖几何已改变时只回报过期。"""
+        return call("cam_get", document_id=document_id, operation_id=operation_id)
+
+    @server.strict_tool
+    def cam_list(document_id: str) -> dict[str, Any]:
+        """列出当前工程的离线加工工序及其过期状态。"""
+        return call("cam_list", document_id=document_id)
 
     @server.strict_tool
     def join_contours(entity_ids: list[str], document_id: str, expected_revision: StrictInt,
