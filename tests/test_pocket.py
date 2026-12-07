@@ -1,0 +1,148 @@
+from collections import defaultdict
+from math import hypot
+from pathlib import Path
+import tempfile
+import unittest
+
+from engraving.commands import Commands
+from engraving.document import WorkbenchError
+
+
+SETTINGS = dict(mode="pocket_raster", tool_diameter_mm=4, stepover_mm=3, depth_mm=2.5,
+                max_stepdown_mm=1, safety_z_mm=6, stock_bounds_mm=[-5, -5, 65, 45])
+
+
+class PocketTests(unittest.TestCase):
+    def setUp(self):
+        self.commands = Commands()
+        self.border = self.commands.create_polyline([(0, 0), (60, 0), (60, 40), (0, 40)],
+                                                     True, **self.commands.guard())["entity_id"]
+        self.island = self.commands.create_circle((30, 20), 6, **self.commands.guard())["entity_id"]
+
+    def error(self, ids, settings, code):
+        state = self.commands.get_document()
+        with self.assertRaises(WorkbenchError) as raised:
+            self.commands.cam_preview(ids, settings, **self.commands.guard())
+        self.assertEqual(raised.exception.code, code)
+        self.assertEqual(self.commands.get_document(), state)
+
+    def test_rejects_unsupported_or_impossible_pockets_without_write(self):
+        c = self.commands
+        ids = [self.border, self.island]
+        triangle = c.create_polyline([(0, 0), (60, 0), (30, 50)], True, **c.guard())["entity_id"]
+        near_edge = c.create_circle((8, 20), 6, **c.guard())["entity_id"]
+        outside = c.create_circle((59, 20), 6, **c.guard())["entity_id"]
+        self.error([self.border], SETTINGS, "POCKET_SELECTION")
+        self.error([triangle, self.island], SETTINGS, "POCKET_RECTANGLE_REQUIRED")
+        self.error([self.border, outside], SETTINGS, "POCKET_ISLAND_OUTSIDE")
+        self.error([self.border, near_edge], SETTINGS, "POCKET_CLEARANCE")
+        self.error(ids, {**SETTINGS, "stepover_mm": 5}, "INVALID_STEPOVER")
+        self.error(ids, {**SETTINGS, "stepover_mm": 0.01}, "TOO_COMPLEX")
+        self.error(ids, {**SETTINGS, "stock_bounds_mm": [0, 0, 25, 40]}, "OUT_OF_BOUNDS")
+
+    def test_independent_minimum_distance_and_noncutting_transfers(self):
+        c = self.commands
+        state = c.get_document()
+        # Reverse selection order: geometry, not ordering, identifies the island.
+        result = c.cam_preview([self.island, self.border], SETTINGS, **c.guard())
+        self.assertEqual(c.get_document(), state)
+        self.assertEqual([layer["z_mm"] for layer in result["levels"]], [-1, -2, -2.5])
+        self.assertEqual(result["verification"], "analytic_2d_circle_island_clearance")
+        for layer in result["levels"]:
+            by_row = defaultdict(list)
+            for path in layer["paths"]:
+                self.assertEqual((path["entity_id"], path["island_entity_id"]), (self.border, self.island))
+                row = path["centerline"]
+                self.assertEqual(row["type"], "LINE")
+                x1, y = row["start"]
+                x2, ey = row["end"]
+                self.assertEqual(y, ey)
+                lo, hi = sorted((x1, x2))
+                # Point-to-segment distance for the horizontal paths; independent of clipping.
+                closest = min(max(30, lo), hi)
+                self.assertGreaterEqual(hypot(closest - 30, y - 20), 8)
+                self.assertGreaterEqual(lo, 2)
+                self.assertLessEqual(hi, 58)
+                self.assertTrue(2 <= y <= 38)
+                moved = path["motions"]
+                self.assertEqual([m["kind"] for m in moved[-3:]], ["approach", "cut", "retract"])
+                for motion in moved[:-3]:
+                    self.assertEqual(motion["kind"], "travel")
+                    self.assertEqual(motion["from_mm"][2], 6)
+                    self.assertEqual(motion["to_mm"][2], 6)
+                by_row[path["scan_row"]].append((lo, hi, y))
+            pairs = [segments for segments in by_row.values() if len(segments) == 2]
+            self.assertGreaterEqual(len(pairs), 4)
+            ys = sorted(seg[0][2] for seg in by_row.values())
+            self.assertLessEqual(max(b-a for a,b in zip(ys,ys[1:])), 3)
+            for segments in pairs:
+                a, b = sorted(segments)
+                self.assertLess(a[1], 30)
+                self.assertGreater(b[0], 30)
+
+    def test_offset_origin_persists_and_move_marks_old_preview_stale(self):
+        c = self.commands
+        settings = {**SETTINGS, "work_origin_mm": [10, 5], "stock_bounds_mm": [-15,-10,55,40]}
+        ids = [self.border, self.island]
+        guard = c.guard()
+        preview = c.cam_preview(ids, settings, **guard)
+        self.assertAlmostEqual(preview["levels"][0]["paths"][0]["centerline"]["start"][0], -7.999999)
+        saved = c.cam_commit(ids, settings, **guard, plan_hash=preview["plan_hash"], request_id="island-one")
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "island.cad.json"
+            c.save_project_as(p, **c.guard())
+            reopened = Commands()
+            reopened.open_project(p, **reopened.guard())
+            current = reopened.cam_get(reopened.document.id, saved["operation_id"])
+            self.assertEqual(current["preview"]["levels"], preview["levels"])
+            reopened.move_entities([self.island], (1,0), **reopened.guard())
+            self.assertTrue(reopened.cam_get(reopened.document.id, saved["operation_id"])["stale"])
+
+    def test_mcp_schema_and_desktop_render_share_raster_geometry(self):
+        import asyncio
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QPushButton
+        from engraving.desktop import WorkbenchWindow
+        from engraving.mcp_bridge import make_server
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            window = WorkbenchWindow(workspace)
+            try:
+                window.show()
+                c = window.commands
+                ids = [
+                    c.create_polyline([(0, 0), (60, 0), (60, 40), (0, 40)],
+                                      True, **c.guard())["entity_id"],
+                    c.create_circle((30, 20), 6, **c.guard())["entity_id"],
+                ]
+                c.select_entities(ids)
+                window.open_cam_preview()
+                app.processEvents()
+                dock = window._cam_dock
+                mode, mode_index = next((b, i) for b in dock.findChildren(QComboBox)
+                                        for i in range(b.count()) if b.itemText(i).startswith("口袋："))
+                mode.setCurrentIndex(mode_index)
+                stepover = next(f for f in dock.findChildren(QLineEdit) if f.accessibleName().startswith("步距"))
+                self.assertTrue(stepover.isEnabled())
+                button = next(b for b in dock.findChildren(QPushButton) if b.text() == "计算预览")
+                with patch.object(c, "cam_preview", wraps=c.cam_preview) as spy:
+                    button.click()
+                args, kwargs = spy.call_args
+                expected = c.cam_preview(*args, **kwargs)
+                self.assertEqual(len(window.canvas._cam_paths), len(expected["levels"][0]["paths"]))
+
+                async def wire():
+                    with patch("engraving.mcp_bridge.request_tool",
+                               side_effect=lambda ws, name, payload: {"ok": True, "result": c.call_local(name, payload, ws)}):
+                        reply = await make_server(workspace).call_tool("cam_preview", {
+                            "entity_ids": args[0], "spec": args[1], **kwargs,
+                        })
+                        self.assertEqual(reply.structured_content["result"]["levels"], expected["levels"])
+
+                asyncio.run(wire())
+            finally:
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
