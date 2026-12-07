@@ -70,3 +70,9 @@ MCP 和 CLI 参数使用 `"mode": "pocket_raster"`、`"stepover_mm": 3`，不传
 ## 删除保存的工序
 
 在「加工 → 删除保存的工序」选一项，明确确认后才删除，默认按钮为「取消」。MCP 的 `cam_delete(operation_id, document_id, expected_revision)` 需要完整工序 ID 和当前版本。只移除一条离线工序，不删除图形、文件或其他工序；和普通工程编辑一样支持撤销、重做和保存重开。
+
+## 原位重算过期工序
+
+从「加工 → 查看保存的工序」选一条过期工序，点「重算预览」查看新的分层叠图。只有点「确认更新原工序」才写工程；没确认就关面板不会更新。仍引用原对象，沿用原参数；对象缺失或新几何不合规时拒绝。更新后原工序的 ID 和顺序不变；可撤销、重做，使用常规「保存」持久化。
+
+AI 先用 `cam_list` 取得工序 ID 与版本，再用 `cam_refresh_preview(operation_id, document_id, expected_revision)`。核对返回的 `preview` 后，把 `refresh_hash` 和同一工程 ID、版本、工序 ID 传给 `cam_refresh_commit`。工程变动后重新预览；相同几何的确认返回 `changed: false`，不增加撤销记录。原创建请求仍按原契约重试，不会重复添加工序。

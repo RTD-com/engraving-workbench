@@ -29,4 +29,6 @@ $py = '.\.venv\Scripts\python.exe'
 | 011 | 凸直边无岛口袋 · 同批提交 `feat: preview convex polygon pockets`（前置 003、009） | `& $py -m unittest -v test_convex_pocket.ConvexPocketTests` | 三角形 (10,10)/(50,10)/(20,40) 和旋转矩形，Ø4 刀具、最大步距 3 mm。所有刀心端点离每条边至少 2 mm，重开及三入口结果一致；凹形、自交、弧段、塌缩、越界拒绝。人工选「凸多边形口袋：无岛」复核斜边内缩；Windows、原版待验。 |
 | 012 | 删除保存的离线工序 · 同批提交 `feat: delete saved CAM operations`（前置 001、008） | `& $py -m unittest -v test_cam_delete.CamDeleteTests` | 三条自制走线工序重排后删中间一条，其他工序顺序和刀路及图形不变，可撤销/重做及重开。人工在「加工」选删除，默认取消不写；完整 ID 才能通过 MCP，过期版本拒绝。Windows、原版待验。 |
 
+| 013 | 原位重算过期离线工序 · 同批提交 `feat: refresh stale CAM operations`（前置 001、008） | `& $py -m unittest -v test_cam_refresh.CamRefreshTests` | 三条走线加目标线 (20,5)–(20,30)，Ø4、深 2 mm、每层 1 mm；目标线右移 3 mm 后预览起点 (23,5)，预览不写，确认后原 ID、位置、参数和创建请求重试保留。桌面在「查看保存的工序」重算后检查叠图，再点确认；验证撤销/重做与重开。错误令牌、跨工序、过期版本、超范围和缺失几何均拒绝。开发自测通过；Windows、原版待验。 |
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。

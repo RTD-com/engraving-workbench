@@ -268,6 +268,19 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision)
 
     @server.strict_tool
+    def cam_refresh_preview(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """用现存引用几何及已存参数重算离线预览，不写工程。"""
+        return call("cam_refresh_preview", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def cam_refresh_commit(operation_id: str, document_id: str, expected_revision: NonNegativeInt,
+                           refresh_hash: str) -> dict[str, Any]:
+        """确认重算预览并原位更新所选工序；不改变工序 ID 或参数，可撤销。"""
+        return call("cam_refresh_commit", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision, refresh_hash=refresh_hash)
+
+    @server.strict_tool
     def join_contours(entity_ids: list[str], document_id: str, expected_revision: StrictInt,
                       tolerance_mm: StrictFloat = 0.01, preview: StrictBool = False) -> dict[str, Any]:
         """按毫米容差拼接开放轮廓。预览返回结果几何。"""

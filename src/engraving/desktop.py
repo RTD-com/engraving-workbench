@@ -776,10 +776,62 @@ class WorkbenchWindow(QMainWindow):
         layout.addWidget(self._cam_status)
         layout.addStretch(1)
         if row["stale"]:
-            self._cam_status.setText("引用几何已经变化或被删除；请重新生成。")
+            self._add_cam_refresh_controls(row["operation_id"], doc.id, layout, depth)
         else:
             self._render_cam_level(row["preview"], depth)
         dock.show()
+
+    def _add_cam_refresh_controls(self, operation_id, document_id, layout, depth):
+        status = self._cam_status
+        status.setText("引用几何已变化或被删除。可使用原参数重算，预览不会修改工程。")
+        calculate = QPushButton("重算预览")
+        apply = QPushButton("确认更新原工序")
+        layout.insertWidget(1, calculate)
+        layout.insertWidget(2, apply)
+        apply.setEnabled(False)
+        pending = None
+
+        def clear():
+            nonlocal pending
+            pending = None
+            apply.setEnabled(False)
+            depth.clear()
+            self._cam_stamp = None
+            self.canvas.set_cam_preview()
+
+        def preview():
+            nonlocal pending
+            clear()
+            guard = self.commands.guard()
+            if guard["document_id"] != document_id:
+                status.setText("当前工程已切换，请重新打开保存的工序。")
+                return
+            try:
+                result = self.commands.cam_refresh_preview(operation_id, **guard)
+            except WorkbenchError as error:
+                status.setText(str(error))
+                return
+            self._render_cam_level(result["preview"], depth)
+            pending = (guard, result)
+            apply.setEnabled(result["stale"])
+            status.setText("预览已重算，确认后才会更新原工序。" if result["stale"] else "工序已是最新。")
+
+        def commit():
+            if pending is None:
+                return
+            guard, result = pending
+            try:
+                self.commands.cam_refresh_commit(operation_id, **guard, refresh_hash=result["refresh_hash"])
+            except WorkbenchError as error:
+                clear()
+                status.setText(str(error))
+                return
+            clear()
+            self._render_cam_level(result["preview"], depth)
+            status.setText("原工序已更新，可撤销；请保存工程。")
+
+        calculate.clicked.connect(preview)
+        apply.clicked.connect(commit)
 
     def delete_saved_cam_operation(self):
         guard = self.commands.guard()
