@@ -630,7 +630,7 @@ class WorkbenchWindow(QMainWindow):
             offset = tuple(result["parameters"]["work_origin_mm"])
             paths, travel = [], []
             for item in result["levels"][index]["paths"]:
-                row = item["centerline"]
+                row = item.get("footprint") or item["centerline"]
                 paths.append(translate(geometry_from_dict(row["type"], row), offset))
                 for motion in item["motions"]:
                     if motion["kind"] == "travel":
@@ -666,6 +666,7 @@ class WorkbenchWindow(QMainWindow):
             ("闭环：不补偿", ("closed_profile", "none")),
             ("线上：单线 / 曲线", ("on_line", "none")),
             ("口袋：矩形外框（可选圆岛）", ("pocket_raster", "none")),
+            ("钻孔：等直径圆心", ("drill_points", "none")),
         ):
             mode.addItem(title, value)
         form.addRow("方式", mode)
@@ -717,7 +718,8 @@ class WorkbenchWindow(QMainWindow):
                 return
             pending.update(spec=spec, result=result, guard=current)
             self._render_cam_level(result, depth)
-            self._cam_status.setText(f"{len(result['levels'])} 层 · 绿实线刀心，紫虚线空移。仅离线预览。")
+            solid = "钻孔投影" if spec["mode"] == "drill_points" else "刀心"
+            self._cam_status.setText(f"{len(result['levels'])} 层 · 绿实线{solid}，紫虚线空移。仅离线预览。")
             commit_button.setEnabled(True)
 
         def commit():

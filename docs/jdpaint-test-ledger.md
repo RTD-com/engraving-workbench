@@ -22,5 +22,6 @@ $py = '.\.venv\Scripts\python.exe'
 | 004 | 回归测试稳定性修订 · `bf873f01869a3c6ed474609174d57393d39c01a0` | `& $py -m unittest -v test_desktop.DesktopTests.test_top_command_tabs_open_on_hover_and_share_original_actions test_trace_desktop.TraceDesktopTests.test_large_scan_stays_available_for_selecting_a_region` | 两菜单均实际展开并可关闭，大图 ROI 仍能进 review 并保留闭合轮廓；真实鼠标行为单独实测。 |
 | 005 | 矩形多圆岛 · `fa3dbbcb8e7fe97067c73aa3feb9b3c9f0b94b15` | `& $py -m unittest -v test_pocket.PocketTests.test_two_islands_split_the_same_scan_and_reload test_pocket.PocketTests.test_denies_multi_island_tangency_and_narrow_clearance test_pocket.PocketTests.test_mcp_schema_and_desktop_render_share_raster_geometry` | 双岛穿越行拆三段，保留余量，拒绝过窄或越界；桌面与 MCP 结果一致，重开保留预览。 |
 | 006 | 口袋 AI 预检 · 同批提交 `fix: inspect all pocket islands`（前置 005） | `& $py -m unittest -v test_pocket.PocketTests.test_inspection_reports_zero_one_and_multiple_islands` | 60×40 矩形选 0、1、2 圆岛，外框在前、岛按 ID 排序且不写工程；只选圆岛返回 POCKET_SELECTION。开发自测见本批，Windows 与原版待验。 |
+| 007 | 等直径离线钻孔 · 同批提交 `feat: preview fixed diameter drilling`（前置 001、006） | `& $py -m unittest -v test_drill.DrillTests` | Ø4 两孔，工件原点 (10,5)，深度 2.5 mm、分层上限 1 mm。工作坐标 (10,10)/(35,20)，三深度、竖直预览且重开可读；非圆、圆心重复、径不符或投影越界拒绝。人工打开加工面板确认绿圈为投影；Windows、原版待验。 |
 
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。

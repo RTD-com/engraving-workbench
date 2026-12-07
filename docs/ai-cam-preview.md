@@ -46,3 +46,7 @@ MCP 和 CLI 参数使用 `"mode": "pocket_raster"`、`"stepover_mm": 3`，不传
 - 不修改发布流程，不包含原软件安装文件、帮助副本、凭证或用户图纸。原版行为比对需要可信、授权的目标构建和独立样件。
 
 矩形外框内可以选 0 到 8 个圆岛。多圆岛输出包含排序后的 `island_entity_ids`，验证标识为 `analytic_2d_multiple_circle_island_clearance`。保留既有单岛结果字段 `island_entity_id`。刀具补偿后岛与岛有接触或重叠时，返回 `POCKET_ISLAND_CLEARANCE`；不猜测狭缝的加工方式。
+
+## 等直径圆心钻孔（仅离线）
+
+选取一个或多个闭合圆，选择「钻孔：等直径圆心」。MCP 和 CLI 使用 `mode: "drill_points"`，每个目标圆直径必须等于本工序刀径。预检返回圆心和直径（图纸坐标）；预览按 X、Y 排序，按深度层列出工作原点相对坐标的 `drill_xy_mm`、用于绘制的 `footprint` 及竖直下刀/退刀。图上的圆是钻孔投影，不是圆形运动路径。重复圆心、非圆对象、直径不匹配、投影越出毛坯会拒绝预览。

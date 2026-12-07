@@ -2,11 +2,12 @@
 
 from decimal import Decimal, ROUND_CEILING
 from hashlib import sha256
+from math import hypot
 import json
 
 from .document import Entity, WorkbenchError
 from . import pocket
-from .geometry import Polyline, bounds_of, geometry_dict, geometry_type, number, point, translate
+from .geometry import Circle, Polyline, bounds_of, geometry_dict, geometry_type, number, point, translate
 from .regions import (
     _bounds, _overlapping_pairs, _ring, offset_contour,
 )
@@ -50,8 +51,8 @@ def parameters(spec: dict) -> dict:
     if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm"}:
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数缺失或包含未知字段。")
     mode = spec["mode"]
-    if mode not in ("on_line", "closed_profile", "pocket_raster"):
-        raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓和矩形口袋。")
+    if mode not in ("on_line", "closed_profile", "pocket_raster", "drill_points"):
+        raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓、矩形口袋和圆心钻孔。")
     compensation = spec.get("compensation", "auto" if mode == "closed_profile" else "none")
     if compensation not in ("auto", "inside", "outside", "none") or (mode != "closed_profile" and compensation != "none"):
         raise WorkbenchError("INVALID_ARGUMENT", "只有闭环轮廓支持显式补偿；口袋自动保留外框和岛。")
@@ -111,13 +112,35 @@ def _segment_count(geometry):
     return len(segments_of(geometry))
 
 
+def _drill_targets(entities: list[Entity]) -> list[Entity]:
+    if len(entities) > MAX_SEGMENTS:
+        raise WorkbenchError("TOO_COMPLEX", f"钻孔预览最多接受 {MAX_SEGMENTS} 个圆。")
+    if not entities or any(not isinstance(e.geometry, Circle) for e in entities):
+        raise WorkbenchError("DRILL_CIRCLE_REQUIRED", "钻孔预览只接受圆形目标。")
+    ordered = sorted(entities, key=lambda e: (*e.geometry.center, e.id))
+    centers = [e.geometry.center for e in ordered]
+    for i, (x, y) in enumerate(centers):
+        for j in range(i):
+            px, py = centers[j]
+            if hypot(x - px, y - py) <= EPSILON:
+                raise WorkbenchError("DRILL_DUPLICATE_CENTER", "钻孔目标不能共享圆心。")
+    return ordered
+
+
 def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
-    if mode not in ("on_line", "closed_profile", "pocket_raster"):
+    if mode not in ("on_line", "closed_profile", "pocket_raster", "drill_points"):
         raise WorkbenchError("INVALID_ARGUMENT", "未知刀路模式。")
     if not entities or len({e.id for e in entities}) != len(entities):
         raise WorkbenchError("INVALID_ARGUMENT", "请选择非空且不重复的对象。")
     if len(entities) > MAX_SEGMENTS or sum(_segment_count(e.geometry) for e in entities) > MAX_SEGMENTS:
         raise WorkbenchError("TOO_COMPLEX", f"一次预览最多支持 {MAX_SEGMENTS} 个几何段。")
+    if mode == "drill_points":
+        return {"units": "mm", "contours": [
+            {"entity_id": e.id, "closed": True, "nesting_depth": None,
+             "role": "drill_target", "center_mm": list(e.geometry.center),
+             "diameter_mm": e.geometry.radius * 2}
+            for e in _drill_targets(entities)
+        ]}
     if mode == "pocket_raster":
         border, islands = pocket.identify(entities)
         return {"units": "mm", "contours": [
@@ -156,7 +179,19 @@ def preview(entities: list[Entity], spec: dict) -> dict:
     spec = parameters(spec)
     mode = spec["mode"]
     verification = "cutter_center_xy_bounds_only"
-    if mode == "pocket_raster":
+    if mode == "drill_points":
+        diameter = spec["tool_diameter_mm"]
+        verification = "analytic_2d_drill_footprint_bounds"
+        coords = []
+        for entity in _drill_targets(entities):
+            target = entity.geometry
+            if abs(target.radius * 2 - diameter) > EPSILON:
+                raise WorkbenchError("DRILL_DIAMETER_MISMATCH", "目标圆直径必须等于本工序刀径。")
+            footprint = translate(Circle(target.center, diameter / 2),
+                                  tuple(-v for v in spec["work_origin_mm"]))
+            coords.append(({"entity_id": entity.id, "closed": True, "nesting_depth": None,
+                            "role": "drill_target"}, footprint, "none", bounds_of(footprint)))
+    elif mode == "pocket_raster":
         border, islands, lines = pocket.raster_lines(entities, spec["tool_diameter_mm"] / 2,
                                                    spec["stepover_mm"], tuple(spec["work_origin_mm"]))
         if len(islands) > 1:
@@ -219,20 +254,24 @@ def preview(entities: list[Entity], spec: dict) -> dict:
         z = -float(min(depth, step * index))
         paths = []
         for row, geom, side, bb in coords:
-            edges = segments_of(geom)
-            start = list(edges[0].start)
-            end = list(edges[-1].end)
-            if row["closed"]:
-                end = start
+            drilling = mode == "drill_points"
+            if drilling:
+                start = end = list(geom.center)
+                draw_fields = {"drill_xy_mm": start, "footprint": serialized_shape(geom)}
+            else:
+                edges = segments_of(geom)
+                start = list(edges[0].start)
+                end = start if row["closed"] else list(edges[-1].end)
+                draw_fields = {"centerline": serialized_shape(geom)}
             motions = []
             if last_xy is not None and last_xy != start:
                 motions.append({"kind": "travel", "from_mm": [*last_xy, safe_z], "to_mm": [*start, safe_z]})
             motions.extend((
-                {"kind": "approach", "from_mm": [*start, safe_z], "to_mm": [*start, z]},
-                {"kind": "cut", "z_mm": z},
+                {"kind": "drill" if drilling else "approach", "from_mm": [*start, safe_z], "to_mm": [*start, z]},
+                *(() if drilling else ({"kind": "cut", "z_mm": z},)),
                 {"kind": "retract", "from_mm": [*end, z], "to_mm": [*end, safe_z]},
             ))
-            paths.append({**row, "side": side, "centerline": serialized_shape(geom),
+            paths.append({**row, "side": side, **draw_fields,
                           "bounds_mm": bb.as_dict(), "motions": motions})
             last_xy = end
         levels.append({"z_mm": z, "paths": paths})
