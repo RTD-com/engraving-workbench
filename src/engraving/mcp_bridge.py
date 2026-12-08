@@ -406,6 +406,17 @@ def make_server(workspace: Path) -> MCPServer:
                     alignment=alignment, letter_spacing_mm=letter_spacing_mm,
                     document_id=document_id, expected_revision=expected_revision)
 
+    @server.strict_tool
+    def create_arc_text_outlines(text: str, font_family: str, height_mm: StrictFloat, arc_entity_id: str,
+                                 document_id: str, expected_revision: StrictInt, layer: str = "0",
+                                 preview: StrictBool = False, alignment: Literal["left", "center", "right"] = "left",
+                                 letter_spacing_mm: StrictFloat = 0, reverse: StrictBool = False) -> dict[str, Any]:
+        """沿指定单圆弧布置单行闭合字形轮廓，预览不写入，保留原圆弧。"""
+        return call("create_arc_text_outlines", text=text, font_family=font_family, height_mm=height_mm,
+                    arc_entity_id=arc_entity_id, document_id=document_id, expected_revision=expected_revision,
+                    layer=layer, preview=preview, alignment=alignment, letter_spacing_mm=letter_spacing_mm,
+                    reverse=reverse)
+
     @server.tool(structured_output=True)
     def move_entities(entity_ids: list[str], delta_mm: list[float],
                       document_id: str, expected_revision: int) -> dict[str, Any]:

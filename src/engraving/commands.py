@@ -38,7 +38,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "offset_contours", "boolean_contours", "list_layers", "create_layer", "update_layer", "delete_layer",
-    "set_entity_style", "measure_geometry", "create_text_outlines", "array_polar", "distribute_entities",
+    "set_entity_style", "measure_geometry", "create_text_outlines", "create_arc_text_outlines", "array_polar", "distribute_entities",
     "check_layout_frame", "cam_inspect", "cam_preview", "cam_commit", "cam_get", "cam_list", "cam_reorder", "cam_delete",
     "cam_refresh_preview", "cam_refresh_commit",
 } | TRACE_TOOLS
@@ -927,6 +927,24 @@ class Commands:
                                                         alignment=alignment, letter_spacing_mm=letter_spacing_mm))
         template = Entity("", shapes[0], destination.name)
         return self._edit_paths(doc, [(template, shapes)], preview=preview, keep_original=True)
+
+    def create_arc_text_outlines(self, text: str, font_family: str, height_mm, arc_entity_id: str, *,
+                                 layer="0", alignment="left", letter_spacing_mm=0, reverse=False,
+                                 preview=False, document_id: str, expected_revision: int) -> dict:
+        from .glyphs import text_contours
+
+        doc = self._write_guard(document_id, expected_revision)
+        if type(reverse) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "反向布字选项需要布尔值。")
+        guide = self._entities(doc, [arc_entity_id])[0].geometry
+        if not isinstance(guide, Arc):
+            raise WorkbenchError("INVALID_TEXT_GUIDE", "请选择一条圆弧作为文字基线。")
+        destination = self._target_layer(doc, layer)
+        shapes = self._calculate(lambda: text_contours(text, font_family, height_mm, (0, 0), arc=guide,
+                                                        alignment=alignment, letter_spacing_mm=letter_spacing_mm,
+                                                        reverse=reverse))
+        return self._edit_paths(doc, [(Entity("", shapes[0], destination.name), shapes)],
+                                preview=preview, keep_original=True)
 
     def move_entities(self, entity_ids: list[str], delta_mm, *, document_id: str, expected_revision: int) -> dict:
         doc = self._write_guard(document_id, expected_revision)
