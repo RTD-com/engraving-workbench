@@ -68,6 +68,8 @@ async def exercise_curved_panel(test, request, workspace, *, gap=0):
         test.assertFalse(reply["ok"], reply)
         test.assertEqual(reply["error"]["code"], code, reply)
 
+    # A real desktop already owns a workspace lock before this fixture runs.
+    baseline_entries = {p.name for p in workspace.iterdir()}
     source = workspace / SOURCE_NAME
     write_curved_panel(source, gap=gap)
     original = sha256(source.read_bytes()).hexdigest()
@@ -112,7 +114,7 @@ async def exercise_curved_panel(test, request, workspace, *, gap=0):
         await refuses("OPEN_CONTOUR", "cam_preview", **opts)
         test.assertEqual((await ok("cam_list", document_id=doc_id))["operations"], [])
         test.assertEqual(sha256(source.read_bytes()).hexdigest(), original)
-        test.assertEqual({p.name for p in workspace.iterdir() if p.is_file()}, {SOURCE_NAME})
+        test.assertEqual({p.name for p in workspace.iterdir()}, baseline_entries | {SOURCE_NAME})
         return
 
     points = [tuple(v[:2]) for v in ring["vertices"]]
@@ -183,7 +185,7 @@ async def exercise_curved_panel(test, request, workspace, *, gap=0):
     await refuses("OUTPUT_EXISTS", "export_dxf", path=SOURCE_NAME, **guard(restored))
     test.assertEqual(sha256(source.read_bytes()).hexdigest(), original)
     test.assertEqual((workspace / PROJECT_NAME).read_bytes(), frozen)
-    test.assertEqual({p.name for p in workspace.iterdir() if p.is_file()}, {SOURCE_NAME, PROJECT_NAME, OUTPUT_NAME})
+    test.assertEqual({p.name for p in workspace.iterdir()}, baseline_entries | {SOURCE_NAME, PROJECT_NAME, OUTPUT_NAME})
     reread = ezdxf.readfile(workspace / OUTPUT_NAME)
     test.assertEqual(reread.dxfversion, "AC1009")
     outside, inside = reread.modelspace()
@@ -194,9 +196,13 @@ async def exercise_curved_panel(test, request, workspace, *, gap=0):
 
 
 class CurvedPartRoundTripTests(unittest.TestCase):
-    def run_synthetic(self, *, gap=0):
+    def run_synthetic(self, *, gap=0, existing_lock=False):
         with TemporaryDirectory() as folder:
             workspace = Path(folder).resolve()
+            lock = workspace / ".engraving.lock"
+            marker = b"pre-existing desktop workspace lock"
+            if existing_lock:
+                lock.write_bytes(marker)
             commands = Commands()
             server = make_server(workspace)
 
@@ -211,9 +217,14 @@ class CurvedPartRoundTripTests(unittest.TestCase):
 
             with patch("engraving.mcp_bridge.request_tool", side_effect=dispatch):
                 asyncio.run(exercise_curved_panel(self, request, workspace, gap=gap))
+            if existing_lock:
+                self.assertEqual(lock.read_bytes(), marker)
 
     def test_curved_edge_panel_over_public_mcp(self):
         self.run_synthetic()
 
     def test_gap_is_not_silently_turned_into_a_closed_toolpath(self):
         self.run_synthetic(gap=0.25)
+
+    def test_existing_workspace_lock_is_not_counted_as_a_generated_artifact(self):
+        self.run_synthetic(existing_lock=True)
