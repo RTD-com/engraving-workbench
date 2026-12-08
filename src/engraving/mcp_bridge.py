@@ -10,6 +10,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 from PySide6.QtCore import QCoreApplication
 
+from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT
 from .local_ipc import request_tool
 from .precision import AlignMode, SnapKind
@@ -343,6 +344,17 @@ def make_server(workspace: Path) -> MCPServer:
         """生成离线刀心与分层预览。闭环可指定走向和起点；不写工程、不生成控制器程序。"""
         return call("cam_preview", entity_ids=entity_ids, document_id=document_id,
                     expected_revision=expected_revision, spec=spec.model_dump(exclude_none=True, exclude_unset=True))
+
+    @server.strict_tool
+    def cam_audit(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
+                  expected_revision: NonNegativeInt, plan_hash: str,
+                  level_index: NonNegativeInt, path_index: NonNegativeInt,
+                  offset: NonNegativeInt = 0,
+                  limit: Annotated[StrictInt, Field(ge=1, le=MAX_AUDIT_PAGE)] = 32) -> dict[str, Any]:
+        """按原顺序核查一层一条刀路的直线和真圆弧；仅离线只读，索引从 0 起。"""
+        return call("cam_audit", entity_ids=entity_ids, spec=spec.model_dump(exclude_none=True, exclude_unset=True),
+                    document_id=document_id, expected_revision=expected_revision, plan_hash=plan_hash,
+                    level_index=level_index, path_index=path_index, offset=offset, limit=limit)
 
     @server.strict_tool
     def cam_commit(entity_ids: list[str], spec: CamPreviewInput, document_id: str,

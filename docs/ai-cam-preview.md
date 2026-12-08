@@ -9,7 +9,7 @@
 3. 「计算预览」不改工程。分层选择器显示刀心实线与空移虚线。保存工序后，再使用常规「保存」持久化。当引用实体删除或其几何改变时，已存工序显示过期。
 4. 已存工序可用「加工 → 查看保存的工序」重新预览。保存的工序随撤销/重做；普通无工序工程继续使用 v2，有工序用 v3。老程序不能读含 v3 工序的文件；用 DXF 只移交几何，不能移交工序。
 
-MCP 工具：`cam_inspect`、`cam_preview`、`cam_commit`、`cam_list`、`cam_get`。先 `get_document` 取得文档和修订，再明确传入实体 ID。预览返回 `plan_hash`；保存使用同一参数、同一工程、同一版本与唯一的 `request_id`。同一个有效请求重复交付不会写两次；不要用旧哈希提交不同内容。修改、重开后先重新读取状态。错误会给出稳定代码，例如 `OPEN_CONTOUR`、`DUPLICATE_EDGE`、`SELF_INTERSECTION`、`AMBIGUOUS_NESTING`、`OFFSET_COLLAPSE`、`OUT_OF_BOUNDS` 或 `STALE_DOCUMENT`。
+MCP 工具：`cam_inspect`、`cam_preview`、`cam_audit`、`cam_commit`、`cam_list`、`cam_get`。先 `get_document` 取得文档和修订，再明确传入实体 ID。预览返回 `plan_hash`；保存使用同一参数、同一工程、同一版本与唯一的 `request_id`。同一个有效请求重复交付不会写两次；不要用旧哈希提交不同内容。修改、重开后先重新读取状态。错误会给出稳定代码，例如 `OPEN_CONTOUR`、`DUPLICATE_EDGE`、`SELF_INTERSECTION`、`AMBIGUOUS_NESTING`、`OFFSET_COLLAPSE`、`OUT_OF_BOUNDS` 或 `STALE_DOCUMENT`。
 
 ### 从外部图纸开始，不依赖鼠标选区
 
@@ -50,6 +50,14 @@ MCP 工具：`cam_inspect`、`cam_preview`、`cam_commit`、`cam_list`、`cam_ge
 ### 闭合轮廓起点（仅离线）
 
 闭环模式可填「起点参考 X,Y (mm)」。填的是**工件坐标**（图纸坐标减工件原点），不是图纸绝对坐标。MCP 与 CLI 参数为 `"start_near_mm": [X, Y]`，省略沿用原计算的起点。每条闭环各自选补偿后最近的现有刀路节点；等距按工件坐标较小的 X、再较小的 Y 选择，不受顺逆时针影响。整圆使用既有东、西两个半圆接点。参考点不投影到刀路、不切开圆弧，也不改变圆弧、刀径补偿、孔优先或分层。桌面显示第一条轮廓的实际起点，API 可从每条 `approach` 的 `from_mm` 读取其实际起点与安全 Z。修改后必须重新预览；线上、口袋和钻孔不能指定此参数。
+
+### 逐段核查刀路（MCP，只读）
+
+先用 `cam_preview` 获取 `plan_hash`。调用 `cam_audit` 时，传入**相同的** `entity_ids`、`spec`、`document_id` 和 `expected_revision`，加上该哈希，以及从 **0** 起的 `level_index`（深度层）和 `path_index`（该层按预览排列的路径，不是输入对象顺序）。仅支持固定深度的 `closed_profile` 和 `on_line`。翻页时保持这些字段不变，用 `next_offset` 传入下一页的 `offset`，为 `null` 即此路径读完。默认每页 32 行、最多 64 行；层、路径或偏移越界返回 `AUDIT_RANGE`，版本或预览不匹配时重新获取预览并从第 0 行开始。
+
+每行 `start_mm`、`end_mm` 是工件坐标 XYZ；真圆弧附带 `center_mm`、`radius_mm`、`sweep_deg`，从 +Z 看，正角逆时针、负角顺时针。保留现有顺序、起点和分层，不把弧拆成折线，也不添加原预览没有的起始动作。`cut_length_mm` 为该条路径全部切削段的解析长度，不含 `travel`（空移）、`approach`（下刀）、`retract`（提刀）。出现不连续时返回 `AUDIT_DISCONTINUITY`，不会自动补线。
+
+这只是对预览几何的核查，不评估机器插补、刀具/夹具碰撞或切削安全，不写文件或工序，也不生成机器可执行的路径。
 
 ## 矩形口袋预览（可选圆岛）
 

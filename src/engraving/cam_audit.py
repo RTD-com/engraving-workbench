@@ -1,0 +1,81 @@
+"""Read-only analytical view of a fixed-depth CAM preview, not machine instructions."""
+
+from math import fsum, isfinite
+
+from .document import WorkbenchError
+from .geometry import geometry_from_dict
+from .segments import segments_of
+
+MAX_AUDIT_PAGE = 64
+
+
+def validate_options(plan_hash: str, level_index: int, path_index: int, offset: int, limit: int) -> None:
+    if (not isinstance(plan_hash, str) or len(plan_hash) != 64
+            or any(c not in "0123456789abcdef" for c in plan_hash)):
+        raise WorkbenchError("INVALID_ARGUMENT", "需要 cam_preview 返回的完整预览哈希。")
+    if (any(type(n) is not int or n < 0 for n in (level_index, path_index, offset))
+            or type(limit) is not int or not 1 <= limit <= MAX_AUDIT_PAGE):
+        raise WorkbenchError("INVALID_ARGUMENT", f"层、路径和偏移从 0 起，每页 1 至 {MAX_AUDIT_PAGE} 行。")
+
+
+def audit_page(preview: dict, level_index: int, path_index: int, offset: int, limit: int) -> dict:
+    """Select one depth and one path in the original execution order."""
+    levels = preview["levels"]
+    if level_index >= len(levels):
+        raise WorkbenchError("AUDIT_RANGE", "深度层索引超出预览范围。")
+    level = levels[level_index]
+    paths = level["paths"]
+    if path_index >= len(paths):
+        raise WorkbenchError("AUDIT_RANGE", "路径索引超出所选深度层范围。")
+    path = paths[path_index]
+    z = level["z_mm"]
+    shape = path["centerline"]
+    segments = segments_of(geometry_from_dict(shape["type"], shape))
+    motions = path["motions"]
+    total = len(segments) + len(motions) - 1  # replace the one cut marker with its geometry
+    if offset >= total:
+        raise WorkbenchError("AUDIT_RANGE", "行偏移超出所选路径范围。")
+
+    def rows():
+        for motion in motions:
+            kind = motion["kind"]
+            if kind != "cut":
+                yield {"motion": kind, "geometry": "line",
+                       "start_mm": motion["from_mm"], "end_mm": motion["to_mm"]}
+                continue
+            for segment in segments:
+                row = {"motion": "cut", "geometry": "line",
+                       "start_mm": [*segment.start, z], "end_mm": [*segment.end, z]}
+                if arc := segment.arc:
+                    row.update(geometry="arc", center_mm=[*arc.center, z],
+                               radius_mm=arc.radius, sweep_deg=arc.sweep)
+                yield row
+
+    page = []
+    previous = None
+    for index, row in enumerate(rows()):
+        if previous is not None and previous != row["start_mm"]:
+            raise WorkbenchError("AUDIT_DISCONTINUITY", "预览几何与动作端点未连续，不自动添加连接段。")
+        previous = row["end_mm"]
+        if offset <= index < offset + limit:
+            page.append({"row_index": index, **row})
+
+    try:
+        cut_length = fsum(segment.length for segment in segments)
+    except OverflowError as exc:
+        raise WorkbenchError("AUDIT_GEOMETRY", "预览切削段长度超出可表示范围。") from exc
+    if not isfinite(cut_length):
+        raise WorkbenchError("AUDIT_GEOMETRY", "预览切削段长度超出可表示范围。")
+    return {
+        "schema_version": 1, "scope": preview["scope"], "units": preview["units"],
+        "document_id": preview["document_id"], "revision": preview["revision"],
+        "plan_hash": preview["plan_hash"], "mode": preview["parameters"]["mode"],
+        "work_origin_mm": preview["parameters"]["work_origin_mm"],
+        "level_count": len(levels), "level_index": level_index, "z_mm": z,
+        "path_count": len(paths), "path_index": path_index,
+        "entity_id": path["entity_id"], "role": path["role"], "closed": path["closed"],
+        "side": path["side"], "cut_length_mm": cut_length,
+        "total_rows": total, "offset": offset,
+        "next_offset": offset + len(page) if offset + len(page) < total else None,
+        "rows": page,
+    }
