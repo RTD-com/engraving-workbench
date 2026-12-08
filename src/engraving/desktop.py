@@ -740,6 +740,7 @@ class WorkbenchWindow(QMainWindow):
         dock, layout, form, depth = self._make_cam_panel()
         guard = self.commands.guard()
         mode = QComboBox()
+        mode.setAccessibleName("刀路方式")
         for title, value in (
             ("闭环：外边外补偿、孔内补偿", ("closed_profile", "auto")),
             ("闭环：全部向内补偿", ("closed_profile", "inside")),
@@ -755,6 +756,11 @@ class WorkbenchWindow(QMainWindow):
         ):
             mode.addItem(title, value)
         form.addRow("方式", mode)
+        direction = QComboBox()
+        direction.setAccessibleName("闭环刀路走向")
+        for label, key in (("沿用原走向", "preserve"), ("顺时针", "clockwise"), ("逆时针", "counterclockwise")):
+            direction.addItem(label, key)
+        form.addRow("走向（仅闭环）", direction)
         fields = {}
         for key, title, initial in (
                 ("tool_diameter_mm", "刀径 (mm)", 4),
@@ -797,6 +803,8 @@ class WorkbenchWindow(QMainWindow):
                         for key, f in fields.items()
                         if key != "stepover_mm" or mode.currentData()[0] in ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket")}
                 spec["mode"], spec["compensation"] = mode.currentData()
+                if spec["mode"] == "closed_profile":
+                    spec["direction"] = direction.currentData()
                 result = self.commands.cam_preview(ids, spec, **current)
             except (ValueError, OverflowError, WorkbenchError) as error:
                 self._cam_status.setText(str(error))
@@ -804,7 +812,8 @@ class WorkbenchWindow(QMainWindow):
             pending.update(spec=spec, result=result, guard=current)
             self._render_cam_level(result, depth)
             solid = "钻孔投影" if spec["mode"] == "drill_points" else "刀心"
-            self._cam_status.setText(f"{len(result['levels'])} 层 · 绿实线{solid}，紫虚线空移。仅离线预览。")
+            travel_order = f" · {direction.currentText()}" if spec["mode"] == "closed_profile" else ""
+            self._cam_status.setText(f"{len(result['levels'])} 层{travel_order} · 绿实线{solid}，紫虚线空移。仅离线预览。")
             commit_button.setEnabled(True)
 
         def commit():
@@ -828,9 +837,11 @@ class WorkbenchWindow(QMainWindow):
         for field in fields.values():
             field.textChanged.connect(invalidate)
         def mode_changed():
+            direction.setEnabled(mode.currentData()[0] == "closed_profile")
             fields["stepover_mm"].setEnabled(mode.currentData()[0] in ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket"))
             invalidate()
 
+        direction.currentIndexChanged.connect(invalidate)
         mode.currentIndexChanged.connect(mode_changed)
         mode_changed()
         dock.show()
@@ -859,6 +870,10 @@ class WorkbenchWindow(QMainWindow):
             self._add_cam_refresh_controls(row["operation_id"], doc.id, layout, depth)
         else:
             self._render_cam_level(row["preview"], depth)
+            direction = row["parameters"].get("direction")
+            if direction is not None:
+                label = "顺时针" if direction == "clockwise" else "逆时针"
+                self._cam_status.setText(f"{label} · 仅离线预览。")
         dock.show()
 
     def _add_cam_refresh_controls(self, operation_id, document_id, layout, depth):

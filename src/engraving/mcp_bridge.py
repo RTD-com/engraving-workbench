@@ -55,6 +55,7 @@ class CamPreviewInput(BaseModel):
 
     mode: Literal["on_line", "closed_profile", "pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket", "drill_points"]
     compensation: Literal["auto", "inside", "outside", "none"] | None = None
+    direction: Literal["preserve", "clockwise", "counterclockwise"] = "preserve"
     stepover_mm: Annotated[StrictFloat, Field(gt=0)] | None = None
     tool_diameter_mm: Annotated[StrictFloat, Field(gt=0)]
     depth_mm: Annotated[StrictFloat, Field(gt=0)]
@@ -336,16 +337,16 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def cam_preview(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
                     expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """生成离线刀心与分层预览。不写工程、不生成控制器程序。"""
+        """生成离线刀心与分层预览。闭环可指定走向；不写工程、不生成控制器程序。"""
         return call("cam_preview", entity_ids=entity_ids, document_id=document_id,
-                    expected_revision=expected_revision, spec=spec.model_dump(exclude_none=True))
+                    expected_revision=expected_revision, spec=spec.model_dump(exclude_none=True, exclude_unset=True))
 
     @server.strict_tool
     def cam_commit(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
                    expected_revision: NonNegativeInt, plan_hash: str, request_id: str) -> dict[str, Any]:
         """保存与当前预览哈希匹配的离线工序，支持请求重试和撤销。"""
         return call("cam_commit", entity_ids=entity_ids, document_id=document_id, expected_revision=expected_revision,
-                    spec=spec.model_dump(exclude_none=True), plan_hash=plan_hash, request_id=request_id)
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), plan_hash=plan_hash, request_id=request_id)
 
     @server.strict_tool
     def cam_get(document_id: str, operation_id: str) -> dict[str, Any]:
