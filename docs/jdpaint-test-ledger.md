@@ -28,9 +28,8 @@ $py = '.\.venv\Scripts\python.exe'
 | 010 | 同心圆环口袋 · 同批提交 `feat: preview concentric annular pockets`（前置 005、009） | `& $py -m unittest -v test_annular_pocket.AnnularPocketTests` | Ø24 外圆、Ø8 同心岛、Ø4 刀具、3 mm 最大步距：七行，中间五行被拆成两段；各切削段距圆心大于 6 mm、端点小于 10 mm。人工选择「圆环口袋：同心圆」检查中间断开；偏心、余量不足和超毛坯拒绝，Windows、原版待验。 |
 | 011 | 凸直边无岛口袋 · 同批提交 `feat: preview convex polygon pockets`（前置 003、009） | `& $py -m unittest -v test_convex_pocket.ConvexPocketTests` | 三角形 (10,10)/(50,10)/(20,40) 和旋转矩形，Ø4 刀具、最大步距 3 mm。所有刀心端点离每条边至少 2 mm，重开及三入口结果一致；凹形、自交、弧段、塌缩、越界拒绝。人工选「凸多边形口袋：无岛」复核斜边内缩；Windows、原版待验。 |
 | 012 | 删除保存的离线工序 · 同批提交 `feat: delete saved CAM operations`（前置 001、008） | `& $py -m unittest -v test_cam_delete.CamDeleteTests` | 三条自制走线工序重排后删中间一条，其他工序顺序和刀路及图形不变，可撤销/重做及重开。人工在「加工」选删除，默认取消不写；完整 ID 才能通过 MCP，过期版本拒绝。Windows、原版待验。 |
-
 | 013 | 原位重算过期离线工序 · 同批提交 `feat: refresh stale CAM operations`（前置 001、008） | `& $py -m unittest -v test_cam_refresh.CamRefreshTests` | 三条走线加目标线 (20,5)–(20,30)，Ø4、深 2 mm、每层 1 mm；目标线右移 3 mm 后预览起点 (23,5)，预览不写，确认后原 ID、位置、参数和创建请求重试保留。桌面在「查看保存的工序」重算后检查叠图，再点确认；验证撤销/重做与重开。错误令牌、跨工序、过期版本、超范围和缺失几何均拒绝。开发自测通过；Windows、原版待验。 |
-
 | 014 | 圆形外框加单个偏心圆岛 · 同批提交 `feat: preview eccentric circular island pockets`（前置 009、010、013） | `& $py -m unittest -v test_eccentric_pocket.EccentricPocketTests test_round_pocket.RoundPocketTests test_annular_pocket.AnnularPocketTests` | 外圆 (30,20) Ø28、岛 (34,23) Ø6，Ø4 刀具、最大步距 3 mm、原点 (10,−5)：八行，第 4–7 行各断为两段，端点距外圆心小于 12 mm，整段距岛心大于 5 mm，跨岛为空移。桌面选「圆形口袋：偏心圆岛」核对偏移方向与断行；预检、CLI、MCP、重开结果一致。相切、交叉、补偿后通道不足、超毛坯拒绝。同心和无岛原样件不变；开发自测通过，Windows、原版待验。 |
+| 015 | 单行文字直排：附加字距及基线对齐 · 同批提交 `feat: lay out straight text outlines`（前置：既有文字轮廓 DRAW-10） | `& $py -m unittest -v test_text_layout.TextLayoutTests test_drawing_data.GlyphOutlineTests` | 自制 HH，字高 20 mm、锚点 (100,30)、附加字距 2.5 mm：相较零附加字距，图形总宽增加约 2.5 mm；居中/右对齐按字体排版宽度左移半宽/全宽，Y 不变。人工打开「绘制 → 文字转轮廓」，切三种基线对齐并预览；确认才写，撤销和重开轮廓一致，OO 的两个内孔保留；负字距和过期版本拒绝。开发自测通过，Windows、原版待验。 |
 
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。

@@ -70,6 +70,10 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 - `get_image_trace` 按作业 ID 查询。`offset` 和 `limit` 同时用于候选路径和提示的页。状态为 `loaded` 时底图已可显示，可调整选区或参数。状态为 `review` 时可核对分层与提示。
 - `apply_image_trace` 使用当前文档版本、候选的 `review_revision` 及已确认的路径角色。确认后查到 `applied`，用返回图层名传给 `export_dxf(layer_names=...)`。MCP 和桌面使用同一个作业。
 
+### 单行文字排版
+
+「绘制 → 文字转轮廓」支持输入毫米附加字距，在基线锚点左对齐、居中或右对齐。字高是字体标称高度，对齐按字体的排版宽度而非字形外框；字距默认 0，仍使用字体原有间距。附加字距为非负且不超过字高 16 倍。预览不写工程，确认后生成可撤销、可保存的闭合轮廓，不保留可编辑文字。MCP `create_text_outlines` 使用 `alignment`（`left`/`center`/`right`）、`letter_spacing_mm` 和原有 `baseline_mm`；仍需本机安装指定字体。
+
 ## 二维加工预览（开发中）
 
 支持桌面「加工」面板和 MCP 的离线二维刀心预览、分层及工序持久化；包含无岛、同心圆岛及单个偏心圆岛的圆形口袋，已存工序可在原几何变动后显式重算。详见 [AI 二维加工预览](docs/ai-cam-preview.md)。不生成 NC/ENG，也不控制机床。

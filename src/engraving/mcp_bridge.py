@@ -398,10 +398,12 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def create_text_outlines(text: str, font_family: str, height_mm: StrictFloat, baseline_mm: Position,
                              document_id: str, expected_revision: StrictInt, layer: str = "0",
-                             preview: StrictBool = False) -> dict[str, Any]:
-        """把本机字体的单行文字转换为闭合轮廓，字高以毫米计。"""
+                             preview: StrictBool = False, alignment: Literal["left", "center", "right"] = "left",
+                             letter_spacing_mm: StrictFloat = 0) -> dict[str, Any]:
+        """把本机字体单行文字转换为闭合轮廓，可指定基线锚点及毫米附加字距。"""
         return call("create_text_outlines", text=text, font_family=font_family, height_mm=height_mm,
                     baseline_mm=baseline_mm, layer=layer, preview=preview,
+                    alignment=alignment, letter_spacing_mm=letter_spacing_mm,
                     document_id=document_id, expected_revision=expected_revision)
 
     @server.tool(structured_output=True)
