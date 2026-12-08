@@ -2,12 +2,14 @@
 
 from collections import Counter
 from contextlib import contextmanager
+from fractions import Fraction
 from hashlib import sha256
 import json
 from math import tau
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import NamedTuple
 from uuid import uuid4
 
 import ezdxf
@@ -15,12 +17,16 @@ from ezdxf import units
 from ezdxf.lldxf.const import DXFError
 
 from .document import CamOperation, Drawing, Entity, Layer, WorkbenchError
+from .dxf_blocks import (
+    BLOCK_TYPES, MAX_BLOCK_ENTITIES, MAX_BLOCK_POLYLINE_VERTICES, MAX_EXPANDED_ENTITIES,
+    MAX_EXPANDED_VERTICES, MAX_MODELSPACE_ENTITIES, translated_definition,
+)
 from .dxf_ellipse import (
     MAX_FILE_ELLIPSE_VERTICES, checked_ellipse_tolerance, ellipse_arc_polyline, ellipse_parameters, ellipse_polyline,
 )
 from .dxf_spline import MAX_FILE_SPLINE_VERTICES, checked_tolerance, cubic_polyline
 from .geometry import (
-    Arc, Circle, Line, Polyline, Vertex, geometry_from_dict, number,
+    Arc, Circle, Geometry, Line, Polyline, Vertex, geometry_from_dict, number,
     positive_radius, validate_extents,
 )
 
@@ -57,13 +63,26 @@ def _scale(document, source_unit: str | None) -> float:
         raise WorkbenchError("UNIT_REQUIRED", "无法换算 DXF 标注的单位。") from error
 
 
-def _xy(vector, scale: float) -> tuple[float, float]:
-    if abs(vector.z) > 1e-9:
+type _SourceOffset = tuple[Fraction, Fraction]
+
+
+def _mapped_xy(x, y, scale: float, offset: _SourceOffset | None) -> tuple[float, float]:
+    if offset is None:
+        return number(x * scale), number(y * scale)
+    weight = Fraction(scale)
+    return (number(float((Fraction(number(x)) + offset[0]) * weight)),
+            number(float((Fraction(number(y)) + offset[1]) * weight)))
+
+
+def _xy(vector, scale: float, offset: _SourceOffset | None = None) -> tuple[float, float]:
+    bound = 0 if offset is not None else 1e-9
+    if abs(number(vector.z)) > bound:
         raise ValueError("含非零 Z 坐标。")
-    return (number(vector.x * scale), number(vector.y * scale))
+    return _mapped_xy(vector.x, vector.y, scale, offset)
 
 
-def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, ellipse_arc: bool):
+def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, ellipse_arc: bool,
+              offset: _SourceOffset | None = None):
     kind = entity.dxftype()
     if entity.dxf.hasattr("true_color"):
         raise ValueError("含 R12 无法保留的真彩色。")
@@ -74,11 +93,11 @@ def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, 
 
     match kind:
         case "LINE":
-            geometry = Line(_xy(entity.dxf.start, scale), _xy(entity.dxf.end, scale))
+            geometry = Line(_xy(entity.dxf.start, scale, offset), _xy(entity.dxf.end, scale, offset))
         case "CIRCLE":
-            geometry = Circle(_xy(entity.dxf.center, scale), positive_radius(entity.dxf.radius * scale))
+            geometry = Circle(_xy(entity.dxf.center, scale, offset), positive_radius(entity.dxf.radius * scale))
         case "ARC":
-            geometry = Arc(_xy(entity.dxf.center, scale), positive_radius(entity.dxf.radius * scale),
+            geometry = Arc(_xy(entity.dxf.center, scale, offset), positive_radius(entity.dxf.radius * scale),
                            number(entity.dxf.start_angle), number(entity.dxf.end_angle))
         case "POLYLINE":
             if not entity.is_2d_polyline or entity.dxf.flags & 6:
@@ -98,7 +117,7 @@ def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, 
             for x, y, start, end, bulge in entity.get_points("xyseb"):
                 if start or end:
                     raise ValueError("顶点包含线宽。")
-                vertices.append(Vertex(number(x * scale), number(y * scale), number(bulge)))
+                vertices.append(Vertex(*_mapped_xy(x, y, scale, offset), number(bulge)))
             geometry = Polyline(tuple(vertices), entity.closed)
         case "SPLINE" if tolerance is not None:
             geometry = cubic_polyline(entity, scale, tolerance, remaining)
@@ -131,14 +150,84 @@ def _dxf_layers(source) -> dict[str, Layer]:
     ) for layer in source.layers}
 
 
-def _dxf_checks(source, layers, scale, preserve_layer_state, tolerances):
+class _DxfEntity(NamedTuple):
+    geometry: Geometry
+    layer: str
+    color: int
+
+
+class _DxfChecked(NamedTuple):
+    entities: tuple[_DxfEntity, ...]
+    block_name: str | None = None
+    insert_mm: tuple[float, float] | None = None
+
+
+def _block_layer(source, layers, name: str) -> Layer:
+    layer = layers.get(name.casefold())
+    if layer is None or name not in source.layers:
+        raise ValueError("图块引用了没有定义的图层。")
+    if not layer.visible or layer.locked:
+        raise ValueError("图块引用或块内对象的图层隐藏、冻结或锁定。")
+    dxf = source.layers.get(layer.name).dxf
+    if dxf.hasattr("true_color") or dxf.hasattr("color_name"):
+        raise ValueError("图块图层含 R12 无法保留的颜色。")
+    return layer
+
+
+def _expand_block(source, layers, item, scale, remaining_entities, remaining_vertices):
+    block, offset = translated_definition(source, item, scale)
+    if not 1 <= len(block) <= min(MAX_BLOCK_ENTITIES, remaining_entities):
+        raise ValueError("图块为空或展开实体数超出单块、整图上限。")
+    if (item.dxf.get("invisible", 0) or item.dxf.hasattr("true_color")
+            or item.dxf.hasattr("color_name") or item.dxf.hasattr("transparency")):
+        raise ValueError("图块引用包含隐藏状态、真彩色或透明度。")
+    insertion = _block_layer(source, layers, item.dxf.layer)
+    parent_color = _display_color(item.dxf.color)
+    if parent_color == 0:
+        raise ValueError("顶层图块引用的 BYBLOCK 色号无法可靠展开。")
+    inherited_color = insertion.color if parent_color == 256 else parent_color
+    result = []
+    cost = 0
+    for child in block:
+        kind = child.dxftype()
+        if kind not in BLOCK_TYPES:
+            raise ValueError(f"图块中包含不支持的 {kind}，不展开部分内容。")
+        if (child.dxf.get("invisible", 0) or child.dxf.hasattr("color_name")
+                or child.dxf.hasattr("transparency") or child.has_extension_dict):
+            raise ValueError("块内对象包含隐藏状态、扩展显示属性或透明度。")
+        src_layer = _block_layer(source, layers, child.dxf.layer)
+        layer = insertion if src_layer.name == "0" else src_layer
+        child_cost = len(child) if kind == "LWPOLYLINE" else 2 if kind == "LINE" else 1
+        if child_cost > MAX_BLOCK_POLYLINE_VERTICES or cost + child_cost > remaining_vertices:
+            raise ValueError("图块多段线或整图展开顶点超出上限。")
+        geometry = _geometry(child, scale, None, 0, ellipse_arc=False, offset=offset)
+        color = _display_color(child.dxf.color)
+        result.append(_DxfEntity(geometry, layer.name, inherited_color if color == 0 else color))
+        cost += child_cost
+    return _DxfChecked(tuple(result), block.name, _xy(item.dxf.insert, scale)), cost
+
+
+def _dxf_checks(source, layers, scale, preserve_layer_state, tolerances, flatten_translated_blocks):
     """Yield one accounted result per modelspace entity for both preflight and import."""
     remaining = {"SPLINE": MAX_FILE_SPLINE_VERTICES, "ELLIPSE": MAX_FILE_ELLIPSE_VERTICES}
-    for item in source.modelspace():
+    modelspace = source.modelspace()
+    if flatten_translated_blocks and len(modelspace) > MAX_MODELSPACE_ENTITIES:
+        raise WorkbenchError("DXF_BLOCK_LIMIT", "源模型空间对象数超出图块展开预检上限。")
+    block_entities = MAX_EXPANDED_ENTITIES
+    block_vertices = MAX_EXPANDED_VERTICES
+    for item in modelspace:
         kind = item.dxftype()
         layer_name = "0"
         try:
             layer_name = getattr(item.dxf, "layer", "0")
+            if kind == "INSERT" and flatten_translated_blocks:
+                checked = None
+                if scale is not None:
+                    checked, cost = _expand_block(source, layers, item, scale, block_entities, block_vertices)
+                    block_entities -= len(checked.entities)
+                    block_vertices -= cost
+                yield kind, layer_name, None, checked
+                continue
             ellipse_arc = (kind == "ELLIPSE" and tolerances["ELLIPSE_ARC"] is not None
                            and ellipse_parameters(item) != (0, tau))
             tolerance = tolerances.get("ELLIPSE_ARC" if ellipse_arc else kind)
@@ -149,11 +238,12 @@ def _dxf_checks(source, layers, scale, preserve_layer_state, tolerances):
             if item.dxf.get("invisible", 0) or (not preserve_layer_state and not layer.visible):
                 raise ValueError("含隐藏或冻结的轮廓。")
             color = _display_color(item.dxf.color)
-            checked = None if scale is None else (
-                _geometry(item, scale, tolerance, remaining.get(kind, 0), ellipse_arc=ellipse_arc), color,
-            )
-            if checked is not None and tolerance is not None:
-                remaining[kind] -= len(checked[0].vertices)
+            checked = None
+            if scale is not None:
+                geometry = _geometry(item, scale, tolerance, remaining.get(kind, 0), ellipse_arc=ellipse_arc)
+                checked = _DxfChecked((_DxfEntity(geometry, layer_name, color),))
+                if tolerance is not None:
+                    remaining[kind] -= len(geometry.vertices)
         except (DXFError, TypeError, ValueError, OverflowError) as error:
             yield kind, layer_name, ("NOT_IMPORTABLE", str(error)), None
         else:
@@ -162,7 +252,10 @@ def _dxf_checks(source, layers, scale, preserve_layer_state, tolerances):
 
 def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False,
              spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None,
-             ellipse_arc_tolerance_mm: float | None = None) -> Drawing:
+             ellipse_arc_tolerance_mm: float | None = None,
+             flatten_translated_blocks: bool = False) -> Drawing:
+    if type(flatten_translated_blocks) is not bool:
+        raise WorkbenchError("INVALID_ARGUMENT", "展开图块选项必须为布尔值。")
     tolerances = {"SPLINE": checked_tolerance(spline_tolerance_mm),
                   "ELLIPSE": checked_ellipse_tolerance(ellipse_tolerance_mm),
                   "ELLIPSE_ARC": checked_ellipse_tolerance(ellipse_arc_tolerance_mm, arc=True)}
@@ -171,13 +264,13 @@ def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state
         layers = _dxf_layers(source)
         entities = []
         omissions = set()
-        for kind, layer_name, issue, checked in _dxf_checks(source, layers, scale, preserve_layer_state, tolerances):
+        for kind, layer_name, issue, checked in _dxf_checks(
+                source, layers, scale, preserve_layer_state, tolerances, flatten_translated_blocks):
             if issue is not None:
                 code, detail = issue
                 omissions.add(kind if code == "UNSUPPORTED_TYPE" else f"{kind}（{detail}）")
             else:
-                geometry, color = checked
-                entities.append(Entity(uuid4().hex, geometry, layer_name, color))
+                entities.extend(Entity(uuid4().hex, row.geometry, row.layer, row.color) for row in checked.entities)
         if omissions:
             names = "、".join(sorted(omissions))
             raise WorkbenchError("UNSUPPORTED_GEOMETRY", f"无法按 R12 覆盖范围导入 {names}。")
@@ -198,8 +291,11 @@ def _count_group(groups: Counter, key: str) -> int:
 
 def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False,
                   spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None,
-                  ellipse_arc_tolerance_mm: float | None = None) -> dict:
+                  ellipse_arc_tolerance_mm: float | None = None,
+                  flatten_translated_blocks: bool = False) -> dict:
     """Inspect a snapshot of ordinary DXF modelspace; do not construct or save a workbench drawing."""
+    if type(flatten_translated_blocks) is not bool:
+        raise WorkbenchError("INVALID_ARGUMENT", "展开图块选项必须为布尔值。")
     tolerances = {"SPLINE": checked_tolerance(spline_tolerance_mm),
                   "ELLIPSE": checked_ellipse_tolerance(ellipse_tolerance_mm),
                   "ELLIPSE_ARC": checked_ellipse_tolerance(ellipse_arc_tolerance_mm, arc=True)}
@@ -215,12 +311,15 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
         kinds, occupied = Counter(), Counter()
         count = accepted = rejected = unchecked = unlisted_kinds = unlisted_layers = 0
         issues = []
+        output_entity_count = 0
+        blocks = {"count": 0, "entity_count": 0, "examples": [], "unlisted_count": 0}
         approximations = {
             kind: {"output_type": "POLYLINE", "tolerance_mm": tolerance,
                    "count": 0, "vertex_count": 0, "examples": [], "unlisted_count": 0}
             for kind, tolerance in tolerances.items() if tolerance is not None
         }
-        for kind, layer, issue, checked in _dxf_checks(source, layers, scale, preserve_layer_state, tolerances):
+        for kind, layer, issue, checked in _dxf_checks(
+                source, layers, scale, preserve_layer_state, tolerances, flatten_translated_blocks):
             count += 1
             unlisted_kinds += _count_group(kinds, kind)
             unlisted_layers += _count_group(occupied, layer.casefold())
@@ -233,10 +332,21 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
                 unchecked += 1
             else:
                 accepted += 1
-                approx_kind = "ELLIPSE_ARC" if kind == "ELLIPSE" and not checked[0].closed else kind
+                output_entity_count += len(checked.entities)
+                if kind == "INSERT":
+                    blocks["count"] += 1
+                    blocks["entity_count"] += len(checked.entities)
+                    if len(blocks["examples"]) < _DXF_ISSUE_LIMIT:
+                        blocks["examples"].append({"modelspace_index": count, "layer": layer[:255],
+                                                   "entity_count": len(checked.entities),
+                                                   "block_name": checked.block_name[:255],
+                                                   "insert_mm": list(checked.insert_mm)})
+                    else:
+                        blocks["unlisted_count"] += 1
+                approx_kind = "ELLIPSE_ARC" if kind == "ELLIPSE" and not checked.entities[0].geometry.closed else kind
                 if approx_kind in approximations:
                     summary = approximations[approx_kind]
-                    vertex_count = len(checked[0].vertices)
+                    vertex_count = len(checked.entities[0].geometry.vertices)
                     summary["count"] += 1
                     summary["vertex_count"] += vertex_count
                     if len(summary["examples"]) < _DXF_ISSUE_LIMIT:
@@ -264,6 +374,8 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
             "issues": issues, "unlisted_issue_count": rejected - len(issues),
         }
         result.update({f"{kind.lower()}_approximation": data for kind, data in approximations.items()})
+        if flatten_translated_blocks:
+            result.update(translated_blocks=blocks, output_entity_count=output_entity_count)
         return result
 
 
