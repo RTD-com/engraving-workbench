@@ -126,6 +126,15 @@ def make_server(workspace: Path) -> MCPServer:
         return call("relief_preview", path=path, width_mm=width_mm, height_mm=height_mm,
                     z_min_mm=z_min_mm, z_max_mm=z_max_mm)
 
+    @server.strict_tool
+    def relief_section(path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                       z_min_mm: StrictFloat, z_max_mm: StrictFloat,
+                       start_mm: Position, end_mm: Position, sample_count: StrictInt = 51) -> dict[str, Any]:
+        """按起终点顺序双线性读取灰度浮雕直线剖面，不写工程。"""
+        return call("relief_section", path=path, width_mm=width_mm, height_mm=height_mm,
+                    z_min_mm=z_min_mm, z_max_mm=z_max_mm, start_mm=start_mm, end_mm=end_mm,
+                    sample_count=sample_count)
+
     @server.tool(structured_output=True)
     def get_selection(document_id: str) -> dict[str, Any]:
         """读取当前画布的选区及对象 ID、类型。"""

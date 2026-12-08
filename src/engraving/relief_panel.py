@@ -2,11 +2,12 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage, QPixmap, qRgb
-from PySide6.QtWidgets import QDialogButtonBox, QFileDialog, QLabel, QLineEdit, QPushButton
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap, qRgb
+from PySide6.QtWidgets import QDialogButtonBox, QFileDialog, QLabel, QLineEdit, QPushButton, QSpinBox
 
 from .document import WorkbenchError
+from .relief import MAX_SECTION_SAMPLES
 
 
 def _height_image(data: dict) -> QImage:
@@ -19,11 +20,37 @@ def _height_image(data: dict) -> QImage:
     return image
 
 
-def open_relief_preview(window) -> None:
+def _section_plot(data: dict) -> QPixmap:
+    graph = QPixmap(290, 155)
+    graph.fill(QColor("#f4f7fa"))
+    painter = QPainter(graph)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QColor("#778493"))
+        painter.drawLine(16, 12, 16, 138)
+        painter.drawLine(16, 138, 276, 138)
+        low, high = data["z_min_mm"], data["z_max_mm"]
+        if low == high:
+            normalized = lambda z: 0.5
+        else:
+            normalized = lambda z: (z - low) / (high - low)
+        points = [QPointF(16 + 260 * (p["distance_mm"] / data["length_mm"]),
+                          138 - 126 * normalized(p["z_mm"])) for p in data["samples"]]
+        trace = QPainterPath(points[0])
+        for point in points[1:]:
+            trace.lineTo(point)
+        painter.setPen(QPen(QColor("#28669a"), 2))
+        painter.drawPath(trace)
+    finally:
+        painter.end()
+    return graph
+
+
+def open_relief_preview(window, *, section=False) -> None:
     path, _ = QFileDialog.getOpenFileName(window, "打开灰度高度图", str(window.workspace), "PNG (*.png)")
     if not path:
         return
-    widgets = window._command_form("灰度浮雕高度预览")
+    widgets = window._command_form("灰度浮雕剖面" if section else "灰度浮雕高度预览")
     if widgets is None:
         return
     dialog, layout, form = widgets
@@ -39,6 +66,17 @@ def open_relief_preview(window) -> None:
         form.addRow(name, widget)
         fields[key] = widget
 
+    endpoints = {}
+    if section:
+        for key, caption, default in (("x_start", "起点 X (mm)", "0"), ("y_start", "起点 Y (mm)", "0"),
+                                      ("x_end", "终点 X (mm)", "50"), ("y_end", "终点 Y (mm)", "50")):
+            field = QLineEdit(default, objectName=key)
+            form.addRow(caption, field)
+            endpoints[key] = field
+        count = QSpinBox(objectName="sample_count")
+        count.setRange(2, MAX_SECTION_SAMPLES)
+        count.setValue(51)
+        form.addRow("采样点数（含两端）", count)
     preview = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, objectName="reliefHeightMap")
     summary = QLabel("黑低白高；图中向右为 +X，向上为 +Y。", objectName="reliefHeightSummary")
     summary.setWordWrap(True)
@@ -52,9 +90,25 @@ def open_relief_preview(window) -> None:
     def render():
         preview.clear()
         try:
-            data = window.commands.relief_preview(path, **{key: float(field.text()) for key, field in fields.items()})
+            scale = {key: float(field.text()) for key, field in fields.items()}
+            if section:
+                xy = {key: float(field.text()) for key, field in endpoints.items()}
+                data = window.commands.relief_section(path, **scale,
+                                                      start_mm=(xy["x_start"], xy["y_start"]),
+                                                      end_mm=(xy["x_end"], xy["y_end"]), sample_count=count.value())
+            else:
+                data = window.commands.relief_preview(path, **scale)
         except (ValueError, WorkbenchError) as exc:
             summary.setText(str(exc))
+            return
+        if section:
+            first, last = data["samples"][0], data["samples"][-1]
+            preview.setPixmap(_section_plot(data))
+            summary.setText(
+                f"距离 0 → {data['length_mm']:.6g} mm · {len(data['samples'])} 个采样点\n"
+                f"起点 Z {first['z_mm']:.6g} mm / 终点 Z {last['z_mm']:.6g} mm\n"
+                f"采样 Z {data['z_min_mm']:.6g} 至 {data['z_max_mm']:.6g} mm（纵轴自动缩放）。仅预览。"
+            )
             return
         image = _height_image(data)
         # Use a schematic grid display, not a claim of physically scaled raster pixels.
@@ -69,9 +123,12 @@ def open_relief_preview(window) -> None:
             f"黑色 {data['z_min_mm']:g} mm；白色 {data['z_max_mm']:g} mm。仅预览。"
         )
 
-    for field in fields.values():
+    for field in (*fields.values(), *endpoints.values()):
         field.textChanged.connect(clear)
-    button = QPushButton("计算高度预览")
+    if section:
+        count.valueChanged.connect(clear)
+        summary.setText("在工件 XY 范围内选定起终点，按距离读取 Z。")
+    button = QPushButton("计算剖面" if section else "计算高度预览")
     button.clicked.connect(render)
     layout.addWidget(button)
     close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)

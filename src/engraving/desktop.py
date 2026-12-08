@@ -143,6 +143,7 @@ class WorkbenchWindow(QMainWindow):
         cam_menu = self.menuBar().addMenu("加工")
         self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
         self._action(cam_menu, "灰度浮雕高度预览…", lambda: open_relief_preview(self))
+        self._action(cam_menu, "灰度浮雕剖面…", lambda: open_relief_preview(self, section=True))
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
         self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)

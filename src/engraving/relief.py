@@ -1,12 +1,13 @@
 """Read-only height field from a bounded 8-bit grayscale PNG."""
 
+from math import hypot
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice
 from PySide6.QtGui import QImage, QImageReader
 
 from .document import WorkbenchError
-from .geometry import number
+from .geometry import number, point
 from .raster import _pack_rows
 
 MAX_SIDE = 128
@@ -82,3 +83,45 @@ def heightfield(path: Path, width_mm, height_mm, z_min_mm, z_max_mm) -> dict:
         "row_order": "top_to_bottom", "sample_placement": "boundary_nodes",
         "z_mm": [[lookup[v] for v in gray[i:i + columns]] for i in range(0, len(gray), columns)],
     }
+
+
+MAX_SECTION_SAMPLES = 512
+
+
+def line_section(field: dict, start_mm, end_mm, sample_count: int) -> dict:
+    """Bilinear section, from the supplied start to end, including both endpoints."""
+    if type(sample_count) is not int or not 2 <= sample_count <= MAX_SECTION_SAMPLES:
+        raise WorkbenchError("INVALID_RELIEF_SECTION", f"剖面需要 2 至 {MAX_SECTION_SAMPLES} 个采样点。")
+    try:
+        start, end = point(start_mm), point(end_mm)
+    except (ValueError, OverflowError) as exc:
+        raise WorkbenchError("INVALID_RELIEF_SECTION", "剖面端点需要有限的 XY 毫米坐标。") from exc
+    width, height = field["width_mm"], field["height_mm"]
+    if any(not (0 <= x <= width and 0 <= y <= height) for x, y in (start, end)):
+        raise WorkbenchError("RELIEF_SECTION_OUTSIDE", "剖面两端都必须位于工件边界内。")
+    length = hypot(end[0] - start[0], end[1] - start[1])
+    if length == 0:
+        raise WorkbenchError("INVALID_RELIEF_SECTION", "剖面两端不能重合。")
+
+    nx, ny = field["columns"] - 1, field["rows"] - 1
+    grid = field["z_mm"]
+
+    def lerp(a, b, t):
+        return a * (1 - t) + b * t
+
+    def z_at(x, y):
+        # Clamp only for floating-point roundoff, after validating the endpoints.
+        col = min(nx, max(0.0, (x / width) * nx))
+        row = min(ny, max(0.0, ((height - y) / height) * ny))
+        i, j = int(col), int(row)
+        right, below = min(i + 1, nx), min(j + 1, ny)
+        return lerp(lerp(grid[j][i], grid[j][right], col - i),
+                    lerp(grid[below][i], grid[below][right], col - i), row - j)
+
+    samples = []
+    for index in range(sample_count):
+        fraction = index / (sample_count - 1)
+        x, y = lerp(start[0], end[0], fraction), lerp(start[1], end[1], fraction)
+        samples.append({"distance_mm": fraction * length, "xy_mm": [x, y], "z_mm": z_at(x, y)})
+    return {"units": "mm", "interpolation": "bilinear", "length_mm": length, "samples": samples,
+            "z_min_mm": min(p["z_mm"] for p in samples), "z_max_mm": max(p["z_mm"] for p in samples)}
