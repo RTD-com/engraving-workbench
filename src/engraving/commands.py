@@ -1338,9 +1338,8 @@ class Commands:
         try:
             params = arguments.copy()
             if name in FILE_TOOLS:
-                if name in {"preflight_dxf", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview",
-                            "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}:
-                    workspace = workspace.resolve()
+                # Compare paths in the same canonical form, including Windows directory aliases.
+                workspace = workspace.resolve()
                 supplied = params["path"]
                 if not isinstance(supplied, str) or not supplied.strip():
                     raise WorkbenchError("INVALID_ARGUMENT", "文件路径必须为非空文字。")

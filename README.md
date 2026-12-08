@@ -15,7 +15,7 @@ py -3.12 -m venv .venv
 & .\start.ps1 -Workspace .
 ```
 
-安装 Wheel 后可用 `engraving-workbench --workspace .` 启动。源码启动脚本也可接收 `-Drawing` 和 `-SourceUnit mm` 来打开 DXF 或已支持的 JDP。工作区决定 Codex 本地文件命令的范围。
+安装 Wheel 后可用 `engraving-workbench --workspace .` 启动。源码启动脚本也可接收 `-Drawing` 和 `-SourceUnit mm` 来打开 DXF 或已支持的 JDP。工作区决定 Codex 本地文件命令的范围。 对同一工作区的路径别名按实际目录判断；解析后指向工作区外的文件或导出目录仍会被拒绝。
 
 使用滚轮缩放、中键拖动平移、左键点选或框选。`F` 适合窗口，`Ctrl+A` 全选，`Esc` 清空选区。右侧显示全图或选区的精确毫米外框。直线、圆和矩形采用参数表单。
 
