@@ -20,7 +20,7 @@ from .document import WorkbenchError
 from .editor_tools import EditorTools
 from .geometry import Line, geometry_from_dict, translate
 from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count
-from .relief_panel import open_relief_preview
+from .relief_panel import open_relief_crop, open_relief_preview
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .trace_panel import TracePanel
 from .trace_session import TraceSession
@@ -146,6 +146,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, "灰度浮雕剖面…", lambda: open_relief_preview(self, section=True))
         self._action(cam_menu, "灰度浮雕导出 OBJ…", lambda: open_relief_preview(self, export=True))
         self._action(cam_menu, "灰度浮雕网格量测…", lambda: open_relief_preview(self, measure=True))
+        self._action(cam_menu, "灰度浮雕裁剪 PNG…", lambda: open_relief_crop(self))
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
         self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)

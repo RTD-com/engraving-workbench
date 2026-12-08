@@ -1,9 +1,12 @@
 """Read-only height field from a bounded 8-bit grayscale PNG."""
 
+from contextlib import contextmanager
 from math import fsum, hypot
 import os
 from pathlib import Path
+from struct import pack
 from tempfile import NamedTemporaryFile
+from zlib import compress, crc32
 
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice
 from PySide6.QtGui import QImage, QImageReader
@@ -191,6 +194,56 @@ def measure_surface(field: dict, *, base_z_mm=None) -> dict:
             "top_area_mm2": fsum(areas), "volume_mm3": None if base is None else fsum(volumes)}
 
 
+@contextmanager
+def _new_relief_file(output: Path, label: str, *, binary=False):
+    """Write to a same-directory temp file, then publish without replacing any name."""
+    temporary = None
+    mode, options = ("wb", {}) if binary else ("w", {"encoding": "ascii", "newline": "\n"})
+    try:
+        with NamedTemporaryFile(mode=mode, prefix=".relief-", suffix=".tmp",
+                                dir=output.parent, delete=False, **options) as stream:
+            temporary = Path(stream.name)
+            yield stream
+        # No replacement, including symlinks; unsupported filesystems fail closed.
+        os.link(temporary, output)
+    except FileExistsError as exc:
+        raise WorkbenchError(f"RELIEF_{label}_EXISTS", "目标文件已存在，不会覆盖。") from exc
+    except OSError as exc:
+        raise WorkbenchError(f"RELIEF_{label}_IO", f"无法导出 {label}；请选择支持硬链接的现有文件夹。") from exc
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def crop_gray_png(path: Path, output: Path, *, left_px, top_px, width_px, height_px) -> dict:
+    """Preserve exact source grayscale samples in the bounded rectangular crop."""
+    box = (left_px, top_px, width_px, height_px)
+    if (any(type(value) is not int for value in box) or not (0 <= left_px < MAX_SIDE and 0 <= top_px < MAX_SIDE)
+            or not (2 <= width_px <= MAX_SIDE and 2 <= height_px <= MAX_SIDE)):
+        raise WorkbenchError("INVALID_RELIEF_CROP", "裁剪坐标和尺寸须为整数，左上坐标从 0 起，每边至少 2 像素。")
+    if output.suffix.lower() != ".png":
+        raise WorkbenchError("INVALID_RELIEF_PNG_PATH", "请选择新的 .png 文件名。")
+    columns, rows, gray = _gray_rows(path)
+    if left_px + width_px > columns or top_px + height_px > rows:
+        raise WorkbenchError("INVALID_RELIEF_CROP", "裁剪区域超出原图。")
+
+    def chunk(kind, data):
+        return pack(">I", len(data)) + kind + data + pack(">I", crc32(kind + data))
+
+    # PNG filter type 0 for each packed row; no color profile, alpha, or resampling.
+    stride = ((top_px + row) * columns + left_px for row in range(height_px))
+    samples = b"".join(b"\x00" + gray[offset:offset + width_px] for offset in stride)
+    header = pack(">IIBBBBB", width_px, height_px, 8, 0, 0, 0, 0)
+    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", compress(samples)) + _PNG_END
+    output = output.parent.resolve() / output.name
+    with _new_relief_file(output, "PNG", binary=True) as stream:
+        stream.write(data)
+    return {"path": str(output), "format": "png", "bytes_written": len(data),
+            "source_pixels": {"width": columns, "height": rows},
+            "crop_pixels": dict(zip(("left", "top", "width", "height"), box, strict=True)),
+            "pixel_origin": "top_left_zero_based"}
+
+
 def export_surface_obj(field: dict, output: Path, *, base_z_mm=None) -> dict:
     """Publish an open or sealed triangular surface without replacing an existing name."""
     base = _base_height(field, base_z_mm)
@@ -203,45 +256,31 @@ def export_surface_obj(field: dict, output: Path, *, base_z_mm=None) -> dict:
     ring = _top_perimeter(cols, rows) if base is not None else []
     vertex_count = top_count + (len(ring) + 1 if ring else 0)
     triangle_count = 2 * (cols - 1) * (rows - 1) + 3 * len(ring)
-    temporary = None
-    try:
-        with NamedTemporaryFile(mode="w", encoding="ascii", newline="\n",
-                                prefix=".relief-", suffix=".tmp", dir=output.parent, delete=False) as stream:
-            temporary = Path(stream.name)
-            surface = "Closed" if ring else "Open"
-            stream.write(f"# {surface} grayscale relief surface; coordinates in millimeters\no relief\n")
+    with _new_relief_file(output, "OBJ") as stream:
+        surface = "Closed" if ring else "Open"
+        stream.write(f"# {surface} grayscale relief surface; coordinates in millimeters\no relief\n")
 
-            def vertex(col, row, z):
-                x, y = _node_xy(field, col, row)
-                stream.write(f"v {x:.17g} {y:.17g} {z:.17g}\n")
+        def vertex(col, row, z):
+            x, y = _node_xy(field, col, row)
+            stream.write(f"v {x:.17g} {y:.17g} {z:.17g}\n")
 
-            for row, heights in enumerate(field["z_mm"]):
-                for col, z in enumerate(heights):
-                    vertex(col, row, z)
-            if ring:
-                for index in ring:
-                    row, col = divmod(index - 1, cols)
-                    vertex(col, row, base)
-                stream.write(f"v {width / 2:.17g} {height / 2:.17g} {base:.17g}\n")
-            for a, b, c in _top_triangles(cols, rows):
-                stream.write(f"f {a} {b} {c}\n")
-            for i, a in enumerate(ring):
-                j = (i + 1) % len(ring)
-                b = ring[j]
-                below_a, below_b = top_count + i + 1, top_count + j + 1
-                # Walls reverse the top edge; the bottom reverses the wall edge.
-                stream.write(f"f {b} {a} {below_a}\nf {b} {below_a} {below_b}\n"
-                             f"f {below_b} {below_a} {vertex_count}\n")
-        size = temporary.stat().st_size
-        # A same-directory hard link publishes all bytes at once and fails if the name
-        # exists. Filesystems without this support fail closed, never fall back to replace.
-        os.link(temporary, output)
-    except FileExistsError as exc:
-        raise WorkbenchError("RELIEF_OBJ_EXISTS", "目标文件已存在，不会覆盖。") from exc
-    except OSError as exc:
-        raise WorkbenchError("RELIEF_OBJ_IO", "无法导出 OBJ；请选择支持硬链接的现有文件夹。") from exc
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+        for row, heights in enumerate(field["z_mm"]):
+            for col, z in enumerate(heights):
+                vertex(col, row, z)
+        if ring:
+            for index in ring:
+                row, col = divmod(index - 1, cols)
+                vertex(col, row, base)
+            stream.write(f"v {width / 2:.17g} {height / 2:.17g} {base:.17g}\n")
+        for a, b, c in _top_triangles(cols, rows):
+            stream.write(f"f {a} {b} {c}\n")
+        for i, a in enumerate(ring):
+            j = (i + 1) % len(ring)
+            b = ring[j]
+            below_a, below_b = top_count + i + 1, top_count + j + 1
+            # Walls reverse the top edge; the bottom reverses the wall edge.
+            stream.write(f"f {b} {a} {below_a}\nf {b} {below_a} {below_b}\n"
+                         f"f {below_b} {below_a} {vertex_count}\n")
+        size = stream.tell()
     return {"path": str(output), "format": "obj", "surface": "closed" if ring else "open", "units": "mm",
             "vertex_count": vertex_count, "triangle_count": triangle_count, "bytes_written": size}

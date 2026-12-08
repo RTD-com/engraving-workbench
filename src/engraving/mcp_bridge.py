@@ -151,6 +151,13 @@ def make_server(workspace: Path) -> MCPServer:
         return call("relief_measure", path=path, width_mm=width_mm, height_mm=height_mm,
                     z_min_mm=z_min_mm, z_max_mm=z_max_mm, base_z_mm=base_z_mm)
 
+    @server.strict_tool
+    def relief_crop_png(path: str, output_path: str, left_px: StrictInt, top_px: StrictInt,
+                        width_px: StrictInt, height_px: StrictInt) -> dict[str, Any]:
+        """按左上零基像素裁剪灰度 PNG；不缩放、不覆盖、不写工程。"""
+        return call("relief_crop_png", path=path, output_path=output_path, left_px=left_px,
+                    top_px=top_px, width_px=width_px, height_px=height_px)
+
     @server.tool(structured_output=True)
     def get_selection(document_id: str) -> dict[str, Any]:
         """读取当前画布的选区及对象 ID、类型。"""
