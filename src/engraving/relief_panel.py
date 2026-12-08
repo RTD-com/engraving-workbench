@@ -4,10 +4,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap, qRgb
-from PySide6.QtWidgets import QCheckBox, QDialogButtonBox, QFileDialog, QLabel, QLineEdit, QPushButton, QSpinBox
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDialogButtonBox, QFileDialog, QLabel, QLineEdit, QPushButton, QSpinBox
 
 from .document import WorkbenchError
-from .relief import MAX_SECTION_SAMPLES, MAX_SIDE
+from .relief import MAX_BATCH_LEVELS, MAX_SECTION_SAMPLES, MAX_SIDE
 
 
 def _height_image(data: dict) -> QImage:
@@ -304,6 +304,75 @@ def open_relief_crop(window) -> None:
 
     button = QPushButton("导出裁剪 PNG")
     button.clicked.connect(save)
+    layout.addWidget(button)
+    close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+    close.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
+    close.rejected.connect(dialog.reject)
+    layout.addWidget(close)
+    dialog.open()
+
+
+def open_relief_batch(window) -> None:
+    source, _ = QFileDialog.getOpenFileName(window, "打开灰度高度图", str(window.workspace), "PNG (*.png)")
+    if not source:
+        return
+    widgets = window._command_form("灰度浮雕多高度等高线")
+    if widgets is None:
+        return
+    dialog, layout, form = widgets
+    fields = {}
+    for key, caption, value in (("width_mm", "宽 X (mm)", "50"), ("height_mm", "高 Y (mm)", "50"),
+                                ("z_min_mm", "黑色 Z (mm)", "0"), ("z_max_mm", "白色 Z (mm)", "3")):
+        field = QLineEdit(value, objectName=key)
+        form.addRow(caption, field)
+        fields[key] = field
+    heights = QLineEdit("0.5, 1.5, 2.5", objectName="levels_z_mm")
+    heights.setMaxLength(512)
+    form.addRow("等高面 Z (mm，逗号分隔)", heights)
+    selector = QComboBox(objectName="reliefBatchLevel")
+    selector.setEnabled(False)
+    form.addRow("显示层", selector)
+    preview = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, objectName="reliefBatchMap")
+    summary = QLabel(f"按输入顺序预览，最多 {MAX_BATCH_LEVELS} 个不重复的高度。", objectName="reliefBatchSummary")
+    summary.setWordWrap(True)
+    layout.addWidget(preview)
+    layout.addWidget(summary)
+    rows = []
+
+    def clear():
+        rows.clear()
+        selector.clear()
+        selector.setEnabled(False)
+        preview.clear()
+        summary.setText("参数已修改，请重新计算。")
+
+    def show(index):
+        if not 0 <= index < len(rows):
+            return
+        layer = rows[index]
+        preview.setPixmap(_level_plot(layer))
+        paths = f"{layer['path_count']} 条路径" if layer["path_count"] else "无等高线"
+        summary.setText(f"第 {index + 1}/{len(rows)} 层 · Z = {layer['level_z_mm']!r} mm · {paths}"
+                        f" · {len(layer['junctions'])} 个分岔 · 共面三角形 {layer['coplanar_triangle_count']} 个。")
+
+    def compute():
+        clear()
+        try:
+            values = [float(part.strip()) for part in heights.text().replace("，", ",").split(",")]
+            scale = {key: float(field.text()) for key, field in fields.items()}
+            result = window.commands.relief_level_batch(source, **scale, levels_z_mm=values)
+        except (ValueError, WorkbenchError) as exc:
+            summary.setText(str(exc) if isinstance(exc, WorkbenchError) else "请输入有效的数字和逗号。")
+            return
+        rows.extend(result["levels"])
+        selector.addItems([f"Z = {layer['level_z_mm']!r} mm" for layer in rows])
+        selector.setEnabled(True)
+
+    selector.currentIndexChanged.connect(show)
+    for field in (*fields.values(), heights):
+        field.textChanged.connect(clear)
+    button = QPushButton("计算多高度")
+    button.clicked.connect(compute)
     layout.addWidget(button)
     close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
     close.button(QDialogButtonBox.StandardButton.Close).setText("关闭")

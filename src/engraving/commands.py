@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from .trace_session import TraceSession
 
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
-FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf"}
+FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "measure_bounds",
     "create_line", "create_circle", "create_polyline", "move_entities", "undo", "redo",
@@ -124,6 +124,12 @@ class Commands:
         return {"path": str(destination), "format": "dxf-r12", "units": "mm", "projection": "xy",
                 "level_z_mm": result["level_z_mm"], "layer": layer, "path_count": len(entities),
                 "closed_count": sum(item["closed"] for item in result["paths"]), "bytes_written": size}
+
+    def relief_level_batch(self, path: Path | str, width_mm, height_mm, z_min_mm, z_max_mm, levels_z_mm) -> dict:
+        from .relief import level_batch
+
+        field = self.relief_preview(path, width_mm, height_mm, z_min_mm, z_max_mm)
+        return level_batch(field, levels_z_mm)
 
     def get_document(self) -> dict:
         doc = self.document
@@ -1274,7 +1280,7 @@ class Commands:
             params = arguments.copy()
             if name in FILE_TOOLS:
                 if name in {"relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview",
-                            "relief_level_paths", "relief_export_level_dxf"}:
+                            "relief_level_paths", "relief_export_level_dxf", "relief_level_batch"}:
                     workspace = workspace.resolve()
                 supplied = params["path"]
                 if not isinstance(supplied, str) or not supplied.strip():

@@ -196,6 +196,8 @@ def measure_surface(field: dict, *, base_z_mm=None) -> dict:
 
 
 MAX_LEVEL_SEGMENTS = 4096
+MAX_BATCH_LEVELS = 12
+MAX_BATCH_SEGMENTS = 4096
 
 
 def level_segments(field: dict, level_z_mm) -> dict:
@@ -300,6 +302,29 @@ def stitch_level_segments(result: dict) -> dict:
     return {**summary, "path_count": len(paths), "paths": paths,
             "junctions": [{"xy_mm": list(p), "degree": len(adjacent[p])}
                           for p in vertices if len(adjacent[p]) > 2]}
+
+
+def level_batch(field: dict, levels_z_mm) -> dict:
+    """Build a bounded ordered result; no level is removed or returned partially."""
+    invalid = f"请输入 1 至 {MAX_BATCH_LEVELS} 个有限且互不重复的高度（±1000000 mm）。"
+    if not isinstance(levels_z_mm, (list, tuple)) or not 1 <= len(levels_z_mm) <= MAX_BATCH_LEVELS:
+        raise WorkbenchError("INVALID_RELIEF_LEVELS", invalid)
+    try:
+        levels = [number(z) for z in levels_z_mm]
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise WorkbenchError("INVALID_RELIEF_LEVELS", invalid) from exc
+    if len(set(levels)) != len(levels) or any(abs(z) > MAX_MM for z in levels):
+        raise WorkbenchError("INVALID_RELIEF_LEVELS", invalid)
+
+    rows = []
+    segments = 0
+    for z in levels:
+        raw = level_segments(field, z)
+        segments += raw["segment_count"]
+        if segments > MAX_BATCH_SEGMENTS:
+            raise WorkbenchError("RELIEF_BATCH_LIMIT", f"多高度总计超过 {MAX_BATCH_SEGMENTS} 段，请减少层数或裁剪区域。")
+        rows.append(stitch_level_segments(raw))
+    return {"units": "mm", "level_count": len(rows), "segment_count": segments, "levels": rows}
 
 
 @contextmanager
