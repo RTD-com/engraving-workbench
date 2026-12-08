@@ -98,6 +98,8 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 在等高线窗口勾选「拼接线段，标出分岔」，或使用 MCP `relief_level_paths`，只沿完全相同的共享端点拼接，分岔处停住，不把邻近点自动吸合。返回每条路径的 `points_mm` 和 `closed`；闭环的首尾点相同，并在 `junctions` 列出分岔的毫米坐标和度数。桌面用橙点标记分岔。不改变原线段命令，也不把路径写入工程。
 
+在同一等高线窗口点「导出二维 DXF」，或调用 MCP `relief_export_level_dxf`（另传 `output_path`），可把无分岔的单层路径输出到新的 R12 DXF 的 `RELIEF_LEVEL_XY` 图层，保留开闭状态和原 XY 数值。文件为二维，选定的 Z 仅随 MCP 结果返回；R12 接收端需明确按毫米导入。空结果或有分岔不导出，不覆盖、不修改工程。
+
 ## 文件互通
 
 - `.cad.json` 读取 v1、v2 和 v3；含加工预览工序的工程保存为 v3，其余保存为 v2，保留对象 ID。可在「文件 → 导入 JDP 5.21」或用 `import_jdp` 只读迁移已验证的 `0x5021` 二维工程。遇到其他版本或未覆盖的对象时，可先在原版导出 R12 DXF。

@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from .trace_session import TraceSession
 
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
-FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths"}
+FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "measure_bounds",
     "create_line", "create_circle", "create_polyline", "move_entities", "undo", "redo",
@@ -102,6 +102,28 @@ class Commands:
 
         result = self.relief_level_preview(path, width_mm, height_mm, z_min_mm, z_max_mm, level_z_mm)
         return stitch_level_segments(result)
+
+    def relief_export_level_dxf(self, path: Path | str, output_path: Path | str,
+                                width_mm, height_mm, z_min_mm, z_max_mm, level_z_mm) -> dict:
+        result = self.relief_level_paths(path, width_mm, height_mm, z_min_mm, z_max_mm, level_z_mm)
+        if result["junctions"]:
+            raise WorkbenchError("RELIEF_LEVEL_BRANCHES", "该高度有分岔；不导出。请预览分岔或选择其他高度。")
+        if not result["paths"]:
+            raise WorkbenchError("RELIEF_LEVEL_EMPTY", "该高度没有可导出的等高线。")
+        layer = "RELIEF_LEVEL_XY"
+        entities = []
+        for i, item in enumerate(result["paths"]):
+            closed = item["closed"]
+            points = item["points_mm"][:-1] if closed else item["points_mm"]
+            entities.append(Entity(f"level-{i}", make_polyline(points, closed), layer))
+        drawing = Drawing((Layer("0"), Layer(layer)), tuple(entities))
+        # Resolve only the parent; the storage writer rejects an occupied leaf.
+        requested = Path(output_path)
+        destination = requested.parent.resolve() / requested.name
+        size = storage.export_dxf(drawing, destination)
+        return {"path": str(destination), "format": "dxf-r12", "units": "mm", "projection": "xy",
+                "level_z_mm": result["level_z_mm"], "layer": layer, "path_count": len(entities),
+                "closed_count": sum(item["closed"] for item in result["paths"]), "bytes_written": size}
 
     def get_document(self) -> dict:
         doc = self.document
@@ -1251,7 +1273,8 @@ class Commands:
         try:
             params = arguments.copy()
             if name in FILE_TOOLS:
-                if name in {"relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths"}:
+                if name in {"relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview",
+                            "relief_level_paths", "relief_export_level_dxf"}:
                     workspace = workspace.resolve()
                 supplied = params["path"]
                 if not isinstance(supplied, str) or not supplied.strip():
@@ -1260,7 +1283,7 @@ class Commands:
                 if not path.is_relative_to(workspace):
                     raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请选择当前项目中的路径。")
                 params["path"] = path
-            if name in {"relief_export_obj", "relief_crop_png"}:
+            if name in {"relief_export_obj", "relief_crop_png", "relief_export_level_dxf"}:
                 supplied = params["output_path"]
                 if not isinstance(supplied, str) or not supplied.strip():
                     raise WorkbenchError("INVALID_ARGUMENT", "导出路径必须为非空文字。")
