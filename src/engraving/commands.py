@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 ENTITY_PAGE_LIMIT = 100
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
-FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
+FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds",
     "create_line", "create_circle", "create_polyline", "move_entities", "undo", "redo",
@@ -193,6 +193,12 @@ class Commands:
     def _replace_guard(self, document_id: str, expected_revision: int) -> None:
         if self._write_guard(document_id, expected_revision).dirty:
             raise WorkbenchError("UNSAVED_CHANGES", "先保存当前编辑，再打开其他图纸。")
+
+    def preflight_dxf(self, path: Path | str, source_unit: str | None = None, *,
+                      preserve_layer_state: bool = False) -> dict:
+        if type(preserve_layer_state) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "保留图层状态需要布尔值。")
+        return storage.preflight_dxf(Path(path), source_unit, preserve_layer_state=preserve_layer_state)
 
     def import_dxf(self, path: Path | str, *, document_id: str, expected_revision: int,
                    source_unit: str | None = None, preserve_layer_state: bool = False) -> dict:
@@ -1332,7 +1338,7 @@ class Commands:
         try:
             params = arguments.copy()
             if name in FILE_TOOLS:
-                if name in {"relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview",
+                if name in {"preflight_dxf", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview",
                             "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}:
                     workspace = workspace.resolve()
                 supplied = params["path"]

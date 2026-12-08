@@ -10,7 +10,7 @@ from PySide6.QtCore import QPoint, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import QAction, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QFrame,
-    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -157,6 +157,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(file_menu, "另存为", self.save_as, "Ctrl+Shift+S")
         file_menu.addSeparator()
         import_dxf = self._action(file_menu, "导入 DXF", self.import_dxf, "Ctrl+I", icon="import")
+        self._action(file_menu, "预检 DXF…", self.preflight_dxf)
         self._action(file_menu, "导入 JDP 5.21", self.import_jdp)
         export_dxf = self._action(file_menu, "导出 DXF", self.export, "Ctrl+E", icon="export")
         self._action(file_menu, "按图层导出 DXF", lambda: self.export_layers())
@@ -426,6 +427,75 @@ class WorkbenchWindow(QMainWindow):
         filename, _ = QFileDialog.getOpenFileName(self, "导入 DXF", str(self.workspace), "DXF (*.dxf)")
         if filename:
             self.load_dxf(filename, guard)
+
+    def preflight_dxf(self):
+        filename, _ = QFileDialog.getOpenFileName(self, "预检 DXF", str(self.workspace), "DXF (*.dxf)")
+        if not filename:
+            return
+        widgets = self._command_form("DXF 导入预检")
+        if widgets is None:
+            return
+        dialog, layout, form = widgets
+        dialog.resize(545, 510)
+        name = QLabel(Path(filename).name)
+        name.setTextFormat(Qt.TextFormat.PlainText)
+        form.addRow("文件", name)
+        unit = QComboBox(objectName="dxfPreflightUnit")
+        for text, value in (("自动识别", None), ("毫米 (mm)", "mm"), ("厘米 (cm)", "cm"),
+                            ("米 (m)", "m"), ("英寸 (in)", "in"), ("英尺 (ft)", "ft")):
+            unit.addItem(text, value)
+        form.addRow("来源单位", unit)
+        state = QCheckBox("保留隐藏、冻结和锁定状态", objectName="dxfPreflightPreserve")
+        state.setChecked(True)
+        form.addRow("图层", state)
+        report = QPlainTextEdit(objectName="dxfPreflightReport")
+        report.setReadOnly(True)
+        layout.addWidget(report)
+
+        def inspect():
+            try:
+                data = self.commands.preflight_dxf(filename, source_unit=unit.currentData(),
+                                                   preserve_layer_state=state.isChecked())
+            except WorkbenchError as error:
+                report.setPlainText(f"{error.code}：{error}")
+                return
+            units = data["units"]
+            lines = ["可按当前设置导入。" if data["ready_to_import"] else "当前设置不能导入。",
+                     f"DXF {data['dxf_version']} · 模型空间 {data['modelspace_count']} 个对象",
+                     f"可导入 {data['accepted_count']}，不支持 {data['rejected_count']}，"
+                     f"单位待确认、未核对几何 {data['unchecked_count']}"]
+            if units["error"]:
+                lines.append(f"{units['error']['code']}：{units['error']['message']}")
+            else:
+                origin = "文件标注" if units["source"] == "header" else "手动指定"
+                lines.append(f"单位来源：{origin}；1 图纸单位 = {units['scale_to_mm']:g} mm")
+            lines.append("\n实体类型")
+            lines.extend(f"{row['type']}：{row['count']}" for row in data["types"])
+            lines.append("\n图层")
+            for row in data["layers"]:
+                flags = "、".join(label for flag, label in (
+                    ("off", "隐藏"), ("frozen", "冻结"), ("locked", "锁定")) if row[flag])
+                lines.append(f"{row['name']}：{row['count']}" + (f"（{flags}）" if flags else ""))
+            if data["unlisted_layer_entities"] or data["unlisted_type_entities"]:
+                lines.append(f"清单截断：另有 {data['unlisted_layer_entities']} 个对象的图层、"
+                             f"{data['unlisted_type_entities']} 个对象的类型未列出。")
+            if data["issues"]:
+                lines.append("\n不能导入的示例")
+                lines.extend(f"#{row['modelspace_index']} {row['type']} · {row['layer']}：{row['message']}"
+                             for row in data["issues"])
+            if data["unlisted_issue_count"]:
+                lines.append(f"另有 {data['unlisted_issue_count']} 个问题未逐条列出。")
+            report.setPlainText("\n".join(lines))
+
+        unit.currentIndexChanged.connect(lambda: report.setPlainText("单位已改，请重新预检。"))
+        state.toggled.connect(lambda: report.setPlainText("图层选项已改，请重新预检。"))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
+        buttons.rejected.connect(dialog.reject)
+        buttons.addButton("重新预检", QDialogButtonBox.ButtonRole.ActionRole).clicked.connect(inspect)
+        layout.addWidget(buttons)
+        inspect()
+        dialog.open()
 
     def load_dxf(self, filename: Path | str, guard: dict, source_unit: str | None = None):
         try:

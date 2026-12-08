@@ -101,6 +101,13 @@ def make_server(workspace: Path) -> MCPServer:
         """读取当前桌面文档。写操作需要返回的 document_id 和 revision。"""
         return call("get_document")
 
+    @server.strict_tool
+    def preflight_dxf(path: str, source_unit: Literal["mm", "cm", "m", "in", "ft"] | None = None,
+                      preserve_layer_state: StrictBool = False) -> dict[str, Any]:
+        """只读检查项目内 DXF 的单位、模型空间和导入阻塞。不换工程、不写文件。"""
+        return call("preflight_dxf", path=path, source_unit=source_unit,
+                    preserve_layer_state=preserve_layer_state)
+
     @server.tool(structured_output=True)
     def import_dxf(path: str, document_id: str, expected_revision: int, source_unit: str | None = None,
                    preserve_layer_state: StrictBool = False) -> dict[str, Any]:
