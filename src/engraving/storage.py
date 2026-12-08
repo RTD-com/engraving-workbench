@@ -2,7 +2,7 @@
 
 from collections import Counter
 from contextlib import contextmanager
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
 from math import tau
 import os
@@ -136,6 +136,21 @@ def _dxf_input(path: Path):
         raise
     except (DXFError, OSError, ValueError, UnicodeError, TypeError, OverflowError) as error:
         raise WorkbenchError("INVALID_FILE", f"无法读取 DXF 文件 {path.name}。") from error
+
+
+def dxf_source_sha256(path: Path) -> str:
+    """Fingerprint the source without rewriting it or loading a second copy in memory."""
+    try:
+        _input_file(path, ".dxf")
+        with path.open("rb") as stream:
+            return file_digest(stream, "sha256").hexdigest()
+    except (OSError, WorkbenchError) as error:
+        raise WorkbenchError("DXF_SOURCE_CHANGED", "无法核对 DXF 源文件，请重新预检。") from error
+
+
+def require_dxf_source(path: Path, expected_sha256: str) -> None:
+    if dxf_source_sha256(path) != expected_sha256:
+        raise WorkbenchError("DXF_SOURCE_CHANGED", "DXF 源文件已变化，请重新预检。")
 
 
 def _dxf_layers(source) -> dict[str, Layer]:

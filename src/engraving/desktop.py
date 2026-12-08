@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 import sys
 
-from PySide6.QtCore import QPoint, QSignalBlocker, QTimer, Qt
+from PySide6.QtCore import QPoint, QSignalBlocker, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QFrame,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
+from . import storage
 from .canvas import Canvas
 from .commands import Commands
 from .document import WorkbenchError
@@ -39,6 +40,46 @@ def rule() -> QFrame:
     line.setFixedHeight(1)
     return line
 
+
+def _dxf_preflight_text(data: dict) -> str:
+    units = data["units"]
+    lines = ["可按当前设置导入。" if data["ready_to_import"] else "当前设置不能导入。",
+             f"DXF {data['dxf_version']} · 模型空间 {data['modelspace_count']} 个对象",
+             f"可导入 {data['accepted_count']}，不支持 {data['rejected_count']}，"
+             f"单位待确认、未核对几何 {data['unchecked_count']}"]
+    if units["error"]:
+        lines.append(f"{units['error']['code']}：{units['error']['message']}")
+    else:
+        origin = "文件标注" if units["source"] == "header" else "手动指定"
+        lines.append(f"单位来源：{origin}；1 图纸单位 = {units['scale_to_mm']:g} mm")
+    if "translated_blocks" in data:
+        block_info = data["translated_blocks"]
+        lines.append(f"已核对的展开结果：{data['output_entity_count']} 个图形"
+                     f"（其中 {block_info['count']} 个源图块引用展开为 {block_info['entity_count']} 个图形）")
+        for item in block_info["examples"]:
+            x, y = item["insert_mm"]
+            angle = f" · 旋转 {item['rotation_deg']}°" if "rotation_deg" in item else ""
+            lines.append(f"#{item['modelspace_index']} {item['block_name']} · {item['layer']}"
+                         f" · 插入 ({x:g}, {y:g}) mm{angle}")
+        if block_info["unlisted_count"]:
+            lines.append(f"另有 {block_info['unlisted_count']} 个图块引用未逐条列出。")
+    lines.append("\n实体类型")
+    lines.extend(f"{row['type']}：{row['count']}" for row in data["types"])
+    lines.append("\n图层")
+    for row in data["layers"]:
+        flags = "、".join(label for flag, label in (
+            ("off", "隐藏"), ("frozen", "冻结"), ("locked", "锁定")) if row[flag])
+        lines.append(f"{row['name']}：{row['count']}" + (f"（{flags}）" if flags else ""))
+    if data["unlisted_layer_entities"] or data["unlisted_type_entities"]:
+        lines.append(f"清单截断：另有 {data['unlisted_layer_entities']} 个对象的图层、"
+                     f"{data['unlisted_type_entities']} 个对象的类型未列出。")
+    if data["issues"]:
+        lines.append("\n不能导入的示例")
+        lines.extend(f"#{row['modelspace_index']} {row['type']} · {row['layer']}：{row['message']}"
+                     for row in data["issues"])
+    if data["unlisted_issue_count"]:
+        lines.append(f"另有 {data['unlisted_issue_count']} 个问题未逐条列出。")
+    return "\n".join(lines)
 
 class CommandTab(QToolButton):
     """Toolbar tool group with deliberate hover and standard keyboard/click access."""
@@ -81,6 +122,8 @@ class CommandTab(QToolButton):
 
 
 class WorkbenchWindow(QMainWindow):
+    _document_refreshed = Signal()
+
     def __init__(self, workspace: Path):
         super().__init__()
         self.workspace = workspace.resolve()
@@ -377,6 +420,7 @@ class WorkbenchWindow(QMainWindow):
         self.trace.refresh_document()
         if new_document:
             self.trace_panel.refresh()
+        self._document_refreshed.emit()
 
     def _cancel_pick_or_clear(self):
         if not self.canvas.cancel_pick():
@@ -437,8 +481,9 @@ class WorkbenchWindow(QMainWindow):
         if widgets is None:
             return
         dialog, layout, form = widgets
-        dialog.resize(545, 510)
-        name = QLabel(Path(filename).name)
+        source = Path(filename)
+        dialog.resize(590, 560)
+        name = QLabel(source.name)
         name.setTextFormat(Qt.TextFormat.PlainText)
         form.addRow("文件", name)
         unit = QComboBox(objectName="dxfPreflightUnit")
@@ -449,52 +494,109 @@ class WorkbenchWindow(QMainWindow):
         state = QCheckBox("保留隐藏、冻结和锁定状态", objectName="dxfPreflightPreserve")
         state.setChecked(True)
         form.addRow("图层", state)
+        blocks = QCheckBox("展开内部二维图块（默认仅平移）", objectName="dxfPreflightBlocks")
+        turns = QCheckBox("允许图块旋转 90°、180°、270°", objectName="dxfPreflightQuarterTurns")
+        turns.setEnabled(False)
+        form.addRow("图块", blocks)
+        form.addRow("", turns)
         report = QPlainTextEdit(objectName="dxfPreflightReport")
         report.setReadOnly(True)
         layout.addWidget(report)
 
-        def inspect():
-            try:
-                data = self.commands.preflight_dxf(filename, source_unit=unit.currentData(),
-                                                   preserve_layer_state=state.isChecked())
-            except WorkbenchError as error:
-                report.setPlainText(f"{error.code}：{error}")
-                return
-            units = data["units"]
-            lines = ["可按当前设置导入。" if data["ready_to_import"] else "当前设置不能导入。",
-                     f"DXF {data['dxf_version']} · 模型空间 {data['modelspace_count']} 个对象",
-                     f"可导入 {data['accepted_count']}，不支持 {data['rejected_count']}，"
-                     f"单位待确认、未核对几何 {data['unchecked_count']}"]
-            if units["error"]:
-                lines.append(f"{units['error']['code']}：{units['error']['message']}")
-            else:
-                origin = "文件标注" if units["source"] == "header" else "手动指定"
-                lines.append(f"单位来源：{origin}；1 图纸单位 = {units['scale_to_mm']:g} mm")
-            lines.append("\n实体类型")
-            lines.extend(f"{row['type']}：{row['count']}" for row in data["types"])
-            lines.append("\n图层")
-            for row in data["layers"]:
-                flags = "、".join(label for flag, label in (
-                    ("off", "隐藏"), ("frozen", "冻结"), ("locked", "锁定")) if row[flag])
-                lines.append(f"{row['name']}：{row['count']}" + (f"（{flags}）" if flags else ""))
-            if data["unlisted_layer_entities"] or data["unlisted_type_entities"]:
-                lines.append(f"清单截断：另有 {data['unlisted_layer_entities']} 个对象的图层、"
-                             f"{data['unlisted_type_entities']} 个对象的类型未列出。")
-            if data["issues"]:
-                lines.append("\n不能导入的示例")
-                lines.extend(f"#{row['modelspace_index']} {row['type']} · {row['layer']}：{row['message']}"
-                             for row in data["issues"])
-            if data["unlisted_issue_count"]:
-                lines.append(f"另有 {data['unlisted_issue_count']} 个问题未逐条列出。")
-            report.setPlainText("\n".join(lines))
-
-        unit.currentIndexChanged.connect(lambda: report.setPlainText("单位已改，请重新预检。"))
-        state.toggled.connect(lambda: report.setPlainText("图层选项已改，请重新预检。"))
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
-        buttons.rejected.connect(dialog.reject)
-        buttons.addButton("重新预检", QDialogButtonBox.ButtonRole.ActionRole).clicked.connect(inspect)
+        inspect_button = buttons.addButton("重新预检", QDialogButtonBox.ButtonRole.ActionRole)
+        inspect_button.setObjectName("dxfPreflightInspect")
+        confirm = buttons.addButton("按本次预检设置导入", QDialogButtonBox.ButtonRole.ActionRole)
+        confirm.setObjectName("dxfPreflightImport")
+        confirm.setAutoDefault(False)
+        confirm.setEnabled(False)
         layout.addWidget(buttons)
+        approval = None
+
+        def settings():
+            return dict(source_unit=unit.currentData(), preserve_layer_state=state.isChecked(),
+                        flatten_translated_blocks=blocks.isChecked(), allow_quarter_turn_blocks=turns.isChecked())
+
+        def reset(message=None):
+            nonlocal approval
+            approval = None
+            confirm.setEnabled(False)
+            if message:
+                report.setPlainText(message)
+
+        def inspect():
+            nonlocal approval
+            reset()
+            opts = settings()
+            guard = self.commands.guard()
+            try:
+                digest = storage.dxf_source_sha256(source)
+                data = self.commands.preflight_dxf(source, **opts)
+                storage.require_dxf_source(source, digest)
+            except WorkbenchError as error:
+                reset(f"{error.code}：{error}")
+                return
+            report.setPlainText(_dxf_preflight_text(data))
+            if data["ready_to_import"]:
+                approval = (opts, guard, digest)
+                confirm.setEnabled(True)
+
+        def options_changed():
+            reset("预检选项已改，请重新预检。")
+
+        def blocks_changed(checked):
+            turns.setEnabled(checked)
+            if not checked:
+                with QSignalBlocker(turns):
+                    turns.setChecked(False)
+            options_changed()
+
+        def document_changed():
+            if approval is not None and self.commands.guard() != approval[1]:
+                reset("当前工程已变化，请重新预检。")
+
+        def apply():
+            ready = approval
+            if ready is None:
+                return
+            opts, guard, digest = ready
+            if settings() != opts:
+                options_changed()
+                return
+            if self.commands.guard() != guard:
+                document_changed()
+                return
+            try:
+                storage.require_dxf_source(source, digest)
+                if not self._permit_replace():
+                    return
+                # The save prompt can dispatch events (including MCP), so recheck after it.
+                if approval is not ready or self._operation_form is not dialog:
+                    return
+                if settings() != opts:
+                    options_changed()
+                    return
+                if self.commands.guard() != guard:
+                    document_changed()
+                    return
+                reset()
+                self.commands.import_dxf(source, **guard, **opts, _previewed_source_sha256=digest)
+            except WorkbenchError as error:
+                reset(f"{error.code}：{error}")
+                return
+            self.status.setText(f"已导入 {source.name}")
+            dialog.accept()
+
+        unit.currentIndexChanged.connect(options_changed)
+        state.toggled.connect(options_changed)
+        blocks.toggled.connect(blocks_changed)
+        turns.toggled.connect(options_changed)
+        buttons.rejected.connect(dialog.reject)
+        inspect_button.clicked.connect(inspect)
+        confirm.clicked.connect(apply)
+        self._document_refreshed.connect(document_changed)
+        dialog.finished.connect(lambda _: self._document_refreshed.disconnect(document_changed))
         inspect()
         dialog.open()
 
