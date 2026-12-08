@@ -20,6 +20,7 @@ from .document import WorkbenchError
 from .editor_tools import EditorTools
 from .geometry import Line, geometry_from_dict, translate
 from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count
+from .relief_panel import open_relief_preview
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .trace_panel import TracePanel
 from .trace_session import TraceSession
@@ -141,6 +142,7 @@ class WorkbenchWindow(QMainWindow):
         )
         cam_menu = self.menuBar().addMenu("加工")
         self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
+        self._action(cam_menu, "灰度浮雕高度预览…", lambda: open_relief_preview(self))
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
         self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)
