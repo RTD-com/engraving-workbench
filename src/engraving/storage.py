@@ -4,6 +4,7 @@ from collections import Counter
 from contextlib import contextmanager
 from hashlib import sha256
 import json
+from math import tau
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -14,7 +15,9 @@ from ezdxf import units
 from ezdxf.lldxf.const import DXFError
 
 from .document import CamOperation, Drawing, Entity, Layer, WorkbenchError
-from .dxf_ellipse import MAX_FILE_ELLIPSE_VERTICES, checked_ellipse_tolerance, ellipse_polyline
+from .dxf_ellipse import (
+    MAX_FILE_ELLIPSE_VERTICES, checked_ellipse_tolerance, ellipse_arc_polyline, ellipse_parameters, ellipse_polyline,
+)
 from .dxf_spline import MAX_FILE_SPLINE_VERTICES, checked_tolerance, cubic_polyline
 from .geometry import (
     Arc, Circle, Line, Polyline, Vertex, geometry_from_dict, number,
@@ -60,7 +63,7 @@ def _xy(vector, scale: float) -> tuple[float, float]:
     return (number(vector.x * scale), number(vector.y * scale))
 
 
-def _geometry(entity, scale: float, tolerance: float | None, remaining: int):
+def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, ellipse_arc: bool):
     kind = entity.dxftype()
     if entity.dxf.hasattr("true_color"):
         raise ValueError("含 R12 无法保留的真彩色。")
@@ -100,7 +103,8 @@ def _geometry(entity, scale: float, tolerance: float | None, remaining: int):
         case "SPLINE" if tolerance is not None:
             geometry = cubic_polyline(entity, scale, tolerance, remaining)
         case "ELLIPSE" if tolerance is not None:
-            geometry = ellipse_polyline(entity, scale, tolerance, remaining)
+            convert = ellipse_arc_polyline if ellipse_arc else ellipse_polyline
+            geometry = convert(entity, scale, tolerance, remaining)
         case _:
             raise ValueError("首版未实现该实体。")
     if isinstance(geometry, Polyline) and len(geometry.vertices) < 2:
@@ -135,7 +139,9 @@ def _dxf_checks(source, layers, scale, preserve_layer_state, tolerances):
         layer_name = "0"
         try:
             layer_name = getattr(item.dxf, "layer", "0")
-            tolerance = tolerances.get(kind)
+            ellipse_arc = (kind == "ELLIPSE" and tolerances["ELLIPSE_ARC"] is not None
+                           and ellipse_parameters(item) != (0, tau))
+            tolerance = tolerances.get("ELLIPSE_ARC" if ellipse_arc else kind)
             if kind not in PLANAR_TYPES and tolerance is None:
                 yield kind, layer_name, ("UNSUPPORTED_TYPE", "不在工作台支持的二维实体范围。"), None
                 continue
@@ -143,7 +149,9 @@ def _dxf_checks(source, layers, scale, preserve_layer_state, tolerances):
             if item.dxf.get("invisible", 0) or (not preserve_layer_state and not layer.visible):
                 raise ValueError("含隐藏或冻结的轮廓。")
             color = _display_color(item.dxf.color)
-            checked = (_geometry(item, scale, tolerance, remaining.get(kind, 0)), color) if scale is not None else None
+            checked = None if scale is None else (
+                _geometry(item, scale, tolerance, remaining.get(kind, 0), ellipse_arc=ellipse_arc), color,
+            )
             if checked is not None and tolerance is not None:
                 remaining[kind] -= len(checked[0].vertices)
         except (DXFError, TypeError, ValueError, OverflowError) as error:
@@ -153,9 +161,11 @@ def _dxf_checks(source, layers, scale, preserve_layer_state, tolerances):
 
 
 def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False,
-             spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None) -> Drawing:
+             spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None,
+             ellipse_arc_tolerance_mm: float | None = None) -> Drawing:
     tolerances = {"SPLINE": checked_tolerance(spline_tolerance_mm),
-                  "ELLIPSE": checked_ellipse_tolerance(ellipse_tolerance_mm)}
+                  "ELLIPSE": checked_ellipse_tolerance(ellipse_tolerance_mm),
+                  "ELLIPSE_ARC": checked_ellipse_tolerance(ellipse_arc_tolerance_mm, arc=True)}
     with _dxf_input(path) as source:
         scale = _scale(source, source_unit)
         layers = _dxf_layers(source)
@@ -187,10 +197,12 @@ def _count_group(groups: Counter, key: str) -> int:
 
 
 def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False,
-                  spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None) -> dict:
+                  spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None,
+                  ellipse_arc_tolerance_mm: float | None = None) -> dict:
     """Inspect a snapshot of ordinary DXF modelspace; do not construct or save a workbench drawing."""
     tolerances = {"SPLINE": checked_tolerance(spline_tolerance_mm),
-                  "ELLIPSE": checked_ellipse_tolerance(ellipse_tolerance_mm)}
+                  "ELLIPSE": checked_ellipse_tolerance(ellipse_tolerance_mm),
+                  "ELLIPSE_ARC": checked_ellipse_tolerance(ellipse_arc_tolerance_mm, arc=True)}
     with _dxf_input(path) as source:
         header = source.header.get("$INSUNITS", 0)
         unit_error = None
@@ -221,8 +233,9 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
                 unchecked += 1
             else:
                 accepted += 1
-                if kind in approximations:
-                    summary = approximations[kind]
+                approx_kind = "ELLIPSE_ARC" if kind == "ELLIPSE" and not checked[0].closed else kind
+                if approx_kind in approximations:
+                    summary = approximations[approx_kind]
                     vertex_count = len(checked[0].vertices)
                     summary["count"] += 1
                     summary["vertex_count"] += vertex_count
