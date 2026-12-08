@@ -1,7 +1,9 @@
 """Read-only height field from a bounded 8-bit grayscale PNG."""
 
 from math import hypot
+import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice
 from PySide6.QtGui import QImage, QImageReader
@@ -125,3 +127,46 @@ def line_section(field: dict, start_mm, end_mm, sample_count: int) -> dict:
         samples.append({"distance_mm": fraction * length, "xy_mm": [x, y], "z_mm": z_at(x, y)})
     return {"units": "mm", "interpolation": "bilinear", "length_mm": length, "samples": samples,
             "z_min_mm": min(p["z_mm"] for p in samples), "z_max_mm": max(p["z_mm"] for p in samples)}
+
+
+def export_surface_obj(field: dict, output: Path) -> dict:
+    """Publish a complete open triangular surface, with no replacement of an existing name."""
+    if output.suffix.lower() != ".obj":
+        raise WorkbenchError("INVALID_RELIEF_OBJ_PATH", "请选择新的 .obj 文件名。")
+    output = output.parent.resolve() / output.name
+    cols, rows = field["columns"], field["rows"]
+    width, height = field["width_mm"], field["height_mm"]
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="ascii", newline="\n",
+                                prefix=".relief-", suffix=".tmp", dir=output.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write("# Open grayscale relief surface; coordinates in millimeters\no relief\n")
+            for row, heights in enumerate(field["z_mm"]):
+                y = height * ((rows - 1 - row) / (rows - 1))
+                for col, z in enumerate(heights):
+                    x = width * (col / (cols - 1))
+                    stream.write(f"v {x:.17g} {y:.17g} {z:.17g}\n")
+            for row in range(rows - 1):
+                for col in range(cols - 1):
+                    top_left = row * cols + col + 1
+                    top_right = top_left + 1
+                    bottom_left = top_left + cols
+                    bottom_right = bottom_left + 1
+                    # Split top-left to bottom-right, with both faces CCW viewed from +Z.
+                    stream.write(f"f {top_left} {bottom_left} {bottom_right}\n"
+                                 f"f {top_left} {bottom_right} {top_right}\n")
+        size = temporary.stat().st_size
+        # A same-directory hard link publishes all bytes at once and fails if the name
+        # exists. Filesystems without this support fail closed, never fall back to replace.
+        os.link(temporary, output)
+    except FileExistsError as exc:
+        raise WorkbenchError("RELIEF_OBJ_EXISTS", "目标文件已存在，不会覆盖。") from exc
+    except OSError as exc:
+        raise WorkbenchError("RELIEF_OBJ_IO", "无法导出 OBJ；请选择支持硬链接的现有文件夹。") from exc
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return {"path": str(output), "format": "obj", "surface": "open", "units": "mm",
+            "vertex_count": cols * rows, "triangle_count": 2 * (cols - 1) * (rows - 1),
+            "bytes_written": size}

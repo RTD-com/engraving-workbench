@@ -46,11 +46,12 @@ def _section_plot(data: dict) -> QPixmap:
     return graph
 
 
-def open_relief_preview(window, *, section=False) -> None:
+def open_relief_preview(window, *, section=False, export=False) -> None:
     path, _ = QFileDialog.getOpenFileName(window, "打开灰度高度图", str(window.workspace), "PNG (*.png)")
     if not path:
         return
-    widgets = window._command_form("灰度浮雕剖面" if section else "灰度浮雕高度预览")
+    title = "灰度浮雕剖面" if section else "灰度浮雕导出 OBJ" if export else "灰度浮雕高度预览"
+    widgets = window._command_form(title)
     if widgets is None:
         return
     dialog, layout, form = widgets
@@ -131,6 +132,24 @@ def open_relief_preview(window, *, section=False) -> None:
     button = QPushButton("计算剖面" if section else "计算高度预览")
     button.clicked.connect(render)
     layout.addWidget(button)
+    if export:
+        def save_obj():
+            try:
+                scale = {key: float(field.text()) for key, field in fields.items()}
+                target, _ = QFileDialog.getSaveFileName(dialog, "导出到新的 OBJ 文件", str(window.workspace),
+                                                        "Wavefront OBJ (*.obj)",
+                                                        options=QFileDialog.Option.DontConfirmOverwrite)
+                if not target:
+                    return
+                result = window.commands.relief_export_obj(path, target, **scale)
+                summary.setText(f"已导出 {result['vertex_count']} 顶点 / {result['triangle_count']} 三角面。")
+            except (ValueError, WorkbenchError) as exc:
+                summary.setText(str(exc))
+
+        summary.setText("仅导出开放表面。请选择新的 .obj 文件名，不会覆盖已有文件。")
+        save = QPushButton("导出 OBJ")
+        save.clicked.connect(save_obj)
+        layout.addWidget(save)
     close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
     close.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
     close.rejected.connect(dialog.reject)
