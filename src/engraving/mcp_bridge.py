@@ -188,6 +188,14 @@ def make_server(workspace: Path) -> MCPServer:
         return call("relief_level_batch", path=path, width_mm=width_mm, height_mm=height_mm,
                     z_min_mm=z_min_mm, z_max_mm=z_max_mm, levels_z_mm=levels_z_mm)
 
+    @server.strict_tool
+    def relief_export_batch_dxf(path: str, output_path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                                z_min_mm: StrictFloat, z_max_mm: StrictFloat,
+                                levels_z_mm: Annotated[list[StrictFloat], Field(min_length=1, max_length=MAX_BATCH_LEVELS)]) -> dict[str, Any]:
+        """导出多高度的二维 R12 DXF；返回原始 Z 与非空层的映射，不覆盖、不写工程。"""
+        return call("relief_export_batch_dxf", path=path, output_path=output_path, width_mm=width_mm,
+                    height_mm=height_mm, z_min_mm=z_min_mm, z_max_mm=z_max_mm, levels_z_mm=levels_z_mm)
+
     @server.tool(structured_output=True)
     def get_selection(document_id: str) -> dict[str, Any]:
         """读取当前画布的选区及对象 ID、类型。"""
