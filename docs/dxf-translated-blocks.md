@@ -13,6 +13,8 @@
 
 位置 = 插入点 + R × (块内位置 − 块基点)，在来源单位中精确交换坐标轴、改变符号，然后换算为毫米。圆及真圆弧不折线化；弧端点一同旋转并保留逆时针扫掠，若舍入会使非零弧塌缩或变为整圆则拒绝。多段线凸度符号和闭合不变。只有开启第二个选项时，原 `translated_blocks.examples` 才多出 `rotation_deg`，其余图层、色号、对象上限与失败原子性同上。
 
-格式与属性依据 Autodesk 的 [DXF INSERT](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-28FA4CFB-9D5E-4880-9F11-36C97578252F.htm)、[DXF BLOCK](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-66D32572-005A-4E23-8B8B-8726E8C14302.htm) 和 [块对象属性](https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-25E9F20C-D146-426C-8815-37DF48D2D33F.htm)。圆弧方向参见 [ezdxf ARC](https://ezdxf.readthedocs.io/en/stable/dxfentities/arc.html)。可复现步骤见[测试清单 046、048](jdpaint-test-ledger.md)。
+格式与属性依据 Autodesk 的 [DXF INSERT](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-28FA4CFB-9D5E-4880-9F11-36C97578252F.htm)、[DXF BLOCK](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-66D32572-005A-4E23-8B8B-8726E8C14302.htm) 和 [块对象属性](https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-25E9F20C-D146-426C-8815-37DF48D2D33F.htm)。圆弧方向参见 [ezdxf ARC](https://ezdxf.readthedocs.io/en/stable/dxfentities/arc.html)。可复现步骤见[测试清单 046、048、049](jdpaint-test-ledger.md)。
 
 [图块四孔板离线案例](block-plate-acceptance.md)验证图块导入后孔位、补偿、报表，以及重复孔的拒绝。
+
+[旋转图块四孔板离线案例](rotated-block-plate-acceptance.md)核对四种朝向下的偏置孔位与整条刀补预览。
