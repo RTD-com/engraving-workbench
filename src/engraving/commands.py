@@ -71,11 +71,11 @@ class Commands:
         return line_section(field, start_mm, end_mm, sample_count)
 
     def relief_export_obj(self, path: Path | str, output_path: Path | str,
-                          width_mm, height_mm, z_min_mm, z_max_mm) -> dict:
+                          width_mm, height_mm, z_min_mm, z_max_mm, *, base_z_mm=None) -> dict:
         from .relief import export_surface_obj
 
         field = self.relief_preview(path, width_mm, height_mm, z_min_mm, z_max_mm)
-        return export_surface_obj(field, Path(output_path))
+        return export_surface_obj(field, Path(output_path), base_z_mm=base_z_mm)
 
     def get_document(self) -> dict:
         doc = self.document

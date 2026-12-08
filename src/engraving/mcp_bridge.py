@@ -137,10 +137,11 @@ def make_server(workspace: Path) -> MCPServer:
 
     @server.strict_tool
     def relief_export_obj(path: str, output_path: str, width_mm: StrictFloat, height_mm: StrictFloat,
-                          z_min_mm: StrictFloat, z_max_mm: StrictFloat) -> dict[str, Any]:
-        """导出项目内灰度高度场的开放三角 OBJ；不覆盖文件、不写工程。"""
+                          z_min_mm: StrictFloat, z_max_mm: StrictFloat,
+                          base_z_mm: StrictFloat | None = None) -> dict[str, Any]:
+        """导出三角 OBJ；提供底面毫米 Z 则封底和侧壁。不覆盖文件、不写工程。"""
         return call("relief_export_obj", path=path, output_path=output_path, width_mm=width_mm,
-                    height_mm=height_mm, z_min_mm=z_min_mm, z_max_mm=z_max_mm)
+                    height_mm=height_mm, z_min_mm=z_min_mm, z_max_mm=z_max_mm, base_z_mm=base_z_mm)
 
     @server.tool(structured_output=True)
     def get_selection(document_id: str) -> dict[str, Any]:

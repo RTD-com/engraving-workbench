@@ -129,24 +129,57 @@ def line_section(field: dict, start_mm, end_mm, sample_count: int) -> dict:
             "z_min_mm": min(p["z_mm"] for p in samples), "z_max_mm": max(p["z_mm"] for p in samples)}
 
 
-def export_surface_obj(field: dict, output: Path) -> dict:
-    """Publish a complete open triangular surface, with no replacement of an existing name."""
+def _top_perimeter(columns: int, rows: int) -> list[int]:
+    """OBJ indices of the top boundary, CCW from the top-left vertex."""
+    return [
+        *(r * columns + 1 for r in range(rows - 1)),
+        *((rows - 1) * columns + c + 1 for c in range(columns - 1)),
+        *((r + 1) * columns for r in range(rows - 1, 0, -1)),
+        *(c + 1 for c in range(columns - 1, 0, -1)),
+    ]
+
+
+def export_surface_obj(field: dict, output: Path, *, base_z_mm=None) -> dict:
+    """Publish an open or sealed triangular surface without replacing an existing name."""
+    base = None
+    if base_z_mm is not None:
+        message = "底面 Z 须在 ±1000000 mm 内，且比实际最低采样点至少低 0.000001 mm。"
+        try:
+            base = number(base_z_mm)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise WorkbenchError("INVALID_RELIEF_BASE", message) from exc
+        if abs(base) > MAX_MM or min(map(min, field["z_mm"])) - base < 1e-6:
+            raise WorkbenchError("INVALID_RELIEF_BASE", message)
     if output.suffix.lower() != ".obj":
         raise WorkbenchError("INVALID_RELIEF_OBJ_PATH", "请选择新的 .obj 文件名。")
     output = output.parent.resolve() / output.name
     cols, rows = field["columns"], field["rows"]
     width, height = field["width_mm"], field["height_mm"]
+    top_count = cols * rows
+    ring = _top_perimeter(cols, rows) if base is not None else []
+    vertex_count = top_count + (len(ring) + 1 if ring else 0)
+    triangle_count = 2 * (cols - 1) * (rows - 1) + 3 * len(ring)
     temporary = None
     try:
         with NamedTemporaryFile(mode="w", encoding="ascii", newline="\n",
                                 prefix=".relief-", suffix=".tmp", dir=output.parent, delete=False) as stream:
             temporary = Path(stream.name)
-            stream.write("# Open grayscale relief surface; coordinates in millimeters\no relief\n")
-            for row, heights in enumerate(field["z_mm"]):
+            surface = "Closed" if ring else "Open"
+            stream.write(f"# {surface} grayscale relief surface; coordinates in millimeters\no relief\n")
+
+            def vertex(col, row, z):
+                x = width * (col / (cols - 1))
                 y = height * ((rows - 1 - row) / (rows - 1))
+                stream.write(f"v {x:.17g} {y:.17g} {z:.17g}\n")
+
+            for row, heights in enumerate(field["z_mm"]):
                 for col, z in enumerate(heights):
-                    x = width * (col / (cols - 1))
-                    stream.write(f"v {x:.17g} {y:.17g} {z:.17g}\n")
+                    vertex(col, row, z)
+            if ring:
+                for index in ring:
+                    row, col = divmod(index - 1, cols)
+                    vertex(col, row, base)
+                stream.write(f"v {width / 2:.17g} {height / 2:.17g} {base:.17g}\n")
             for row in range(rows - 1):
                 for col in range(cols - 1):
                     top_left = row * cols + col + 1
@@ -156,6 +189,13 @@ def export_surface_obj(field: dict, output: Path) -> dict:
                     # Split top-left to bottom-right, with both faces CCW viewed from +Z.
                     stream.write(f"f {top_left} {bottom_left} {bottom_right}\n"
                                  f"f {top_left} {bottom_right} {top_right}\n")
+            for i, a in enumerate(ring):
+                j = (i + 1) % len(ring)
+                b = ring[j]
+                below_a, below_b = top_count + i + 1, top_count + j + 1
+                # Walls reverse the top edge; the bottom reverses the wall edge.
+                stream.write(f"f {b} {a} {below_a}\nf {b} {below_a} {below_b}\n"
+                             f"f {below_b} {below_a} {vertex_count}\n")
         size = temporary.stat().st_size
         # A same-directory hard link publishes all bytes at once and fails if the name
         # exists. Filesystems without this support fail closed, never fall back to replace.
@@ -167,6 +207,5 @@ def export_surface_obj(field: dict, output: Path) -> dict:
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    return {"path": str(output), "format": "obj", "surface": "open", "units": "mm",
-            "vertex_count": cols * rows, "triangle_count": 2 * (cols - 1) * (rows - 1),
-            "bytes_written": size}
+    return {"path": str(output), "format": "obj", "surface": "closed" if ring else "open", "units": "mm",
+            "vertex_count": vertex_count, "triangle_count": triangle_count, "bytes_written": size}
