@@ -1,6 +1,6 @@
 """Read-only height field from a bounded 8-bit grayscale PNG."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from math import fsum, hypot
 import os
@@ -255,6 +255,51 @@ def level_segments(field: dict, level_z_mm) -> dict:
     return {"units": "mm", "level_z_mm": level, "width_mm": width, "height_mm": height,
             "coplanar_triangle_count": flat_faces, "segment_count": len(result),
             "segments_mm": [[list(a), list(b)] for a, b in sorted(result)]}
+
+
+def stitch_level_segments(result: dict) -> dict:
+    """Partition each undirected edge once, traversing only degree-two nodes."""
+    adjacent = defaultdict(list)
+    for index, (p, q) in enumerate(result["segments_mm"]):
+        a, b = tuple(p), tuple(q)
+        adjacent[a].append((b, index))
+        adjacent[b].append((a, index))
+    for links in adjacent.values():
+        links.sort()
+    visited = set()
+    paths = []
+
+    def walk(start, link):
+        points = [start]
+        point, edge = link
+        while True:
+            visited.add(edge)
+            points.append(point)
+            if len(adjacent[point]) != 2:
+                break
+            remaining = [link for link in adjacent[point] if link[1] not in visited]
+            if not remaining:
+                break
+            point, edge = remaining[0]
+        paths.append({"closed": points[0] == points[-1], "points_mm": [list(p) for p in points]})
+
+    # Start at endpoints and junctions, without choosing a continuation across a junction.
+    vertices = sorted(adjacent)
+    for start in vertices:
+        if len(adjacent[start]) != 2:
+            for link in adjacent[start]:
+                if link[1] not in visited:
+                    walk(start, link)
+    # Remaining components are closed cycles of degree-two nodes.
+    for start in vertices:
+        for link in adjacent[start]:
+            if link[1] not in visited:
+                walk(start, link)
+
+    summary = {k: v for k, v in result.items() if k != "segments_mm"}
+    return {**summary, "path_count": len(paths), "paths": paths,
+            "junctions": [{"xy_mm": list(p), "degree": len(adjacent[p])}
+                          for p in vertices if len(adjacent[p]) > 2]}
 
 
 @contextmanager
