@@ -1,5 +1,6 @@
 """Read-only height field from a bounded 8-bit grayscale PNG."""
 
+from collections import Counter
 from contextlib import contextmanager
 from math import fsum, hypot
 import os
@@ -192,6 +193,68 @@ def measure_surface(field: dict, *, base_z_mm=None) -> dict:
                           "max": [field["width_mm"], field["height_mm"], high]},
             "top_z_range_mm": [low, high], "base_z_mm": base,
             "top_area_mm2": fsum(areas), "volume_mm3": None if base is None else fsum(volumes)}
+
+
+MAX_LEVEL_SEGMENTS = 4096
+
+
+def level_segments(field: dict, level_z_mm) -> dict:
+    """Intersect the OBJ top surface with one horizontal plane without stitching."""
+    invalid = "等高面 Z 必须为 ±1000000 mm 内的有限值。"
+    try:
+        level = number(level_z_mm)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise WorkbenchError("INVALID_RELIEF_LEVEL", invalid) from exc
+    if abs(level) > MAX_MM:
+        raise WorkbenchError("INVALID_RELIEF_LEVEL", invalid)
+
+    width, height = field["width_mm"], field["height_mm"]
+    vertices = [(*_node_xy(field, col, row), z)
+                for row, heights in enumerate(field["z_mm"]) for col, z in enumerate(heights)]
+    # Shared edges use identical endpoint arithmetic regardless of the face winding.
+    signs = [(z > level) - (z < level) for _, _, z in vertices]
+    flat_faces = 0
+    exact_edges = Counter()
+    result = []
+
+    def append(a, b):
+        if a == b:
+            raise WorkbenchError("RELIEF_LEVEL_PRECISION", "等高线段短于坐标可区分的精度。")
+        if len(result) >= MAX_LEVEL_SEGMENTS:
+            raise WorkbenchError("RELIEF_LEVEL_LIMIT", f"单层超过 {MAX_LEVEL_SEGMENTS} 段，请先裁剪区域。")
+        result.append(sorted((a, b)))
+
+    for triangle in _top_triangles(field["columns"], field["rows"]):
+        indices = tuple(i - 1 for i in triangle)
+        on = [i for i in indices if not signs[i]]
+        if len(on) == 3:
+            flat_faces += 1
+            for a, b in zip(on, (on[1], on[2], on[0]), strict=True):
+                exact_edges[tuple(sorted((a, b)))] += 1
+            continue
+        if len(on) == 2:
+            edge = tuple(sorted(on))
+            # A nonflat face knows about this edge but does not add any flat adjacency.
+            exact_edges.setdefault(edge, 0)
+            continue
+        points = [vertices[i][:2] for i in on]
+        for a, b in zip(indices, (indices[1], indices[2], indices[0]), strict=True):
+            if signs[a] * signs[b] != -1:
+                continue
+            u, v = sorted((a, b))
+            x0, y0, z0 = vertices[u]
+            x1, y1, z1 = vertices[v]
+            t = (level - z0) / (z1 - z0)
+            points.append((x0 + (x1 - x0) * t, y0 + (y1 - y0) * t))
+        if len(points) == 2:  # isolated vertex contacts are not line segments
+            append(*points)
+    for (a, b), flat_neighbors in sorted(exact_edges.items()):
+        if flat_neighbors < 2:
+            append(vertices[a][:2], vertices[b][:2])
+
+    return {"units": "mm", "level_z_mm": level, "width_mm": width, "height_mm": height,
+            "coplanar_triangle_count": flat_faces, "segment_count": len(result),
+            "segments_mm": [[list(a), list(b)] for a, b in sorted(result)]}
 
 
 @contextmanager

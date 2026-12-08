@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap, qRgb
 from PySide6.QtWidgets import QDialogButtonBox, QFileDialog, QLabel, QLineEdit, QPushButton, QSpinBox
 
@@ -46,12 +46,36 @@ def _section_plot(data: dict) -> QPixmap:
     return graph
 
 
-def open_relief_preview(window, *, section=False, export=False, measure=False) -> None:
+def _level_plot(data: dict) -> QPixmap:
+    graph = QPixmap(290, 215)
+    graph.fill(QColor("#f4f7fa"))
+    width, height = data["width_mm"], data["height_mm"]
+    scale = min(262 / width, 187 / height)
+    left = (290 - width * scale) / 2
+    bottom = (215 + height * scale) / 2
+
+    def xy(p):
+        return QPointF(left + p[0] * scale, bottom - p[1] * scale)
+
+    painter = QPainter(graph)
+    try:
+        painter.setPen(QColor("#778493"))
+        painter.drawRect(QRectF(left, bottom - height * scale, width * scale, height * scale))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("#28669a"), 2))
+        for a, b in data["segments_mm"]:
+            painter.drawLine(xy(a), xy(b))
+    finally:
+        painter.end()
+    return graph
+
+
+def open_relief_preview(window, *, section=False, export=False, measure=False, level=False) -> None:
     path, _ = QFileDialog.getOpenFileName(window, "打开灰度高度图", str(window.workspace), "PNG (*.png)")
     if not path:
         return
     title = "灰度浮雕剖面" if section else "灰度浮雕导出 OBJ" if export else "灰度浮雕高度预览"
-    widgets = window._command_form("灰度浮雕网格量测" if measure else title)
+    widgets = window._command_form("灰度浮雕等高线" if level else "灰度浮雕网格量测" if measure else title)
     if widgets is None:
         return
     dialog, layout, form = widgets
@@ -88,6 +112,11 @@ def open_relief_preview(window, *, section=False, export=False, measure=False) -
         preview.clear()
         summary.setText("参数已修改，请重新计算。")
 
+    if level:
+        level_field = QLineEdit("1.5", objectName="level_z_mm")
+        form.addRow("等高面 Z (mm)", level_field)
+        level_field.textChanged.connect(clear)
+
     if export or measure:
         base_field = QLineEdit(objectName="base_z_mm")
         base_field.setPlaceholderText("留空保留开放表面")
@@ -104,7 +133,9 @@ def open_relief_preview(window, *, section=False, export=False, measure=False) -
         preview.clear()
         try:
             scale = options() if measure else {key: float(field.text()) for key, field in fields.items()}
-            if measure:
+            if level:
+                data = window.commands.relief_level_preview(path, **scale, level_z_mm=float(level_field.text()))
+            elif measure:
                 data = window.commands.relief_measure(path, **scale)
             elif section:
                 xy = {key: float(field.text()) for key, field in endpoints.items()}
@@ -115,6 +146,13 @@ def open_relief_preview(window, *, section=False, export=False, measure=False) -
                 data = window.commands.relief_preview(path, **scale)
         except (ValueError, WorkbenchError) as exc:
             summary.setText(str(exc))
+            return
+        if level:
+            preview.setPixmap(_level_plot(data))
+            segment_count = data["segment_count"]
+            line_text = f"{segment_count} 条线段" if segment_count else "没有线段"
+            summary.setText(f"Z = {data['level_z_mm']:.8g} mm · {line_text}\n"
+                            f"共面三角形 {data['coplanar_triangle_count']} 个（只画边界，不填充）。仅预览。")
             return
         if measure:
             _, _, bottom = data["bounds_mm"]["min"]
@@ -154,7 +192,9 @@ def open_relief_preview(window, *, section=False, export=False, measure=False) -
         summary.setText("在工件 XY 范围内选定起终点，按距离读取 Z。")
     if measure:
         summary.setText("按 OBJ 相同的三角网格量测；填底面 Z 才计算体积。")
-    button = QPushButton("量测网格" if measure else "计算剖面" if section else "计算高度预览")
+    if level:
+        summary.setText("按 OBJ 三角剖分与指定 Z 求交，不修改工程。")
+    button = QPushButton("计算等高线" if level else "量测网格" if measure else "计算剖面" if section else "计算高度预览")
     button.clicked.connect(render)
     layout.addWidget(button)
     if export:
