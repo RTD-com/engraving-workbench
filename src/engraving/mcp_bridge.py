@@ -18,6 +18,7 @@ from .relief import MAX_BATCH_LEVELS
 
 type Position = list[StrictFloat]
 type TracePixelPoint = Annotated[Position, Field(min_length=2, max_length=2)]
+type PositiveFiniteFloat = Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)]
 type NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
 
 
@@ -108,18 +109,20 @@ def make_server(workspace: Path) -> MCPServer:
 
     @server.strict_tool
     def preflight_dxf(path: str, source_unit: Literal["mm", "cm", "m", "in", "ft"] | None = None,
-                      preserve_layer_state: StrictBool = False) -> dict[str, Any]:
-        """只读检查项目内 DXF 的单位、模型空间和导入阻塞。不换工程、不写文件。"""
+                      preserve_layer_state: StrictBool = False,
+                      spline_tolerance_mm: PositiveFiniteFloat | None = None) -> dict[str, Any]:
+        """预检 DXF，不换工程、不写文件。可显式给毫米容差，检查单跨度三次样条折线近似。"""
         return call("preflight_dxf", path=path, source_unit=source_unit,
-                    preserve_layer_state=preserve_layer_state)
+                    preserve_layer_state=preserve_layer_state, spline_tolerance_mm=spline_tolerance_mm)
 
     @server.tool(structured_output=True)
     def import_dxf(path: str, document_id: str, expected_revision: int, source_unit: str | None = None,
-                   preserve_layer_state: StrictBool = False) -> dict[str, Any]:
-        """导入项目内的二维 DXF。文件无单位时传 mm、cm、m、in 或 ft。"""
+                   preserve_layer_state: StrictBool = False,
+                   spline_tolerance_mm: PositiveFiniteFloat | None = None) -> dict[str, Any]:
+        """导入二维 DXF。无单位时指定来源单位；样条折线近似需显式给毫米容差。"""
         return call("import_dxf", path=path, document_id=document_id,
                     expected_revision=expected_revision, source_unit=source_unit,
-                    preserve_layer_state=preserve_layer_state)
+                    preserve_layer_state=preserve_layer_state, spline_tolerance_mm=spline_tolerance_mm)
 
     @server.tool(structured_output=True)
     def open_project(path: str, document_id: str, expected_revision: int) -> dict[str, Any]:
