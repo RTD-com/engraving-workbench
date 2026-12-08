@@ -56,6 +56,9 @@ class CamPreviewInput(BaseModel):
     mode: Literal["on_line", "closed_profile", "pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket", "drill_points"]
     compensation: Literal["auto", "inside", "outside", "none"] | None = None
     direction: Literal["preserve", "clockwise", "counterclockwise"] = "preserve"
+    start_near_mm: TracePixelPoint = Field(
+        default_factory=lambda: [0.0, 0.0],
+        description="可省略：闭环起点的工件坐标参考 [X, Y]（毫米），在已有刀路节点中取最近。")
     stepover_mm: Annotated[StrictFloat, Field(gt=0)] | None = None
     tool_diameter_mm: Annotated[StrictFloat, Field(gt=0)]
     depth_mm: Annotated[StrictFloat, Field(gt=0)]
@@ -337,7 +340,7 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def cam_preview(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
                     expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """生成离线刀心与分层预览。闭环可指定走向；不写工程、不生成控制器程序。"""
+        """生成离线刀心与分层预览。闭环可指定走向和起点；不写工程、不生成控制器程序。"""
         return call("cam_preview", entity_ids=entity_ids, document_id=document_id,
                     expected_revision=expected_revision, spec=spec.model_dump(exclude_none=True, exclude_unset=True))
 

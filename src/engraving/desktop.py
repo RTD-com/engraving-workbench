@@ -761,6 +761,10 @@ class WorkbenchWindow(QMainWindow):
         for label, key in (("沿用原走向", "preserve"), ("顺时针", "clockwise"), ("逆时针", "counterclockwise")):
             direction.addItem(label, key)
         form.addRow("走向（仅闭环）", direction)
+        start_hint = QLineEdit()
+        start_hint.setAccessibleName("闭环起点参考 X,Y (mm)")
+        start_hint.setPlaceholderText("工件坐标；留空沿用原起点")
+        form.addRow("起点参考 X,Y (mm)", start_hint)
         fields = {}
         for key, title, initial in (
                 ("tool_diameter_mm", "刀径 (mm)", 4),
@@ -790,6 +794,7 @@ class WorkbenchWindow(QMainWindow):
             self._cam_stamp = None
             self.canvas.set_cam_preview()
             depth.clear()
+            self._cam_status.setText("请计算离线预览。")
 
         def calculate():
             invalidate()
@@ -805,6 +810,8 @@ class WorkbenchWindow(QMainWindow):
                 spec["mode"], spec["compensation"] = mode.currentData()
                 if spec["mode"] == "closed_profile":
                     spec["direction"] = direction.currentData()
+                    if start_hint.text().strip():
+                        spec["start_near_mm"] = [float(v) for v in start_hint.text().replace("，", ",").split(",")]
                 result = self.commands.cam_preview(ids, spec, **current)
             except (ValueError, OverflowError, WorkbenchError) as error:
                 self._cam_status.setText(str(error))
@@ -813,6 +820,10 @@ class WorkbenchWindow(QMainWindow):
             self._render_cam_level(result, depth)
             solid = "钻孔投影" if spec["mode"] == "drill_points" else "刀心"
             travel_order = f" · {direction.currentText()}" if spec["mode"] == "closed_profile" else ""
+            if "start_near_mm" in spec:
+                start = next(m["from_mm"] for m in result["levels"][0]["paths"][0]["motions"]
+                             if m["kind"] == "approach")
+                travel_order += f" · 首条起点 ({start[0]:.6g}, {start[1]:.6g}) mm"
             self._cam_status.setText(f"{len(result['levels'])} 层{travel_order} · 绿实线{solid}，紫虚线空移。仅离线预览。")
             commit_button.setEnabled(True)
 
@@ -837,11 +848,14 @@ class WorkbenchWindow(QMainWindow):
         for field in fields.values():
             field.textChanged.connect(invalidate)
         def mode_changed():
-            direction.setEnabled(mode.currentData()[0] == "closed_profile")
+            closed_profile = mode.currentData()[0] == "closed_profile"
+            direction.setEnabled(closed_profile)
+            start_hint.setEnabled(closed_profile)
             fields["stepover_mm"].setEnabled(mode.currentData()[0] in ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket"))
             invalidate()
 
         direction.currentIndexChanged.connect(invalidate)
+        start_hint.textChanged.connect(invalidate)
         mode.currentIndexChanged.connect(mode_changed)
         mode_changed()
         dock.show()

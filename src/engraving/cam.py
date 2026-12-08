@@ -1,6 +1,7 @@
 """Deterministic, offline-only 2D cutter-centre preview. No controller output."""
 
 from decimal import Decimal, ROUND_CEILING
+from fractions import Fraction
 from hashlib import sha256
 from math import dist, hypot
 import json
@@ -48,7 +49,7 @@ def parameters(spec: dict) -> dict:
     if not isinstance(spec, dict):
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数必须是对象。")
     required = {"mode", "tool_diameter_mm", "depth_mm", "max_stepdown_mm", "safety_z_mm", "stock_bounds_mm"}
-    if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm", "direction"}:
+    if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm", "direction", "start_near_mm"}:
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数缺失或包含未知字段。")
     mode = spec["mode"]
     if mode not in ("on_line", "closed_profile", "pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket", "drill_points"):
@@ -86,6 +87,13 @@ def parameters(spec: dict) -> dict:
         # Do not change legacy settings JSON or preview hashes for the default.
         if direction != "preserve":
             result["direction"] = direction
+    if "start_near_mm" in spec:
+        if mode != "closed_profile":
+            raise WorkbenchError("INVALID_START_HINT", "只有闭环轮廓接受刀路起点参考。")
+        try:
+            result["start_near_mm"] = list(point(spec["start_near_mm"]))
+        except (ValueError, OverflowError) as exc:
+            raise WorkbenchError("INVALID_START_HINT", "起点参考需要有限的工件坐标 [X, Y]（毫米）。") from exc
     return result
 
 
@@ -113,6 +121,23 @@ def _orient_closed_profile(geometry, direction: str):
     ):
         raise WorkbenchError("DIRECTION_PRECISION", "当前坐标精度不足，无法按原半径给整圆指定走向。")
     return result
+
+
+def _start_closed_profile(geometry, near: tuple[Fraction, Fraction]) -> Polyline:
+    if not isinstance(geometry, Polyline):
+        # Use the same two half-arcs (east and west nodes) as explicit direction.
+        geometry = _orient_closed_profile(geometry, "counterclockwise")
+    vertices = geometry.vertices
+
+    def key(index):
+        x, y = vertices[index].xy
+        # Exact comparison of finite binary coordinates; avoids overflow and
+        # rounding a genuinely nearer node to an equal distance at large XY.
+        dx, dy = Fraction(x) - near[0], Fraction(y) - near[1]
+        return dx * dx + dy * dy, x, y
+
+    first = min(range(len(vertices)), key=key)
+    return Polyline(vertices[first:] + vertices[:first], closed=True)
 
 
 def _relations(shapes, *, output=False):
@@ -323,10 +348,16 @@ def preview(entities: list[Entity], spec: dict) -> dict:
             if new_depths != [row["nesting_depth"] for row in contour_rows]:
                 raise WorkbenchError("OFFSET_COLLAPSE", "补偿后轮廓包含关系发生变化。")
             coords.sort(key=lambda item: -(item[0]["nesting_depth"] or 0))
-            if "direction" in spec:
-                oriented = [(row, _orient_closed_profile(geom, spec["direction"]), side)
-                            for row, geom, side, _ in coords]
-                coords = [(row, geom, side, bounds_of(geom)) for row, geom, side in oriented]
+            direction = spec.get("direction")
+            hint = spec.get("start_near_mm")
+            if direction is not None or hint is not None:
+                near = tuple(map(Fraction, hint)) if hint is not None else None
+                for index, (row, geom, side, _) in enumerate(coords):
+                    if direction is not None:
+                        geom = _orient_closed_profile(geom, direction)
+                    if near is not None:
+                        geom = _start_closed_profile(geom, near)
+                    coords[index] = row, geom, side, bounds_of(geom)
 
     left, bottom, right, top = spec["stock_bounds_mm"]
     for row, _, _, bb in coords:
