@@ -9,7 +9,7 @@ from .geometry import (
 )
 from .drawing_curves import spline_shape
 from .segments import (
-    Segment, angle_at, arc_through, cross, dot, intersections, polyline_from_segments, segments_of, subtract,
+    EPSILON, Segment, angle_at, arc_through, cross, dot, intersections, polyline_from_segments, segments_of, subtract,
 )
 
 type ReferenceGeometry = Line | Arc | Circle
@@ -44,6 +44,27 @@ def finite_line(start: Point, end: Point) -> Line:
     if start == end:
         raise ValueError("直线长度必须大于零。")
     return Line(start, end)
+
+
+def rounded_rectangle(lower_left_mm, width_mm, height_mm, radius_mm) -> Polyline:
+    """Counterclockwise outline; each quarter-circle is an analytic bulge."""
+    x, y = point(lower_left_mm)
+    width, height, r = number(width_mm), number(height_mm), positive_radius(radius_mm)
+    if r >= min(width, height) / 2:
+        raise ValueError("圆角半径须小于矩形短边的一半。")
+    right, top = point((x + width, y + height))
+    x0, x1 = x + r, right - r
+    y0, y1 = y + r, top - r
+    # The eight joins must remain distinct in the recorded coordinates.
+    if min(x0 - x, x1 - x0, right - x1, y0 - y, y1 - y0, top - y1) <= EPSILON:
+        raise ValueError("圆角或边太短，无法在当前坐标下保留有效线段。")
+    arc = tan(radians(90) / 4)
+    return Polyline((
+        Vertex(x0, y), Vertex(x1, y, arc),
+        Vertex(right, y0), Vertex(right, y1, arc),
+        Vertex(x1, top), Vertex(x0, top, arc),
+        Vertex(x, y1), Vertex(x, y0, arc),
+    ), True)
 
 
 def _line_ref(geometry: ReferenceGeometry) -> Line:

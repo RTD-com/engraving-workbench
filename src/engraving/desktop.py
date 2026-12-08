@@ -182,7 +182,8 @@ class WorkbenchWindow(QMainWindow):
         )
         drawing = [
             self._action(draw_menu, title, callback)
-            for title, callback in (("直线", self.add_line), ("圆", self.add_circle), ("矩形", self.add_rectangle))
+            for title, callback in (("直线", self.add_line), ("圆", self.add_circle), ("矩形", self.add_rectangle),
+                                    ("圆角矩形", self.add_rounded_rectangle))
         ]
         drawing.extend(self.editor.setup_menus(edit_menu, self.transform_menu, draw_menu, view_menu))
         fit = self._action(view_menu, "适合窗口", self.canvas.fit_all, "F")
@@ -1165,6 +1166,12 @@ class WorkbenchWindow(QMainWindow):
 
         self.parameters("绘制矩形", [("左下角 X", 0), ("左下角 Y", 0), ("宽度", 20), ("高度", 10)], draw,
                         pick_pairs={0: "左下角"})
+
+    def add_rounded_rectangle(self):
+        self.parameters("绘制圆角矩形", [("左下角 X", 0), ("左下角 Y", 0), ("宽度", 40), ("高度", 20), ("圆角半径", 4)],
+                        lambda values, guard, **options: self.commands.create_rounded_rectangle(
+                            values[:2], *values[2:], layer=self.active_layer(), **guard, **options),
+                        pick_pairs={0: "左下角"}, preview=True)
 
     def move(self):
         selection = list(self.commands.document.selection)

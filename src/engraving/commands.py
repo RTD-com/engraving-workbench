@@ -33,7 +33,7 @@ TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
 FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds",
-    "create_line", "create_circle", "create_polyline", "move_entities", "undo", "redo",
+    "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours",
@@ -411,6 +411,12 @@ class Commands:
     def create_circle(self, center_mm, radius_mm, *, document_id: str, expected_revision: int, layer: str = "0") -> dict:
         return self._create(lambda: Circle(point(center_mm), positive_radius(radius_mm)),
                             document_id, expected_revision, layer)
+
+    def create_rounded_rectangle(self, lower_left_mm, width_mm, height_mm, radius_mm, *,
+                                 document_id: str, expected_revision: int, layer: str = "0",
+                                 preview: bool = False) -> dict:
+        return self._create(lambda: constructions.rounded_rectangle(lower_left_mm, width_mm, height_mm, radius_mm),
+                            document_id, expected_revision, layer, preview=preview)
 
     def create_polyline(self, vertices_mm, closed: bool = False, *, document_id: str,
                         expected_revision: int, layer: str = "0", preview: bool = False) -> dict:

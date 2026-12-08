@@ -260,6 +260,15 @@ def make_server(workspace: Path) -> MCPServer:
         return call("create_circle", center_mm=center_mm, radius_mm=radius_mm,
                     document_id=document_id, expected_revision=expected_revision, layer=layer)
 
+    @server.strict_tool
+    def create_rounded_rectangle(lower_left_mm: TracePixelPoint, width_mm: StrictFloat, height_mm: StrictFloat,
+                                 radius_mm: StrictFloat, document_id: str, expected_revision: NonNegativeInt,
+                                 layer: str = "0", preview: StrictBool = False) -> dict[str, Any]:
+        """创建统一半径的精确二维圆角矩形；宽高和半径以毫米计，preview 不写工程。"""
+        return call("create_rounded_rectangle", lower_left_mm=lower_left_mm, width_mm=width_mm,
+                    height_mm=height_mm, radius_mm=radius_mm, document_id=document_id,
+                    expected_revision=expected_revision, layer=layer, preview=preview)
+
     @server.tool(structured_output=True)
     def create_polyline(vertices_mm: list[list[float]], document_id: str,
                         expected_revision: int, closed: bool = False, layer: str = "0",
