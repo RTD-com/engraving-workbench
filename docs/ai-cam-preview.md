@@ -11,6 +11,14 @@
 
 MCP 工具：`cam_inspect`、`cam_preview`、`cam_commit`、`cam_list`、`cam_get`。先 `get_document` 取得文档和修订，再明确传入实体 ID。预览返回 `plan_hash`；保存使用同一参数、同一工程、同一版本与唯一的 `request_id`。同一个有效请求重复交付不会写两次；不要用旧哈希提交不同内容。修改、重开后先重新读取状态。错误会给出稳定代码，例如 `OPEN_CONTOUR`、`DUPLICATE_EDGE`、`SELF_INTERSECTION`、`AMBIGUOUS_NESTING`、`OFFSET_COLLAPSE`、`OUT_OF_BOUNDS` 或 `STALE_DOCUMENT`。
 
+### 从外部图纸开始，不依赖鼠标选区
+
+1. 用 `get_document` 读当前工程和版本，然后 `import_dxf`。R12 无单位时明确传 `source_unit: "mm"`；要保留图层状态传 `preserve_layer_state: true`。
+2. 用导入**后的** `document_id` 与 `expected_revision` 调 `list_entities`，可传 `layer` 筛选（不区分大小写）。结果给出图纸顺序的 `id`、`type`、`layer`，独立于当前画布选区；读取隐藏和锁定层也不会解除限制。默认 50 条、最多 100 条。从 `offset: 0` 开始，并保持相同版本与筛选，用 `next_offset` 接续；为 `null` 即读完。版本或工程已变会返回 `STALE_DOCUMENT`，重新读工程并从第一页开始。用 `get_entity` 看单项参数，用 `measure_bounds` 核对毫米尺寸。
+3. 改图后用最新修订执行 `cam_inspect`、`cam_preview`。确认结果再用预览的哈希调用 `cam_commit`；引用几何改动后，旧工序不会自动更新。用新文件名 `save_project_as`，再 `open_project`，用新的文档 ID 查询保存的工序。普通 `export_dxf` 可按层导出原几何，不含离线工序。另存和导出不会覆盖同名文件。
+
+[顺序测试清单 028](jdpaint-test-ledger.md)提供同一四孔板的 MCP 回归和人工核对。
+
 ## 无界面入口
 
 ```powershell

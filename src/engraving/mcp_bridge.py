@@ -10,6 +10,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 from PySide6.QtCore import QCoreApplication
 
+from .commands import ENTITY_PAGE_LIMIT
 from .local_ipc import request_tool
 from .precision import AlignMode, SnapKind
 from .relief import MAX_BATCH_LEVELS
@@ -200,6 +201,14 @@ def make_server(workspace: Path) -> MCPServer:
     def get_selection(document_id: str) -> dict[str, Any]:
         """读取当前画布的选区及对象 ID、类型。"""
         return call("get_selection", document_id=document_id)
+
+    @server.strict_tool
+    def list_entities(document_id: str, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+                      limit: Annotated[StrictInt, Field(ge=1, le=ENTITY_PAGE_LIMIT)] = 50,
+                      layer: str | None = None) -> dict[str, Any]:
+        """枚举当前版本的对象 ID、类型、图层。不选择对象；按 next_offset 续页，可按图层过滤。"""
+        return call("list_entities", document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit, layer=layer)
 
     @server.tool(structured_output=True)
     def get_entity(document_id: str, entity_id: str) -> dict[str, Any]:

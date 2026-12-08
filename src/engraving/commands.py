@@ -4,6 +4,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
 import json
+from itertools import islice
 from math import cos, dist, fsum, radians, sin
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
@@ -27,10 +28,11 @@ from .segments import EPSILON, arc_through, is_closed, segments_of
 if TYPE_CHECKING:
     from .trace_session import TraceSession
 
+ENTITY_PAGE_LIMIT = 100
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
 FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
-    "get_document", "get_selection", "get_entity", "measure_bounds",
+    "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds",
     "create_line", "create_circle", "create_polyline", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
@@ -245,6 +247,27 @@ class Commands:
                     for item in self._entities(doc, doc.selection)]
         return {"document_id": doc.id, "revision": doc.revision,
                 "count": len(entities), "entities": entities}
+
+    def list_entities(self, document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50,
+                      layer: str | None = None) -> dict:
+        """Bounded inventory in drawing order, independent of the desktop selection."""
+        doc = self._write_guard(document_id, expected_revision)
+        if (type(offset) is not int or offset < 0 or type(limit) is not int
+                or not 1 <= limit <= ENTITY_PAGE_LIMIT):
+            raise WorkbenchError("INVALID_ARGUMENT", f"分页起点为非负整数，每页 1 至 {ENTITY_PAGE_LIMIT} 个。")
+        if layer is not None and (not isinstance(layer, str) or not layer.strip()):
+            raise WorkbenchError("INVALID_ARGUMENT", "图层名称必须为非空文字。")
+        drawing = doc.drawing
+        key = self._find_layer(doc, layer).name.casefold() if layer is not None else None
+        pool = (entity for entity in drawing.entities if key is None or entity.layer.casefold() == key)
+        # Limit islice arguments even if the caller supplies an arbitrarily large offset.
+        start = min(offset, len(drawing.entities))
+        page = list(islice(pool, start, start + limit + 1))
+        more = len(page) > limit
+        return {"document_id": doc.id, "revision": doc.revision, "offset": offset,
+                "next_offset": offset + limit if more else None,
+                "entities": [{"id": entity.id, "type": geometry_type(entity.geometry), "layer": entity.layer}
+                             for entity in page[:limit]]}
 
     def get_entity(self, document_id: str, entity_id: str) -> dict:
         doc = self._check(document_id)
