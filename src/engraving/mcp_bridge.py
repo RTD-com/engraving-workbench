@@ -365,6 +365,14 @@ def make_server(workspace: Path) -> MCPServer:
                     level_index=level_index, path_index=path_index, offset=offset, limit=limit)
 
     @server.strict_tool
+    def cam_export_audit_json(output_path: str, entity_ids: list[str], spec: CamPreviewInput,
+                              document_id: str, expected_revision: NonNegativeInt, plan_hash: str) -> dict[str, Any]:
+        """将当前固定深度预览保存为离线 .cam-audit.json；不写工程，不生成控制器程序。"""
+        return call("cam_export_audit_json", output_path=output_path, entity_ids=entity_ids,
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), document_id=document_id,
+                    expected_revision=expected_revision, plan_hash=plan_hash)
+
+    @server.strict_tool
     def cam_commit(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
                    expected_revision: NonNegativeInt, plan_hash: str, request_id: str) -> dict[str, Any]:
         """保存与当前预览哈希匹配的离线工序，支持请求重试和撤销。"""

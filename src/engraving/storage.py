@@ -2,6 +2,7 @@
 
 from collections import Counter
 from contextlib import contextmanager
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -340,6 +341,32 @@ def _atomic_write(path: Path, write, *, encoding: str = "utf-8", newline: str = 
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+MAX_AUDIT_REPORT_BYTES = 8 * 1024 * 1024
+
+
+def validate_cam_audit_filename(path: Path) -> None:
+    if not path.name.lower().endswith(".cam-audit.json"):
+        raise WorkbenchError("INVALID_FILE", "审核报告文件名应以 .cam-audit.json 结尾。")
+
+
+def write_cam_audit_json(report: dict, path: Path) -> dict:
+    validate_cam_audit_filename(path)
+    try:
+        payload = json.dumps(report, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n"
+        raw = payload.encode("utf-8")
+    except (ValueError, UnicodeError) as error:
+        raise WorkbenchError("AUDIT_GEOMETRY", "审核报告包含不可写入 JSON 的数值或文字。") from error
+    if len(raw) > MAX_AUDIT_REPORT_BYTES:
+        raise WorkbenchError("AUDIT_REPORT_LIMIT", "审核报告文件超过 8 MiB，未保存部分结果。")
+
+    def verify(temporary):
+        if temporary.read_bytes() != raw:
+            raise WorkbenchError("IO_ERROR", "审核报告落盘内容与预期不符。")
+
+    size = _atomic_write(path, lambda stream: stream.write(payload), verify=verify)
+    return {"filename": path.name, "bytes_written": size, "sha256": sha256(raw).hexdigest()}
 
 
 def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> int:
