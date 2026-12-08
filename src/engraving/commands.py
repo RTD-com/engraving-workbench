@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from .trace_session import TraceSession
 
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
-FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj"}
+FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "measure_bounds",
     "create_line", "create_circle", "create_polyline", "move_entities", "undo", "redo",
@@ -76,6 +76,13 @@ class Commands:
 
         field = self.relief_preview(path, width_mm, height_mm, z_min_mm, z_max_mm)
         return export_surface_obj(field, Path(output_path), base_z_mm=base_z_mm)
+
+    def relief_measure(self, path: Path | str, width_mm, height_mm, z_min_mm, z_max_mm,
+                       *, base_z_mm=None) -> dict:
+        from .relief import measure_surface
+
+        field = self.relief_preview(path, width_mm, height_mm, z_min_mm, z_max_mm)
+        return measure_surface(field, base_z_mm=base_z_mm)
 
     def get_document(self) -> dict:
         doc = self.document
@@ -1225,7 +1232,7 @@ class Commands:
         try:
             params = arguments.copy()
             if name in FILE_TOOLS:
-                if name == "relief_export_obj":
+                if name in {"relief_export_obj", "relief_measure"}:
                     workspace = workspace.resolve()
                 supplied = params["path"]
                 if not isinstance(supplied, str) or not supplied.strip():

@@ -1,6 +1,6 @@
 """Read-only height field from a bounded 8-bit grayscale PNG."""
 
-from math import hypot
+from math import fsum, hypot
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -139,17 +139,61 @@ def _top_perimeter(columns: int, rows: int) -> list[int]:
     ]
 
 
+def _base_height(field: dict, base_z_mm) -> float | None:
+    if base_z_mm is None:
+        return None
+    message = "底面 Z 须在 ±1000000 mm 内，且比实际最低采样点至少低 0.000001 mm。"
+    try:
+        base = number(base_z_mm)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise WorkbenchError("INVALID_RELIEF_BASE", message) from exc
+    if abs(base) > MAX_MM or min(map(min, field["z_mm"])) - base < 1e-6:
+        raise WorkbenchError("INVALID_RELIEF_BASE", message)
+    return base
+
+
+def _node_xy(field: dict, col: int, row: int) -> tuple[float, float]:
+    return (field["width_mm"] * (col / (field["columns"] - 1)),
+            field["height_mm"] * ((field["rows"] - 1 - row) / (field["rows"] - 1)))
+
+
+def _top_triangles(columns: int, rows: int):
+    """Shared one-based indices, CCW from +Z and split top-left to bottom-right."""
+    for row in range(rows - 1):
+        for col in range(columns - 1):
+            top_left = row * columns + col + 1
+            bottom_left = top_left + columns
+            yield top_left, bottom_left, bottom_left + 1
+            yield top_left, bottom_left + 1, top_left + 1
+
+
+def measure_surface(field: dict, *, base_z_mm=None) -> dict:
+    """Measure the exact piecewise-linear model exported by the OBJ writer."""
+    base = _base_height(field, base_z_mm)
+    grid = field["z_mm"]
+    vertices = [(*_node_xy(field, col, row), z)
+                for row, heights in enumerate(grid) for col, z in enumerate(heights)]
+    areas, volumes = [], []
+    for ia, ib, ic in _top_triangles(field["columns"], field["rows"]):
+        a, b, c = (vertices[i - 1] for i in (ia, ib, ic))
+        ux, uy, uz = (b[i] - a[i] for i in range(3))
+        vx, vy, vz = (c[i] - a[i] for i in range(3))
+        twice_projected = ux * vy - uy * vx
+        areas.append(hypot(uy * vz - uz * vy, uz * vx - ux * vz, twice_projected) / 2)
+        if base is not None:
+            mean_thickness = fsum(p[2] - base for p in (a, b, c)) / 3
+            volumes.append(twice_projected * mean_thickness / 2)
+    low, high = min(map(min, grid)), max(map(max, grid))
+    return {"units": "mm", "surface": "open" if base is None else "closed",
+            "bounds_mm": {"min": [0.0, 0.0, low if base is None else base],
+                          "max": [field["width_mm"], field["height_mm"], high]},
+            "top_z_range_mm": [low, high], "base_z_mm": base,
+            "top_area_mm2": fsum(areas), "volume_mm3": None if base is None else fsum(volumes)}
+
+
 def export_surface_obj(field: dict, output: Path, *, base_z_mm=None) -> dict:
     """Publish an open or sealed triangular surface without replacing an existing name."""
-    base = None
-    if base_z_mm is not None:
-        message = "底面 Z 须在 ±1000000 mm 内，且比实际最低采样点至少低 0.000001 mm。"
-        try:
-            base = number(base_z_mm)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise WorkbenchError("INVALID_RELIEF_BASE", message) from exc
-        if abs(base) > MAX_MM or min(map(min, field["z_mm"])) - base < 1e-6:
-            raise WorkbenchError("INVALID_RELIEF_BASE", message)
+    base = _base_height(field, base_z_mm)
     if output.suffix.lower() != ".obj":
         raise WorkbenchError("INVALID_RELIEF_OBJ_PATH", "请选择新的 .obj 文件名。")
     output = output.parent.resolve() / output.name
@@ -168,8 +212,7 @@ def export_surface_obj(field: dict, output: Path, *, base_z_mm=None) -> dict:
             stream.write(f"# {surface} grayscale relief surface; coordinates in millimeters\no relief\n")
 
             def vertex(col, row, z):
-                x = width * (col / (cols - 1))
-                y = height * ((rows - 1 - row) / (rows - 1))
+                x, y = _node_xy(field, col, row)
                 stream.write(f"v {x:.17g} {y:.17g} {z:.17g}\n")
 
             for row, heights in enumerate(field["z_mm"]):
@@ -180,15 +223,8 @@ def export_surface_obj(field: dict, output: Path, *, base_z_mm=None) -> dict:
                     row, col = divmod(index - 1, cols)
                     vertex(col, row, base)
                 stream.write(f"v {width / 2:.17g} {height / 2:.17g} {base:.17g}\n")
-            for row in range(rows - 1):
-                for col in range(cols - 1):
-                    top_left = row * cols + col + 1
-                    top_right = top_left + 1
-                    bottom_left = top_left + cols
-                    bottom_right = bottom_left + 1
-                    # Split top-left to bottom-right, with both faces CCW viewed from +Z.
-                    stream.write(f"f {top_left} {bottom_left} {bottom_right}\n"
-                                 f"f {top_left} {bottom_right} {top_right}\n")
+            for a, b, c in _top_triangles(cols, rows):
+                stream.write(f"f {a} {b} {c}\n")
             for i, a in enumerate(ring):
                 j = (i + 1) % len(ring)
                 b = ring[j]
