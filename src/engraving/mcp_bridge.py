@@ -373,6 +373,11 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, plan_hash=plan_hash)
 
     @server.strict_tool
+    def cam_verify_audit_json(path: str, expected_sha256: str | None = None) -> dict[str, Any]:
+        """只读核查项目内离线报告，不加载原工程；可比对可信 SHA-256，不判断上机安全。"""
+        return call("cam_verify_audit_json", path=path, expected_sha256=expected_sha256)
+
+    @server.strict_tool
     def cam_commit(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
                    expected_revision: NonNegativeInt, plan_hash: str, request_id: str) -> dict[str, Any]:
         """保存与当前预览哈希匹配的离线工序，支持请求重试和撤销。"""

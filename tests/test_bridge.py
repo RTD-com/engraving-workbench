@@ -100,6 +100,10 @@ class BridgeTests(unittest.TestCase):
                 self.assertEqual((data["scope"], data["plan_hash"]), ("offline_preview_only", preview["plan_hash"]))
                 self.assertEqual(data["row_count"], archive["row_count"])
                 self.assertAlmostEqual(data["levels"][0]["paths"][0]["rows"][1]["radius_mm"], 3)
+                verified = await self.bridge_ok(client, "cam_verify_audit_json", path=output,
+                                                expected_sha256=archive["sha256"])
+                self.assertEqual(verified["row_count"], archive["row_count"])
+                self.assertIs(verified["sha256_matches"], True)
                 self.assertEqual(await self.bridge_ok(client, "get_document"), prior)
                 commit = await self.bridge_ok(client, "cam_commit", entity_ids=ids, spec=spec,
                                              plan_hash=preview["plan_hash"], request_id="bridge-cam", **guard)
