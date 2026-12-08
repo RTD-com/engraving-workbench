@@ -1,10 +1,12 @@
-"""Validate the deliberately small translation-only subset of DXF block references."""
+"""Validate the deliberately small planar rigid subset of DXF block references."""
 
+from dataclasses import dataclass
 from fractions import Fraction
+from math import ulp
 
 from ezdxf import units
 
-from .geometry import number
+from .geometry import Arc, arc_span, number
 
 BLOCK_TYPES = {"LINE", "CIRCLE", "ARC", "LWPOLYLINE"}
 MAX_BLOCK_ENTITIES = 256
@@ -21,14 +23,54 @@ def _planar(values):
     return Fraction(x), Fraction(y)
 
 
-def translated_definition(source, reference, scale: float):
+@dataclass(frozen=True, slots=True)
+class BlockPlacement:
+    insertion: tuple[Fraction, Fraction]
+    base: tuple[Fraction, Fraction]
+    rotation_deg: int
+
+    def xy_mm(self, x, y, scale: float) -> tuple[float, float]:
+        x, y = Fraction(number(x)) - self.base[0], Fraction(number(y)) - self.base[1]
+        match self.rotation_deg:
+            case 90:
+                x, y = -y, x
+            case 180:
+                x, y = -x, -y
+            case 270:
+                x, y = y, -x
+        weight = Fraction(scale)
+        return (number(float((self.insertion[0] + x) * weight)),
+                number(float((self.insertion[1] + y) * weight)))
+
+    def arc_angles(self, start, end) -> tuple[float, float]:
+        start, end = number(start), number(end)
+        if not self.rotation_deg:
+            return start, end
+        # Avoid losing the source sweep when an endpoint moves across 0°.
+        a, b = Fraction(start), Fraction(end)
+        span = (b - a) % 360 or (360 if a != b else 0)
+        first = float((a + self.rotation_deg) % 360) % 360
+        last = (first + 360 if span == 360
+                else float((b + self.rotation_deg) % 360) % 360)
+        mapped_span = arc_span(Arc((0, 0), 1, first, last)).sweep
+        if ((span == 0) != (mapped_span == 0) or (span == 360) != (mapped_span == 360)
+                or abs(Fraction(mapped_span) - span) > 2 * ulp(360.0)):
+            raise ValueError("图块旋转后无法可靠保留圆弧扫掠角。")
+        return first, last
+
+
+def block_definition(source, reference, scale: float, *, allow_quarter_turn_blocks: bool):
     dxf = reference.dxf
     if tuple(dxf.get("extrusion", (0, 0, 1))) != (0, 0, 1):
         raise ValueError("图块引用法向不是 +Z。")
     if any(number(dxf.get(name, 1)) != 1 for name in ("xscale", "yscale", "zscale")):
-        raise ValueError("图块必须仅平移，不支持缩放或镜像。")
-    if number(dxf.get("rotation", 0)) != 0:
-        raise ValueError("图块必须仅平移，不支持旋转。")
+        raise ValueError("图块不支持缩放或镜像。")
+    angle = number(dxf.get("rotation", 0))
+    if angle != 0:
+        if not allow_quarter_turn_blocks:
+            raise ValueError("图块必须仅平移；旋转需要显式允许。")
+        if angle not in (90, 180, 270):
+            raise ValueError("图块旋转仅支持精确的 90°、180°、270°。")
     if (any(dxf.get(name, 1) != 1 for name in ("row_count", "column_count"))
             or any(number(dxf.get(name, 0)) != 0 for name in ("row_spacing", "column_spacing"))):
         raise ValueError("不支持阵列图块引用。")
@@ -54,6 +96,4 @@ def translated_definition(source, reference, scale: float):
             matches = False
         if not matches:
             raise ValueError("块定义的单位与 DXF 来源单位不一致。")
-    ix, iy = _planar(dxf.insert)
-    bx, by = _planar(block.block.dxf.base_point)
-    return block, (ix - bx, iy - by)
+    return block, BlockPlacement(_planar(dxf.insert), _planar(block.block.dxf.base_point), int(angle))
