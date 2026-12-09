@@ -380,7 +380,7 @@ def make_server(workspace: Path) -> MCPServer:
                   level_index: NonNegativeInt, path_index: NonNegativeInt,
                   offset: NonNegativeInt = 0,
                   limit: Annotated[StrictInt, Field(ge=1, le=MAX_AUDIT_PAGE)] = 32) -> dict[str, Any]:
-        """只读分页核查一层一条刀路（含无岛矩形），或等刀径钻孔动作；索引从 0 起。"""
+        """只读分页核查一层一条刀路（含无岛矩形和圆形），或等刀径钻孔动作；索引从 0 起。"""
         return call("cam_audit", entity_ids=entity_ids, spec=spec.model_dump(exclude_none=True, exclude_unset=True),
                     document_id=document_id, expected_revision=expected_revision, plan_hash=plan_hash,
                     level_index=level_index, path_index=path_index, offset=offset, limit=limit)
