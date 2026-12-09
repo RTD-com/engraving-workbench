@@ -20,6 +20,8 @@ type Position = list[StrictFloat]
 type TracePixelPoint = Annotated[Position, Field(min_length=2, max_length=2)]
 type PositiveFiniteFloat = Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)]
 type NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
+type CamMode = Literal["on_line", "closed_profile", "pocket_raster", "round_pocket",
+                       "annular_pocket", "eccentric_pocket", "convex_pocket", "notched_pocket", "drill_points"]
 
 
 class TraceCalibrationInput(BaseModel):
@@ -55,7 +57,7 @@ class TraceSettingsInput(BaseModel):
 class CamPreviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    mode: Literal["on_line", "closed_profile", "pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket", "drill_points"]
+    mode: CamMode
     compensation: Literal["auto", "inside", "outside", "none"] | None = None
     direction: Literal["preserve", "clockwise", "counterclockwise"] = "preserve"
     start_near_mm: TracePixelPoint = Field(
@@ -359,7 +361,7 @@ def make_server(workspace: Path) -> MCPServer:
 
     @server.strict_tool
     def cam_inspect(entity_ids: list[str], document_id: str, expected_revision: NonNegativeInt,
-                    mode: Literal["on_line", "closed_profile", "pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket", "drill_points"] = "closed_profile") -> dict[str, Any]:
+                    mode: CamMode = "closed_profile") -> dict[str, Any]:
         """只读预检刀路选区；闭环区分孔与外框，口袋识别矩形与圆岛。"""
         return call("cam_inspect", entity_ids=entity_ids, document_id=document_id,
                     expected_revision=expected_revision, mode=mode)

@@ -1,9 +1,10 @@
-"""Conservative cutter-centre raster previews for rectangular and circular pockets."""
+"""Conservative cutter-centre raster previews for supported pocket profiles."""
 from decimal import Decimal, ROUND_CEILING
-from math import hypot, sqrt
+from fractions import Fraction
+from math import ceil, hypot, sqrt
 
 from .document import Entity, WorkbenchError
-from .geometry import Circle, Line, Point, Polyline, bounds_of
+from .geometry import Bounds, Circle, Line, Point, Polyline, bounds_of
 from .segments import EPSILON
 
 MAX_SCAN_ROWS = 250
@@ -241,4 +242,114 @@ def convex_raster_lines(points: list[Point], planes: list[tuple[float, float, fl
         if row % 2:
             x1, x2 = x2, x1
         rows.append((row, Line((x1, at_y), (x2, at_y))))
+    return rows
+
+
+_NOTCHED_XY_LIMIT_MM = 1_000_000
+
+
+def identify_notched(entities: list[Entity]) -> tuple[Entity, Bounds, Bounds]:
+    """Recognize exactly a rectangle with one rectangular notch on one side."""
+    if len(entities) != 1 or not isinstance(entities[0].geometry, Polyline):
+        raise WorkbenchError("NOTCHED_POCKET_SELECTION", "凹口袋只接受一条闭合多段线，不接受岛。")
+    border = entities[0]
+    geometry = border.geometry
+    if not geometry.closed or len(geometry.vertices) != 8 or any(v.bulge for v in geometry.vertices):
+        raise WorkbenchError("NOTCHED_POCKET_REQUIRED", "凹口袋需要八个顶点的无弧闭合轮廓。")
+    points = tuple(v.xy for v in geometry.vertices)
+    if not all(abs(v) <= _NOTCHED_XY_LIMIT_MM for p in points for v in p):
+        raise WorkbenchError("TOO_COMPLEX", "凹口袋的绝对图纸坐标不能超过一百万毫米。")
+
+    for swap in (False, True):
+        for sign in (1, -1):
+            # Normalize a top/bottom/left/right notch to an opening at the top.
+            ring = tuple((y, sign * x) if swap else (x, sign * y) for x, y in points)
+            xs = sorted({x for x, _ in ring})
+            ys = sorted({y for _, y in ring})
+            if (len(xs) != 4 or len(ys) != 3
+                    or any(b - a <= EPSILON for axis in (xs, ys) for a, b in zip(axis, axis[1:]))):
+                continue
+            left, inner_left, inner_right, right = xs
+            bottom, floor, top = ys
+            expected = ((left, bottom), (right, bottom), (right, top), (inner_right, top),
+                        (inner_right, floor), (inner_left, floor), (inner_left, top), (left, top))
+
+            def edges(vertices):
+                return {frozenset((a, b)) for a, b in zip(vertices, vertices[1:] + vertices[:1])}
+
+            # Check the entire cyclic adjacency, not just the vertex set.
+            if edges(ring) != edges(expected):
+                continue
+            a, b = (inner_left, sign * floor), (inner_right, sign * top)
+            if swap:
+                a, b = a[::-1], b[::-1]
+            notch = Bounds(min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
+            return border, bounds_of(geometry), notch
+    raise WorkbenchError("NOTCHED_POCKET_REQUIRED", "仅支持从外框一侧凹入的单个矩形凹口，不得自交或接触。")
+
+
+def notched_raster_lines(outer: Bounds, notch: Bounds, tool_radius: float, stepover: float,
+                         origin: Point, stock: list[float]) -> list[tuple[int, Line]]:
+    """Intersect each scan row with the inset box minus the rounded notch expansion."""
+    if not all(abs(v) <= _NOTCHED_XY_LIMIT_MM for v in origin):
+        raise WorkbenchError("TOO_COMPLEX", "凹口袋的绝对工件原点不能超过一百万毫米。")
+    ox, oy = map(Fraction, origin)
+
+    def work(box):
+        return Fraction(box.min_x) - ox, Fraction(box.min_y) - oy, Fraction(box.max_x) - ox, Fraction(box.max_y) - oy
+
+    lx, by, rx, ty = work(outer)
+    nx, ny, mx, my = work(notch)
+    sl, sb, sr, st = map(Fraction, stock)
+    if not (sl <= lx < rx <= sr and sb <= by < ty <= st):
+        raise WorkbenchError("OUT_OF_BOUNDS", "凹口袋外框超出毛坯检查范围。")
+
+    radius = Fraction(tool_radius)
+    inset = radius + Fraction(_CLEARANCE_MM)
+    # Exactly one gap is zero (the opening). Each of the other three is
+    # an arm or the bridge. Requiring all three rules out split/collapse.
+    if any(0 < gap <= 2 * inset + EPSILON for gap in (nx - lx, ny - by, rx - mx, ty - my)):
+        raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后凹口袋的两臂或连接处余量不足。")
+    left, bottom, right, top = lx + inset, by + inset, rx - inset, ty - inset
+    step = Fraction(stepover)
+    # Keep enough room for the last binary-float roundtrip of each row.
+    count = ceil((top - bottom) / (step - min(step / 100, Fraction(1e-9))))
+    if count > MAX_SCAN_ROWS:
+        raise WorkbenchError("TOO_COMPLEX", f"凹口袋预览最多生成 {MAX_SCAN_ROWS} 行。")
+
+    clearance_error = "当前坐标精度无法保留整个凹口袋扫描段的余量。"
+    rows = []
+    previous_y = None
+    for row in range(count):
+        y_float = float(bottom + (top - bottom) * Fraction(2 * row + 1, 2 * count))
+        y = Fraction(y_float)
+        if previous_y is not None and not 0 < y - previous_y <= step:
+            raise WorkbenchError("POCKET_CLEARANCE", clearance_error)
+        previous_y = y
+        dy = max(ny - y, y - my, 0)
+        if dy < inset:
+            dx = Fraction(sqrt(float((inset - dy) * (inset + dy))))
+            spans = []
+            if nx > lx:
+                spans.append((left, min(right, nx - dx)))
+            if mx < rx:
+                spans.append((max(left, mx + dx), right))
+        else:
+            spans = [(left, right)]
+
+        oriented = []
+        for a, b in spans:
+            x1, x2 = float(a), float(b)
+            exact_x1, exact_x2 = Fraction(x1), Fraction(x2)
+            # Continuous interval-to-rectangle minimum, including both endpoints
+            # and every interior point, evaluated on the actual emitted coordinates.
+            dx = max(nx - exact_x2, exact_x1 - mx, 0)
+            if (exact_x2 - exact_x1 <= EPSILON
+                    or min(exact_x1 - lx, rx - exact_x2, y - by, ty - y) < radius
+                    or dx * dx + dy * dy < radius * radius):
+                raise WorkbenchError("POCKET_CLEARANCE", clearance_error)
+            oriented.append((x1, x2))
+        if row % 2:
+            oriented = [(x2, x1) for x1, x2 in reversed(oriented)]
+        rows.extend((row, Line((x1, y_float), (x2, y_float))) for x1, x2 in oriented)
     return rows
