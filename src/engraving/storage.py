@@ -25,7 +25,7 @@ from .dxf_ellipse import (
 )
 from .dxf_spline import MAX_FILE_SPLINE_VERTICES, checked_tolerance, cubic_polyline
 from .geometry import (
-    Arc, Circle, Geometry, Line, Polyline, Vertex, geometry_from_dict, number,
+    Arc, Circle, Geometry, Line, Polyline, Vertex, arc_span, geometry_from_dict, number,
     positive_radius, validate_extents,
 )
 
@@ -75,6 +75,24 @@ def _xy(vector, scale: float, placement: BlockPlacement | None = None) -> tuple[
     return _mapped_xy(vector.x, vector.y, scale, placement)
 
 
+def _check_scaled_block_geometry(geometry: Geometry) -> None:
+    if isinstance(geometry, Line):
+        collapsed = geometry.start == geometry.end
+    elif isinstance(geometry, Polyline):
+        collapsed = any(a.xy == b.xy for a, b in geometry.segments())
+    else:
+        # A nonzero radius must make a distinct extent in both XY directions.
+        r = geometry.radius
+        collapsed = any(c + r == c or c - r == c for c in geometry.center)
+        if isinstance(geometry, Arc):
+            span = arc_span(geometry)
+            sweep = number(span.sweep)
+            collapsed = (collapsed or sweep == 0
+                         or (sweep < 360 and span.at(span.start) == span.at(span.start + sweep)))
+    if collapsed:
+        raise ValueError("图块缩放后的线段、圆或圆弧不能可靠表示，几何退化。")
+
+
 def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, ellipse_arc: bool,
               placement: BlockPlacement | None = None):
     kind = entity.dxftype()
@@ -88,12 +106,17 @@ def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, 
     match kind:
         case "LINE":
             geometry = Line(_xy(entity.dxf.start, scale, placement), _xy(entity.dxf.end, scale, placement))
-        case "CIRCLE":
-            geometry = Circle(_xy(entity.dxf.center, scale, placement), positive_radius(entity.dxf.radius * scale))
-        case "ARC":
-            start, end = entity.dxf.start_angle, entity.dxf.end_angle
-            angles = placement.arc_angles(start, end) if placement is not None else (number(start), number(end))
-            geometry = Arc(_xy(entity.dxf.center, scale, placement), positive_radius(entity.dxf.radius * scale), *angles)
+        case "CIRCLE" | "ARC":
+            center = _xy(entity.dxf.center, scale, placement)
+            radius = entity.dxf.radius
+            radius = (positive_radius(radius * scale) if placement is None
+                      else placement.radius_mm(radius, scale))
+            if kind == "CIRCLE":
+                geometry = Circle(center, radius)
+            else:
+                start, end = entity.dxf.start_angle, entity.dxf.end_angle
+                angles = placement.arc_angles(start, end) if placement is not None else (number(start), number(end))
+                geometry = Arc(center, radius, *angles)
         case "POLYLINE":
             if not entity.is_2d_polyline or entity.dxf.flags & 6:
                 raise ValueError("需要普通二维多段线。")
@@ -124,6 +147,8 @@ def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, 
     if isinstance(geometry, Polyline) and len(geometry.vertices) < 2:
         raise ValueError("多段线缺少顶点。")
     validate_extents(geometry)
+    if placement is not None and placement.xy_scale != 1:
+        _check_scaled_block_geometry(geometry)
     return geometry
 
 
@@ -171,6 +196,7 @@ class _DxfChecked(NamedTuple):
     block_name: str | None = None
     insert_mm: tuple[float, float] | None = None
     rotation_deg: int = 0
+    scale_factor: float = 1.0
 
 
 def _block_layer(source, layers, name: str) -> Layer:
@@ -185,8 +211,10 @@ def _block_layer(source, layers, name: str) -> Layer:
     return layer
 
 
-def _expand_block(source, layers, item, scale, remaining_entities, remaining_vertices, *, allow_quarter_turn_blocks):
-    block, placement = block_definition(source, item, scale, allow_quarter_turn_blocks=allow_quarter_turn_blocks)
+def _expand_block(source, layers, item, scale, remaining_entities, remaining_vertices, *,
+                  allow_quarter_turn_blocks, allow_uniform_scale_blocks):
+    block, placement = block_definition(source, item, scale, allow_quarter_turn_blocks=allow_quarter_turn_blocks,
+                                        allow_uniform_scale_blocks=allow_uniform_scale_blocks)
     if not 1 <= len(block) <= min(MAX_BLOCK_ENTITIES, remaining_entities):
         raise ValueError("图块为空或展开实体数超出单块、整图上限。")
     if (item.dxf.get("invisible", 0) or item.dxf.hasattr("true_color")
@@ -215,11 +243,12 @@ def _expand_block(source, layers, item, scale, remaining_entities, remaining_ver
         color = _display_color(child.dxf.color)
         result.append(_DxfEntity(geometry, layer.name, inherited_color if color == 0 else color))
         cost += child_cost
-    return _DxfChecked(tuple(result), block.name, _xy(item.dxf.insert, scale), placement.rotation_deg), cost
+    return _DxfChecked(tuple(result), block.name, _xy(item.dxf.insert, scale),
+                       placement.rotation_deg, float(placement.xy_scale)), cost
 
 
 def _dxf_checks(source, layers, scale, preserve_layer_state, tolerances,
-                flatten_translated_blocks, allow_quarter_turn_blocks):
+                flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks):
     """Yield one accounted result per modelspace entity for both preflight and import."""
     remaining = {"SPLINE": MAX_FILE_SPLINE_VERTICES, "ELLIPSE": MAX_FILE_ELLIPSE_VERTICES}
     modelspace = source.modelspace()
@@ -237,7 +266,8 @@ def _dxf_checks(source, layers, scale, preserve_layer_state, tolerances,
                 if scale is not None:
                     checked, cost = _expand_block(
                         source, layers, item, scale, block_entities, block_vertices,
-                        allow_quarter_turn_blocks=allow_quarter_turn_blocks)
+                        allow_quarter_turn_blocks=allow_quarter_turn_blocks,
+                        allow_uniform_scale_blocks=allow_uniform_scale_blocks)
                     block_entities -= len(checked.entities)
                     block_vertices -= cost
                 yield kind, layer_name, None, checked
@@ -264,19 +294,21 @@ def _dxf_checks(source, layers, scale, preserve_layer_state, tolerances,
             yield kind, layer_name, None, checked
 
 
-def _validate_block_options(flatten_translated_blocks: bool, allow_quarter_turn_blocks: bool) -> None:
-    if type(flatten_translated_blocks) is not bool or type(allow_quarter_turn_blocks) is not bool:
-        raise WorkbenchError("INVALID_ARGUMENT", "图块展开和直角旋转选项必须为布尔值。")
-    if allow_quarter_turn_blocks and not flatten_translated_blocks:
-        raise WorkbenchError("INVALID_ARGUMENT", "启用图块直角旋转前需显式启用图块展开。")
-
+def _validate_block_options(flatten_translated_blocks: bool, allow_quarter_turn_blocks: bool,
+                            allow_uniform_scale_blocks: bool) -> None:
+    if any(type(flag) is not bool for flag in (
+            flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks)):
+        raise WorkbenchError("INVALID_ARGUMENT", "图块展开、直角旋转和等比缩放选项必须为布尔值。")
+    if (allow_quarter_turn_blocks or allow_uniform_scale_blocks) and not flatten_translated_blocks:
+        raise WorkbenchError("INVALID_ARGUMENT", "启用图块直角旋转或等比缩放前需显式启用图块展开。")
 
 def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False,
              spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None,
              ellipse_arc_tolerance_mm: float | None = None,
              flatten_translated_blocks: bool = False,
-             allow_quarter_turn_blocks: bool = False) -> Drawing:
-    _validate_block_options(flatten_translated_blocks, allow_quarter_turn_blocks)
+             allow_quarter_turn_blocks: bool = False,
+             allow_uniform_scale_blocks: bool = False) -> Drawing:
+    _validate_block_options(flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks)
     tolerances = {"SPLINE": checked_tolerance(spline_tolerance_mm),
                   "ELLIPSE": checked_ellipse_tolerance(ellipse_tolerance_mm),
                   "ELLIPSE_ARC": checked_ellipse_tolerance(ellipse_arc_tolerance_mm, arc=True)}
@@ -287,7 +319,7 @@ def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state
         omissions = set()
         for kind, layer_name, issue, checked in _dxf_checks(
                 source, layers, scale, preserve_layer_state, tolerances,
-                flatten_translated_blocks, allow_quarter_turn_blocks):
+                flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks):
             if issue is not None:
                 code, detail = issue
                 omissions.add(kind if code == "UNSUPPORTED_TYPE" else f"{kind}（{detail}）")
@@ -315,9 +347,10 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
                   spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None,
                   ellipse_arc_tolerance_mm: float | None = None,
                   flatten_translated_blocks: bool = False,
-                  allow_quarter_turn_blocks: bool = False) -> dict:
+                  allow_quarter_turn_blocks: bool = False,
+                  allow_uniform_scale_blocks: bool = False) -> dict:
     """Inspect a snapshot of ordinary DXF modelspace; do not construct or save a workbench drawing."""
-    _validate_block_options(flatten_translated_blocks, allow_quarter_turn_blocks)
+    _validate_block_options(flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks)
     tolerances = {"SPLINE": checked_tolerance(spline_tolerance_mm),
                   "ELLIPSE": checked_ellipse_tolerance(ellipse_tolerance_mm),
                   "ELLIPSE_ARC": checked_ellipse_tolerance(ellipse_arc_tolerance_mm, arc=True)}
@@ -342,7 +375,7 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
         }
         for kind, layer, issue, checked in _dxf_checks(
                 source, layers, scale, preserve_layer_state, tolerances,
-                flatten_translated_blocks, allow_quarter_turn_blocks):
+                flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks):
             count += 1
             unlisted_kinds += _count_group(kinds, kind)
             unlisted_layers += _count_group(occupied, layer.casefold())
@@ -365,6 +398,8 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
                                    "insert_mm": list(checked.insert_mm)}
                         if allow_quarter_turn_blocks:
                             example["rotation_deg"] = checked.rotation_deg
+                        if allow_uniform_scale_blocks:
+                            example["scale_factor"] = checked.scale_factor
                         blocks["examples"].append(example)
                     else:
                         blocks["unlisted_count"] += 1

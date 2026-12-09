@@ -1,4 +1,4 @@
-"""Validate the deliberately small planar rigid subset of DXF block references."""
+"""Validate the deliberately small planar similarity subset of DXF block references."""
 
 from dataclasses import dataclass
 from fractions import Fraction
@@ -6,7 +6,7 @@ from math import ulp
 
 from ezdxf import units
 
-from .geometry import Arc, arc_span, number
+from .geometry import Arc, arc_span, number, positive_radius
 
 BLOCK_TYPES = {"LINE", "CIRCLE", "ARC", "LWPOLYLINE"}
 MAX_BLOCK_ENTITIES = 256
@@ -28,9 +28,11 @@ class BlockPlacement:
     insertion: tuple[Fraction, Fraction]
     base: tuple[Fraction, Fraction]
     rotation_deg: int
+    xy_scale: Fraction
 
     def xy_mm(self, x, y, scale: float) -> tuple[float, float]:
-        x, y = Fraction(number(x)) - self.base[0], Fraction(number(y)) - self.base[1]
+        x = (Fraction(number(x)) - self.base[0]) * self.xy_scale
+        y = (Fraction(number(y)) - self.base[1]) * self.xy_scale
         match self.rotation_deg:
             case 90:
                 x, y = -y, x
@@ -41,6 +43,9 @@ class BlockPlacement:
         weight = Fraction(scale)
         return (number(float((self.insertion[0] + x) * weight)),
                 number(float((self.insertion[1] + y) * weight)))
+
+    def radius_mm(self, radius, scale: float) -> float:
+        return positive_radius(float(Fraction(number(radius)) * self.xy_scale * Fraction(scale)))
 
     def arc_angles(self, start, end) -> tuple[float, float]:
         start, end = number(start), number(end)
@@ -59,12 +64,19 @@ class BlockPlacement:
         return first, last
 
 
-def block_definition(source, reference, scale: float, *, allow_quarter_turn_blocks: bool):
+def block_definition(source, reference, scale: float, *, allow_quarter_turn_blocks: bool,
+                     allow_uniform_scale_blocks: bool):
     dxf = reference.dxf
     if tuple(dxf.get("extrusion", (0, 0, 1))) != (0, 0, 1):
         raise ValueError("图块引用法向不是 +Z。")
-    if any(number(dxf.get(name, 1)) != 1 for name in ("xscale", "yscale", "zscale")):
-        raise ValueError("图块不支持缩放或镜像。")
+    sx, sy, sz = (number(dxf.get(name, 1)) for name in ("xscale", "yscale", "zscale"))
+    if (sx, sy, sz) != (1, 1, 1):
+        if not allow_uniform_scale_blocks:
+            raise ValueError("图块不支持缩放或镜像。")
+        if min(sx, sy, sz) <= 0:
+            raise ValueError("图块不支持零缩放、负缩放或镜像。")
+        if sx != sy or sz not in (1, sx):
+            raise ValueError("图块只支持严格等比 XY 缩放；Z 比例需为 1 或与 XY 相同。")
     angle = number(dxf.get("rotation", 0))
     if angle != 0:
         if not allow_quarter_turn_blocks:
@@ -96,4 +108,4 @@ def block_definition(source, reference, scale: float, *, allow_quarter_turn_bloc
             matches = False
         if not matches:
             raise ValueError("块定义的单位与 DXF 来源单位不一致。")
-    return block, BlockPlacement(_planar(dxf.insert), _planar(block.block.dxf.base_point), int(angle))
+    return block, BlockPlacement(_planar(dxf.insert), _planar(block.block.dxf.base_point), int(angle), Fraction(sx))
