@@ -3,13 +3,14 @@
 from math import fsum, isfinite
 
 from .document import WorkbenchError
-from .geometry import geometry_from_dict
+from .geometry import Circle, geometry_from_dict
 from .segments import EPSILON, segments_of
 
 MAX_AUDIT_PAGE = 64
 MAX_REPORT_ROWS = 10_000
 CUTOUT_AUDIT_MODES = ("notched_pocket", "corner_pocket")
 AUDIT_MODES = ("on_line", "closed_profile") + CUTOUT_AUDIT_MODES
+PAGE_MODES = (*AUDIT_MODES, "drill_points")
 
 
 def validate_plan_hash(plan_hash: str) -> None:
@@ -56,6 +57,41 @@ def audit_page(preview: dict, level_index: int, path_index: int, offset: int, li
     return _audit_path(preview, level_index, path_index, offset, limit)
 
 
+def _drill_sweep(preview: dict, level_index: int, path_index: int) -> dict:
+    levels, params = preview["levels"], preview["parameters"]
+    level = levels[level_index]
+    path = level["paths"][path_index]
+    xy = path["drill_xy_mm"]
+    footprint = geometry_from_dict(path["footprint"]["type"], path["footprint"])
+    if (not isinstance(footprint, Circle) or list(footprint.center) != xy
+            or footprint.radius != params["tool_diameter_mm"] / 2):
+        raise WorkbenchError("AUDIT_GEOMETRY", "钻孔的刀具投影与孔心或刀径不一致。")
+
+    safe = params["safety_z_mm"]
+    above, bottom = [*xy, safe], [*xy, level["z_mm"]]
+    expected = []
+    if path_index or level_index:
+        prior_level = level if path_index else levels[level_index - 1]
+        prior = prior_level["paths"][path_index - 1]
+        prior_xy = prior["drill_xy_mm"]
+        last = [*prior_xy, safe]
+        if prior["motions"][-1:] != [
+                {"kind": "retract", "from_mm": [*prior_xy, prior_level["z_mm"]], "to_mm": last}]:
+            raise WorkbenchError("AUDIT_DISCONTINUITY", "上一孔退刀未回到虚拟安全平面。")
+        if last != above:
+            expected.append({"kind": "travel", "from_mm": last, "to_mm": above})
+    expected.extend((
+        {"kind": "drill", "from_mm": above, "to_mm": bottom},
+        {"kind": "retract", "from_mm": bottom, "to_mm": above},
+    ))
+    if path["motions"] != expected:
+        raise WorkbenchError("AUDIT_DISCONTINUITY", "钻孔预览的空移、下刀或退刀与孔心及深度不连续。")
+
+    x, y = xy
+    sweep = _stock_sweep(dict(min_x=x, min_y=y, max_x=x, max_y=y), params)
+    return {**sweep, "basis": "ideal_circular_xy_drill_footprint"}
+
+
 def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
                 limit: int | None, *, budget: int | None = None) -> dict:
     levels = preview["levels"]
@@ -67,10 +103,19 @@ def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
         raise WorkbenchError("AUDIT_RANGE", "路径索引超出所选深度层范围。")
     path = paths[path_index]
     z = level["z_mm"]
-    shape = path["centerline"]
-    segments = segments_of(geometry_from_dict(shape["type"], shape))
+    params = preview["parameters"]
+    drilling = params["mode"] == "drill_points"
     motions = path["motions"]
-    total = len(segments) + len(motions) - 1  # replace the one cut marker with its geometry
+    if drilling:
+        sweep = _drill_sweep(preview, level_index, path_index)
+        extra = {"drill_xy_mm": path["drill_xy_mm"], "footprint": path["footprint"]}
+        segments, total = (), len(motions)
+    else:
+        shape = path["centerline"]
+        segments = segments_of(geometry_from_dict(shape["type"], shape))
+        total = len(segments) + len(motions) - 1  # replace the one cut marker with its geometry
+        sweep = _stock_sweep(path["bounds_mm"], params)
+        extra = {}
     if budget is not None and total > budget:
         raise WorkbenchError("AUDIT_REPORT_LIMIT", f"审核报告最多支持 {MAX_REPORT_ROWS} 行，未保存部分结果。")
     if offset >= total:
@@ -110,22 +155,24 @@ def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
     return {
         "schema_version": 1, "scope": preview["scope"], "units": preview["units"],
         "document_id": preview["document_id"], "revision": preview["revision"],
-        "plan_hash": preview["plan_hash"], "mode": preview["parameters"]["mode"],
-        "work_origin_mm": preview["parameters"]["work_origin_mm"],
+        "plan_hash": preview["plan_hash"], "mode": params["mode"],
+        "work_origin_mm": params["work_origin_mm"],
         "level_count": len(levels), "level_index": level_index, "z_mm": z,
         "path_count": len(paths), "path_index": path_index,
-        "entity_id": path["entity_id"], "role": path["role"], "closed": path["closed"],
+        "entity_id": path["entity_id"], "role": path["role"], "closed": False if drilling else path["closed"],
         "side": path["side"], "cut_length_mm": cut_length,
-        "stock_sweep": _stock_sweep(path["bounds_mm"], preview["parameters"]),
+        "stock_sweep": sweep,
         "total_rows": total, "offset": offset,
         "next_offset": offset + len(page) if offset + len(page) < total else None,
-        "rows": page,
+        "rows": page, **extra,
     }
 
 
 def audit_report(preview: dict) -> dict:
     """Collect a complete, bounded offline report from one verified plan."""
     params = preview["parameters"]
+    if params["mode"] not in AUDIT_MODES:
+        raise WorkbenchError("AUDIT_UNSUPPORTED", "当前离线审核文件不支持此刀路模式。")
     levels = []
     row_count = 0
     previous = None

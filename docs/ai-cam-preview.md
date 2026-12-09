@@ -53,7 +53,7 @@ MCP 工具：`cam_inspect`、`cam_preview`、`cam_audit`、`cam_export_audit_jso
 
 ### 逐段核查刀路（MCP，只读）
 
-先用 `cam_preview` 获取 `plan_hash`。调用 `cam_audit` 时，传入**相同的** `entity_ids`、`spec`、`document_id` 和 `expected_revision`，加上该哈希，以及从 **0** 起的 `level_index`（深度层）和 `path_index`（该层按预览排列的路径，不是输入对象顺序）。仅支持固定深度的 `closed_profile` 和 `on_line`。翻页时保持这些字段不变，用 `next_offset` 传入下一页的 `offset`，为 `null` 即此路径读完。默认每页 32 行、最多 64 行；层、路径或偏移越界返回 `AUDIT_RANGE`，版本或预览不匹配时重新获取预览并从第 0 行开始。
+先用 `cam_preview` 获取 `plan_hash`。调用 `cam_audit` 时，传入**相同的** `entity_ids`、`spec`、`document_id` 和 `expected_revision`，加上该哈希，以及从 **0** 起的 `level_index`（深度层）和 `path_index`（该层按预览排列的路径，不是输入对象顺序）。支持固定深度的 `closed_profile`、`on_line`、`notched_pocket` 和 `corner_pocket`；等刀径钻孔见下文的逐孔核查。翻页时保持这些字段不变，用 `next_offset` 传入下一页的 `offset`，为 `null` 即此路径读完。默认每页 32 行、最多 64 行；层、路径或偏移越界返回 `AUDIT_RANGE`，版本或预览不匹配时重新获取预览并从第 0 行开始。
 
 每行 `start_mm`、`end_mm` 是工件坐标 XYZ；真圆弧附带 `center_mm`、`radius_mm`、`sweep_deg`，从 +Z 看，正角逆时针、负角顺时针。保留现有顺序、起点和分层，不把弧拆成折线，也不添加原预览没有的起始动作。`cut_length_mm` 为该条路径全部切削段的解析长度，不含 `travel`（空移）、`approach`（下刀）、`retract`（提刀）。出现不连续时返回 `AUDIT_DISCONTINUITY`，不会自动补线。
 
@@ -78,6 +78,12 @@ MCP 和 CLI 参数使用 `"mode": "pocket_raster"`、`"stepover_mm": 3`，不传
 ## 等直径圆心钻孔（仅离线）
 
 选取一个或多个闭合圆，选择「钻孔：等直径圆心」。MCP 和 CLI 使用 `mode: "drill_points"`，每个目标圆直径必须等于本工序刀径。预检返回圆心和直径（图纸坐标）；预览按 X、Y 排序，按深度层列出工作原点相对坐标的 `drill_xy_mm`、用于绘制的 `footprint` 及竖直下刀/退刀。图上的圆是钻孔投影，不是圆形运动路径。重复圆心、非圆对象、直径不匹配、投影越出毛坯会拒绝预览。
+
+### 逐孔核查（066）
+
+用 `cam_preview` 的哈希和完全相同的参数调用 `cam_audit`，按层和孔从 0 起分页。每条只列原有的 `travel`（虚拟安全 Z 空移，如需要）、`drill`（垂直钻入）、`retract`（原位退刀）；三个坐标都是工件坐标。孔心和理想圆形投影分别在 `drill_xy_mm`、`footprint`。当 `cut_length_mm: 0`、`closed: false` 时，含义是**没有 XY 切削走线**，不等于没有垂直运动。`stock_sweep` 报告理想圆刀在该孔处的投影边界和到毛坯四边的余量，`basis` 为 `ideal_circular_xy_drill_footprint`，不把投影圆当作刀路。
+
+自造例：图纸孔心 (20,15)、(45,25)，各 Ø4 mm，工件原点 (10,5)，毛坯工件框 [0,0,60,40]，深度 2.5、层深上限 1、安全 Z=6 mm。按同一哈希逐孔核对工件坐标 (10,10)/(35,20)、三层 −1/−2/−2.5 mm；两孔和跨层移动均先退到 Z=6，单孔跨层不会插入空移。把 `limit` 设为 1，按 `next_offset` 翻到退刀；修改原点或深度后旧哈希必须拒绝。此入口只读，不支持把钻孔保存成 `.cam-audit.json`，不验证实切、安全间隙或设备。
 
 ## 已保存工序排序
 
@@ -164,4 +170,4 @@ AI 先用 `cam_list` 取得工序 ID 与版本，再用 `cam_refresh_preview(ope
 
 060 的 U 形和 063 的 L 形分别使用 `notched_pocket`、`corner_pocket`。用 `cam_preview` 的实时哈希调用 `cam_audit`，按 `level_index`、`path_index` 和 `next_offset` 从零分页；也可另存报告供其他人独立检查。每条路径是同一个边界图元下的一条开放水平切段，报告保留三维端点、层深和虚拟安全平面的空移。各深度层保留相同的 XY 端点、走向和顺序。用 060 的样件核对 U 形过凹口处同一行两段切削，中间只有 Z=6 mm 的空移；用 063 的样件核对 L 形每行一段。报告应和同哈希的分页结果一致。
 
-核查器拒绝断链、改变任一层的切段方向、与扫掠边界不符等错误。它没有原图，不独立判断口袋边界的余量、清料完整性或上机安全。请把文件和可信 SHA-256 分开传；本次只扩展两个单凹口，其他口袋和钻孔仍不在审核范围内。
+核查器拒绝断链、改变任一层的切段方向、与扫掠边界不符等错误。它没有原图，不独立判断口袋边界的余量、清料完整性或上机安全。请把文件和可信 SHA-256 分开传；完整报告只支持线上、闭环与 U/L 单凹口；其他口袋不在核查范围内，钻孔仅支持上述只读逐孔分页，不进入文件归档。

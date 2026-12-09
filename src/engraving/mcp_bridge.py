@@ -380,7 +380,7 @@ def make_server(workspace: Path) -> MCPServer:
                   level_index: NonNegativeInt, path_index: NonNegativeInt,
                   offset: NonNegativeInt = 0,
                   limit: Annotated[StrictInt, Field(ge=1, le=MAX_AUDIT_PAGE)] = 32) -> dict[str, Any]:
-        """只读核查一层一条刀路的直线、真圆弧及理想圆刀 XY 包围框；索引从 0 起。"""
+        """只读分页核查一层一条刀路，或等刀径钻孔的动作与刀具投影；索引从 0 起。"""
         return call("cam_audit", entity_ids=entity_ids, spec=spec.model_dump(exclude_none=True, exclude_unset=True),
                     document_id=document_id, expected_revision=expected_revision, plan_hash=plan_hash,
                     level_index=level_index, path_index=path_index, offset=offset, limit=limit)
@@ -388,7 +388,7 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def cam_export_audit_json(output_path: str, entity_ids: list[str], spec: CamPreviewInput,
                               document_id: str, expected_revision: NonNegativeInt, plan_hash: str) -> dict[str, Any]:
-        """将当前固定深度预览保存为离线 .cam-audit.json；不写工程，不生成控制器程序。"""
+        """将线上、闭环或 U/L 单凹口预览保存为离线 .cam-audit.json；不含钻孔或机床指令。"""
         return call("cam_export_audit_json", output_path=output_path, entity_ids=entity_ids,
                     spec=spec.model_dump(exclude_none=True, exclude_unset=True), document_id=document_id,
                     expected_revision=expected_revision, plan_hash=plan_hash)
