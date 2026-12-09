@@ -123,6 +123,42 @@ class CommandTab(QToolButton):
             self.menu().popup(self.mapToGlobal(QPoint(0, self.height())))
 
 
+def _jdp_preflight_text(data: dict) -> str:
+    lines = [
+        "当前版本可完整导入此二维图纸。" if data["importable"] else "当前版本不能完整导入；不会跳过对象。",
+        f"JDP {data['jdp_version']} · 单位 {data['units']}（毫米）",
+        f"顶层对象 {data['object_count']} · 可读 {data['readable_count']} · 阻塞 {data['blocked_count']}",
+        f"图层 {data['layer_count']}（文件声明 {data['declared_layer_count']} 个图层槽）",
+    ]
+    lines.extend(f"{row['name']}：对象 {row['object_count']}，可读 {row['readable_count']}，阻塞 {row['blocked_count']}"
+                 for row in data["layers"])
+    if data["omitted_layer_count"]:
+        lines.append(f"另有 {data['omitted_layer_count']} 个图层未列出。")
+
+    def issue_type(row):
+        child = row.get("segment_type")
+        return f"对象类型 {row['object_type']}" + (f" / 子段类型 {child}" if child is not None else "")
+
+    if data["issue_count"]:
+        lines.append(f"\n诊断共 {data['issue_count']} 条（不等于阻塞的顶层对象数）")
+    for category, heading in (("blocked_object", "阻塞的二维对象"), ("declared_extra_objects", "尾部声明（非图元、未回读）")):
+        counts = [row for row in data["issue_type_counts"] if row["category"] == category]
+        issues = [row for row in data["issues"] if row["category"] == category]
+        if not counts and not issues:
+            continue
+        lines.append(f"\n{heading}")
+        lines.extend(f"{issue_type(row)}：{row['issue_count']} 条诊断" for row in counts)
+        for row in issues:
+            context = (f"图层 {row['layer']}" if category == "blocked_object"
+                       else f"文件自报数量 {row['declared_count']}")
+            lines.append(f"{context} · {issue_type(row)} · 字节偏移 {row['offset']}：{row['message']}")
+    if data["omitted_issue_count"]:
+        lines.append(f"另有 {data['omitted_issue_count']} 条诊断未逐条列出。")
+    if data["unlisted_type_issue_count"]:
+        lines.append(f"另有 {data['unlisted_type_issue_count']} 条诊断未按类型列出。")
+    return "\n".join(lines)
+
+
 class WorkbenchWindow(QMainWindow):
     _document_refreshed = Signal()
 
@@ -204,6 +240,7 @@ class WorkbenchWindow(QMainWindow):
         import_dxf = self._action(file_menu, "导入 DXF", self.import_dxf, "Ctrl+I", icon="import")
         self._action(file_menu, "预检 DXF…", self.preflight_dxf)
         self._action(file_menu, "导入 JDP 5.21", self.import_jdp)
+        self._action(file_menu, "预检 JDP 5.21…", self.preflight_jdp)
         export_dxf = self._action(file_menu, "导出 DXF", self.export, "Ctrl+E", icon="export")
         self._action(file_menu, "按图层导出 DXF", lambda: self.export_layers())
         self._action(file_menu, "导入图片描线…", self.open_trace_image)
@@ -626,6 +663,36 @@ class WorkbenchWindow(QMainWindow):
             self.status.setText(f"已导入 {Path(filename).name}")
         except WorkbenchError as error:
             self.show_error(error)
+
+    def preflight_jdp(self):
+        filename, _ = QFileDialog.getOpenFileName(self, "预检 JDP 5.21", str(self.workspace), "JDP (*.jdp)")
+        if not filename:
+            return
+        source = Path(filename)
+        try:
+            text = _jdp_preflight_text(self.commands.preflight_jdp(source))
+        except WorkbenchError as error:
+            text = f"预检未完成，未导入。\n{error.code}：{error}"
+
+        # A read-only report must not cancel a pending canvas pick or clear its preview.
+        dialog = QDialog(self, objectName="jdpPreflightDialog")
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dialog.setWindowTitle("JDP 5.21 导入预检")
+        dialog.resize(660, 500)
+        layout = QVBoxLayout(dialog)
+        name = QLabel(source.name, objectName="jdpPreflightFile")
+        name.setTextFormat(Qt.TextFormat.PlainText)
+        name.setWordWrap(True)
+        layout.addWidget(name)
+        report = QPlainTextEdit(objectName="jdpPreflightReport")
+        report.setReadOnly(True)
+        report.setPlainText(text)
+        layout.addWidget(report)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.open()
 
     def import_jdp(self):
         if not self._permit_replace():
