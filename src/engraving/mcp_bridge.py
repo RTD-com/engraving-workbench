@@ -21,7 +21,8 @@ type TracePixelPoint = Annotated[Position, Field(min_length=2, max_length=2)]
 type PositiveFiniteFloat = Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)]
 type NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
 type CamMode = Literal["on_line", "closed_profile", "pocket_raster", "round_pocket",
-                       "annular_pocket", "eccentric_pocket", "convex_pocket", "notched_pocket", "drill_points"]
+                       "annular_pocket", "eccentric_pocket", "convex_pocket", "notched_pocket",
+                       "corner_pocket", "drill_points"]
 
 
 class TraceCalibrationInput(BaseModel):

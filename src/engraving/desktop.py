@@ -941,6 +941,7 @@ class WorkbenchWindow(QMainWindow):
             ("圆形口袋：偏心圆岛", ("eccentric_pocket", "none")),
             ("凸多边形口袋：无岛", ("convex_pocket", "none")),
             ("口袋：单矩形凹口（无岛）", ("notched_pocket", "none")),
+            ("口袋：L 形角缺口（无岛）", ("corner_pocket", "none")),
             ("钻孔：等直径圆心", ("drill_points", "none")),
         ):
             mode.addItem(title, value)

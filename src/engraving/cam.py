@@ -19,7 +19,7 @@ MAX_DEPTH_LEVELS = 100
 MAX_PATHS = 2_000
 MAX_OUTPUT_SEGMENTS = 20_000
 POCKET_MODES = ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket",
-                "convex_pocket", "notched_pocket")
+                "convex_pocket", "notched_pocket", "corner_pocket")
 MODES = ("on_line", "closed_profile", *POCKET_MODES, "drill_points")
 
 
@@ -202,8 +202,9 @@ def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
              "diameter_mm": e.geometry.radius * 2}
             for e in _drill_targets(entities)
         ]}
-    if mode in ("convex_pocket", "notched_pocket"):
-        identify = pocket.identify_convex if mode == "convex_pocket" else pocket.identify_notched
+    if mode in ("convex_pocket", "notched_pocket", "corner_pocket"):
+        identify = {"convex_pocket": pocket.identify_convex, "notched_pocket": pocket.identify_notched,
+                    "corner_pocket": pocket.identify_corner}[mode]
         boundary, _, _ = identify(entities)
         return {"units": "mm", "contours": [
             {"entity_id": boundary.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
@@ -270,12 +271,13 @@ def preview(entities: list[Entity], spec: dict) -> dict:
                                   tuple(-v for v in spec["work_origin_mm"]))
             coords.append(({"entity_id": entity.id, "closed": True, "nesting_depth": None,
                             "role": "drill_target"}, footprint, "none", bounds_of(footprint)))
-    elif mode == "notched_pocket":
-        border, outer, notch = pocket.identify_notched(entities)
-        lines = pocket.notched_raster_lines(outer, notch, spec["tool_diameter_mm"] / 2,
+    elif mode in ("notched_pocket", "corner_pocket"):
+        identify = pocket.identify_notched if mode == "notched_pocket" else pocket.identify_corner
+        border, outer, notch = identify(entities)
+        lines = pocket.cutout_raster_lines(outer, notch, spec["tool_diameter_mm"] / 2,
                                           spec["stepover_mm"], tuple(spec["work_origin_mm"]),
                                           spec["stock_bounds_mm"])
-        verification = "analytic_2d_notched_pocket_clearance"
+        verification = f"analytic_2d_{mode}_clearance"
         coords = [
             ({"entity_id": border.id, "scan_row": row, "closed": False,
               "nesting_depth": None, "role": "pocket_scan"}, line, "inside", bounds_of(line))

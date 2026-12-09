@@ -248,6 +248,10 @@ def convex_raster_lines(points: list[Point], planes: list[tuple[float, float, fl
 _NOTCHED_XY_LIMIT_MM = 1_000_000
 
 
+def _cycle_edges(points: tuple[Point, ...]) -> set[frozenset[Point]]:
+    return {frozenset((a, b)) for a, b in zip(points, points[1:] + points[:1])}
+
+
 def identify_notched(entities: list[Entity]) -> tuple[Entity, Bounds, Bounds]:
     """Recognize exactly a rectangle with one rectangular notch on one side."""
     if len(entities) != 1 or not isinstance(entities[0].geometry, Polyline):
@@ -274,11 +278,8 @@ def identify_notched(entities: list[Entity]) -> tuple[Entity, Bounds, Bounds]:
             expected = ((left, bottom), (right, bottom), (right, top), (inner_right, top),
                         (inner_right, floor), (inner_left, floor), (inner_left, top), (left, top))
 
-            def edges(vertices):
-                return {frozenset((a, b)) for a, b in zip(vertices, vertices[1:] + vertices[:1])}
-
             # Check the entire cyclic adjacency, not just the vertex set.
-            if edges(ring) != edges(expected):
+            if _cycle_edges(ring) != _cycle_edges(expected):
                 continue
             a, b = (inner_left, sign * floor), (inner_right, sign * top)
             if swap:
@@ -288,9 +289,40 @@ def identify_notched(entities: list[Entity]) -> tuple[Entity, Bounds, Bounds]:
     raise WorkbenchError("NOTCHED_POCKET_REQUIRED", "仅支持从外框一侧凹入的单个矩形凹口，不得自交或接触。")
 
 
-def notched_raster_lines(outer: Bounds, notch: Bounds, tool_radius: float, stepover: float,
-                         origin: Point, stock: list[float]) -> list[tuple[int, Line]]:
-    """Intersect each scan row with the inset box minus the rounded notch expansion."""
+def identify_corner(entities: list[Entity]) -> tuple[Entity, Bounds, Bounds]:
+    """Recognize a rectangle minus exactly one rectangular corner cutout."""
+    if len(entities) != 1 or not isinstance(entities[0].geometry, Polyline):
+        raise WorkbenchError("CORNER_POCKET_SELECTION", "L 形口袋只接受一条闭合多段线，不接受岛。")
+    border = entities[0]
+    geometry = border.geometry
+    if not geometry.closed or len(geometry.vertices) != 6 or any(v.bulge for v in geometry.vertices):
+        raise WorkbenchError("CORNER_POCKET_REQUIRED", "L 形口袋需要六个顶点的无弧闭合轮廓。")
+    points = tuple(v.xy for v in geometry.vertices)
+    if not all(abs(v) <= _NOTCHED_XY_LIMIT_MM for p in points for v in p):
+        raise WorkbenchError("TOO_COMPLEX", "L 形口袋的绝对图纸坐标不能超过一百万毫米。")
+
+    for xsign, ysign in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+        ring = tuple((xsign * x, ysign * y) for x, y in points)
+        xs = sorted({x for x, _ in ring})
+        ys = sorted({y for _, y in ring})
+        if (len(xs) != 3 or len(ys) != 3
+                or any(b - a <= EPSILON for axis in (xs, ys) for a, b in zip(axis, axis[1:]))):
+            continue
+        left, inner_x, right = xs
+        bottom, inner_y, top = ys
+        expected = ((left, bottom), (right, bottom), (right, inner_y),
+                    (inner_x, inner_y), (inner_x, top), (left, top))
+        if _cycle_edges(ring) != _cycle_edges(expected):
+            continue
+        nx, mx = sorted((xsign * inner_x, xsign * right))
+        ny, my = sorted((ysign * inner_y, ysign * top))
+        return border, bounds_of(geometry), Bounds(nx, ny, mx, my)
+    raise WorkbenchError("CORNER_POCKET_REQUIRED", "仅支持轴对齐外框去掉一个矩形角，不得自交或接触。")
+
+
+def cutout_raster_lines(outer: Bounds, notch: Bounds, tool_radius: float, stepover: float,
+                        origin: Point, stock: list[float]) -> list[tuple[int, Line]]:
+    """Raster an inset box minus a rounded cutout against one side or two adjacent sides."""
     if not all(abs(v) <= _NOTCHED_XY_LIMIT_MM for v in origin):
         raise WorkbenchError("TOO_COMPLEX", "凹口袋的绝对工件原点不能超过一百万毫米。")
     ox, oy = map(Fraction, origin)
@@ -306,9 +338,13 @@ def notched_raster_lines(outer: Bounds, notch: Bounds, tool_radius: float, stepo
 
     radius = Fraction(tool_radius)
     inset = radius + Fraction(_CLEARANCE_MM)
-    # Exactly one gap is zero (the opening). Each of the other three is
-    # an arm or the bridge. Requiring all three rules out split/collapse.
-    if any(0 < gap <= 2 * inset + EPSILON for gap in (nx - lx, ny - by, rx - mx, ty - my)):
+    gaps = (nx - lx, ny - by, rx - mx, ty - my)
+    # One zero is a side opening. Two adjacent zeros are a corner.
+    # Positive gaps are the intact arms/web; each must survive the inset.
+    if (not (lx <= nx < mx <= rx and by <= ny < my <= ty)
+            or gaps.count(0) not in (1, 2) or not (gaps[0] or gaps[2]) or not (gaps[1] or gaps[3])):
+        raise WorkbenchError("POCKET_CLEARANCE", "凹口必须接触外框的一侧或相邻两侧。")
+    if any(0 < gap <= 2 * inset + EPSILON for gap in gaps):
         raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后凹口袋的两臂或连接处余量不足。")
     left, bottom, right, top = lx + inset, by + inset, rx - inset, ty - inset
     step = Fraction(stepover)
