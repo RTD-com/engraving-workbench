@@ -1,9 +1,12 @@
 """Read-only analytical view of a fixed-depth CAM preview, not machine instructions."""
 
-from math import fsum, isfinite
+from dataclasses import dataclass
+from fractions import Fraction
+from math import fsum, hypot, isfinite
 
-from .document import WorkbenchError
-from .geometry import Circle, geometry_from_dict
+from . import pocket
+from .document import Entity, WorkbenchError
+from .geometry import Circle, Line, bounds_of, geometry_from_dict
 from .segments import EPSILON, segments_of
 
 MAX_AUDIT_PAGE = 64
@@ -12,6 +15,7 @@ CUTOUT_AUDIT_MODES = ("notched_pocket", "corner_pocket")
 DRILL_MODE = "drill_points"
 PLAIN_RECTANGLE_MODE = "pocket_raster"
 PLAIN_ROUND_MODE = "round_pocket"
+CIRCLE_ISLAND_VERIFICATION = "analytic_2d_circle_island_clearance"
 DRILL_SWEEP_BASIS = "ideal_circular_xy_drill_footprint"
 SCAN_AUDIT_MODES = (*CUTOUT_AUDIT_MODES, PLAIN_RECTANGLE_MODE, PLAIN_ROUND_MODE)
 AUDIT_MODES = ("on_line", "closed_profile", *SCAN_AUDIT_MODES, DRILL_MODE)
@@ -61,10 +65,46 @@ def _stock_sweep(bounds: dict, parameters: dict) -> dict:
     }
 
 
-def _check_audit_mode(preview: dict) -> None:
+@dataclass(frozen=True, slots=True)
+class CircleIslandEvidence:
+    boundary_id: str
+    island_id: str
+    center_mm: tuple[Fraction, Fraction]
+    radius_mm: float
+
+
+def circle_island_evidence(preview: dict, entities: list[Entity]) -> CircleIslandEvidence:
+    """Bind the audit to original source geometry, not the preview label alone."""
+    if (preview.get("parameters", {}).get("mode") != PLAIN_RECTANGLE_MODE
+            or preview.get("verification") != CIRCLE_ISLAND_VERIFICATION
+            or len(entities) != 2 or preview.get("entity_ids") != [item.id for item in entities]):
+        raise WorkbenchError("AUDIT_UNSUPPORTED", "仅支持绑定当前选区的矩形外框和单个圆岛。")
+    try:
+        boundary, islands = pocket.identify(entities)
+    except WorkbenchError as exc:
+        raise WorkbenchError("AUDIT_GEOMETRY", "无法从原始选区确认矩形外框和圆岛。") from exc
+    if len(islands) != 1 or not isinstance(islands[0].geometry, Circle):
+        raise WorkbenchError("AUDIT_GEOMETRY", "缺少独立的原图圆岛几何。")
+    island, = islands
+    circle = island.geometry
+    ox, oy = preview["parameters"]["work_origin_mm"]
+    x, y = circle.center
+    center = (Fraction(x) - Fraction(ox), Fraction(y) - Fraction(oy))
+    return CircleIslandEvidence(boundary.id, island.id, center, circle.radius)
+
+
+def _check_audit_mode(preview: dict, circle_island: CircleIslandEvidence | None = None) -> None:
     mode = preview["parameters"]["mode"]
     if mode not in AUDIT_MODES:
         raise WorkbenchError("AUDIT_UNSUPPORTED", "当前离线核查不支持此刀路模式。")
+    if circle_island is not None:
+        ids = preview.get("entity_ids")
+        if (mode != PLAIN_RECTANGLE_MODE or preview.get("verification") != CIRCLE_ISLAND_VERIFICATION
+                or type(ids) is not list or len(ids) != 2
+                or not all(isinstance(i, str) and i for i in ids)
+                or set(ids) != {circle_island.boundary_id, circle_island.island_id}):
+            raise WorkbenchError("AUDIT_UNSUPPORTED", "圆岛核查证据与当前预览不匹配。")
+        return
     if mode in _SINGLE_OUTLINE_SCANS:
         label, verification = _SINGLE_OUTLINE_SCANS[mode]
         ids = preview.get("entity_ids")
@@ -73,10 +113,11 @@ def _check_audit_mode(preview: dict) -> None:
             raise WorkbenchError("AUDIT_UNSUPPORTED", f"{label}口袋核查仅支持明确选中的单个无岛{label}。")
 
 
-def audit_page(preview: dict, level_index: int, path_index: int, offset: int, limit: int) -> dict:
+def audit_page(preview: dict, level_index: int, path_index: int, offset: int, limit: int, *,
+               circle_island: CircleIslandEvidence | None = None) -> dict:
     """Select one depth and one path in the original execution order."""
-    _check_audit_mode(preview)
-    return _audit_path(preview, level_index, path_index, offset, limit)
+    _check_audit_mode(preview, circle_island)
+    return _audit_path(preview, level_index, path_index, offset, limit, circle_island=circle_island)
 
 
 def drill_footprint_sweep(xy, parameters: dict) -> dict:
@@ -133,6 +174,13 @@ def _check_single_outline_scan(preview: dict, level_index: int, path_index: int,
             or (start[0] < end[0]) != (path_index % 2 == 0)):
         raise WorkbenchError("AUDIT_GEOMETRY", f"{label}扫描段不是同一行的横向交替切段。")
 
+    _check_scan_motions(preview, level_index, path_index, start, end, label)
+
+
+def _check_scan_motions(preview: dict, level_index: int, path_index: int, start, end, label: str) -> None:
+    levels = preview["levels"]
+    level = levels[level_index]
+    path = level["paths"][path_index]
     safe, z = preview["parameters"]["safety_z_mm"], level["z_mm"]
     expected = []
     if path_index or level_index:
@@ -154,8 +202,79 @@ def _check_single_outline_scan(preview: dict, level_index: int, path_index: int,
         raise WorkbenchError("AUDIT_DISCONTINUITY", f"{label}扫描行的空移、切削或退刀与预览不连续。")
 
 
+def _island_line(path: dict, evidence: CircleIslandEvidence) -> tuple[int, Line]:
+    row = path.get("scan_row")
+    shape = path["centerline"]
+    if (path["entity_id"] != evidence.boundary_id or path.get("island_entity_id") != evidence.island_id
+            or "island_entity_ids" in path or type(row) is not int or row < 0
+            or path["role"] != "pocket_scan" or path["side"] != "keep_island" or path["closed"] is not False
+            or shape["type"] != "LINE"):
+        raise WorkbenchError("AUDIT_GEOMETRY", "扫描直线缺少同一外框、圆岛或有效行号。")
+    line = geometry_from_dict("LINE", shape)
+    a, b = line.start, line.end
+    if a[1] != b[1] or a[0] == b[0] or (a[0] < b[0]) != (row % 2 == 0):
+        raise WorkbenchError("AUDIT_GEOMETRY", "圆岛扫描段必须按行号横向交替，分段同向。")
+    return row, line
+
+
+def _island_pair(previous, current, center_x: Fraction) -> None:
+    i, first = previous
+    j, second = current
+    if j == i:
+        a, b = first.end[0], second.start[0]
+        separated = a < center_x < b if i % 2 == 0 else b < center_x < a
+        if first.start[1] != second.start[1] or not separated:
+            raise WorkbenchError("AUDIT_GEOMETRY", "同一行的两段必须依序分居圆岛两侧，不可相接。")
+    elif j != i + 1 or second.start[1] <= first.start[1]:
+        raise WorkbenchError("AUDIT_GEOMETRY", "圆岛扫描行必须依序递增，不能跳行或倒序。")
+
+
+def _check_circle_island_scan(preview: dict, level_index: int, path_index: int,
+                              evidence: CircleIslandEvidence) -> dict:
+    level = preview["levels"][level_index]
+    paths = level["paths"]
+    path = paths[path_index]
+    row, line = _island_line(path, evidence)
+    start, end = line.start, line.end
+    x0, x1 = sorted((start[0], end[0]))
+    y = start[1]
+    if path["bounds_mm"] != bounds_of(line).as_dict():
+        raise WorkbenchError("AUDIT_GEOMETRY", "圆岛扫描段的边界框与直线不符。")
+    cx, cy = evidence.center_mm
+    if not path_index and row:
+        raise WorkbenchError("AUDIT_GEOMETRY", "圆岛首条扫描段必须位于第 0 行。")
+    if path_index:
+        _island_pair(_island_line(paths[path_index - 1], evidence), (row, line), cx)
+    if path_index + 1 < len(paths):
+        _island_pair((row, line), _island_line(paths[path_index + 1], evidence), cx)
+    # Evaluate the nearest XY point with the actual endpoint coordinates and exact
+    # represented inputs. A rounded distance must not hide a negative clearance.
+    nearest = min(max(cx, Fraction(x0)), Fraction(x1))
+    dx, dy = nearest - cx, Fraction(y) - cy
+    cutter = preview["parameters"]["tool_diameter_mm"] / 2
+    required = Fraction(evidence.radius_mm) + Fraction(cutter)
+    if dx * dx + dy * dy < required * required:
+        raise WorkbenchError("AUDIT_CLEARANCE", "扫描切削段会侵入圆岛的理想刀具边界。")
+    try:
+        distance = hypot(float(dx), float(dy))
+        minimum = float(required)
+        center = [float(cx), float(cy)]
+    except OverflowError as exc:
+        raise WorkbenchError("AUDIT_GEOMETRY", "圆岛复核距离或坐标超出可表示范围。") from exc
+    if not all(isfinite(n) for n in (distance, minimum, *center)):
+        raise WorkbenchError("AUDIT_GEOMETRY", "圆岛复核距离或坐标超出可表示范围。")
+    _check_scan_motions(preview, level_index, path_index, start, end, "单圆岛")
+    return {"scan_row": row, "island_entity_id": evidence.island_id,
+            "island_clearance": {"basis": "ideal_circular_xy_cut_only",
+                                 "island_center_mm": center, "island_radius_mm": evidence.radius_mm,
+                                 "cutter_radius_mm": cutter, "center_distance_mm": distance,
+                                 "required_center_distance_mm": minimum,
+                                 "clearance_mm": max(0.0, distance - minimum)}}
+
+
 def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
-                limit: int | None, *, budget: int | None = None) -> dict:
+                limit: int | None, *, budget: int | None = None,
+                circle_island: CircleIslandEvidence | None = None) -> dict:
     levels = preview["levels"]
     if level_index >= len(levels):
         raise WorkbenchError("AUDIT_RANGE", "深度层索引超出预览范围。")
@@ -178,7 +297,9 @@ def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
         total = len(segments) + len(motions) - 1  # replace the one cut marker with its geometry
         sweep = _stock_sweep(path["bounds_mm"], params)
         extra = {}
-        if params["mode"] in _SINGLE_OUTLINE_SCANS:
+        if circle_island is not None:
+            extra = _check_circle_island_scan(preview, level_index, path_index, circle_island)
+        elif params["mode"] in _SINGLE_OUTLINE_SCANS:
             _check_single_outline_scan(preview, level_index, path_index, segments)
             extra["scan_row"] = path["scan_row"]
     if budget is not None and total > budget:

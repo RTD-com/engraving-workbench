@@ -197,6 +197,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_circle_island_audit_through_desktop_stdio(self):
+        from functools import partial
+        from test_circle_island_audit import exercise_circle_island_audit
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_circle_island_audit(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_cam_setup_preflight_through_desktop_stdio(self):
         from functools import partial
         from test_cam_setup import exercise_setup
