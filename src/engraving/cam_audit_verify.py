@@ -6,7 +6,8 @@ from math import dist, fsum, isclose, isfinite, radians
 from pathlib import Path
 import re
 
-from .cam_audit import AUDIT_MODES, CUTOUT_AUDIT_MODES, MAX_REPORT_ROWS, _stock_sweep
+from .cam_audit import (AUDIT_MODES, CUTOUT_AUDIT_MODES, DRILL_MODE, DRILL_SWEEP_BASIS,
+                        MAX_REPORT_ROWS, _stock_sweep, drill_footprint_sweep)
 from .document import WorkbenchError
 from .storage import MAX_AUDIT_REPORT_BYTES, validate_cam_audit_filename
 
@@ -54,9 +55,9 @@ def _reject_constant(_value):
     raise ValueError("报告含非有限 JSON 数字。")
 
 
-def _validate_stock_sweep(data, where):
+def _validate_stock_sweep(data, where, *, basis="ideal_circular_xy_cut_only"):
     _fields(data, "basis status cutter_radius_mm tolerance_mm stock_bounds_mm swept_bounds_mm edge_margins_mm", where)
-    _require(data["basis"] == "ideal_circular_xy_cut_only"
+    _require(data["basis"] == basis
              and data["status"] in ("inside", "at_boundary", "overhang"), where, "扫掠声明无效。")
     _require(_num(data["cutter_radius_mm"], where) > 0 and _num(data["tolerance_mm"], where) > 0,
              where, "扫掠半径或容差无效。")
@@ -155,6 +156,51 @@ def _read_path(path, path_index, mode, z, previous, safe_z, where):
     return previous, safe_z, scan
 
 
+def _read_drill_path(path, path_index, z, previous, safe_z, where):
+    _fields(path, "path_index entity_id role closed side cut_length_mm stock_sweep total_rows rows", where)
+    _index(path["path_index"], path_index, where)
+    _require(type(path["entity_id"]) is str and path["entity_id"], where, "图元 ID 无效。")
+    _require(path["closed"] is False and path["role"] == "drill_target" and path["side"] == "none",
+             where, "钻孔不能标为闭环、补偿路径或非钻孔角色。")
+    _require(_num(path["cut_length_mm"], where) == 0, where, "钻孔没有 XY 切削长度。")
+
+    rows = path["rows"]
+    _require(len(rows) in (2, 3), where, "钻孔只允许空移（如需）、钻入和退刀。")
+    _index(path["total_rows"], len(rows), where)
+    expected = ("travel", "drill", "retract") if len(rows) == 3 else ("drill", "retract")
+    hole = None
+    for i, (row, kind) in enumerate(zip(rows, expected, strict=True)):
+        location = f"{where}.rows[{i}]"
+        _fields(row, "row_index motion geometry start_mm end_mm", location)
+        _index(row["row_index"], i, location)
+        _require(row["motion"] == kind and row["geometry"] == "line", location, "钻孔动作或几何类型无效。")
+        a, b = (_vector(row[key], 3, location) for key in ("start_mm", "end_mm"))
+        if kind == "travel":
+            _require(previous is not None and a == previous, location, "与上一孔的退刀端点不连续。")
+            _require(a[:2] != b[:2] and a[2] == b[2] == safe_z, location, "空移不在虚拟安全平面或没有位移。")
+        else:
+            _require(previous is None or a == previous, location, "与上一动作的末点不连续。")
+            _require(a[:2] == b[:2], location, "钻入和退刀必须沿同一孔心垂直运动。")
+            if kind == "drill":
+                if safe_z is None:
+                    safe_z = a[2]
+                _require(a[2] == safe_z > 0 and b[2] == z, location, "钻入深度或虚拟安全平面不匹配。")
+                hole = a[:2]
+            else:
+                _require(a[2] == z and b[2] == safe_z, location, "退刀深度或虚拟安全平面不匹配。")
+        previous = b
+
+    sweep = path["stock_sweep"]
+    _validate_stock_sweep(sweep, where + ".stock_sweep", basis=DRILL_SWEEP_BASIS)
+    diameter = 2 * _num(sweep["cutter_radius_mm"], where)
+    _require(isfinite(diameter), where, "刀径超出可表示范围。")
+    computed = drill_footprint_sweep(hole, {"tool_diameter_mm": diameter,
+                                            "stock_bounds_mm": sweep["stock_bounds_mm"]})
+    _require(computed == sweep and all(isfinite(x) for x in computed["swept_bounds_mm"]),
+             where, "钻孔投影与孔心、刀径或毛坯不一致。")
+    return previous, safe_z, hole
+
+
 def validate_report(report) -> dict:
     """Validate version 1 structure and internal consistency, not authenticity."""
     _fields(report, "schema_version scope units document_id revision plan_hash mode work_origin_mm row_count levels", "报告")
@@ -170,6 +216,7 @@ def validate_report(report) -> dict:
     mode = report["mode"]
     _require(mode in AUDIT_MODES, "报告", "刀路模式无效。")
     scanning = mode in CUTOUT_AUDIT_MODES
+    drilling = mode == DRILL_MODE
     boundary, stock = None, None
     levels = report["levels"]
     _require(type(levels) is list and levels, "报告", "缺少深度层。")
@@ -187,13 +234,17 @@ def validate_report(report) -> dict:
         _require(type(paths) is list and paths, label, "该层缺少路径。")
         entries = []
         seen = set()
+        seen_holes = set()
         for path_index, path in enumerate(paths):
             where = f"{label}.paths[{path_index}]"
             _require(type(path) is dict and type(path.get("rows")) is list, where, "缺少动作列表。")
             rows += len(path["rows"])
             if rows > MAX_REPORT_ROWS:
                 raise WorkbenchError("AUDIT_REPORT_LIMIT", "审核报告动作超过上限。")
-            previous, safe_z, scan = _read_path(path, path_index, mode, z, previous, safe_z, where)
+            if drilling:
+                previous, safe_z, hole = _read_drill_path(path, path_index, z, previous, safe_z, where)
+            else:
+                previous, safe_z, scan = _read_path(path, path_index, mode, z, previous, safe_z, where)
             identifier = path["entity_id"]
             entry = (identifier, path["role"], path["closed"], path["side"])
             if scanning:
@@ -210,12 +261,21 @@ def validate_report(report) -> dict:
             else:
                 _require(identifier not in seen, where, "同一深度层重复图元路径。")
                 seen.add(identifier)
+                if drilling:
+                    sweep = path["stock_sweep"]
+                    current_stock = (tuple(sweep["stock_bounds_mm"]), sweep["cutter_radius_mm"])
+                    if stock is None:
+                        stock = current_stock
+                    _require(current_stock == stock, where, "报告的毛坯或刀径不一致。")
+                    _require(hole not in seen_holes, where, "同一深度层重复孔心。")
+                    seen_holes.add(hole)
+                    entry += (hole,)
             entries.append(entry)
             path_count += 1
         if signature is None:
             signature = entries
-        _require(entries == signature, label, "切段坐标、方向或顺序与第一层不一致。" if scanning
-                 else "路径顺序或角色与第一层不一致。")
+        _require(entries == signature, label, "切段坐标、方向或顺序与第一层不一致。" if scanning else
+                 "孔心、图元或顺序与第一层不一致。" if drilling else "路径顺序或角色与第一层不一致。")
     _index(report["row_count"], rows, "报告动作计数")
     return {"schema_version": 1, "scope": report["scope"], "units": report["units"],
             "mode": mode, "plan_hash": report["plan_hash"], "row_count": rows,
