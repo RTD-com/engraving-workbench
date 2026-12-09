@@ -135,23 +135,32 @@ def _jdp_preflight_text(data: dict) -> str:
     if data["omitted_layer_count"]:
         lines.append(f"另有 {data['omitted_layer_count']} 个图层未列出。")
 
+    def type_key(row):
+        return row["category"], row["object_type"], row.get("segment_type")
+
     def issue_type(row):
         child = row.get("segment_type")
         return f"对象类型 {row['object_type']}" + (f" / 子段类型 {child}" if child is not None else "")
 
+    def context(row):
+        return (f"图层 {row['layer']}" if row["category"] == "blocked_object"
+                else f"文件自报数量 {row['declared_count']}")
+
     if data["issue_count"]:
         lines.append(f"\n诊断共 {data['issue_count']} 条（不等于阻塞的顶层对象数）")
+    first_by_type = {type_key(row): row for row in data["issue_type_first_examples"]}
     for category, heading in (("blocked_object", "阻塞的二维对象"), ("declared_extra_objects", "尾部声明（非图元、未回读）")):
         counts = [row for row in data["issue_type_counts"] if row["category"] == category]
         issues = [row for row in data["issues"] if row["category"] == category]
         if not counts and not issues:
             continue
         lines.append(f"\n{heading}")
-        lines.extend(f"{issue_type(row)}：{row['issue_count']} 条诊断" for row in counts)
+        for row in counts:
+            first = first_by_type[type_key(row)]
+            lines.append(f"{issue_type(row)}：{row['issue_count']} 条诊断 · 首个位置（扫描顺序）"
+                         f" · {context(first)} · 偏移 {first['offset']} 字节")
         for row in issues:
-            context = (f"图层 {row['layer']}" if category == "blocked_object"
-                       else f"文件自报数量 {row['declared_count']}")
-            lines.append(f"{context} · {issue_type(row)} · 字节偏移 {row['offset']}：{row['message']}")
+            lines.append(f"{context(row)} · {issue_type(row)} · 字节偏移 {row['offset']}：{row['message']}")
     if data["omitted_issue_count"]:
         lines.append(f"另有 {data['omitted_issue_count']} 条诊断未逐条列出。")
     if data["unlisted_type_issue_count"]:

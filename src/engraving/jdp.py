@@ -64,6 +64,7 @@ class _Preflight:
     issue_count: int = 0
     unlisted_type_issue_count: int = 0
     issue_types: dict[tuple[str, int, int | None], int] = field(default_factory=dict)
+    first_by_type: list[dict] = field(default_factory=list)
     layers: list[dict] = field(default_factory=list)
     issues: list[dict] = field(default_factory=list)
 
@@ -78,8 +79,12 @@ class _Preflight:
     def issue(self, error: _JdpUnsupported, category: str, **details) -> None:
         self.issue_count += 1
         key = (category, details["object_type"], error.segment_type)
-        if key in self.issue_types or len(self.issue_types) < _MAX_REPORTED_ISSUE_TYPES:
-            self.issue_types[key] = self.issue_types.get(key, 0) + 1
+        if key in self.issue_types:
+            self.issue_types[key] += 1
+        elif len(self.issue_types) < _MAX_REPORTED_ISSUE_TYPES:
+            self.issue_types[key] = 1
+            self.first_by_type.append(dict(category=category, segment_type=error.segment_type,
+                                           offset=error.offset, **details))
         else:
             self.unlisted_type_issue_count += 1
         if len(self.issues) < _MAX_REPORTED_ISSUES:
@@ -101,6 +106,7 @@ class _Preflight:
                         dict(category=category, object_type=kind, segment_type=child, issue_count=count)
                         for (category, kind, child), count in self.issue_types.items()
                     ],
+                    issue_type_first_examples=self.first_by_type,
                     unlisted_type_issue_count=self.unlisted_type_issue_count)
 
 

@@ -20,9 +20,9 @@ def line_record(x=0):
     return pack("<IIHHffHffH", 0, 1, 1, 2, x, 0, 0, x + 3, 4, 0)
 
 
-def unknown_composite():
+def unknown_composite(segment_type=91):
     # Intentionally opaque: the test validates the parent boundary, not a curve encoding.
-    return pack("<IIH", 0, 1, 91) + b"\xDA" * 20
+    return pack("<IIH", 0, 1, segment_type) + b"\xDA" * 20
 
 
 def drawing(rows, extra=()):
@@ -73,6 +73,7 @@ class JdpPreflightTests(unittest.TestCase):
         self.assertEqual(result["layers"], [dict(name="轮廓", object_count=2, readable_count=2, blocked_count=0)])
         self.assertEqual(result["readable_count"], len(strict.entities))
         self.assertEqual(result["issues"], [])
+        self.assertEqual(result["issue_type_first_examples"], [])
         self.assertEqual(self.source.read_bytes(), old)
 
     def test_unknown_child_bounded_object_and_tail_table_are_distinct(self):
@@ -118,6 +119,53 @@ class JdpPreflightTests(unittest.TestCase):
             preflight_jdp(self.source, "inch")
         self.assertEqual(exc.exception.code, "UNIT_MISMATCH")
 
+    def test_first_by_type_locates_repeated_and_later_issues_through_mcp_core(self):
+        raw, offsets = self.put([
+            ("重复", [(1, unknown_composite())] * 25),
+            ("较晚", [(1, unknown_composite(92)), (19, b"x"), (1, unknown_composite())]),
+        ], [(19, 3), (19, 2)])
+        commands = Commands()
+        commands.create_line([1, 2], [3, 4], **commands.guard())
+        saved = self.root / "prior.cad.json"
+        commands.save_project_as(saved, **commands.guard())
+        saved_bytes = saved.read_bytes()
+        before = commands.get_document()
+        info = commands.call_local("preflight_jdp", {"path": self.source.name}, self.root)
+        self.assertFalse(info["importable"])
+        self.assertEqual((info["object_count"], info["blocked_count"], info["issue_count"]), (28, 28, 30))
+        self.assertEqual((len(info["issues"]), info["omitted_issue_count"], info["unlisted_type_issue_count"]),
+                         (20, 10, 0))
+        self.assertEqual([row["segment_type"] for row in info["issues"][2:]], [91] * 18)
+        self.assertEqual(info["issue_type_counts"], [
+            dict(category="declared_extra_objects", object_type=19, segment_type=None, issue_count=2),
+            dict(category="blocked_object", object_type=1, segment_type=91, issue_count=26),
+            dict(category="blocked_object", object_type=1, segment_type=92, issue_count=1),
+            dict(category="blocked_object", object_type=19, segment_type=None, issue_count=1),
+        ])
+        self.assertEqual(info["issue_type_first_examples"], [
+            dict(category="declared_extra_objects", object_type=19, segment_type=None, declared_count=3,
+                 offset=len(raw) - 16),
+            dict(category="blocked_object", object_type=1, segment_type=91, layer="重复", offset=offsets[0] + 44),
+            dict(category="blocked_object", object_type=1, segment_type=92, layer="较晚", offset=offsets[25] + 44),
+            dict(category="blocked_object", object_type=19, segment_type=None, layer="较晚", offset=offsets[26]),
+        ])
+        with self.assertRaises(WorkbenchError) as problem:
+            commands.import_jdp(self.source, **commands.guard())
+        self.assertEqual(problem.exception.code, "UNSUPPORTED_GEOMETRY")
+        self.assertEqual(commands.get_document(), before)
+        self.assertEqual(saved.read_bytes(), saved_bytes)
+        self.assertEqual(self.source.read_bytes(), raw)
+        self.assertEqual(set(self.root.iterdir()), {self.source, saved})
+
+        broken = bytearray(raw)
+        pack_into("<I", broken, offsets[-1] + 4, len(raw) + 1)
+        self.source.write_bytes(broken)
+        with self.assertRaises(WorkbenchError) as malformed:
+            commands.preflight_jdp(self.source)
+        self.assertEqual(malformed.exception.code, "INVALID_FILE")
+        self.assertEqual(commands.get_document(), before)
+        self.assertEqual(self.source.read_bytes(), broken)
+
     def test_limits_the_returned_list_without_under_counting(self):
         self.put([(f"L{i:02d}", [(91, b"x")]) for i in range(70)])
         r = preflight_jdp(self.source)
@@ -130,6 +178,7 @@ class JdpPreflightTests(unittest.TestCase):
         r = preflight_jdp(self.source)
         self.assertEqual(len(r["issue_type_counts"]), 32)
         self.assertEqual((r["issue_type_counts"][0]["issue_count"], r["unlisted_type_issue_count"]), (2, 3))
+        self.assertEqual([row["object_type"] for row in r["issue_type_first_examples"]], list(range(90, 122)))
 
     def test_mcp_checks_workspace_and_keeps_document_and_source_bytes(self):
         self.put([("PLAN", [(1, line_record()), (1, unknown_composite())])])
@@ -151,7 +200,11 @@ class JdpPreflightTests(unittest.TestCase):
             with patch("engraving.mcp_bridge.request_tool", side_effect=lambda ws, name, fields:
                        {"ok": True, "result": command.call_local(name, fields, ws)}) as bridge:
                 answer = await server.call_tool("preflight_jdp", {"path": self.source.name})
-                self.assertFalse(answer.structured_content["result"]["importable"])
+                data = answer.structured_content["result"]
+                self.assertFalse(data["importable"])
+                row, = data["issue_type_first_examples"]
+                self.assertEqual((row["category"], row["layer"], row["segment_type"], row["offset"]),
+                                 ("blocked_object", "PLAN", 91, data["issues"][0]["offset"]))
                 for invalid in ({"source_unit": "in"}, {"output_path": "something"}):
                     with self.assertRaises(ToolError):
                         await server.call_tool("preflight_jdp", {"path": self.source.name} | invalid)

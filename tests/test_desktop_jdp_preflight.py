@@ -131,6 +131,21 @@ class DesktopJdpPreflightTests(unittest.TestCase):
         self.assertIn("文件自报数量 3", text)
         self.assert_untouched(raw)
 
+    def test_later_type_has_a_plain_text_location_after_detailed_list_cap(self):
+        raw, offsets = drawing([
+            ("前面", [(1, unknown_composite())] * 25),
+            ("<b>后面</b>", [(19, b"x")]),
+        ], [(19, 3)])
+        self.source.write_bytes(raw)
+        expected = self.commands.call_local("preflight_jdp", {"path": self.source.name}, self.root)
+        self.assertNotIn(19, [r["object_type"] for r in expected["issues"] if r["category"] == "blocked_object"])
+        text, _ = self.open_report()
+        blocks, tail = text.split("尾部声明（非图元、未回读）")
+        self.assertIn(f"对象类型 19：1 条诊断 · 首个位置（扫描顺序） · 图层 <b>后面</b> · 偏移 {offsets[-1]} 字节", blocks)
+        self.assertIn(f"首个位置（扫描顺序） · 文件自报数量 3 · 偏移 {len(raw) - 8} 字节", tail)
+        self.assertEqual(text.count("字节偏移 "), 20)
+        self.assert_untouched(raw)
+
     def test_reports_all_omission_counters_without_claiming_partial_import(self):
         raw, _ = drawing([(f"L{i:02d}", [(90 + i, b"x")]) for i in range(70)])
         self.source.write_bytes(raw)
