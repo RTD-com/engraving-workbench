@@ -102,7 +102,7 @@ class RectangleAuditTests(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_only_explicit_no_island_preview_and_never_archives(self):
+    def test_only_explicit_no_island_preview(self):
         c = self.c
         eid = c.create_polyline(BORDER, True, **c.guard())["entity_id"]
         island = c.create_circle([130, -10], 6, **c.guard())["entity_id"]
@@ -129,8 +129,9 @@ class RectangleAuditTests(unittest.TestCase):
                 self.assert_code(reason, c.cam_audit,
                                  **(args | {"level_index": 0, "path_index": 0} | overrides))
         path = self.root / "pocket.cam-audit.json"
-        self.assert_code("AUDIT_UNSUPPORTED", c.cam_export_audit_json, path, **args)
-        self.assert_code("AUDIT_UNSUPPORTED", cam_audit.audit_report, plan)
+        self.assert_code("AUDIT_UNSUPPORTED", c.cam_export_audit_json, path,
+                         **(extra | {"plan_hash": island_plan["plan_hash"]}))
+        self.assert_code("AUDIT_UNSUPPORTED", cam_audit.audit_report, island_plan)
         self.assertEqual(list(self.root.iterdir()), [])
         forged = {"schema_version": 1, "scope": "offline_preview_only", "units": "mm",
                   "document_id": args["document_id"], "revision": args["expected_revision"],
@@ -145,8 +146,9 @@ class RectangleAuditTests(unittest.TestCase):
     def test_fails_closed_on_unclear_rectangle_and_discontinuous_motions(self):
         eid = self.c.create_polyline(BORDER, True, **self.c.guard())["entity_id"]
         plan = self.c.cam_preview([eid], SPEC, **self.c.guard())
-        for overrides in ({"verification": None}, {"entity_ids": []}, {"entity_ids": [eid, "other"]}):
+        for overrides in ({"verification": None}, {"entity_ids": None}, {"entity_ids": []}, {"entity_ids": [eid, "other"]}):
             self.assert_code("AUDIT_UNSUPPORTED", cam_audit.audit_page, plan | overrides, 0, 0, 0, 1)
+            self.assert_code("AUDIT_UNSUPPORTED", cam_audit.audit_report, plan | overrides)
         copied = deepcopy(plan)
         copied["levels"][0]["paths"][0]["island_entity_ids"] = ["unexpected"]
         self.assert_code("AUDIT_GEOMETRY", cam_audit.audit_page, copied, 0, 0, 0, 1)

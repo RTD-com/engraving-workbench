@@ -6,8 +6,8 @@ from math import dist, fsum, isclose, isfinite, radians
 from pathlib import Path
 import re
 
-from .cam_audit import (AUDIT_MODES, CUTOUT_AUDIT_MODES, DRILL_MODE, DRILL_SWEEP_BASIS,
-                        MAX_REPORT_ROWS, _stock_sweep, drill_footprint_sweep)
+from .cam_audit import (AUDIT_MODES, DRILL_MODE, DRILL_SWEEP_BASIS, MAX_REPORT_ROWS,
+                        PLAIN_RECTANGLE_MODE, SCAN_AUDIT_MODES, _stock_sweep, drill_footprint_sweep)
 from .document import WorkbenchError
 from .storage import MAX_AUDIT_REPORT_BYTES, validate_cam_audit_filename
 
@@ -76,7 +76,8 @@ def _read_path(path, path_index, mode, z, previous, safe_z, where):
     _index(path["path_index"], path_index, where)
     _require(type(path["entity_id"]) is str and path["entity_id"], where, "图元 ID 无效。")
     _require(type(path["closed"]) is bool and path["side"] in ("none", "inside", "outside"), where, "路径标记无效。")
-    scanning = mode in CUTOUT_AUDIT_MODES
+    scanning = mode in SCAN_AUDIT_MODES
+    scan_name = "矩形扫描" if mode == PLAIN_RECTANGLE_MODE else "凹口"
     if scanning:
         role_matches = not path["closed"] and path["role"] == "pocket_scan" and path["side"] == "inside"
     elif mode == "closed_profile":
@@ -91,7 +92,7 @@ def _read_path(path, path_index, mode, z, previous, safe_z, where):
     has_travel = isinstance(rows[0], dict) and rows[0].get("motion") == "travel"
     _require(not has_travel or (previous is not None and len(rows) >= 4), where, "空移动作位置无效。")
     if scanning:
-        _require(len(rows) == 3 + int(has_travel), where, "凹口路径必须恰有一个切削段。")
+        _require(len(rows) == 3 + int(has_travel), where, f"{scan_name}路径必须恰有一个切削段。")
     _index(path["total_rows"], len(rows), where)
     cut_lengths = []
     first_cut, last_cut = None, None
@@ -121,7 +122,7 @@ def _read_path(path, path_index, mode, z, previous, safe_z, where):
             _require(a[2] == b[2] == z, location, "切削动作深度无效。")
             if scanning:
                 _require(not is_arc and a[1] == b[1] and a[0] != b[0], location,
-                         "凹口切削段必须是非零的水平直线。")
+                         f"{scan_name}切削段必须是非零的水平直线。")
             if first_cut is None:
                 first_cut = a
             last_cut = b
@@ -149,7 +150,8 @@ def _read_path(path, path_index, mode, z, previous, safe_z, where):
         sweep = path["stock_sweep"]
         a, b = scan
         bounds = dict(min_x=min(a[0], b[0]), min_y=a[1], max_x=max(a[0], b[0]), max_y=a[1])
-        expected = _stock_sweep(bounds, {"tool_diameter_mm": 2 * sweep["cutter_radius_mm"],
+        diameter = 2 * sweep["cutter_radius_mm"]
+        expected = _stock_sweep(bounds, {"tool_diameter_mm": diameter,
                                          "stock_bounds_mm": sweep["stock_bounds_mm"]})
         _require(expected == sweep and all(isfinite(x) for x in expected["swept_bounds_mm"]),
                  where, "扫掠边界与切段、刀径或毛坯不一致。")
@@ -215,8 +217,9 @@ def validate_report(report) -> dict:
     _vector(report["work_origin_mm"], 2, "工件原点")
     mode = report["mode"]
     _require(mode in AUDIT_MODES, "报告", "刀路模式无效。")
-    scanning = mode in CUTOUT_AUDIT_MODES
+    scanning = mode in SCAN_AUDIT_MODES
     drilling = mode == DRILL_MODE
+    rectangle = mode == PLAIN_RECTANGLE_MODE
     boundary, stock = None, None
     levels = report["levels"]
     _require(type(levels) is list and levels, "报告", "缺少深度层。")
@@ -232,7 +235,10 @@ def validate_report(report) -> dict:
         prior_z = z
         paths = level["paths"]
         _require(type(paths) is list and paths, label, "该层缺少路径。")
+        if rectangle:
+            _require(len(paths) >= 2, label, "无岛矩形每层至少需要两条横向扫描行。")
         entries = []
+        x_interval, prior_y = None, None
         seen = set()
         seen_holes = set()
         for path_index, path in enumerate(paths):
@@ -252,11 +258,23 @@ def validate_report(report) -> dict:
                 current_stock = (tuple(sweep["stock_bounds_mm"]), sweep["cutter_radius_mm"])
                 if boundary is None:
                     boundary, stock = identifier, current_stock
-                _require(identifier == boundary, where, "凹口各段必须来自同一边界图元。")
+                _require(identifier == boundary, where,
+                         "矩形扫描各段必须来自同一边界图元。" if rectangle else "凹口各段必须来自同一边界图元。")
                 _require(current_stock == stock, where, "报告的毛坯或刀径不一致。")
-                unordered = tuple(sorted(scan))
-                _require(unordered not in seen, where, "同一深度层重复凹口切段。")
-                seen.add(unordered)
+                if rectangle:
+                    # This is a structural check, not proof of the absent source boundary or islands.
+                    a, b = scan
+                    extent = (min(a[0], b[0]), max(a[0], b[0]))
+                    if x_interval is None:
+                        x_interval = extent
+                    _require(extent == x_interval, where, "矩形扫描行的 X 范围不一致。")
+                    _require(prior_y is None or a[1] > prior_y, where, "矩形扫描必须每行一段且 Y 严格递增。")
+                    _require((a[0] < b[0]) == (path_index % 2 == 0), where, "矩形扫描行方向未按顺序交替。")
+                    prior_y = a[1]
+                else:
+                    unordered = tuple(sorted(scan))
+                    _require(unordered not in seen, where, "同一深度层重复凹口切段。")
+                    seen.add(unordered)
                 entry += (scan,)
             else:
                 _require(identifier not in seen, where, "同一深度层重复图元路径。")

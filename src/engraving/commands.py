@@ -710,16 +710,12 @@ class Commands:
                   plan_hash: str, level_index: int, path_index: int, *, offset: int = 0, limit: int = 32) -> dict:
         self._write_guard(document_id, expected_revision)
         cam_audit.validate_options(plan_hash, level_index, path_index, offset, limit)
-        result = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash,
-                                           allow_plain_rectangle=True)
+        result = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash)
         return cam_audit.audit_page(result, level_index, path_index, offset, limit)
 
-    def _bound_audit_preview(self, entity_ids, spec, document_id, expected_revision, plan_hash, *,
-                             allow_plain_rectangle: bool = False) -> dict:
+    def _bound_audit_preview(self, entity_ids, spec, document_id, expected_revision, plan_hash) -> dict:
         params = cam.parameters(spec)
-        mode = params["mode"]
-        if mode not in cam_audit.AUDIT_MODES and not (
-                allow_plain_rectangle and mode == cam_audit.PLAIN_RECTANGLE_PAGE_MODE):
+        if params["mode"] not in cam_audit.AUDIT_MODES:
             raise WorkbenchError("AUDIT_UNSUPPORTED", "当前核查入口不支持此刀路模式。")
         result = self.cam_preview(entity_ids, params, document_id, expected_revision)
         if result["plan_hash"] != plan_hash:
