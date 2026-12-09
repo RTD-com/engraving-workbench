@@ -174,6 +174,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_jdp_plate_roundtrip_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_plate_roundtrip import exercise_jdp_plate
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_jdp_plate(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_stdio_trace_uses_desktop_job_and_selected_layers(self):
         async def exercise():
             async with self.trace_bridge() as (client, workspace, initial):
