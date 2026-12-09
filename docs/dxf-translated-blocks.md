@@ -13,9 +13,9 @@
 
 位置 = 插入点 + R × (块内位置 − 块基点)，在来源单位中精确交换坐标轴、改变符号，然后换算为毫米。圆及真圆弧不折线化；弧端点一同旋转并保留逆时针扫掠，若舍入会使非零弧塌缩或变为整圆则拒绝。多段线凸度符号和闭合不变。只有开启第二个选项时，原 `translated_blocks.examples` 才多出 `rotation_deg`，其余图层、色号、对象上限与失败原子性同上。
 
-## 可选正等比缩放（051，仅 MCP）
+## MCP 的可选正等比缩放（051）
 
-用 `{"path":"part.dxf","flatten_translated_blocks":true,"allow_uniform_scale_blocks":true}` 预检，通过后以相同选项和工程 ID/版本导入。这个选项允许使用 **DXF 已写入的倍率**，不由 AI 或界面猜测倍率。XY 值必须严格相等、为有限的正数，Z 值须为 1 或与 XY 一致；所有图形仍须位于 Z=0。要同时接受直角旋转，还应显式开启 `allow_quarter_turn_blocks`。默认拒绝任何缩放，桌面 050 的入口不变。
+用 `{"path":"part.dxf","flatten_translated_blocks":true,"allow_uniform_scale_blocks":true}` 预检，通过后以相同选项和工程 ID/版本导入。这个选项允许使用 **DXF 已写入的倍率**，不由 AI 或界面猜测倍率。XY 值必须严格相等、为有限的正数，Z 值须为 1 或与 XY 一致；所有图形仍须位于 Z=0。要同时接受直角旋转，还应显式开启 `allow_quarter_turn_blocks`。即使开启图块展开，若未另选缩放仍拒绝倍率不为 1 的图块。
 
 先在来源单位按「插入点 + 直角旋转 × 倍率 × (点 − 块基点)」计算，再换算毫米；半径按同倍率变换，圆弧扫掠方向、多段线凸度、闭合和层色不变。只有启用时，`translated_blocks.examples` 才增加 `scale_factor`。镜像、零、负值、非等比、错误的块单位，或者缩放后因数值精度无法可靠表示的几何，均拒绝整图。原有展开上限不变，不写源文件，不生成上机输出。
 
@@ -25,7 +25,11 @@
 
 只有最近一次通过预检后，才能主动点「按本次预检设置导入」。它会复核文件内容与工程版本，沿用相同的来源单位、图层与图块设置。源文件变化需重新预检；当前工程若有未保存的编辑，先按提示保存或取消。预检与关闭窗口都不导入或写源文件；直接「导入 DXF」的默认行为不变。
 
-格式与属性依据 Autodesk 的 [DXF INSERT](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-28FA4CFB-9D5E-4880-9F11-36C97578252F.htm)、[DXF BLOCK](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-66D32572-005A-4E23-8B8B-8726E8C14302.htm) 和 [块对象属性](https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-25E9F20C-D146-426C-8815-37DF48D2D33F.htm)。圆弧方向参见 [ezdxf ARC](https://ezdxf.readthedocs.io/en/stable/dxfentities/arc.html)。可复现步骤见[测试清单 046、048–051](jdpaint-test-ledger.md)。
+### 桌面使用文件倍率（052）
+
+在同一预检窗先勾「展开内部二维图块」，再单独选择「接受文件中的正等比缩放」。这是使用 DXF 已写入的倍率，不能在这里改倍率。旋转也需要另勾；取消图块展开会清空两项。重新预检后，例子会显示倍率（如 ×2 与 ×0.5）。只有整图通过才可确认导入，文件或工程变化仍须重新预检。常规「导入 DXF」默认不展开，不接受镜像或非等比。
+
+格式与属性依据 Autodesk 的 [DXF INSERT](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-28FA4CFB-9D5E-4880-9F11-36C97578252F.htm)、[DXF BLOCK](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-66D32572-005A-4E23-8B8B-8726E8C14302.htm) 和 [块对象属性](https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-25E9F20C-D146-426C-8815-37DF48D2D33F.htm)。圆弧方向参见 [ezdxf ARC](https://ezdxf.readthedocs.io/en/stable/dxfentities/arc.html)。可复现步骤见[测试清单 046、048–052](jdpaint-test-ledger.md)。
 
 [图块四孔板离线案例](block-plate-acceptance.md)验证图块导入后孔位、补偿、报表，以及重复孔的拒绝。
 

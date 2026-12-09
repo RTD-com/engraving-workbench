@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QFileDialog, Q
 
 from engraving import storage
 from engraving.desktop import WorkbenchWindow
+from test_dxf_uniform_scale_blocks import fixture as write_scaled_blocks
 from test_rotated_block_plate import CAD_HOLES, SOURCE, write_rotated_plate
 
 
@@ -42,6 +43,7 @@ class DesktopDxfBlockTests(unittest.TestCase):
         self.report = self.form.findChild(QPlainTextEdit, "dxfPreflightReport")
         self.blocks = self.form.findChild(QCheckBox, "dxfPreflightBlocks")
         self.turns = self.form.findChild(QCheckBox, "dxfPreflightQuarterTurns")
+        self.scaling = self.form.findChild(QCheckBox, "dxfPreflightUniformScale")
         self.inspect = self.form.findChild(QPushButton, "dxfPreflightInspect")
         self.apply = self.form.findChild(QPushButton, "dxfPreflightImport")
 
@@ -210,3 +212,94 @@ class DesktopDxfBlockTests(unittest.TestCase):
         saved = storage.read_project(existing)
         self.assertEqual(len(saved.entities), 1)
         self.assertEqual(self.path.read_bytes(), self.original)
+
+
+    def test_desktop_requires_independent_scale_and_rotation_and_uses_checked_geometry(self):
+        write_scaled_blocks(self.path, [((10, 20), (2, 2, 1), 0), ((-10, -20), (0.5, 0.5, 0.5), 90)])
+        source = self.path.read_bytes()
+        c = self.commands
+        prior = c.get_document()
+        self.dialog()
+        self.assertFalse(self.scaling.isEnabled())
+        self.assertFalse(self.scaling.isChecked())
+        self.assertFalse(self.apply.isEnabled())
+        self.assertIn("可导入 0，不支持 2", self.report.toPlainText())
+        self.blocks.setChecked(True)
+        self.assertTrue(self.scaling.isEnabled())
+        self.assertFalse(self.scaling.isChecked())
+
+        self.turns.setChecked(True)
+        self.inspect.click()
+        self.assertFalse(self.apply.isEnabled())
+        self.assertIn("可导入 0，不支持 2", self.report.toPlainText())
+        self.assertIn("不支持缩放", self.report.toPlainText())
+        self.turns.setChecked(False)
+        self.scaling.setChecked(True)
+        self.inspect.click()
+        self.assertFalse(self.apply.isEnabled())
+        self.assertIn("可导入 1，不支持 1", self.report.toPlainText())
+        self.assertIn("旋转需要显式允许", self.report.toPlainText())
+        self.assertIn("倍率 ×2", self.report.toPlainText())
+        self.assertNotIn("旋转 0°", self.report.toPlainText())
+
+        self.turns.setChecked(True)
+        self.inspect.click()
+        report = self.report.toPlainText()
+        self.assertTrue(self.apply.isEnabled())
+        self.assertIn("模型空间 2 个对象", report)
+        self.assertIn("2 个源图块引用展开为 8 个图形", report)
+        self.assertIn("插入 (10, 20) mm · 旋转 0° · 倍率 ×2", report)
+        self.assertIn("插入 (-10, -20) mm · 旋转 90° · 倍率 ×0.5", report)
+        self.assertEqual(c.get_document(), prior)
+        self.assertEqual(self.path.read_bytes(), source)
+
+        self.scaling.setChecked(False)
+        self.assertFalse(self.apply.isEnabled())
+        self.scaling.setChecked(True)
+        self.assertFalse(self.apply.isEnabled())
+        self.assertIn("重新预检", self.report.toPlainText())
+        self.blocks.setChecked(False)
+        for option in (self.turns, self.scaling):
+            self.assertFalse(option.isEnabled())
+            self.assertFalse(option.isChecked())
+        self.blocks.setChecked(True)
+        self.turns.setChecked(True)
+        self.scaling.setChecked(True)
+        self.inspect.click()
+        with patch.object(c, "import_dxf", wraps=c.import_dxf) as invoked:
+            self.apply.click()
+        flags = invoked.call_args.kwargs
+        self.assertTrue(all(flags[key] for key in
+                            ("flatten_translated_blocks", "allow_quarter_turn_blocks", "allow_uniform_scale_blocks")))
+        self.assertIsNone(self.window._operation_form)
+        self.assertEqual(c.get_document()["entity_count"], 8)
+        curves = (c.get_entity(c.document.id, e["id"]) for e in c.list_entities(**c.guard(), layer="DETAILS")["entities"])
+        self.assertEqual([(r["center"], r["radius"]) for r in curves if r["type"] == "CIRCLE"],
+                         [([12, 22], 1), ([-10.5, -19.5], 0.25)])
+        self.assertEqual(self.path.read_bytes(), source)
+
+    def test_desktop_shows_exact_factor_and_still_rejects_nonuniform_import(self):
+        factor = 0.500000123
+        write_scaled_blocks(self.path, [((10, 20), (factor, factor, 1), 0)])
+        self.dialog()
+        self.blocks.setChecked(True)
+        self.scaling.setChecked(True)
+        self.inspect.click()
+        self.assertTrue(self.apply.isEnabled())
+        self.assertIn("倍率 ×0.500000123", self.report.toPlainText())
+        # The direct entry stays opt-out, even while a separate preflight is open.
+        prior = self.commands.get_document()
+        with patch.object(self.window, "show_error") as show:
+            self.window.load_dxf(self.path, self.commands.guard())
+        self.assertEqual(show.call_args.args[0].code, "UNSUPPORTED_GEOMETRY")
+        self.assertEqual(self.commands.get_document(), prior)
+
+        write_scaled_blocks(self.path, [((10, 20), (factor, 0.5, 1), 0)])
+        source = self.path.read_bytes()
+        self.apply.click()
+        self.assertIn("DXF_SOURCE_CHANGED", self.report.toPlainText())
+        self.inspect.click()
+        self.assertIn("严格等比", self.report.toPlainText())
+        self.assertFalse(self.apply.isEnabled())
+        self.assertEqual(self.commands.get_document(), prior)
+        self.assertEqual(self.path.read_bytes(), source)

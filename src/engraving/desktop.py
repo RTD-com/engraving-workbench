@@ -59,8 +59,10 @@ def _dxf_preflight_text(data: dict) -> str:
         for item in block_info["examples"]:
             x, y = item["insert_mm"]
             angle = f" · 旋转 {item['rotation_deg']}°" if "rotation_deg" in item else ""
+            factor = str(item["scale_factor"]).removesuffix(".0") if "scale_factor" in item else None
+            scaling = f" · 倍率 ×{factor}" if factor is not None else ""
             lines.append(f"#{item['modelspace_index']} {item['block_name']} · {item['layer']}"
-                         f" · 插入 ({x:g}, {y:g}) mm{angle}")
+                         f" · 插入 ({x:g}, {y:g}) mm{angle}{scaling}")
         if block_info["unlisted_count"]:
             lines.append(f"另有 {block_info['unlisted_count']} 个图块引用未逐条列出。")
     lines.append("\n实体类型")
@@ -496,9 +498,13 @@ class WorkbenchWindow(QMainWindow):
         form.addRow("图层", state)
         blocks = QCheckBox("展开内部二维图块（默认仅平移）", objectName="dxfPreflightBlocks")
         turns = QCheckBox("允许图块旋转 90°、180°、270°", objectName="dxfPreflightQuarterTurns")
-        turns.setEnabled(False)
+        scaling = QCheckBox("接受文件中的正等比缩放", objectName="dxfPreflightUniformScale")
+        scaling.setToolTip("仅使用 DXF 里已写入的倍率，不修改源文件，不接受镜像或非等比缩放。")
+        extensions = (turns, scaling)
         form.addRow("图块", blocks)
-        form.addRow("", turns)
+        for extension in extensions:
+            extension.setEnabled(False)
+            form.addRow("", extension)
         report = QPlainTextEdit(objectName="dxfPreflightReport")
         report.setReadOnly(True)
         layout.addWidget(report)
@@ -516,7 +522,8 @@ class WorkbenchWindow(QMainWindow):
 
         def settings():
             return dict(source_unit=unit.currentData(), preserve_layer_state=state.isChecked(),
-                        flatten_translated_blocks=blocks.isChecked(), allow_quarter_turn_blocks=turns.isChecked())
+                        flatten_translated_blocks=blocks.isChecked(), allow_quarter_turn_blocks=turns.isChecked(),
+                        allow_uniform_scale_blocks=scaling.isChecked())
 
         def reset(message=None):
             nonlocal approval
@@ -546,10 +553,11 @@ class WorkbenchWindow(QMainWindow):
             reset("预检选项已改，请重新预检。")
 
         def blocks_changed(checked):
-            turns.setEnabled(checked)
-            if not checked:
-                with QSignalBlocker(turns):
-                    turns.setChecked(False)
+            for extension in extensions:
+                extension.setEnabled(checked)
+                if not checked:
+                    with QSignalBlocker(extension):
+                        extension.setChecked(False)
             options_changed()
 
         def document_changed():
@@ -591,7 +599,8 @@ class WorkbenchWindow(QMainWindow):
         unit.currentIndexChanged.connect(options_changed)
         state.toggled.connect(options_changed)
         blocks.toggled.connect(blocks_changed)
-        turns.toggled.connect(options_changed)
+        for extension in extensions:
+            extension.toggled.connect(options_changed)
         buttons.rejected.connect(dialog.reject)
         inspect_button.clicked.connect(inspect)
         confirm.clicked.connect(apply)
