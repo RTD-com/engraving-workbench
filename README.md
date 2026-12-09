@@ -83,7 +83,7 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 MCP `cam_export_audit_json` 可把同一份固定深度预览（含等刀径钻孔、无岛矩形和无岛圆形口袋）的完整核查保存为 [离线审核 JSON](docs/ai-cam-preview.md#保存离线审核报告)，不改工程，不输出机床指令。收到报告后，可用 `cam_verify_audit_json` 独立核查，不需要原工程。
 
-[三工序木雕样板](docs/mixed-wood-sample-acceptance.md)用同一幅 DXF 验证圆袋、钻孔、外轮廓的离线审核和保存重开。移动图纸中的孔，只让对应的钻孔工序过期。
+[三工序木雕样板](docs/mixed-wood-sample-acceptance.md)用同一幅 DXF 验证圆袋、钻孔、外轮廓的离线审核和保存重开。移动图纸中的孔，只让对应的钻孔工序过期。 MCP `cam_check_setup` 可按当前工程与版本[预检多工序设置](docs/mixed-wood-sample-acceptance.md#多工序设置预检073)：原点、毛坯、虚拟安全高度不一致或工序过期会阻止通过；刀径不同只提示，不重算刀路、不修改工程。
 
 ### 灰度浮雕高度预览
 

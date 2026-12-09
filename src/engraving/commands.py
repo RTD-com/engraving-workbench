@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from .trace_session import TraceSession
 
 ENTITY_PAGE_LIMIT = 100
+MAX_SAVED_CAM_OPERATIONS = 100
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
 FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "cam_verify_audit_json", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
@@ -41,7 +42,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "offset_contours", "boolean_contours", "list_layers", "create_layer", "update_layer", "delete_layer",
     "set_entity_style", "measure_geometry", "create_text_outlines", "create_arc_text_outlines", "array_polar", "distribute_entities",
-    "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_export_audit_json", "cam_commit", "cam_get", "cam_list", "cam_reorder", "cam_delete",
+    "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_export_audit_json", "cam_commit", "cam_get", "cam_list", "cam_check_setup", "cam_reorder", "cam_delete",
     "cam_refresh_preview", "cam_refresh_commit",
 } | TRACE_TOOLS
 
@@ -756,7 +757,7 @@ class Commands:
                         or existing.settings_json != settings):
                     raise WorkbenchError("REQUEST_CONFLICT", "请求 ID 已绑定其他预览。")
                 return {"operation_id": existing.id, "revision": doc.revision, "replayed": True}
-        if len(doc.drawing.cam_operations) >= 100:
+        if len(doc.drawing.cam_operations) >= MAX_SAVED_CAM_OPERATIONS:
             raise WorkbenchError("TOO_COMPLEX", "单工程最多保存 100 个预览工序。")
         result = self.cam_preview(entity_ids, spec, document_id, expected_revision)
         if result["plan_hash"] != plan_hash:
@@ -769,8 +770,10 @@ class Commands:
         return {"operation_id": operation.id, "revision": doc.revision, "replayed": False}
 
     @staticmethod
-    def _cam_entry(doc, operation: CamOperation) -> tuple[dict, list[Entity]]:
-        index = {e.id: e for e in doc.drawing.entities}
+    def _cam_entry(doc: Document, operation: CamOperation, *,
+                   index: dict[str, Entity] | None = None) -> tuple[dict, list[Entity]]:
+        if index is None:
+            index = {e.id: e for e in doc.drawing.entities}
         entities = [index[e] for e in operation.entity_ids if e in index]
         stale = len(entities) != len(operation.entity_ids) or cam.geometry_fingerprint(entities) != operation.source_hash
         return {"operation_id": operation.id, "entity_ids": list(operation.entity_ids),
@@ -780,6 +783,46 @@ class Commands:
         doc = self._check(document_id)
         return {"revision": doc.revision,
                 "operations": [self._cam_entry(doc, o)[0] for o in doc.drawing.cam_operations]}
+
+    def cam_check_setup(self, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        operations = doc.drawing.cam_operations
+        if len(operations) > MAX_SAVED_CAM_OPERATIONS:
+            raise WorkbenchError("TOO_COMPLEX", "无法完整核查超过 100 道预览工序。")
+        fields = (
+            ("work_origin_mm", "WORK_ORIGIN_MISMATCH"),
+            ("stock_bounds_mm", "STOCK_BOUNDS_MISMATCH"),
+            ("safety_z_mm", "VIRTUAL_SAFETY_Z_MISMATCH"),
+        )
+        index = {e.id: e for e in doc.drawing.entities} if operations else {}
+        entries = []
+        for operation in operations:
+            info, _ = self._cam_entry(doc, operation, index=index)
+            parameters = info["parameters"]
+            setup = {key: parameters[key] for key, _ in fields}
+            setup["tool_diameter_mm"] = parameters["tool_diameter_mm"]
+            # Compare the stored, normalized millimeter values, without merging
+            # coordinate frames, rounding settings, or recalculating any path.
+            reference = entries[0]["setup"] if entries else setup
+            mismatch_codes = [code for key, code in fields if setup[key] != reference[key]]
+            warning_codes = (["TOOL_DIAMETER_DIFFERS"]
+                             if setup["tool_diameter_mm"] != reference["tool_diameter_mm"] else [])
+            entries.append({"operation_id": operation.id, "mode": parameters["mode"],
+                            "setup": setup, "stale": info["stale"], "mismatch_codes": mismatch_codes,
+                            "warning_codes": warning_codes})
+
+        # Fixed order, independent of which operation first exhibits an issue.
+        blockers = []
+        if not entries:
+            blockers.append("NO_SAVED_OPERATIONS")
+        if any(row["stale"] for row in entries):
+            blockers.append("STALE_OPERATION")
+        blockers.extend(code for _, code in fields if any(code in row["mismatch_codes"] for row in entries))
+        warnings = ["TOOL_DIAMETER_DIFFERS"] if any(row["warning_codes"] for row in entries) else []
+        return {"scope": "offline_setup_check_only", "document_id": doc.id, "revision": doc.revision,
+                "reference_operation_id": operations[0].id if operations else None,
+                "operation_count": len(entries), "operations": entries, "ready_for_offline_review": not blockers,
+                "blocker_codes": blockers, "warning_codes": warnings}
 
     def cam_reorder(self, operation_ids: list[str], *, document_id: str, expected_revision: int) -> dict:
         doc = self._write_guard(document_id, expected_revision)

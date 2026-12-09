@@ -416,6 +416,11 @@ def make_server(workspace: Path) -> MCPServer:
         return call("cam_list", document_id=document_id)
 
     @server.strict_tool
+    def cam_check_setup(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读对照第一道已存工序的原点、毛坯和虚拟安全高度；标记过期，不重算或验证上机安全。"""
+        return call("cam_check_setup", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def cam_reorder(operation_ids: list[str], document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """以完整 ID 顺序重排已保存的离线工序，不改变刀路几何。"""
         return call("cam_reorder", operation_ids=operation_ids, document_id=document_id,
