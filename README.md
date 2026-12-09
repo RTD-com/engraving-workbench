@@ -115,7 +115,7 @@ MCP `cam_export_audit_json` 可把同一份固定深度预览的完整核查保�
 - MCP 预检与导入可显式传入 [`spline_tolerance_mm`（毫米）](docs/dxf-spline.md)，把支持的开放或闭合二维三次样条转换为保留原图层的折线。开放样条支持部分多跨度曲线；闭合仅接受首尾精确同点的单跨度。默认仍拒绝样条；可先核对预检的近似对象与顶点计数。
 - MCP 也可独立传入 [`ellipse_tolerance_mm`（毫米）](docs/dxf-ellipse.md)，预检及导入标准的二维完整 DXF 椭圆为闭合折线；保留图层和色号，不自动封闭椭圆弧。
 - DXF 椭圆弧另用 [`ellipse_arc_tolerance_mm`](docs/dxf-ellipse.md#开放椭圆弧) 显式导入；如今只支持非绕回的二维弧段，保留原端点和开放状态。
-- MCP 可用 [`flatten_translated_blocks: true`](docs/dxf-translated-blocks.md) 预检及展开只平移的内部二维图块；再给 `allow_quarter_turn_blocks: true` 才允许精确的 90°、180°、270° 旋转；另设 `allow_uniform_scale_blocks: true` 可按文件里严格一致的正 XY 倍率展开。两个选项互不替代。不支持的引用阻止整图。
+- MCP 可用 [`flatten_translated_blocks: true`](docs/dxf-translated-blocks.md) 预检及展开只平移的内部二维图块；再给 `allow_quarter_turn_blocks: true` 才允许精确的 90°、180°、270° 旋转；另设 `allow_uniform_scale_blocks: true` 可按文件里严格一致的正 XY 倍率展开。两个选项互不替代。不支持的引用阻止整图。参见[混合倍率四孔板离线验收](docs/rotated-block-plate-acceptance.md#混合倍率四孔板053)。
 - [曲边工件离线验收样件](docs/curved-part-acceptance.md)演示从 DXF 曲线导入、闭合外框到核对补偿和回读工程；不产生上机程序。
 - DXF 支持二维直线、圆、圆弧和带凸度的二维多段线。工作台的 R12 导出使用毫米、GBK 和 Windows CRLF。原版导入时选择毫米，关闭自动连接断点，放于原始位置。
 - 桌面导入保留 DXF 图层状态。Codex 调用 `import_dxf` 时传 `preserve_layer_state: true` 可保留隐藏、冻结和锁定。JDPaint 5.21 会把 DXF 冻结层保存为隐藏层，图层名、颜色和几何仍可读回。
