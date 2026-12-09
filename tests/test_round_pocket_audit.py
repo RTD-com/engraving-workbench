@@ -108,7 +108,7 @@ class RoundPocketAuditTests(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_only_single_round_selection_and_never_exports(self):
+    def test_only_single_round_selection(self):
         c = self.c
         outer = c.create_circle([30, 20], 10, **c.guard())["entity_id"]
         inner = c.create_circle([30, 20], 3, **c.guard())["entity_id"]
@@ -136,9 +136,10 @@ class RoundPocketAuditTests(unittest.TestCase):
                 self.assertEqual(island_plan["verification"], f"analytic_2d_{mode}_clearance")
                 self.assert_code("AUDIT_UNSUPPORTED", c.cam_audit, **opts, plan_hash=island_plan["plan_hash"],
                                  level_index=0, path_index=0)
-        self.assert_code("AUDIT_UNSUPPORTED", cam_audit.audit_report, plan)
-        self.assert_code("AUDIT_UNSUPPORTED", c.cam_export_audit_json,
-                         self.workspace / "round.cam-audit.json", **bound)
+                self.assert_code("AUDIT_UNSUPPORTED", cam_audit.audit_report, island_plan)
+                self.assert_code("AUDIT_UNSUPPORTED", c.cam_export_audit_json,
+                                 self.workspace / "round.cam-audit.json",
+                                 **opts, plan_hash=island_plan["plan_hash"])
         self.assertEqual(c.get_document(), before)
         self.assertEqual(list(self.workspace.iterdir()), [])
 

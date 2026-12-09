@@ -13,9 +13,8 @@ DRILL_MODE = "drill_points"
 PLAIN_RECTANGLE_MODE = "pocket_raster"
 PLAIN_ROUND_MODE = "round_pocket"
 DRILL_SWEEP_BASIS = "ideal_circular_xy_drill_footprint"
-SCAN_AUDIT_MODES = (*CUTOUT_AUDIT_MODES, PLAIN_RECTANGLE_MODE)
+SCAN_AUDIT_MODES = (*CUTOUT_AUDIT_MODES, PLAIN_RECTANGLE_MODE, PLAIN_ROUND_MODE)
 AUDIT_MODES = ("on_line", "closed_profile", *SCAN_AUDIT_MODES, DRILL_MODE)
-PAGE_AUDIT_MODES = (*AUDIT_MODES, PLAIN_ROUND_MODE)
 PREVALIDATED_REPORT_MODES = (*SCAN_AUDIT_MODES, DRILL_MODE)
 _SINGLE_OUTLINE_SCANS = {
     PLAIN_RECTANGLE_MODE: ("矩形", "analytic_2d_rectangular_clearance"),
@@ -62,9 +61,9 @@ def _stock_sweep(bounds: dict, parameters: dict) -> dict:
     }
 
 
-def _check_audit_mode(preview: dict, supported_modes: tuple[str, ...]) -> None:
+def _check_audit_mode(preview: dict) -> None:
     mode = preview["parameters"]["mode"]
-    if mode not in supported_modes:
+    if mode not in AUDIT_MODES:
         raise WorkbenchError("AUDIT_UNSUPPORTED", "当前离线核查不支持此刀路模式。")
     if mode in _SINGLE_OUTLINE_SCANS:
         label, verification = _SINGLE_OUTLINE_SCANS[mode]
@@ -76,7 +75,7 @@ def _check_audit_mode(preview: dict, supported_modes: tuple[str, ...]) -> None:
 
 def audit_page(preview: dict, level_index: int, path_index: int, offset: int, limit: int) -> dict:
     """Select one depth and one path in the original execution order."""
-    _check_audit_mode(preview, PAGE_AUDIT_MODES)
+    _check_audit_mode(preview)
     return _audit_path(preview, level_index, path_index, offset, limit)
 
 
@@ -236,7 +235,7 @@ def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
 
 def audit_report(preview: dict) -> dict:
     """Collect a complete, bounded offline report from one verified plan."""
-    _check_audit_mode(preview, AUDIT_MODES)
+    _check_audit_mode(preview)
     params = preview["parameters"]
     levels = []
     row_count = 0

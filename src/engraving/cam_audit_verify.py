@@ -2,13 +2,15 @@
 
 from hashlib import sha256
 import json
-from math import dist, fsum, isclose, isfinite, radians
+from math import dist, fsum, hypot, isclose, isfinite, radians, ulp
 from pathlib import Path
 import re
 
 from .cam_audit import (AUDIT_MODES, DRILL_MODE, DRILL_SWEEP_BASIS, MAX_REPORT_ROWS,
-                        PLAIN_RECTANGLE_MODE, SCAN_AUDIT_MODES, _stock_sweep, drill_footprint_sweep)
+                        PLAIN_RECTANGLE_MODE, PLAIN_ROUND_MODE, SCAN_AUDIT_MODES,
+                        _stock_sweep, drill_footprint_sweep)
 from .document import WorkbenchError
+from .segments import EPSILON
 from .storage import MAX_AUDIT_REPORT_BYTES, validate_cam_audit_filename
 
 _DIGEST = re.compile(r"[0-9a-fA-F]{64}")
@@ -77,7 +79,7 @@ def _read_path(path, path_index, mode, z, previous, safe_z, where):
     _require(type(path["entity_id"]) is str and path["entity_id"], where, "图元 ID 无效。")
     _require(type(path["closed"]) is bool and path["side"] in ("none", "inside", "outside"), where, "路径标记无效。")
     scanning = mode in SCAN_AUDIT_MODES
-    scan_name = "矩形扫描" if mode == PLAIN_RECTANGLE_MODE else "凹口"
+    scan_name = {PLAIN_RECTANGLE_MODE: "矩形扫描", PLAIN_ROUND_MODE: "圆形扫描"}.get(mode, "凹口")
     if scanning:
         role_matches = not path["closed"] and path["role"] == "pocket_scan" and path["side"] == "inside"
     elif mode == "closed_profile":
@@ -203,6 +205,44 @@ def _read_drill_path(path, path_index, z, previous, safe_z, where):
     return previous, safe_z, hole
 
 
+def _midpoint(a: float, b: float) -> float:
+    # Avoid overflow even if both endpoints are near the largest finite coordinate.
+    return a * 0.5 + b * 0.5
+
+
+def _round_tolerance(*values: float) -> float:
+    # Millimetre floor plus the representational error of translated coordinates.
+    # Relative tolerance on absolute X or Y would hide large shifts from the axis.
+    return max(EPSILON, 8 * max(ulp(value) for value in values))
+
+
+def _check_round_scan(scans, label: str) -> None:
+    """Prove the chords agree internally; this cannot recover the absent source circle."""
+    (first_x, first_y), (last_x, _) = scans[0]
+    final_y = scans[-1][0][1]
+    center_x = _midpoint(first_x, last_x)
+    center_y = _midpoint(first_y, final_y)
+    span = final_y - first_y
+    _require(isfinite(span), label, "圆形扫描 Y 范围超出可表示范围。")
+    reference_radius = hypot(abs(first_x - last_x) * 0.5, first_y - center_y)
+    _require(isfinite(reference_radius), label, "圆形扫描端点范围超出可表示范围。")
+    for j, ((x1, y), (x2, _)) in enumerate(scans):
+        where = f"{label}.paths[{j}]"
+        midpoint = _midpoint(x1, x2)
+        _require(abs(midpoint - center_x) <= _round_tolerance(x1, x2, first_x, last_x),
+                 where, "圆形扫描各行 X 中点不一致。")
+        if len(scans) == 1:
+            continue  # A single chord cannot show curvature or spacing.
+        expected_y = first_y + span * (j / (len(scans) - 1))
+        _require(abs(y - expected_y) <= _round_tolerance(first_y, final_y, y, span),
+                 where, "圆形扫描行距不均匀。")
+        inferred_radius = hypot(abs(x1 - x2) * 0.5, y - center_y)
+        _require(isfinite(inferred_radius)
+                 and abs(inferred_radius - reference_radius) <= _round_tolerance(
+                     x1, x2, first_x, last_x, y, first_y, final_y, reference_radius, inferred_radius),
+                 where, "圆形扫描弦线端点不在同一内部圆周上。")
+
+
 def validate_report(report) -> dict:
     """Validate version 1 structure and internal consistency, not authenticity."""
     _fields(report, "schema_version scope units document_id revision plan_hash mode work_origin_mm row_count levels", "报告")
@@ -220,6 +260,8 @@ def validate_report(report) -> dict:
     scanning = mode in SCAN_AUDIT_MODES
     drilling = mode == DRILL_MODE
     rectangle = mode == PLAIN_RECTANGLE_MODE
+    circular = mode == PLAIN_ROUND_MODE
+    scan_name = {PLAIN_RECTANGLE_MODE: "矩形扫描", PLAIN_ROUND_MODE: "圆形扫描"}.get(mode, "凹口")
     boundary, stock = None, None
     levels = report["levels"]
     _require(type(levels) is list and levels, "报告", "缺少深度层。")
@@ -258,18 +300,18 @@ def validate_report(report) -> dict:
                 current_stock = (tuple(sweep["stock_bounds_mm"]), sweep["cutter_radius_mm"])
                 if boundary is None:
                     boundary, stock = identifier, current_stock
-                _require(identifier == boundary, where,
-                         "矩形扫描各段必须来自同一边界图元。" if rectangle else "凹口各段必须来自同一边界图元。")
+                _require(identifier == boundary, where, f"{scan_name}各段必须来自同一边界图元。")
                 _require(current_stock == stock, where, "报告的毛坯或刀径不一致。")
-                if rectangle:
+                if rectangle or circular:
                     # This is a structural check, not proof of the absent source boundary or islands.
                     a, b = scan
-                    extent = (min(a[0], b[0]), max(a[0], b[0]))
-                    if x_interval is None:
-                        x_interval = extent
-                    _require(extent == x_interval, where, "矩形扫描行的 X 范围不一致。")
-                    _require(prior_y is None or a[1] > prior_y, where, "矩形扫描必须每行一段且 Y 严格递增。")
-                    _require((a[0] < b[0]) == (path_index % 2 == 0), where, "矩形扫描行方向未按顺序交替。")
+                    if rectangle:
+                        extent = (min(a[0], b[0]), max(a[0], b[0]))
+                        if x_interval is None:
+                            x_interval = extent
+                        _require(extent == x_interval, where, "矩形扫描行的 X 范围不一致。")
+                    _require(prior_y is None or a[1] > prior_y, where, f"{scan_name}必须每行一段且 Y 严格递增。")
+                    _require((a[0] < b[0]) == (path_index % 2 == 0), where, f"{scan_name}行方向未按顺序交替。")
                     prior_y = a[1]
                 else:
                     unordered = tuple(sorted(scan))
@@ -291,6 +333,8 @@ def validate_report(report) -> dict:
             entries.append(entry)
             path_count += 1
         if signature is None:
+            if circular:
+                _check_round_scan([entry[-1] for entry in entries], label)
             signature = entries
         _require(entries == signature, label, "切段坐标、方向或顺序与第一层不一致。" if scanning else
                  "孔心、图元或顺序与第一层不一致。" if drilling else "路径顺序或角色与第一层不一致。")
