@@ -8,6 +8,8 @@ from .segments import EPSILON, segments_of
 
 MAX_AUDIT_PAGE = 64
 MAX_REPORT_ROWS = 10_000
+CUTOUT_AUDIT_MODES = ("notched_pocket", "corner_pocket")
+AUDIT_MODES = ("on_line", "closed_profile") + CUTOUT_AUDIT_MODES
 
 
 def validate_plan_hash(plan_hash: str) -> None:

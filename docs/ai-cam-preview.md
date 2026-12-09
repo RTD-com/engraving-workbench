@@ -149,7 +149,7 @@ AI 先用 `cam_list` 取得工序 ID 与版本，再用 `cam_refresh_preview(ope
 
 ## 保存离线审核报告
 
-对固定深度的 `closed_profile` 或 `on_line`，用 `cam_preview` 得到哈希，再向 `cam_export_audit_json` 传完全相同的 `entity_ids`、`spec`、`document_id`、`expected_revision`、`plan_hash`，另加项目内的 `output_path`，如 `review.cam-audit.json`。不需要先保存工序，也不用逐页拼接。切换工程、改图或改预览参数后需重新取哈希。
+对固定深度的 `closed_profile`、`on_line` 或下列两种单凹口，使用 `cam_preview` 得到哈希，再向 `cam_export_audit_json` 传完全相同的 `entity_ids`、`spec`、`document_id`、`expected_revision`、`plan_hash`，另加项目内的 `output_path`，如 `review.cam-audit.json`。不需要先保存工序，也不用逐页拼接。切换工程、改图或改预览参数后需重新取哈希。
 
 报告版本为 1，`scope` 为 `offline_preview_only`，以毫米记录工件原点、预览哈希和按原顺序排列的深度层、路径及动作。真弧保留圆心、半径、有符号角度；报告也保留每条路径的切削长度和理想圆刀 XY 扫掠边界。工具返回文件字节数和 SHA-256，可用标准 JSON 解析器独立复核。最多 10,000 行、8 MiB；超限不保存部分结果，已有同名文件不会被覆盖。报告不是工程文件，也不是控制器程序，不包含速度、设备或机器控制指令。
 
@@ -159,3 +159,9 @@ AI 先用 `cam_list` 取得工序 ID 与版本，再用 `cam_refresh_preview(ope
 把版本 1 的 `.cam-audit.json` 放到当前工作区，再调用 `cam_verify_audit_json`。只需传 `path`；如果另行收到了可信的文件 SHA-256，也可传 `expected_sha256`。核查会读取文件、不载入工程也不写盘，检查毫米单位、层与路径顺序、段端点连续性、深度、圆弧字段和切削长度，并返回层数、路径总数、动作总数和文件 SHA-256。文件大小和动作行数上限与导出相同；格式或结构错误返回 `INVALID_AUDIT_REPORT`，并给出有问题的位置。
 
 `sha256_matches` 为 `true` 或 `false` 表示当前文件字节是否匹配传入的 SHA-256；没传时为 `null`，不代表文件未被改动。预览哈希是报告记录的原值，不是文件哈希。通过核查也不证明报告来自指定工程，不能据此判断机床兼容性或实切安全。
+
+### U/L 凹口逐段核查（064）
+
+060 的 U 形和 063 的 L 形分别使用 `notched_pocket`、`corner_pocket`。用 `cam_preview` 的实时哈希调用 `cam_audit`，按 `level_index`、`path_index` 和 `next_offset` 从零分页；也可另存报告供其他人独立检查。每条路径是同一个边界图元下的一条开放水平切段，报告保留三维端点、层深和虚拟安全平面的空移。各深度层保留相同的 XY 端点、走向和顺序。用 060 的样件核对 U 形过凹口处同一行两段切削，中间只有 Z=6 mm 的空移；用 063 的样件核对 L 形每行一段。报告应和同哈希的分页结果一致。
+
+核查器拒绝断链、改变任一层的切段方向、与扫掠边界不符等错误。它没有原图，不独立判断口袋边界的余量、清料完整性或上机安全。请把文件和可信 SHA-256 分开传；本次只扩展两个单凹口，其他口袋和钻孔仍不在审核范围内。

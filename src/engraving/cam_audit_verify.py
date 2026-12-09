@@ -6,7 +6,7 @@ from math import dist, fsum, isclose, isfinite, radians
 from pathlib import Path
 import re
 
-from .cam_audit import MAX_REPORT_ROWS
+from .cam_audit import AUDIT_MODES, CUTOUT_AUDIT_MODES, MAX_REPORT_ROWS, _stock_sweep
 from .document import WorkbenchError
 from .storage import MAX_AUDIT_REPORT_BYTES, validate_cam_audit_filename
 
@@ -54,7 +54,7 @@ def _reject_constant(_value):
     raise ValueError("报告含非有限 JSON 数字。")
 
 
-def _stock_sweep(data, where):
+def _validate_stock_sweep(data, where):
     _fields(data, "basis status cutter_radius_mm tolerance_mm stock_bounds_mm swept_bounds_mm edge_margins_mm", where)
     _require(data["basis"] == "ideal_circular_xy_cut_only"
              and data["status"] in ("inside", "at_boundary", "overhang"), where, "扫掠声明无效。")
@@ -75,14 +75,22 @@ def _read_path(path, path_index, mode, z, previous, safe_z, where):
     _index(path["path_index"], path_index, where)
     _require(type(path["entity_id"]) is str and path["entity_id"], where, "图元 ID 无效。")
     _require(type(path["closed"]) is bool and path["side"] in ("none", "inside", "outside"), where, "路径标记无效。")
-    _require((path["closed"] and path["role"] in ("hole", "outer")) if mode == "closed_profile"
-             else (path["role"] == "centerline" and path["side"] == "none"), where, "路径角色或补偿方向与模式不一致。")
-    _stock_sweep(path["stock_sweep"], where + ".stock_sweep")
+    scanning = mode in CUTOUT_AUDIT_MODES
+    if scanning:
+        role_matches = not path["closed"] and path["role"] == "pocket_scan" and path["side"] == "inside"
+    elif mode == "closed_profile":
+        role_matches = path["closed"] and path["role"] in ("hole", "outer")
+    else:
+        role_matches = path["role"] == "centerline" and path["side"] == "none"
+    _require(role_matches, where, "路径角色或补偿方向与模式不一致。")
+    _validate_stock_sweep(path["stock_sweep"], where + ".stock_sweep")
 
     rows = path["rows"]
     _require(type(rows) is list and len(rows) >= 3, where, "动作缺失。")
     has_travel = isinstance(rows[0], dict) and rows[0].get("motion") == "travel"
     _require(not has_travel or (previous is not None and len(rows) >= 4), where, "空移动作位置无效。")
+    if scanning:
+        _require(len(rows) == 3 + int(has_travel), where, "凹口路径必须恰有一个切削段。")
     _index(path["total_rows"], len(rows), where)
     cut_lengths = []
     first_cut, last_cut = None, None
@@ -110,6 +118,9 @@ def _read_path(path, path_index, mode, z, previous, safe_z, where):
             _require(a[:2] == b[:2] and a[2] == z and b[2] == safe_z, location, "退刀不匹配预览深度。")
         else:
             _require(a[2] == b[2] == z, location, "切削动作深度无效。")
+            if scanning:
+                _require(not is_arc and a[1] == b[1] and a[0] != b[0], location,
+                         "凹口切削段必须是非零的水平直线。")
             if first_cut is None:
                 first_cut = a
             last_cut = b
@@ -129,10 +140,23 @@ def _read_path(path, path_index, mode, z, previous, safe_z, where):
     recorded = _num(path["cut_length_mm"], where)
     _require(isfinite(length) and length > 0 and recorded > 0
              and isclose(length, recorded, rel_tol=1e-9, abs_tol=1e-8), where, "切削长度与线段和圆弧不一致。")
-    return previous, safe_z
+    scan = None
+    if scanning:
+        scan = (first_cut[:2], last_cut[:2])
+        # Independently check XY bounds against the cut and the stated
+        # rectangular stock. The original pocket boundary is not in this file.
+        sweep = path["stock_sweep"]
+        a, b = scan
+        bounds = dict(min_x=min(a[0], b[0]), min_y=a[1], max_x=max(a[0], b[0]), max_y=a[1])
+        expected = _stock_sweep(bounds, {"tool_diameter_mm": 2 * sweep["cutter_radius_mm"],
+                                         "stock_bounds_mm": sweep["stock_bounds_mm"]})
+        _require(expected == sweep and all(isfinite(x) for x in expected["swept_bounds_mm"]),
+                 where, "扫掠边界与切段、刀径或毛坯不一致。")
+    return previous, safe_z, scan
 
 
-def _summary(report) -> dict:
+def validate_report(report) -> dict:
+    """Validate version 1 structure and internal consistency, not authenticity."""
     _fields(report, "schema_version scope units document_id revision plan_hash mode work_origin_mm row_count levels", "报告")
     _index(report["schema_version"], 1, "版本")
     _require(report["scope"] == "offline_preview_only" and report["units"] == "mm", "报告", "只接受毫米离线审核报告。")
@@ -144,7 +168,9 @@ def _summary(report) -> dict:
         raise WorkbenchError("AUDIT_REPORT_LIMIT", "审核报告动作超过上限。")
     _vector(report["work_origin_mm"], 2, "工件原点")
     mode = report["mode"]
-    _require(mode in ("on_line", "closed_profile"), "报告", "刀路模式无效。")
+    _require(mode in AUDIT_MODES, "报告", "刀路模式无效。")
+    scanning = mode in CUTOUT_AUDIT_MODES
+    boundary, stock = None, None
     levels = report["levels"]
     _require(type(levels) is list and levels, "报告", "缺少深度层。")
     rows, path_count = 0, 0
@@ -160,22 +186,36 @@ def _summary(report) -> dict:
         paths = level["paths"]
         _require(type(paths) is list and paths, label, "该层缺少路径。")
         entries = []
-        ids = set()
+        seen = set()
         for path_index, path in enumerate(paths):
             where = f"{label}.paths[{path_index}]"
             _require(type(path) is dict and type(path.get("rows")) is list, where, "缺少动作列表。")
             rows += len(path["rows"])
             if rows > MAX_REPORT_ROWS:
                 raise WorkbenchError("AUDIT_REPORT_LIMIT", "审核报告动作超过上限。")
-            previous, safe_z = _read_path(path, path_index, mode, z, previous, safe_z, where)
+            previous, safe_z, scan = _read_path(path, path_index, mode, z, previous, safe_z, where)
             identifier = path["entity_id"]
-            _require(identifier not in ids, where, "同一深度层重复图元路径。")
-            ids.add(identifier)
-            entries.append((identifier, path["role"], path["closed"], path["side"]))
+            entry = (identifier, path["role"], path["closed"], path["side"])
+            if scanning:
+                sweep = path["stock_sweep"]
+                current_stock = (tuple(sweep["stock_bounds_mm"]), sweep["cutter_radius_mm"])
+                if boundary is None:
+                    boundary, stock = identifier, current_stock
+                _require(identifier == boundary, where, "凹口各段必须来自同一边界图元。")
+                _require(current_stock == stock, where, "报告的毛坯或刀径不一致。")
+                unordered = tuple(sorted(scan))
+                _require(unordered not in seen, where, "同一深度层重复凹口切段。")
+                seen.add(unordered)
+                entry += (scan,)
+            else:
+                _require(identifier not in seen, where, "同一深度层重复图元路径。")
+                seen.add(identifier)
+            entries.append(entry)
             path_count += 1
         if signature is None:
             signature = entries
-        _require(entries == signature, label, "路径顺序或角色与第一层不一致。")
+        _require(entries == signature, label, "切段坐标、方向或顺序与第一层不一致。" if scanning
+                 else "路径顺序或角色与第一层不一致。")
     _index(report["row_count"], rows, "报告动作计数")
     return {"schema_version": 1, "scope": report["scope"], "units": report["units"],
             "mode": mode, "plan_hash": report["plan_hash"], "row_count": rows,
@@ -201,7 +241,7 @@ def verify_report(path: Path, expected_sha256: str | None = None) -> dict:
         report = json.loads(raw.decode("utf-8"), object_pairs_hook=_parse_pairs, parse_constant=_reject_constant)
     except (ValueError, RecursionError) as exc:
         raise WorkbenchError("INVALID_AUDIT_REPORT", "不是有效的版本 1 UTF-8 JSON 审核报告。") from exc
-    summary = _summary(report)
+    summary = validate_report(report)
     digest = sha256(raw).hexdigest()
     return {**summary, "bytes_read": len(raw), "sha256": digest,
             "sha256_matches": None if expected_sha256 is None else expected_sha256.lower() == digest}

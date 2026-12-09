@@ -715,8 +715,8 @@ class Commands:
 
     def _bound_audit_preview(self, entity_ids, spec, document_id, expected_revision, plan_hash) -> dict:
         params = cam.parameters(spec)
-        if params["mode"] not in ("on_line", "closed_profile"):
-            raise WorkbenchError("AUDIT_UNSUPPORTED", "逐段核查仅支持固定深度的线上走线和闭环轮廓。")
+        if params["mode"] not in cam_audit.AUDIT_MODES:
+            raise WorkbenchError("AUDIT_UNSUPPORTED", "逐段核查仅支持固定深度的线上、闭环及 U/L 单凹口刀路。")
         result = self.cam_preview(entity_ids, params, document_id, expected_revision)
         if result["plan_hash"] != plan_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "预览对象或参数已变化，请重新获取预览哈希。")
@@ -730,6 +730,9 @@ class Commands:
         storage.validate_cam_audit_filename(path)
         preview = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash)
         report = cam_audit.audit_report(preview)
+        if report["mode"] in cam_audit.CUTOUT_AUDIT_MODES:
+            from .cam_audit_verify import validate_report
+            validate_report(report)
         written = storage.write_cam_audit_json(report, path)
         return {**written, "scope": report["scope"], "row_count": report["row_count"],
                 "document_id": document_id, "revision": expected_revision, "plan_hash": plan_hash}
