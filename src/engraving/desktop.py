@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import storage
+from .cam import POCKET_MODES
 from .canvas import Canvas
 from .commands import Commands
 from .document import WorkbenchError
@@ -939,6 +940,7 @@ class WorkbenchWindow(QMainWindow):
             ("圆环口袋：同心圆", ("annular_pocket", "none")),
             ("圆形口袋：偏心圆岛", ("eccentric_pocket", "none")),
             ("凸多边形口袋：无岛", ("convex_pocket", "none")),
+            ("口袋：单矩形凹口（无岛）", ("notched_pocket", "none")),
             ("钻孔：等直径圆心", ("drill_points", "none")),
         ):
             mode.addItem(title, value)
@@ -993,7 +995,7 @@ class WorkbenchWindow(QMainWindow):
                 spec = {key: ([float(v) for v in f.text().replace("，", ",").split(",")]
                               if key in ("work_origin_mm", "stock_bounds_mm") else float(f.text()))
                         for key, f in fields.items()
-                        if key != "stepover_mm" or mode.currentData()[0] in ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket")}
+                        if key != "stepover_mm" or mode.currentData()[0] in POCKET_MODES}
                 spec["mode"], spec["compensation"] = mode.currentData()
                 if spec["mode"] == "closed_profile":
                     spec["direction"] = direction.currentData()
@@ -1038,7 +1040,7 @@ class WorkbenchWindow(QMainWindow):
             closed_profile = mode.currentData()[0] == "closed_profile"
             direction.setEnabled(closed_profile)
             start_hint.setEnabled(closed_profile)
-            fields["stepover_mm"].setEnabled(mode.currentData()[0] in ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket"))
+            fields["stepover_mm"].setEnabled(mode.currentData()[0] in POCKET_MODES)
             invalidate()
 
         direction.currentIndexChanged.connect(invalidate)
