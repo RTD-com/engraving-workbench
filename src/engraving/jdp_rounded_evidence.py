@@ -168,6 +168,14 @@ def _snapshot(workspace: Path, path: Path, limit: int) -> _Snapshot:
 def inspect_rounded_reference_evidence(workspace: Path, path: str) -> dict:
     """Bind the comparison to the bytes actually hashed, not just path names."""
     workspace = workspace.resolve()
+    result, snapshots = _load_rounded_reference_evidence(workspace, path)
+    for snapshot in snapshots:
+        snapshot.check_current(workspace)
+    return result
+
+
+def _load_rounded_reference_evidence(workspace: Path, path: str) -> tuple[dict, tuple[_Snapshot, ...]]:
+    """Keep the exact input observations available for a longer read-only check."""
     manifest = _snapshot(workspace, _workspace_path(workspace, path, ".json"), MAX_MANIFEST_BYTES)
     data = _parse_manifest(manifest.data)
     snapshots = {}
@@ -194,9 +202,8 @@ def inspect_rounded_reference_evidence(workspace: Path, path: str) -> dict:
                        for row in geometry["segments"] if row["kind"] == "arc")):
             raise WorkbenchError("REFERENCE_PROFILE_OUT_OF_SCOPE", "仅核对横向 100×60 mm、R5 的圆角参考样件。")
 
-    for snapshot in (manifest, a, b):
-        snapshot.check_current(workspace)
-    return dict(scope="offline_rounded_reference_evidence_only", schema_version=1,
-                manifest_sha256=sha256(manifest.data).hexdigest(), source_declaration=data["source"],
-                source_identity="not_verified", machine_acceptance="not_assessed",
-                sources=sources, geometry_comparison=geometry)
+    result = dict(scope="offline_rounded_reference_evidence_only", schema_version=1,
+                  manifest_sha256=sha256(manifest.data).hexdigest(), source_declaration=data["source"],
+                  source_identity="not_verified", machine_acceptance="not_assessed",
+                  sources=sources, geometry_comparison=geometry)
+    return result, (manifest, a, b)

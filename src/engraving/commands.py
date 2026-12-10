@@ -35,7 +35,7 @@ TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
 DUAL_FILE_TOOLS = {"compare_jdp_dxf_primitive", "compare_jdp_dxf_arc", "compare_jdp_dxf_rounded_rectangle"}
 FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
-    "inspect_rounded_reference_evidence",
+    "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath",
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "save_part_measurement_report",
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "move_entities", "undo", "redo",
@@ -290,6 +290,13 @@ class Commands:
         from .jdp_rounded_evidence import inspect_rounded_reference_evidence
 
         return inspect_rounded_reference_evidence(workspace, path)
+
+    def verify_rounded_reference_toolpath(self, path: str, audit_path: str, expected_audit_sha256: str, *,
+                                          workspace: Path) -> dict:
+        from .jdp_rounded_toolpath import verify_rounded_reference_toolpath
+
+        return verify_rounded_reference_toolpath(workspace, path=path, audit_path=audit_path,
+                                                 expected_audit_sha256=expected_audit_sha256)
 
     def import_jdp(self, path: Path | str, *, document_id: str, expected_revision: int,
                    source_unit: str | None = None) -> dict:
@@ -1545,8 +1552,8 @@ class Commands:
             raise WorkbenchError("UNKNOWN_TOOL", "命令不在二维工作台的工具列表中。")
         try:
             params = arguments.copy()
-            if name == "inspect_rounded_reference_evidence":
-                return self.inspect_rounded_reference_evidence(workspace=workspace, **params)
+            if name in {"inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath"}:
+                return getattr(self, name)(workspace=workspace, **params)
             if name in FILE_TOOLS:
                 # Compare paths in the same canonical form, including Windows directory aliases.
                 workspace = workspace.resolve()

@@ -612,6 +612,13 @@ def validate_report(report) -> dict:
             "level_count": len(levels), "path_count": path_count}
 
 
+def _parse_report_json(raw: bytes) -> object:
+    try:
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=_parse_pairs, parse_constant=_reject_constant)
+    except (ValueError, RecursionError) as exc:
+        raise WorkbenchError("INVALID_AUDIT_REPORT", "不是有效的 UTF-8 JSON 审核报告。") from exc
+
+
 def verify_report(path: Path, expected_sha256: str | None = None) -> dict:
     """Read only; a missing digest never implies integrity or machining validity."""
     validate_cam_audit_filename(path)
@@ -627,11 +634,7 @@ def verify_report(path: Path, expected_sha256: str | None = None) -> dict:
         raise WorkbenchError("IO_ERROR", f"无法读取审核报告 {path.name}。") from exc
     if len(raw) > MAX_AUDIT_REPORT_BYTES:
         raise WorkbenchError("AUDIT_REPORT_LIMIT", "审核报告文件超过 8 MiB。")
-    try:
-        report = json.loads(raw.decode("utf-8"), object_pairs_hook=_parse_pairs, parse_constant=_reject_constant)
-    except (ValueError, RecursionError) as exc:
-        raise WorkbenchError("INVALID_AUDIT_REPORT", "不是有效的 UTF-8 JSON 审核报告。") from exc
-    summary = validate_report(report)
+    summary = validate_report(_parse_report_json(raw))
     digest = sha256(raw).hexdigest()
     matches = None if expected_sha256 is None else expected_sha256.lower() == digest
     if summary["schema_version"] in (CIRCLE_ISLAND_REPORT_VERSION, TWO_ISLAND_REPORT_VERSION) and matches is False:

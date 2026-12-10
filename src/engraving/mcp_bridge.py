@@ -228,6 +228,16 @@ def make_server(workspace: Path) -> MCPServer:
         return call("inspect_rounded_reference_evidence", path=path)
 
     @server.strict_tool
+    def verify_rounded_reference_toolpath(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        audit_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        expected_audit_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")],
+    ) -> dict[str, Any]:
+        """按双源文件和固定圆角样件设置，只读复核既有离线刀路审核文件。"""
+        return call("verify_rounded_reference_toolpath", path=path, audit_path=audit_path,
+                    expected_audit_sha256=expected_audit_sha256)
+
+    @server.strict_tool
     def import_jdp(path: str, document_id: str, expected_revision: StrictInt,
                    source_unit: Literal["mm"] | None = None) -> dict[str, Any]:
         """只读导入支持的 JDPaint 5.21 二维 0x5021 工程。"""
