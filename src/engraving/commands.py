@@ -38,7 +38,7 @@ DUAL_FILE_TOOLS = {
 }
 FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
-    "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath",
+    "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "save_part_measurement_report",
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "move_entities", "undo", "redo",
@@ -310,6 +310,18 @@ class Commands:
 
         return verify_rounded_reference_toolpath(workspace, path=path, audit_path=audit_path,
                                                  expected_audit_sha256=expected_audit_sha256)
+
+    def verify_open_chain_source_audit(
+        self, jdp_path: str, dxf_path: str, audit_path: str, *, jdp_layer: str, dxf_layer: str,
+        expected_jdp_sha256: str, expected_dxf_sha256: str, expected_audit_sha256: str, workspace: Path,
+    ) -> dict:
+        from .jdp_open_audit import verify_open_chain_source_audit
+
+        return verify_open_chain_source_audit(
+            workspace, jdp_path=jdp_path, dxf_path=dxf_path, audit_path=audit_path,
+            jdp_layer=jdp_layer, dxf_layer=dxf_layer, expected_jdp_sha256=expected_jdp_sha256,
+            expected_dxf_sha256=expected_dxf_sha256, expected_audit_sha256=expected_audit_sha256,
+        )
 
     def import_jdp(self, path: Path | str, *, document_id: str, expected_revision: int,
                    source_unit: str | None = None) -> dict:
@@ -1565,7 +1577,8 @@ class Commands:
             raise WorkbenchError("UNKNOWN_TOOL", "命令不在二维工作台的工具列表中。")
         try:
             params = arguments.copy()
-            if name in {"inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath"}:
+            if name in {"inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath",
+                        "verify_open_chain_source_audit"}:
                 return getattr(self, name)(workspace=workspace, **params)
             if name in FILE_TOOLS:
                 # Compare paths in the same canonical form, including Windows directory aliases.

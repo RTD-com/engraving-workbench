@@ -357,6 +357,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_open_source_audit_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_open_audit import exercise_open_source_binding
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_open_source_binding(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_jdp_open_cam_roundtrip_through_two_desktops(self):
         from functools import partial
         from test_jdp_open_cam_roundtrip import exercise_open_cam_roundtrip

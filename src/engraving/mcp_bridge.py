@@ -251,6 +251,22 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_audit_sha256=expected_audit_sha256)
 
     @server.strict_tool
+    def verify_open_chain_source_audit(
+        jdp_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        dxf_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        audit_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        dxf_layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_DXF_COMPARE_LAYER)],
+        expected_jdp_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")],
+        expected_dxf_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")],
+        expected_audit_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")],
+    ) -> dict[str, Any]:
+        """只读核对一条无补偿开放描线审核，逐层匹配可信摘要指定的 JDP 与毫米 R12 原图。"""
+        return call("verify_open_chain_source_audit", jdp_path=jdp_path, dxf_path=dxf_path, audit_path=audit_path,
+                    jdp_layer=jdp_layer, dxf_layer=dxf_layer, expected_jdp_sha256=expected_jdp_sha256,
+                    expected_dxf_sha256=expected_dxf_sha256, expected_audit_sha256=expected_audit_sha256)
+
+    @server.strict_tool
     def import_jdp(path: str, document_id: str, expected_revision: StrictInt,
                    source_unit: Literal["mm"] | None = None) -> dict[str, Any]:
         """只读导入支持的 JDPaint 5.21 二维 0x5021 工程。"""

@@ -83,6 +83,8 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 MCP `cam_export_audit_json` 可把同一份固定深度预览（含等刀径钻孔、无岛矩形和无岛圆形口袋）的完整核查保存为 [离线审核 JSON](docs/ai-cam-preview.md#保存离线审核报告)，不改工程，不输出机床指令。收到报告后，可用 `cam_verify_audit_json` 独立核查，不需要原工程。
 
+[开放描线源图审核](docs/jdp-open-source-audit.md)可用 MCP `verify_open_chain_source_audit` 把既有离线审核逐层对上 JDP 和毫米 R12 原图；需提供三份文件的可信 SHA-256。只限单条开放直线—真圆弧—直线，不验证设备。
+
 [三工序木雕样板](docs/mixed-wood-sample-acceptance.md)用同一幅 DXF 验证圆袋、钻孔、外轮廓的离线审核和保存重开。移动图纸中的孔，只让对应的钻孔工序过期。 MCP `cam_check_setup` 可按当前工程与版本[预检多工序设置](docs/mixed-wood-sample-acceptance.md#多工序设置预检073)：原点、毛坯、虚拟安全高度不一致或工序过期会阻止通过；刀径不同只提示，不重算刀路、不修改工程。
 
 MCP `check_part_measurements` 可[复核二维图纸尺寸与手填实测值](docs/part-measurement-acceptance.md)：矩形宽高、指定圆孔直径和两圆心距离，按当前工程版本逐项对照明确的毫米公差。未量测不算通过；不改图、不生成机床程序。 可用 `save_part_measurement_report` [另存版本化量测记录](docs/part-measurement-acceptance.md#量测记录文件079)，不覆盖文件，也不把手填数值当成实物合格证明。 空工作区可用 `verify_part_measurement_report` [独立核对记录](docs/part-measurement-acceptance.md#独立回读量测记录080)的误差、判定和可选可信 SHA-256。
