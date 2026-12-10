@@ -12,7 +12,7 @@ from uuid import uuid4
 from ezdxf.colors import DXF_DEFAULT_COLORS, int2rgb
 
 from .document import Drawing, Entity, Layer, WorkbenchError
-from .geometry import Arc, Circle, Geometry, Point, Polyline, Vertex, validate_extents
+from .geometry import Arc, ArcSpan, Circle, Geometry, Point, Polyline, Vertex, validate_extents
 
 
 _HEADER_SIZE = 0x118
@@ -171,6 +171,13 @@ class _Segment:
     end: Point
     # Match project vertices on reload so a straight segment keeps its CAM hash.
     bulge: float = 0.0
+    arc: ArcSpan | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Composite:
+    closed: bool
+    segments: tuple[_Segment, ...]
 
 
 def _arc_values(data: mmap.mmap, offset: int, limit: int) -> tuple[float, ...]:
@@ -198,11 +205,12 @@ def _segment(data: mmap.mmap, offset: int, limit: int) -> tuple[_Segment, int]:
             raise _unsupported(offset, "圆形子段须通过完整圆记录导入。", known_segment_type=kind)
         first = (x + radius * cos(start), y + radius * sin(start))
         last = (x + radius * cos(end), y + radius * sin(end))
-        return _Segment(first, last, tan((end - start) / 4)), offset + _UINT16.size + _ARC.size
+        arc = ArcSpan((x, y), radius, degrees(min(start, end)) % 360, degrees(abs(end - start)))
+        return _Segment(first, last, tan((end - start) / 4), arc), offset + _UINT16.size + _ARC.size
     raise _unsupported(offset, f"未支持的多段线子段类型 {kind}。", segment_type=kind)
 
 
-def _composite(data: mmap.mmap, start: int, end: int) -> Polyline:
+def _composite(data: mmap.mmap, start: int, end: int) -> tuple[Polyline, _Composite]:
     closed, count = _read(_PAIR, data, start, end)
     offset = start + _PAIR.size
     if closed not in (0, 1) or not 1 <= count <= (end - offset) // (_ARC.size + _UINT16.size):
@@ -215,7 +223,8 @@ def _composite(data: mmap.mmap, start: int, end: int) -> Polyline:
         raise _unsupported(offset, "多段线有未识别的附加记录。")
     if count == 1:
         segment = segments[0]
-        return Polyline((Vertex(*segment.start, segment.bulge), Vertex(*segment.end)), bool(closed))
+        return (Polyline((Vertex(*segment.start, segment.bulge), Vertex(*segment.end)), bool(closed)),
+                _Composite(bool(closed), tuple(segments)))
 
     vertices = []
     for index, segment in enumerate(segments):
@@ -232,7 +241,7 @@ def _composite(data: mmap.mmap, start: int, end: int) -> Polyline:
         vertices.append(Vertex(*segments[-1].end))
     if closed and vertices[0].xy == vertices[-1].xy and vertices[-1].bulge == 0:
         vertices.pop()
-    return Polyline(tuple(vertices), bool(closed))
+    return Polyline(tuple(vertices), bool(closed)), _Composite(bool(closed), tuple(segments))
 
 
 def _object_header(data: mmap.mmap, offset: int, limit: int) -> tuple:
@@ -244,7 +253,7 @@ def _object_header(data: mmap.mmap, offset: int, limit: int) -> tuple:
 
 def _object(
     data: mmap.mmap, offset: int, limit: int, layer_name: str, layer_color: int
-) -> tuple[Entity, int]:
+) -> tuple[Entity, int, _Composite | None]:
     kind, next_offset, _, flags, _, meta_first, meta_second, color, _ = _object_header(data, offset, limit)
     if not flags & _VISIBLE or flags & _LOCKED:
         raise _unsupported(offset, "独立对象带隐藏或锁定状态。")
@@ -252,8 +261,9 @@ def _object(
         raise _unsupported(offset, "未覆盖的对象属性。")
     payload = offset + _OBJECT.size
     geometry: Geometry
+    composite = None
     if kind == _COMPOSITE_KIND:
-        geometry = _composite(data, payload, next_offset)
+        geometry, composite = _composite(data, payload, next_offset)
     elif kind == _ROUND_KIND:
         if next_offset != payload + _ARC.size:
             raise _unsupported(offset, "圆记录长度超出已验证范围。")
@@ -270,11 +280,12 @@ def _object(
         validate_extents(geometry)
     except (ValueError, OverflowError) as error:
         raise _invalid(offset, "对象几何范围无效。") from error
-    return Entity(uuid4().hex, geometry, layer_name, color), next_offset
+    return Entity(uuid4().hex, geometry, layer_name, color), next_offset, composite
 
 
 def _drawing(data: mmap.mmap, audit: _Preflight | None = None, *,
-             layer_blockers: _LayerBlockers | None = None) -> Drawing | dict:
+             layer_blockers: _LayerBlockers | None = None,
+             select_composite: str | None = None) -> Drawing | dict | _Composite:
     diagnostic = audit is not None or layer_blockers is not None
     size = len(data)
     if size < _HEADER_SIZE or data[:8] != b"JDPAINT\0":
@@ -313,6 +324,8 @@ def _drawing(data: mmap.mmap, audit: _Preflight | None = None, *,
         audit.declared_layer_count = layer_count
     layers: dict[str, Layer] = {}
     entities = []
+    selected_count = 0
+    selected_composite = None
     for _ in range(layer_count):
         layer_start = offset
         _, _, flags, _, meta_first, meta_second, color, index, _, raw_name, count = _read(
@@ -329,6 +342,7 @@ def _drawing(data: mmap.mmap, audit: _Preflight | None = None, *,
             offset += _LAYER.size
             continue
         selected = layer_blockers if layer_blockers is not None and name == layer_blockers.name else None
+        selected_source_name = select_composite is not None and name == select_composite
         name = name or f"图层{index}"
         key = name.casefold()
         if key in layers:
@@ -341,7 +355,7 @@ def _drawing(data: mmap.mmap, audit: _Preflight | None = None, *,
         readable = 0
         for object_index in range(count):
             try:
-                entity, offset = _object(data, offset, next_section, name, color)
+                entity, offset, composite = _object(data, offset, next_section, name, color)
             except _JdpUnsupported as error:
                 if not diagnostic:
                     raise
@@ -354,7 +368,10 @@ def _drawing(data: mmap.mmap, audit: _Preflight | None = None, *,
                     selected.record(object_index, offset, end, kind, error)
                 offset = end
             else:
-                if not diagnostic:
+                if selected_source_name:
+                    selected_count += 1
+                    selected_composite = composite
+                if not diagnostic and select_composite is None:
                     entities.append(entity)
                 readable += 1
         if audit is not None:
@@ -368,6 +385,12 @@ def _drawing(data: mmap.mmap, audit: _Preflight | None = None, *,
         return layer_blockers.result()
     if audit is not None:
         return audit.result()
+    if select_composite is not None:
+        if selected_count != 1:
+            raise WorkbenchError("COMPARE_ENTITY_COUNT", "JDP 指定图层必须恰有一个实体。")
+        if selected_composite is None:
+            raise WorkbenchError("COMPARE_ROUNDED_RECTANGLE", "JDP 指定图层的实体必须是闭合复合轮廓。")
+        return selected_composite
     layers.setdefault("0", Layer("0"))
     return Drawing(tuple(layers.values()), tuple(entities))
 
@@ -393,6 +416,11 @@ def _load(path: Path, source_unit: str | None, reader: Callable[[mmap.mmap], _T]
 def read_jdp(path: Path, source_unit: str | None = None) -> Drawing:
     """Read one supported millimetre JDP. Return a drawing only after full validation."""
     return _load(path, source_unit, _drawing)
+
+
+def _read_selected_composite(path: Path, layer: str) -> _Composite:
+    """Strictly read all records, but return the chosen raw segment geometry before join normalization."""
+    return _load(path, "mm", lambda data: _drawing(data, select_composite=layer))
 
 
 def preflight_jdp(path: Path, source_unit: str | None = None) -> dict:

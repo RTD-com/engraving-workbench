@@ -57,8 +57,9 @@ def _checked_arc(geometry: Geometry) -> ArcSpan:
     return span
 
 
-def _read_r12_shape(path: Path, layer: str, source_unit: str | None, *, allow_arc: bool = False
-                    ) -> tuple[Line | Circle | ArcSpan, str]:
+def _read_r12_shape(path: Path, layer: str, source_unit: str | None, *,
+                    allow_arc: bool = False, allow_polyline: bool = False
+                    ) -> tuple[Line | Circle | ArcSpan | Polyline, str]:
     with _dxf_input(path, errors="strict") as source:
         if source.loaded_dxfversion != "AC1009":
             raise WorkbenchError("UNSUPPORTED_DXF_VERSION", "基础图元对照只接受 R12 DXF。")
@@ -73,6 +74,8 @@ def _read_r12_shape(path: Path, layer: str, source_unit: str | None, *, allow_ar
         supported = {"LINE": ("start", "end"), "CIRCLE": ("center", "radius")}
         if allow_arc:
             supported["ARC"] = ("center", "radius", "start_angle", "end_angle")
+        if allow_polyline:
+            supported["POLYLINE"] = ("flags",)
 
         def rows():
             # Never project a small nonzero Z to XY or let a missing coordinate
@@ -86,8 +89,18 @@ def _read_r12_shape(path: Path, layer: str, source_unit: str | None, *, allow_ar
                         or tuple(item.dxf.get("extrusion", (0, 0, 1))) != (0, 0, 1)
                         or any(item.dxf.get(key).z != 0 for key in fields if key in ("start", "end", "center"))):
                     raise WorkbenchError("COMPARE_PRIMITIVE", "DXF 含非平面或隐藏实体。")
+                if item.dxftype() == "POLYLINE":
+                    if (item.dxf.flags & ~129 or tuple(item.dxf.elevation) != (0, 0, 0)
+                            or any(not v.dxf.hasattr("location") or v.dxf.flags or v.dxf.location.z != 0
+                                   or v.dxf.get("invisible", 0) for v in item.vertices)):
+                        raise WorkbenchError("COMPARE_ROUNDED_RECTANGLE", "DXF 多段线或顶点含非平面、隐藏或拟合标志。")
                 geometry = _geometry(item, scale, None, 0, ellipse_arc=False)
-                shape = _checked_arc(geometry) if isinstance(geometry, Arc) else _primitive(geometry)
+                if isinstance(geometry, Arc):
+                    shape = _checked_arc(geometry)
+                elif isinstance(geometry, Polyline):
+                    shape = geometry
+                else:
+                    shape = _primitive(geometry)
                 if item.dxf.layer == layer:
                     yield shape
 

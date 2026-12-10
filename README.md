@@ -118,6 +118,7 @@ MCP `check_part_measurements` 可[复核二维图纸尺寸与手填实测值](do
 - MCP `inspect_jdp_layer_blockers` 可[按确切图层分页定位阻塞对象](docs/jdp-preflight.md#指定图层阻塞定位081)，返回原层序号、父记录字节范围及首个问题；不读未知几何、不导入或生成刀路。
 - MCP `compare_jdp_dxf_primitive` 可[核对 JDP 与 R12 DXF 的一条直线或一个圆](docs/jdp-dxf-primitive-compare.md)，按明确毫米公差检查端点或圆周偏差，不写图纸和刀路。
 - MCP `compare_jdp_dxf_arc` 可[对照 JDP 与 R12 DXF 的独立圆弧](docs/jdp-dxf-arc-compare.md)，区分跨零短弧与共端点的长弧，报告保守毫米上界，不改图纸。
+- MCP `compare_jdp_dxf_rounded_rectangle` 可[对照 JDP 与 R12 DXF 的圆角矩形闭环](docs/jdp-dxf-rounded-rectangle.md)，分四边四角比较原始几何，不按宽高近似或修改工程。
 - 「文件 → 预检 DXF」和 MCP `preflight_dxf` 在不换工程、不写文件的情况下核对普通 DXF。报告文件单位来源或需显式选择的单位、模型空间类型/图层计数以及不支持的对象；问题示例最多 20 条，类型和图层各限 32 组，其余单列总数。没有有效单位时，尚未做完整的几何检查。选择与正式导入相同的 `source_unit`、`preserve_layer_state`；预检不跳过问题对象，也不自动导入。桌面可在同窗口选择[图块展开、直角旋转和文件里的等比倍率](docs/dxf-translated-blocks.md#桌面确认导入050)，重新预检通过后才可点击「按本次预检设置导入」。
 - MCP 预检与导入可显式传入 [`spline_tolerance_mm`（毫米）](docs/dxf-spline.md)，把支持的开放或闭合二维三次样条转换为保留原图层的折线。开放样条支持部分多跨度曲线；闭合仅接受首尾精确同点的单跨度。默认仍拒绝样条；可先核对预检的近似对象与顶点计数。
 - MCP 也可独立传入 [`ellipse_tolerance_mm`（毫米）](docs/dxf-ellipse.md)，预检及导入标准的二维完整 DXF 椭圆为闭合折线；保留图层和色号，不自动封闭椭圆弧。

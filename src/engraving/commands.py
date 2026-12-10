@@ -32,7 +32,8 @@ if TYPE_CHECKING:
 ENTITY_PAGE_LIMIT = 100
 MAX_SAVED_CAM_OPERATIONS = 100
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
-FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "compare_jdp_dxf_primitive", "compare_jdp_dxf_arc", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
+DUAL_FILE_TOOLS = {"compare_jdp_dxf_primitive", "compare_jdp_dxf_arc", "compare_jdp_dxf_rounded_rectangle"}
+FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "save_part_measurement_report",
@@ -273,6 +274,16 @@ class Commands:
 
         return compare_jdp_dxf_arc(Path(jdp_path), Path(dxf_path), jdp_layer=jdp_layer, dxf_layer=dxf_layer,
                                   tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit)
+
+    def compare_jdp_dxf_rounded_rectangle(self, jdp_path: Path | str, dxf_path: Path | str, *,
+                                          jdp_layer: str, dxf_layer: str, tolerance_mm: float,
+                                          dxf_source_unit: str | None = None) -> dict:
+        from .jdp_dxf_rectangle import compare_jdp_dxf_rounded_rectangle
+
+        return compare_jdp_dxf_rounded_rectangle(
+            Path(jdp_path), Path(dxf_path), jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+            tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit,
+        )
 
     def import_jdp(self, path: Path | str, *, document_id: str, expected_revision: int,
                    source_unit: str | None = None) -> dict:
@@ -1531,7 +1542,7 @@ class Commands:
             if name in FILE_TOOLS:
                 # Compare paths in the same canonical form, including Windows directory aliases.
                 workspace = workspace.resolve()
-                fields = (("jdp_path", "dxf_path") if name in {"compare_jdp_dxf_primitive", "compare_jdp_dxf_arc"}
+                fields = (("jdp_path", "dxf_path") if name in DUAL_FILE_TOOLS
                           else ("path",))
                 for field in fields:
                     supplied = params[field]
