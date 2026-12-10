@@ -317,6 +317,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_jdp_dxf_open_line_arc_chain_comparison_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_dxf_rectangle import exercise_open_line_arc_chain_comparison
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_open_chain(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_jdp_rounded_reference_evidence_through_desktop_stdio(self):
         from functools import partial
         from test_jdp_rounded_evidence import exercise_evidence

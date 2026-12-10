@@ -6,7 +6,7 @@ from dataclasses import replace
 import json
 from itertools import islice
 from math import cos, dist, fsum, radians, sin
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Callable
 from uuid import uuid4
 
@@ -32,7 +32,10 @@ if TYPE_CHECKING:
 ENTITY_PAGE_LIMIT = 100
 MAX_SAVED_CAM_OPERATIONS = 100
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
-DUAL_FILE_TOOLS = {"compare_jdp_dxf_primitive", "compare_jdp_dxf_arc", "compare_jdp_dxf_rounded_rectangle"}
+DUAL_FILE_TOOLS = {
+    "compare_jdp_dxf_primitive", "compare_jdp_dxf_arc", "compare_jdp_dxf_rounded_rectangle",
+    "compare_jdp_dxf_open_line_arc_chain",
+}
 FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath",
@@ -282,6 +285,16 @@ class Commands:
         from .jdp_dxf_rectangle import compare_jdp_dxf_rounded_rectangle
 
         return compare_jdp_dxf_rounded_rectangle(
+            Path(jdp_path), Path(dxf_path), jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+            tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit,
+        )
+
+    def compare_jdp_dxf_open_line_arc_chain(self, jdp_path: Path | str, dxf_path: Path | str, *,
+                                            jdp_layer: str, dxf_layer: str, tolerance_mm: float,
+                                            dxf_source_unit: str | None = None) -> dict:
+        from .jdp_dxf_open_chain import compare_jdp_dxf_open_line_arc_chain
+
+        return compare_jdp_dxf_open_line_arc_chain(
             Path(jdp_path), Path(dxf_path), jdp_layer=jdp_layer, dxf_layer=dxf_layer,
             tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit,
         )
@@ -1563,6 +1576,10 @@ class Commands:
                     supplied = params[field]
                     if not isinstance(supplied, str) or not supplied.strip():
                         raise WorkbenchError("INVALID_ARGUMENT", "文件路径必须为非空文字。")
+                    if name == "compare_jdp_dxf_open_line_arc_chain" and (
+                        Path(supplied).anchor or PureWindowsPath(supplied).anchor
+                    ):
+                        raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请使用当前工作区内的相对路径。")
                     path = (workspace / supplied).resolve()
                     if not path.is_relative_to(workspace):
                         raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请选择当前项目中的路径。")
