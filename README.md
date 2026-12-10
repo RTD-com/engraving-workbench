@@ -94,6 +94,7 @@ MCP `cam_export_audit_json` 可把同一份固定深度预览（含等刀径钻�
 [直弧混合深度审图](docs/mixed-depth-review-svg.md)可把同一线稿的平面真弧和累计深度放在一张静态 SVG 中，仅供离线核对。
 [离线深度配方](docs/mixed-depth-recipe.md)可另存直弧线稿的工件原点和深度锚点；重开相同工程，核对原图形后再复算。
 [理想 V 槽理论宽度](docs/mixed-v-groove-width.md)可顺同一条直弧线稿复核深度与截面宽度，不推断实际切削。
+[按目标槽宽反算深度](docs/mixed-v-groove-target-width.md)可先指定设计宽度，再用同一模型正算对照，不修改图纸。
 
 [三工序木雕样板](docs/mixed-wood-sample-acceptance.md)用同一幅 DXF 验证圆袋、钻孔、外轮廓的离线审核和保存重开。移动图纸中的孔，只让对应的钻孔工序过期。 MCP `cam_check_setup` 可按当前工程与版本[预检多工序设置](docs/mixed-wood-sample-acceptance.md#多工序设置预检073)：原点、毛坯、虚拟安全高度不一致或工序过期会阻止通过；刀径不同只提示，不重算刀路、不修改工程。
 

@@ -25,9 +25,14 @@ def cone_parameters(cone: dict) -> tuple[float, float, float]:
     return tip, angle, cap
 
 
+def width_per_depth(angle_deg: float) -> float:
+    """Slope for an already validated full included angle."""
+    return 2.0 * tan(radians(angle_deg) / 2.0)
+
+
 def inspect_widths(profile: dict, cone: dict) -> dict:
     tip, angle, cap = cone_parameters(cone)
-    factor = 2.0 * tan(radians(angle) / 2.0)
+    factor = width_per_depth(angle)
 
     def width(depth: float) -> float:
         return tip + factor * depth

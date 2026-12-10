@@ -45,6 +45,13 @@ class LineDepthAnchorInput(BaseModel):
     depth_mm: Annotated[StrictFloat, Field(ge=0, le=MAX_GEOMETRY_MM, allow_inf_nan=False)]
 
 
+class TargetVGrooveWidthAnchorInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    fraction: DepthFraction
+    target_width_mm: Annotated[StrictFloat, Field(ge=0, le=MAX_GEOMETRY_MM, allow_inf_nan=False)]
+
+
 class IdealVGrooveConeInput(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -641,6 +648,21 @@ def make_server(workspace: Path) -> MCPServer:
         return call("inspect_mixed_trace_v_groove_width", document_id=document_id, expected_revision=expected_revision,
                     entity_id=entity_id, work_origin_mm=work_origin_mm, anchors=[row.model_dump() for row in anchors],
                     cone=cone.model_dump(), sample_fractions=sample_fractions)
+
+    @server.strict_tool
+    def inspect_mixed_trace_v_groove_target_width(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        width_anchors: Annotated[list[TargetVGrooveWidthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        cone: IdealVGrooveConeInput,
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """只读按理想截面目标槽宽求设计深度，并正算核对；不保存、不推断实际切削。"""
+        return call("inspect_mixed_trace_v_groove_target_width", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    width_anchors=[row.model_dump() for row in width_anchors], cone=cone.model_dump(),
+                    sample_fractions=sample_fractions)
 
     @server.strict_tool
     def save_mixed_trace_depth_recipe(
