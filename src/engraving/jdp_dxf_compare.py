@@ -58,9 +58,9 @@ def _checked_arc(geometry: Geometry) -> ArcSpan:
 
 
 def _read_r12_shape(path: Path, layer: str, source_unit: str | None, *,
-                    allow_arc: bool = False, allow_polyline: bool = False
+                    allow_arc: bool = False, allow_polyline: bool = False, snapshot: bytes | None = None
                     ) -> tuple[Line | Circle | ArcSpan | Polyline, str]:
-    with _dxf_input(path, errors="strict") as source:
+    with _dxf_input(path, errors="strict", snapshot=snapshot) as source:
         if source.loaded_dxfversion != "AC1009":
             raise WorkbenchError("UNSUPPORTED_DXF_VERSION", "基础图元对照只接受 R12 DXF。")
         header = source.header.get("$INSUNITS", 0)

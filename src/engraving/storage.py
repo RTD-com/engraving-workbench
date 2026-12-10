@@ -3,6 +3,7 @@
 from collections import Counter
 from contextlib import contextmanager
 from hashlib import file_digest, sha256
+from io import StringIO
 import json
 from math import tau
 import os
@@ -13,6 +14,7 @@ from uuid import uuid4
 
 import ezdxf
 from ezdxf import units
+from ezdxf.filemanagement import dxf_stream_info
 from ezdxf.lldxf.const import DXFError
 
 from .document import CamOperation, Drawing, Entity, Layer, WorkbenchError
@@ -153,10 +155,19 @@ def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, 
 
 
 @contextmanager
-def _dxf_input(path: Path, *, errors: str = "surrogateescape"):
-    _input_file(path, ".dxf")
+def _dxf_input(path: Path, *, errors: str = "surrogateescape", snapshot: bytes | None = None):
+    if snapshot is None:
+        _input_file(path, ".dxf")
     try:
-        yield ezdxf.readfile(path, errors=errors)
+        if snapshot is None:
+            yield ezdxf.readfile(path, errors=errors)
+        else:
+            # Evidence checks are limited to text DXF. Decode the same immutable
+            # bytes that were fingerprinted; do not let ezdxf reopen the path.
+            if b"\x00" in snapshot:
+                raise WorkbenchError("INVALID_FILE", "证据预检仅支持文本 DXF。")
+            info = dxf_stream_info(StringIO(snapshot.decode("latin1"), newline=None))
+            yield ezdxf.read(StringIO(snapshot.decode(info.encoding, errors=errors), newline=None))
     except WorkbenchError:
         raise
     except (DXFError, OSError, ValueError, UnicodeError, TypeError, OverflowError, StopIteration) as error:

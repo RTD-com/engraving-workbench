@@ -156,7 +156,7 @@ class _LayerBlockers:
                     blockers=self.records)
 
 
-def _read(layout: Struct, data: mmap.mmap, offset: int, limit: int) -> tuple:
+def _read(layout: Struct, data: mmap.mmap | bytes, offset: int, limit: int) -> tuple:
     if offset < 0 or offset + layout.size > limit:
         raise _invalid(offset, "记录超出所在区段。")
     return layout.unpack_from(data, offset)
@@ -187,7 +187,7 @@ class _Composite:
     segments: tuple[_Segment, ...]
 
 
-def _arc_values(data: mmap.mmap, offset: int, limit: int) -> tuple[float, ...]:
+def _arc_values(data: mmap.mmap | bytes, offset: int, limit: int) -> tuple[float, ...]:
     x, y, radius, start, end = _read(_ARC, data, offset, limit)
     if not all(isfinite(value) for value in (x, y, radius, start, end)) or radius <= 0:
         raise _invalid(offset, "圆弧坐标、角度或半径无效。")
@@ -197,7 +197,7 @@ def _arc_values(data: mmap.mmap, offset: int, limit: int) -> tuple[float, ...]:
     return x, y, radius, start, end
 
 
-def _segment(data: mmap.mmap, offset: int, limit: int) -> tuple[_Segment, int]:
+def _segment(data: mmap.mmap | bytes, offset: int, limit: int) -> tuple[_Segment, int]:
     kind, = _read(_UINT16, data, offset, limit)
     if kind == _LINE_SEGMENT:
         _, point_count, x, y, start_flags, dx, dy, end_flags = _read(_LINE, data, offset, limit)
@@ -262,7 +262,7 @@ def _exact_cardinal_outline(segments: tuple[_Segment, ...]) -> Polyline | None:
     return Polyline(tuple(vertices), True)
 
 
-def _composite(data: mmap.mmap, start: int, end: int) -> tuple[Polyline, _Composite]:
+def _composite(data: mmap.mmap | bytes, start: int, end: int) -> tuple[Polyline, _Composite]:
     closed, count = _read(_PAIR, data, start, end)
     offset = start + _PAIR.size
     if closed not in (0, 1) or not 1 <= count <= (end - offset) // (_ARC.size + _UINT16.size):
@@ -299,7 +299,7 @@ def _composite(data: mmap.mmap, start: int, end: int) -> tuple[Polyline, _Compos
     return Polyline(tuple(vertices), bool(closed)), raw
 
 
-def _object_header(data: mmap.mmap, offset: int, limit: int) -> tuple:
+def _object_header(data: mmap.mmap | bytes, offset: int, limit: int) -> tuple:
     fields = _read(_OBJECT, data, offset, limit)
     if not offset + _OBJECT.size < fields[1] <= limit:
         raise _invalid(offset, "对象结束位置无效。")
@@ -307,7 +307,7 @@ def _object_header(data: mmap.mmap, offset: int, limit: int) -> tuple:
 
 
 def _object(
-    data: mmap.mmap, offset: int, limit: int, layer_name: str, layer_color: int
+    data: mmap.mmap | bytes, offset: int, limit: int, layer_name: str, layer_color: int
 ) -> tuple[Entity, int, _Composite | None]:
     kind, next_offset, _, flags, _, meta_first, meta_second, color, _ = _object_header(data, offset, limit)
     if not flags & _VISIBLE or flags & _LOCKED:
@@ -338,7 +338,7 @@ def _object(
     return Entity(uuid4().hex, geometry, layer_name, color), next_offset, composite
 
 
-def _drawing(data: mmap.mmap, audit: _Preflight | None = None, *,
+def _drawing(data: mmap.mmap | bytes, audit: _Preflight | None = None, *,
              layer_blockers: _LayerBlockers | None = None,
              select_composite: str | None = None) -> Drawing | dict | _Composite:
     diagnostic = audit is not None or layer_blockers is not None
@@ -473,8 +473,10 @@ def read_jdp(path: Path, source_unit: str | None = None) -> Drawing:
     return _load(path, source_unit, _drawing)
 
 
-def _read_selected_composite(path: Path, layer: str) -> _Composite:
+def _read_selected_composite(path: Path, layer: str, *, snapshot: bytes | None = None) -> _Composite:
     """Strictly read all records, but return the chosen raw segment geometry before join normalization."""
+    if snapshot is not None:
+        return _drawing(snapshot, select_composite=layer)
     return _load(path, "mm", lambda data: _drawing(data, select_composite=layer))
 
 

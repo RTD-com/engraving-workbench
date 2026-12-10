@@ -129,12 +129,13 @@ def _recognize(source: str, shape: _Composite) -> _Rectangle:
 def compare_jdp_dxf_rounded_rectangle(
     jdp_path: Path, dxf_path: Path, *, jdp_layer: str, dxf_layer: str, tolerance_mm: float,
     dxf_source_unit: str | None = None,
+    jdp_snapshot: bytes | None = None, dxf_snapshot: bytes | None = None,
 ) -> dict:
     """Report the maximum bound across four matched lines and four matched CCW arcs."""
     _validate_args(jdp_layer, dxf_layer, tolerance_mm, dxf_source_unit)
-    jdp = _recognize("JDP", _read_selected_composite(jdp_path, jdp_layer))
+    jdp = _recognize("JDP", _read_selected_composite(jdp_path, jdp_layer, snapshot=jdp_snapshot))
     dxf_shape, unit_evidence = _read_r12_shape(dxf_path, dxf_layer, dxf_source_unit,
-                                               allow_arc=True, allow_polyline=True)
+                                               allow_arc=True, allow_polyline=True, snapshot=dxf_snapshot)
     dxf = _recognize("DXF", _from_dxf(dxf_shape))
     details = []
     try:

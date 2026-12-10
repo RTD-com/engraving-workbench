@@ -14,6 +14,7 @@ from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
 from .jdp_dxf_compare import MAX_COMPARE_TOLERANCE_MM, MAX_DXF_COMPARE_LAYER, MIN_COMPARE_TOLERANCE_MM
+from .jdp_rounded_evidence import MAX_PATH_CHARS as REFERENCE_MAX_PATH_CHARS
 from .local_ipc import request_tool
 from .part_measurements import (
     MAX_ENTITY_ID_LENGTH, MAX_LENGTH_MM, MAX_MEASUREMENT_CHECKS, MAX_TOLERANCE_MM, MIN_LENGTH_MM, MeasurementKind,
@@ -218,6 +219,13 @@ def make_server(workspace: Path) -> MCPServer:
         """只读对照单个轴对齐圆角矩形闭环，逐段报告保守毫米偏差上界。"""
         return call("compare_jdp_dxf_rounded_rectangle", jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer,
                     dxf_layer=dxf_layer, tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit)
+
+    @server.strict_tool
+    def inspect_rounded_reference_evidence(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+    ) -> dict[str, Any]:
+        """只读核对 100×60 R5 样件的两份文件摘要及几何，不认证来源或实机验收。"""
+        return call("inspect_rounded_reference_evidence", path=path)
 
     @server.strict_tool
     def import_jdp(path: str, document_id: str, expected_revision: StrictInt,
