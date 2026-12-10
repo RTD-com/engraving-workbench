@@ -357,6 +357,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_mixed_depth_review_through_desktop_stdio(self):
+        from functools import partial
+        from test_mixed_depth_review import exercise_mixed_depth_review
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_mixed_depth_review(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_mixed_trace_depth_profile_through_desktop_stdio(self):
         from functools import partial
         from test_mixed_trace_depth_profile import exercise_mixed_trace_depth

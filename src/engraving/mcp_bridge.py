@@ -605,6 +605,20 @@ def make_server(workspace: Path) -> MCPServer:
                     anchors=[row.model_dump() for row in anchors], sample_fractions=sample_fractions)
 
     @server.strict_tool
+    def render_mixed_trace_engraving_depth_review(
+        document_id: Annotated[StrictStr, Field(min_length=1)],
+        expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """返回只读内存 SVG：平面真弧与按累计长度绘制的深度线，不写文件、不出机床指令。"""
+        return call("render_mixed_trace_engraving_depth_review", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors], sample_fractions=sample_fractions)
+
+    @server.strict_tool
     def save_part_measurement_report(
         output_path: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt, units: Literal["mm"],
         checks: Annotated[list[PartMeasurementInput], Field(min_length=1, max_length=MAX_MEASUREMENT_CHECKS)],
