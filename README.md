@@ -89,6 +89,8 @@ MCP `cam_export_audit_json` 可把同一份固定深度预览（含等刀径钻�
 
 [开放折线变深剖面](docs/polyline-engraving-depth-profile.md)通过 MCP `inspect_polyline_engraving_depth_profile` 按累计长度查看深浅，保留每个源顶点；限无弧开放多段线。
 
+[开放真圆弧变深剖面](docs/arc-engraving-depth-profile.md)通过 MCP `inspect_arc_engraving_depth_profile` 按真实弧长查询深度，每段保留弧心、半径与扫角。
+
 [三工序木雕样板](docs/mixed-wood-sample-acceptance.md)用同一幅 DXF 验证圆袋、钻孔、外轮廓的离线审核和保存重开。移动图纸中的孔，只让对应的钻孔工序过期。 MCP `cam_check_setup` 可按当前工程与版本[预检多工序设置](docs/mixed-wood-sample-acceptance.md#多工序设置预检073)：原点、毛坯、虚拟安全高度不一致或工序过期会阻止通过；刀径不同只提示，不重算刀路、不修改工程。
 
 MCP `check_part_measurements` 可[复核二维图纸尺寸与手填实测值](docs/part-measurement-acceptance.md)：矩形宽高、指定圆孔直径和两圆心距离，按当前工程版本逐项对照明确的毫米公差。未量测不算通过；不改图、不生成机床程序。 可用 `save_part_measurement_report` [另存版本化量测记录](docs/part-measurement-acceptance.md#量测记录文件079)，不覆盖文件，也不把手填数值当成实物合格证明。 空工作区可用 `verify_part_measurement_report` [独立核对记录](docs/part-measurement-acceptance.md#独立回读量测记录080)的误差、判定和可选可信 SHA-256。

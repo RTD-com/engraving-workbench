@@ -357,6 +357,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_arc_depth_profile_through_desktop_stdio(self):
+        from functools import partial
+        from test_arc_depth_profile import exercise_arc_depth
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_arc_depth(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_polyline_depth_profile_through_desktop_stdio(self):
         from functools import partial
         from test_polyline_depth_profile import exercise_polyline_depth
