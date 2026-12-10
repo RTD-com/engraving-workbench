@@ -43,6 +43,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
     "inspect_polyline_engraving_depth_profile", "inspect_arc_engraving_depth_profile",
     "inspect_mixed_trace_engraving_depth_profile", "render_mixed_trace_engraving_depth_review",
+    "save_mixed_trace_depth_recipe", "inspect_saved_mixed_trace_depth_recipe",
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
@@ -476,6 +477,47 @@ class Commands:
             work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions,
         )
         return render_review(report)
+
+    def save_mixed_trace_depth_recipe(
+        self, *, workspace: Path, output_path: str, document_id: str, expected_revision: int,
+        entity_id: str, work_origin_mm, anchors: list[dict],
+    ) -> dict:
+        from .mixed_depth_recipe import write_recipe
+
+        report = self.inspect_mixed_trace_engraving_depth_profile(
+            document_id=document_id, expected_revision=expected_revision, entity_id=entity_id,
+            work_origin_mm=work_origin_mm, anchors=anchors,
+        )
+        entity, = self._entities(self.document, [entity_id])
+        return write_recipe(workspace.resolve(), output_path, report, entity.geometry)
+
+    def inspect_saved_mixed_trace_depth_recipe(
+        self, *, workspace: Path, path: str, document_id: str, expected_revision: int,
+        expected_sha256: str | None = None, sample_fractions: list[float] | None = None,
+    ) -> dict:
+        from .mixed_depth_recipe import SCOPE, VERSION, finish_read, geometry_sha256, read_recipe
+
+        doc = self._write_guard(document_id, expected_revision)
+        workspace = workspace.resolve()
+        recipe, digest, snapshot = read_recipe(workspace, path, expected_sha256)
+        entity_id = recipe["entity_id"]
+        try:
+            entity, = self._entities(doc, [entity_id])
+        except WorkbenchError as error:
+            if error.code != "UNKNOWN_ENTITY":
+                raise
+            raise WorkbenchError("DEPTH_RECIPE_SOURCE_MISMATCH", "当前工程没有配方绑定的图形 ID。") from error
+        if geometry_sha256(entity.geometry) != recipe["geometry_sha256"]:
+            raise WorkbenchError("DEPTH_RECIPE_SOURCE_MISMATCH", "绑定图形的坐标、方向或凸度已改变，未重新应用。")
+        report = self.inspect_mixed_trace_engraving_depth_profile(
+            document_id=document_id, expected_revision=expected_revision, entity_id=entity_id,
+            work_origin_mm=recipe["work_origin_mm"], anchors=recipe["anchors"], sample_fractions=sample_fractions,
+        )
+        finish_read(workspace, snapshot)
+        return {"scope": SCOPE, "schema_version": VERSION, "units": "mm", "document_id": doc.id,
+                "revision": doc.revision, "entity_id": entity_id, "geometry_sha256": recipe["geometry_sha256"],
+                "recipe_sha256": digest, "expected_sha256_matched": True if expected_sha256 is not None else None,
+                "source_matches": True, "profile": report, "machine_acceptance": "not_assessed"}
 
     def save_part_measurement_report(self, output_path: Path | str, *, document_id: str, expected_revision: int,
                                      units: str, checks: list[dict]) -> dict:
@@ -1649,7 +1691,8 @@ class Commands:
         try:
             params = arguments.copy()
             if name in {"inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath",
-                        "verify_open_chain_source_audit"}:
+                        "verify_open_chain_source_audit", "save_mixed_trace_depth_recipe",
+                        "inspect_saved_mixed_trace_depth_recipe"}:
                 return getattr(self, name)(workspace=workspace, **params)
             if name in FILE_TOOLS:
                 # Compare paths in the same canonical form, including Windows directory aliases.

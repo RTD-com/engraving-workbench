@@ -619,6 +619,31 @@ def make_server(workspace: Path) -> MCPServer:
                     anchors=[row.model_dump() for row in anchors], sample_fractions=sample_fractions)
 
     @server.strict_tool
+    def save_mixed_trace_depth_recipe(
+        output_path: Annotated[StrictStr, Field(min_length=1, max_length=120)],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+    ) -> dict[str, Any]:
+        """明确另存一份绑定当前图形的离线深度配方，不覆盖、不修改工程、不输出机床文件。"""
+        return call("save_mixed_trace_depth_recipe", output_path=output_path, document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors])
+
+    @server.strict_tool
+    def inspect_saved_mixed_trace_depth_recipe(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=120)],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")] | None = None,
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """只读对照当前图形的稳定 ID 和确切几何，匹配后按配方重新核对离线深度。"""
+        return call("inspect_saved_mixed_trace_depth_recipe", path=path, document_id=document_id,
+                    expected_revision=expected_revision, expected_sha256=expected_sha256,
+                    sample_fractions=sample_fractions)
+
+    @server.strict_tool
     def save_part_measurement_report(
         output_path: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt, units: Literal["mm"],
         checks: Annotated[list[PartMeasurementInput], Field(min_length=1, max_length=MAX_MEASUREMENT_CHECKS)],
