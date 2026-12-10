@@ -319,7 +319,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_jdp_dxf_open_line_arc_chain_comparison_through_desktop_stdio(self):
         from functools import partial
-        from test_jdp_dxf_rectangle import exercise_open_line_arc_chain_comparison
+        from test_jdp_dxf_open_chain import exercise_open_chain
 
         async def exercise():
             async with self.desktop_bridge() as (client, workspace, _):
