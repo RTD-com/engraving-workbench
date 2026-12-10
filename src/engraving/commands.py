@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 ENTITY_PAGE_LIMIT = 100
 MAX_SAVED_CAM_OPERATIONS = 100
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
-FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
+FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "compare_jdp_dxf_primitive", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "save_part_measurement_report",
@@ -257,6 +257,14 @@ class Commands:
         from .jdp import inspect_jdp_layer_blockers
 
         return inspect_jdp_layer_blockers(Path(path), layer, offset=offset, limit=limit)
+
+    def compare_jdp_dxf_primitive(self, jdp_path: Path | str, dxf_path: Path | str, *,
+                                  jdp_layer: str, dxf_layer: str, tolerance_mm: float,
+                                  dxf_source_unit: str | None = None) -> dict:
+        from .jdp_dxf_compare import compare_jdp_dxf_primitive
+
+        return compare_jdp_dxf_primitive(Path(jdp_path), Path(dxf_path), jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+                                        tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit)
 
     def import_jdp(self, path: Path | str, *, document_id: str, expected_revision: int,
                    source_unit: str | None = None) -> dict:
@@ -1515,13 +1523,15 @@ class Commands:
             if name in FILE_TOOLS:
                 # Compare paths in the same canonical form, including Windows directory aliases.
                 workspace = workspace.resolve()
-                supplied = params["path"]
-                if not isinstance(supplied, str) or not supplied.strip():
-                    raise WorkbenchError("INVALID_ARGUMENT", "文件路径必须为非空文字。")
-                path = (workspace / supplied).resolve()
-                if not path.is_relative_to(workspace):
-                    raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请选择当前项目中的路径。")
-                params["path"] = path
+                fields = ("jdp_path", "dxf_path") if name == "compare_jdp_dxf_primitive" else ("path",)
+                for field in fields:
+                    supplied = params[field]
+                    if not isinstance(supplied, str) or not supplied.strip():
+                        raise WorkbenchError("INVALID_ARGUMENT", "文件路径必须为非空文字。")
+                    path = (workspace / supplied).resolve()
+                    if not path.is_relative_to(workspace):
+                        raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请选择当前项目中的路径。")
+                    params[field] = path
             if name in {"relief_export_obj", "relief_crop_png", "relief_export_level_dxf",
                         "relief_export_batch_dxf", "cam_export_audit_json", "save_part_measurement_report"}:
                 workspace = workspace.resolve()

@@ -153,13 +153,13 @@ def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, 
 
 
 @contextmanager
-def _dxf_input(path: Path):
+def _dxf_input(path: Path, *, errors: str = "surrogateescape"):
     _input_file(path, ".dxf")
     try:
-        yield ezdxf.readfile(path)
+        yield ezdxf.readfile(path, errors=errors)
     except WorkbenchError:
         raise
-    except (DXFError, OSError, ValueError, UnicodeError, TypeError, OverflowError) as error:
+    except (DXFError, OSError, ValueError, UnicodeError, TypeError, OverflowError, StopIteration) as error:
         raise WorkbenchError("INVALID_FILE", f"无法读取 DXF 文件 {path.name}。") from error
 
 

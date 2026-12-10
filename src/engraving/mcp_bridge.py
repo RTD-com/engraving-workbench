@@ -13,6 +13,7 @@ from PySide6.QtCore import QCoreApplication
 from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
+from .jdp_dxf_compare import MAX_COMPARE_TOLERANCE_MM, MAX_DXF_COMPARE_LAYER, MIN_COMPARE_TOLERANCE_MM
 from .local_ipc import request_tool
 from .part_measurements import (
     MAX_ENTITY_ID_LENGTH, MAX_LENGTH_MM, MAX_MEASUREMENT_CHECKS, MAX_TOLERANCE_MM, MIN_LENGTH_MM, MeasurementKind,
@@ -178,6 +179,19 @@ def make_server(workspace: Path) -> MCPServer:
     ) -> dict[str, Any]:
         """只读分页定位指定原名 JDP 图层的阻塞顶层记录，不读未知内容、不导入。"""
         return call("inspect_jdp_layer_blockers", path=path, layer=layer, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def compare_jdp_dxf_primitive(
+        jdp_path: StrictStr, dxf_path: StrictStr,
+        jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        dxf_layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_DXF_COMPARE_LAYER)],
+        tolerance_mm: Annotated[StrictFloat, Field(ge=MIN_COMPARE_TOLERANCE_MM, le=MAX_COMPARE_TOLERANCE_MM,
+                                                   allow_inf_nan=False)],
+        dxf_source_unit: Literal["mm"] | None = None,
+    ) -> dict[str, Any]:
+        """只读对照明确图层的一条直线或一个完整圆；无单位的 R12 DXF 必须明确为 mm。"""
+        return call("compare_jdp_dxf_primitive", jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer,
+                    dxf_layer=dxf_layer, tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit)
 
     @server.strict_tool
     def import_jdp(path: str, document_id: str, expected_revision: StrictInt,
