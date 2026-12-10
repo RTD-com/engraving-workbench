@@ -35,6 +35,10 @@ _MAX_GAP_MM = 0.1
 _MAX_REPORTED_LAYERS = 64
 _MAX_REPORTED_ISSUES = 20
 _MAX_REPORTED_ISSUE_TYPES = 32
+JDP_BLOCKER_DEFAULT_PAGE = 20
+JDP_BLOCKER_MAX_PAGE = 64
+JDP_BLOCKER_MAX_OFFSET = 0xFFFFFFFF
+JDP_LAYER_NAME_LIMIT = 32
 _T = TypeVar("_T")
 _PALETTE = tuple((aci, int2rgb(color)) for aci, color in enumerate(DXF_DEFAULT_COLORS) if aci)
 
@@ -44,15 +48,18 @@ def _invalid(offset: int, message: str) -> WorkbenchError:
 
 
 class _JdpUnsupported(WorkbenchError):
-    def __init__(self, offset: int, message: str, *, segment_type: int | None = None):
+    def __init__(self, offset: int, message: str, *, segment_type: int | None = None,
+                 known_segment_type: int | None = None):
         super().__init__("UNSUPPORTED_GEOMETRY",
                          f"JDP 偏移 0x{offset:X}。{message}请在 JDPaint 中导出 R12 DXF。")
         self.offset = offset
         self.segment_type = segment_type
+        self.known_segment_type = known_segment_type
 
 
-def _unsupported(offset: int, message: str, *, segment_type: int | None = None) -> _JdpUnsupported:
-    return _JdpUnsupported(offset, message, segment_type=segment_type)
+def _unsupported(offset: int, message: str, *, segment_type: int | None = None,
+                 known_segment_type: int | None = None) -> _JdpUnsupported:
+    return _JdpUnsupported(offset, message, segment_type=segment_type, known_segment_type=known_segment_type)
 
 
 @dataclass
@@ -110,6 +117,39 @@ class _Preflight:
                     unlisted_type_issue_count=self.unlisted_type_issue_count)
 
 
+@dataclass
+class _LayerBlockers:
+    name: str
+    offset: int
+    limit: int
+    object_count: int | None = None
+    readable_count: int = 0
+    blocked_count: int = 0
+    records: list[dict] = field(default_factory=list)
+
+    def record(self, index: int, start: int, end: int, kind: int, error: _JdpUnsupported) -> None:
+        blocked_index = self.blocked_count
+        self.blocked_count += 1
+        if self.offset <= blocked_index < self.offset + self.limit:
+            self.records.append(dict(
+                object_index=index, parent_start=start, parent_end_exclusive=end,
+                parent_length=end - start, issue_offset=error.offset,
+                object_type=kind if kind in (_COMPOSITE_KIND, _ROUND_KIND) else None,
+                segment_type=error.known_segment_type,
+                code=error.code, message=str(error),
+            ))
+
+    def result(self) -> dict:
+        if self.object_count is None:
+            raise WorkbenchError("LAYER_NOT_FOUND", "未找到这个确切名称的原文件图层。")
+        following = self.offset + len(self.records)
+        return dict(format="JDP", jdp_version=f"0x{_VERSION:04X}", layer=self.name,
+                    object_count=self.object_count, readable_count=self.readable_count,
+                    blocked_count=self.blocked_count, offset=self.offset, limit=self.limit,
+                    next_offset=following if following < self.blocked_count else None,
+                    blockers=self.records)
+
+
 def _read(layout: Struct, data: mmap.mmap, offset: int, limit: int) -> tuple:
     if offset < 0 or offset + layout.size > limit:
         raise _invalid(offset, "记录超出所在区段。")
@@ -148,14 +188,14 @@ def _segment(data: mmap.mmap, offset: int, limit: int) -> tuple[_Segment, int]:
     if kind == _LINE_SEGMENT:
         _, point_count, x, y, start_flags, dx, dy, end_flags = _read(_LINE, data, offset, limit)
         if (point_count, start_flags, end_flags) != (2, 0, 0):
-            raise _unsupported(offset, "未覆盖的直线段记录。")
+            raise _unsupported(offset, "未覆盖的直线段记录。", known_segment_type=kind)
         if not all(isfinite(value) for value in (x, y, dx, dy)):
             raise _invalid(offset, "直线段坐标无效。")
         return _Segment((x, y), (dx, dy)), offset + _LINE.size
     if kind == _ARC_SEGMENT:
         x, y, radius, start, end = _arc_values(data, offset + _UINT16.size, limit)
         if isclose(abs(end - start), tau, rel_tol=0, abs_tol=1e-6):
-            raise _unsupported(offset, "圆形子段须通过完整圆记录导入。")
+            raise _unsupported(offset, "圆形子段须通过完整圆记录导入。", known_segment_type=kind)
         first = (x + radius * cos(start), y + radius * sin(start))
         last = (x + radius * cos(end), y + radius * sin(end))
         return _Segment(first, last, tan((end - start) / 4)), offset + _UINT16.size + _ARC.size
@@ -233,7 +273,9 @@ def _object(
     return Entity(uuid4().hex, geometry, layer_name, color), next_offset
 
 
-def _drawing(data: mmap.mmap, audit: _Preflight | None = None) -> Drawing | dict:
+def _drawing(data: mmap.mmap, audit: _Preflight | None = None, *,
+             layer_blockers: _LayerBlockers | None = None) -> Drawing | dict:
+    diagnostic = audit is not None or layer_blockers is not None
     size = len(data)
     if size < _HEADER_SIZE or data[:8] != b"JDPAINT\0":
         raise _invalid(0, "文件签名或头部长度无效。")
@@ -255,9 +297,10 @@ def _drawing(data: mmap.mmap, audit: _Preflight | None = None) -> Drawing | dict
         count, kind = _read(_PAIR, data, offset, size)
         if count:
             error = _unsupported(offset, f"工程含其他模型或加工对象，类型 {kind}，数量 {count}。")
-            if audit is None:
+            if not diagnostic:
                 raise error
-            audit.issue(error, "declared_extra_objects", object_type=kind, declared_count=count)
+            if audit is not None:
+                audit.issue(error, "declared_extra_objects", object_type=kind, declared_count=count)
     section_type, linked_table = _read(_PAIR, data, layer_section, next_section)
     if section_type != 0 or linked_table != layer_table:
         raise _unsupported(layer_section, "未覆盖的二维模型区段。")
@@ -285,6 +328,7 @@ def _drawing(data: mmap.mmap, audit: _Preflight | None = None) -> Drawing | dict
             # JDPaint appends an empty unnamed layer slot alongside imported named layers.
             offset += _LAYER.size
             continue
+        selected = layer_blockers if layer_blockers is not None and name == layer_blockers.name else None
         name = name or f"图层{index}"
         key = name.casefold()
         if key in layers:
@@ -295,25 +339,33 @@ def _drawing(data: mmap.mmap, audit: _Preflight | None = None) -> Drawing | dict
         if count > (next_section - offset) // _OBJECT.size:
             raise _invalid(layer_start + 64, "对象数量超出图层区段。")
         readable = 0
-        for _ in range(count):
+        for object_index in range(count):
             try:
                 entity, offset = _object(data, offset, next_section, name, color)
             except _JdpUnsupported as error:
-                if audit is None:
+                if not diagnostic:
                     raise
                 # Resume at the validated parent end. A child with unknown framing
                 # makes the whole object unreadable; never seek through its payload.
                 kind, end, *_ = _object_header(data, offset, next_section)
-                audit.issue(error, "blocked_object", layer=name, object_type=kind)
+                if audit is not None:
+                    audit.issue(error, "blocked_object", layer=name, object_type=kind)
+                if selected is not None:
+                    selected.record(object_index, offset, end, kind, error)
                 offset = end
             else:
-                if audit is None:
+                if not diagnostic:
                     entities.append(entity)
                 readable += 1
         if audit is not None:
             audit.layer(name, count, readable)
+        if selected is not None:
+            selected.object_count = count
+            selected.readable_count = readable
     if offset != next_section:
         raise _unsupported(offset, "二维图层之后有未识别的记录。")
+    if layer_blockers is not None:
+        return layer_blockers.result()
     if audit is not None:
         return audit.result()
     layers.setdefault("0", Layer("0"))
@@ -346,3 +398,15 @@ def read_jdp(path: Path, source_unit: str | None = None) -> Drawing:
 def preflight_jdp(path: Path, source_unit: str | None = None) -> dict:
     """Count individually readable top-level records without importing them."""
     return _load(path, source_unit, lambda data: _drawing(data, _Preflight()))
+
+
+def inspect_jdp_layer_blockers(path: Path, layer: str, *, offset: int = 0,
+                               limit: int = JDP_BLOCKER_DEFAULT_PAGE) -> dict:
+    """Locate blocked top-level records of one explicitly named 0x5021 layer, without importing."""
+    if type(layer) is not str or not 1 <= len(layer) <= JDP_LAYER_NAME_LIMIT or "\0" in layer:
+        raise WorkbenchError("INVALID_ARGUMENT", "请提供 1 至 32 个字符、无 NUL 的确切图层名称。")
+    if type(offset) is not int or not 0 <= offset <= JDP_BLOCKER_MAX_OFFSET:
+        raise WorkbenchError("INVALID_ARGUMENT", "阻塞记录偏移须为 0 至 4294967295 的整数。")
+    if type(limit) is not int or not 1 <= limit <= JDP_BLOCKER_MAX_PAGE:
+        raise WorkbenchError("INVALID_ARGUMENT", "阻塞记录页大小须为 1 至 64 的整数。")
+    return _load(path, None, lambda data: _drawing(data, layer_blockers=_LayerBlockers(layer, offset, limit)))

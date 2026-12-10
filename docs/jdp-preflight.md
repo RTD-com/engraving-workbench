@@ -26,3 +26,33 @@
 窗口只有「关闭」，不替换工程，不会要求保存，源文件、当前编辑、选区和撤销记录不变。若报告通过，仍需通过独立的「导入 JDP 5.21」命令按原流程导入。预检不会扩大已支持格式，也不是对原版或真实加工的验收。
 
 人工复现：打开任意工作台工程，画一条线并选中，不保存；对合成可读件和混合件分别预检，核对报告是否和 MCP 数据一致。关闭报告后应仍可撤销画线，未保存工程和源文件不变。取消文件选择不会读取。合成件生成与自动化命令见 [顺序测试清单 054](jdpaint-test-ledger.md)。
+
+## 指定图层阻塞定位（081）
+
+若整份预检的前 20 条不够用，调用 MCP `inspect_jdp_layer_blockers`，一次检查一层原文件中确切的图层名。名称区分大小写、不裁剪空格；无名槽及为导入临时生成的图层名不能作为查询条件。
+
+```json
+{"path": "layer-fixture.jdp", "layer": "源图", "offset": 0, "limit": 20}
+```
+
+- `object_count`、`readable_count`、`blocked_count` 只算该层顶层对象，不包含别层或加工尾部声明。具名空层正常返回 0；名称不存在返回 `LAYER_NOT_FOUND`。
+- `offset` 是**零基阻塞列表**的起点（默认 0，最高 4294967295），不是字节位置。页大小默认 20，范围 1–64。用 `next_offset` 取下一页；为 `null` 时结束。偏移等于或超过总数时返回空页。分页期间使用同一份未修改文件。
+- 每行的 `object_index` 是**层内原始顶层对象的零基序号**，可读对象也占序号。 `parent_start`、`parent_end_exclusive` 和 `issue_offset` 是从文件开头算的字节偏移；父范围为左闭右开，长度为 `parent_length`。每个父对象只报告扫描中第一个阻塞及其原有原因。 `object_type`、`segment_type` 只填已识别的类型；未知或未读为 `null`。原因中可见未支持的编号，不表示已识别其含义。
+- 未知子段只跳到已验证的父边界，不扫描其后不明内容来拼接图形。每一页仍按同一读取规则检查整个容器；损坏的外层边界、截断或版本不符时不返回部分结果。只读既有支持范围，不新增可导入对象、不改项目、不生成刀路。
+
+复现：按 [测试清单 081](jdpaint-test-ledger.md) 设置测试环境，用仓库自建样件生成器写入空工作区（不要覆盖既有文件），再对显示的 `$work` 目录启动工作台和 MCP：
+
+```powershell
+$work = Join-Path ([System.IO.Path]::GetTempPath()) ("jdp081-" + [Guid]::NewGuid())
+New-Item -ItemType Directory -Path $work | Out-Null
+@'
+from pathlib import Path
+import sys
+from test_jdp_layer_blockers import fixture
+
+with (Path(sys.argv[1]) / "layer-fixture.jdp").open("xb") as output:
+    output.write(fixture()[0])
+'@ | & $py -X utf8 - $work
+```
+
+用上面的参数查询：`源图` 有 26 个对象、3 个可读、23 个阻塞，首个阻塞是原层序号 1。第二页传 `offset: 20`，应剩 3 项且不再有下一页。查询 `Other` 只出 1 项，`空层` 返回 0。用错名应报错；当前图纸、选区和源文件保持原样。
