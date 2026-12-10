@@ -1,7 +1,7 @@
 """Read the verified planar records in JDPaint 5.21 (0x5021) projects."""
 
 from dataclasses import dataclass, field
-from math import cos, degrees, dist, isclose, isfinite, sin, tan, tau
+from math import cos, degrees, dist, isclose, isfinite, pi, sin, tan, tau
 import mmap
 import os
 from pathlib import Path
@@ -24,6 +24,7 @@ _LAYER = Struct("<H6IHI32sI")
 _OBJECT = Struct("<9I")
 _LINE = Struct("<HHffHffH")
 _ARC = Struct("<5f")
+_FLOAT32 = Struct("<f")
 _COMPOSITE_KIND = 1
 _ROUND_KIND = 3
 _LINE_SEGMENT = 1
@@ -32,6 +33,11 @@ _VISIBLE = 0x04
 _LOCKED = 0x10
 _JOINT_TOLERANCE_MM = 0.005
 _MAX_GAP_MM = 0.1
+_CARDINAL_QUADRANTS = {
+    _FLOAT32.unpack(_FLOAT32.pack(i * pi / 2))[0]: i for i in range(-4, 5)
+}
+_RADIAL = ((1, 0), (0, 1), (-1, 0), (0, -1))
+_MAX_CARDINAL_DECODE_ERROR_MM = 0.00001
 _MAX_REPORTED_LAYERS = 64
 _MAX_REPORTED_ISSUES = 20
 _MAX_REPORTED_ISSUE_TYPES = 32
@@ -172,6 +178,7 @@ class _Segment:
     # Match project vertices on reload so a straight segment keeps its CAM hash.
     bulge: float = 0.0
     arc: ArcSpan | None = None
+    source_angles_rad: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,8 +213,53 @@ def _segment(data: mmap.mmap, offset: int, limit: int) -> tuple[_Segment, int]:
         first = (x + radius * cos(start), y + radius * sin(start))
         last = (x + radius * cos(end), y + radius * sin(end))
         arc = ArcSpan((x, y), radius, degrees(min(start, end)) % 360, degrees(abs(end - start)))
-        return _Segment(first, last, tan((end - start) / 4), arc), offset + _UINT16.size + _ARC.size
+        return _Segment(first, last, tan((end - start) / 4), arc, (start, end)), offset + _UINT16.size + _ARC.size
     raise _unsupported(offset, f"未支持的多段线子段类型 {kind}。", segment_type=kind)
+
+
+def _exact_cardinal_outline(segments: tuple[_Segment, ...]) -> Polyline | None:
+    """Decode an eight-segment convex ring only if its written lines prove each cardinal join."""
+    if len(segments) != 8 or any(bool(s.arc) == bool(segments[i - 1].arc) for i, s in enumerate(segments)):
+        return None
+    corners = set()
+    turns = set()
+    radii = set()
+    vertices = []
+    for i, edge in enumerate(segments):
+        arc = edge.arc
+        if arc is None:
+            vertices.append(Vertex(*edge.start))
+            continue
+        if edge.source_angles_rad is None:
+            return None
+        a, b = (_CARDINAL_QUADRANTS.get(value) for value in edge.source_angles_rad)
+        if a is None or b is None or abs(b - a) != 1:
+            return None
+        turn = b - a
+        before, after = segments[i - 1], segments[(i + 1) % 8]
+        at_start, at_end = _RADIAL[a % 4], _RADIAL[b % 4]
+        x, y = arc.center
+        r = arc.radius
+        start = (x + at_start[0] * r, y + at_start[1] * r)
+        end = (x + at_end[0] * r, y + at_end[1] * r)
+        if (start == end or any(c + r == c or c - r == c for c in arc.center)
+                or before.end != start or after.start != end
+                or max(dist(start, edge.start), dist(end, edge.end)) > _MAX_CARDINAL_DECODE_ERROR_MM):
+            return None
+        # Check recorded straight directions against both exact arc tangents.
+        # Endpoint proximity alone would also accept a genuine skew or cusp.
+        for line, (rx, ry) in ((before, at_start), (after, at_end)):
+            lx, ly = line.end[0] - line.start[0], line.end[1] - line.start[1]
+            tx, ty = -ry * turn, rx * turn
+            if lx * ty - ly * tx != 0 or lx * tx + ly * ty <= 0:
+                return None
+        corners.add(a % 4)
+        turns.add(turn)
+        radii.add(r)
+        vertices.append(Vertex(*start, tan(turn * pi / 8)))
+    if len(corners) != 4 or len(turns) != 1 or len(radii) != 1:
+        return None
+    return Polyline(tuple(vertices), True)
 
 
 def _composite(data: mmap.mmap, start: int, end: int) -> tuple[Polyline, _Composite]:
@@ -221,10 +273,13 @@ def _composite(data: mmap.mmap, start: int, end: int) -> tuple[Polyline, _Compos
         segments.append(segment)
     if offset != end:
         raise _unsupported(offset, "多段线有未识别的附加记录。")
+    raw = _Composite(bool(closed), tuple(segments))
+    if closed and (cardinal := _exact_cardinal_outline(raw.segments)) is not None:
+        # The raw reader (084) still receives every original float and endpoint.
+        return cardinal, raw
     if count == 1:
         segment = segments[0]
-        return (Polyline((Vertex(*segment.start, segment.bulge), Vertex(*segment.end)), bool(closed)),
-                _Composite(bool(closed), tuple(segments)))
+        return Polyline((Vertex(*segment.start, segment.bulge), Vertex(*segment.end)), bool(closed)), raw
 
     vertices = []
     for index, segment in enumerate(segments):
@@ -241,7 +296,7 @@ def _composite(data: mmap.mmap, start: int, end: int) -> tuple[Polyline, _Compos
         vertices.append(Vertex(*segments[-1].end))
     if closed and vertices[0].xy == vertices[-1].xy and vertices[-1].bulge == 0:
         vertices.pop()
-    return Polyline(tuple(vertices), bool(closed)), _Composite(bool(closed), tuple(segments))
+    return Polyline(tuple(vertices), bool(closed)), raw
 
 
 def _object_header(data: mmap.mmap, offset: int, limit: int) -> tuple:
