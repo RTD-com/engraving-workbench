@@ -90,6 +90,7 @@ MCP `cam_export_audit_json` 可把同一份固定深度预览（含等刀径钻�
 [开放折线变深剖面](docs/polyline-engraving-depth-profile.md)通过 MCP `inspect_polyline_engraving_depth_profile` 按累计长度查看深浅，保留每个源顶点；限无弧开放多段线。
 
 [开放真圆弧变深剖面](docs/arc-engraving-depth-profile.md)通过 MCP `inspect_arc_engraving_depth_profile` 按真实弧长查询深度，每段保留弧心、半径与扫角。
+[直弧混合变深剖面](docs/mixed-trace-engraving-depth-profile.md)通过 MCP 按直线和真实弧长核对单条开放图形的深度，保留两个原始接头。
 
 [三工序木雕样板](docs/mixed-wood-sample-acceptance.md)用同一幅 DXF 验证圆袋、钻孔、外轮廓的离线审核和保存重开。移动图纸中的孔，只让对应的钻孔工序过期。 MCP `cam_check_setup` 可按当前工程与版本[预检多工序设置](docs/mixed-wood-sample-acceptance.md#多工序设置预检073)：原点、毛坯、虚拟安全高度不一致或工序过期会阻止通过；刀径不同只提示，不重算刀路、不修改工程。
 

@@ -42,6 +42,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
     "inspect_polyline_engraving_depth_profile", "inspect_arc_engraving_depth_profile",
+    "inspect_mixed_trace_engraving_depth_profile",
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
@@ -447,6 +448,21 @@ class Commands:
         entity, = self._entities(doc, [entity_id])
         result = inspect_arc(entity.geometry, work_origin_mm=work_origin_mm, anchors=anchors,
                              sample_fractions=sample_fractions)
+        return {"document_id": doc.id, "revision": doc.revision, "entity_id": entity.id, **result}
+
+    def inspect_mixed_trace_engraving_depth_profile(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, anchors: list[dict], sample_fractions: list[float] | None = None,
+    ) -> dict:
+        from .mixed_trace_depth_profile import inspect_mixed_trace
+
+        if not isinstance(entity_id, str) or not entity_id or len(entity_id) > part_measurements.MAX_ENTITY_ID_LENGTH:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一条开放直弧混合多段线的稳定对象 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        entity, = self._entities(doc, [entity_id])
+        result = inspect_mixed_trace(
+            entity.geometry, work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions,
+        )
         return {"document_id": doc.id, "revision": doc.revision, "entity_id": entity.id, **result}
 
     def save_part_measurement_report(self, output_path: Path | str, *, document_id: str, expected_revision: int,
