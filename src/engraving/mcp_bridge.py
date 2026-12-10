@@ -62,6 +62,16 @@ class VGrooveWidthCheckInput(BaseModel):
                                              allow_inf_nan=False)]
 
 
+class VGrooveWidthSpanInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    start_fraction: DepthFraction
+    end_fraction: DepthFraction
+    target_width_mm: Annotated[StrictFloat, Field(ge=0, le=MAX_GEOMETRY_MM, allow_inf_nan=False)]
+    tolerance_mm: Annotated[StrictFloat, Field(ge=MIN_WIDTH_TOLERANCE_MM, le=MAX_WIDTH_TOLERANCE_MM,
+                                             allow_inf_nan=False)]
+
+
 class IdealVGrooveConeInput(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -688,6 +698,19 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
                     anchors=[row.model_dump() for row in anchors], cone=cone.model_dump(),
                     checks=[row.model_dump() for row in checks])
+
+    @server.strict_tool
+    def check_mixed_trace_v_groove_width_span(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        cone: IdealVGrooveConeInput, span: VGrooveWidthSpanInput,
+    ) -> dict[str, Any]:
+        """用端点和区间内锚点核对整段理想槽宽与目标允差；不改设计、不验证实物。"""
+        return call("check_mixed_trace_v_groove_width_span", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors], cone=cone.model_dump(), span=span.model_dump())
 
     @server.strict_tool
     def save_mixed_trace_depth_recipe(
