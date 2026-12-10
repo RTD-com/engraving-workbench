@@ -712,11 +712,14 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         cam_audit.validate_options(plan_hash, level_index, path_index, offset, limit)
         result = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash)
-        evidence = None
-        if (result["parameters"]["mode"] == cam_audit.PLAIN_RECTANGLE_MODE
-                and result.get("verification") == cam_audit.CIRCLE_ISLAND_VERIFICATION):
-            evidence = cam_audit.circle_island_evidence(result, self._cam_entities(doc, entity_ids))
+        evidence = self._circle_island_audit_evidence(result, doc, entity_ids)
         return cam_audit.audit_page(result, level_index, path_index, offset, limit, circle_island=evidence)
+
+    def _circle_island_audit_evidence(self, preview, doc, entity_ids):
+        if (preview["parameters"]["mode"] == cam_audit.PLAIN_RECTANGLE_MODE
+                and preview.get("verification") == cam_audit.CIRCLE_ISLAND_VERIFICATION):
+            return cam_audit.circle_island_evidence(preview, self._cam_entities(doc, entity_ids))
+        return None
 
     def _bound_audit_preview(self, entity_ids, spec, document_id, expected_revision, plan_hash) -> dict:
         params = cam.parameters(spec)
@@ -729,12 +732,14 @@ class Commands:
 
     def cam_export_audit_json(self, output_path: Path | str, *, entity_ids: list[str], spec: dict,
                               document_id: str, expected_revision: int, plan_hash: str) -> dict:
-        self._write_guard(document_id, expected_revision)
+        doc = self._write_guard(document_id, expected_revision)
         cam_audit.validate_plan_hash(plan_hash)
         path = Path(output_path)
         storage.validate_cam_audit_filename(path)
         preview = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash)
-        report = cam_audit.audit_report(preview)
+        evidence = self._circle_island_audit_evidence(preview, doc, entity_ids)
+        report = (cam_audit.audit_report(preview) if evidence is None else
+                  cam_audit.audit_report(preview, circle_island=evidence))
         if report["mode"] in cam_audit.PREVALIDATED_REPORT_MODES:
             from .cam_audit_verify import validate_report
             validate_report(report)

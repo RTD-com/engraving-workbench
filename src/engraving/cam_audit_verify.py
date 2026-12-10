@@ -1,12 +1,14 @@
 """Read and validate a bounded offline audit artifact without opening its project."""
 
+from decimal import Decimal, ROUND_CEILING
+from fractions import Fraction
 from hashlib import sha256
 import json
-from math import dist, fsum, hypot, isclose, isfinite, radians, ulp
+from math import dist, fsum, hypot, isclose, isfinite, radians, sqrt, ulp
 from pathlib import Path
 import re
 
-from .cam_audit import (AUDIT_MODES, DRILL_MODE, DRILL_SWEEP_BASIS, MAX_REPORT_ROWS,
+from .cam_audit import (AUDIT_MODES, CIRCLE_ISLAND_REPORT_VERSION, DRILL_MODE, DRILL_SWEEP_BASIS, MAX_REPORT_ROWS,
                         PLAIN_RECTANGLE_MODE, PLAIN_ROUND_MODE, SCAN_AUDIT_MODES,
                         _stock_sweep, drill_footprint_sweep)
 from .document import WorkbenchError
@@ -23,7 +25,7 @@ def _require(condition, where: str, reason: str) -> None:
 
 
 def _fields(row, names: str, where: str) -> None:
-    _require(type(row) is dict and row.keys() == set(names.split()), where, "字段不符合版本 1。")
+    _require(type(row) is dict and row.keys() == set(names.split()), where, "字段不符合审核报告格式。")
 
 
 def _num(value, where: str) -> float:
@@ -73,15 +75,18 @@ def _validate_stock_sweep(data, where, *, basis="ideal_circular_xy_cut_only"):
             _num(margin, where)
 
 
-def _read_path(path, path_index, mode, z, previous, safe_z, where):
-    _fields(path, "path_index entity_id role closed side cut_length_mm stock_sweep total_rows rows", where)
+def _read_path(path, path_index, mode, z, previous, safe_z, where, *, circle_island=False):
+    fields = "path_index entity_id role closed side cut_length_mm stock_sweep total_rows rows"
+    _fields(path, fields + (" scan_row island_entity_id island_clearance" if circle_island else ""), where)
     _index(path["path_index"], path_index, where)
     _require(type(path["entity_id"]) is str and path["entity_id"], where, "图元 ID 无效。")
-    _require(type(path["closed"]) is bool and path["side"] in ("none", "inside", "outside"), where, "路径标记无效。")
+    sides = ("keep_island",) if circle_island else ("none", "inside", "outside")
+    _require(type(path["closed"]) is bool and path["side"] in sides, where, "路径标记无效。")
     scanning = mode in SCAN_AUDIT_MODES
     scan_name = {PLAIN_RECTANGLE_MODE: "矩形扫描", PLAIN_ROUND_MODE: "圆形扫描"}.get(mode, "凹口")
     if scanning:
-        role_matches = not path["closed"] and path["role"] == "pocket_scan" and path["side"] == "inside"
+        side = "keep_island" if circle_island else "inside"
+        role_matches = not path["closed"] and path["role"] == "pocket_scan" and path["side"] == side
     elif mode == "closed_profile":
         role_matches = path["closed"] and path["role"] in ("hole", "outer")
     else:
@@ -243,10 +248,70 @@ def _check_round_scan(scans, label: str) -> None:
                  where, "圆形扫描弦线端点不在同一内部圆周上。")
 
 
-def validate_report(report) -> dict:
-    """Validate version 1 structure and internal consistency, not authenticity."""
-    _fields(report, "schema_version scope units document_id revision plan_hash mode work_origin_mm row_count levels", "报告")
-    _index(report["schema_version"], 1, "版本")
+def _island_layout(bounds, center, tool, radius, stepover, origin):
+    """Expected v2 rectangular lanes from the archived inputs, with no project reader."""
+    ox, oy = origin
+    px, py = center[0] - ox, center[1] - oy
+    # Fixed protocol padding for this audit format, not a physical safety margin.
+    inset = tool + 1e-6
+    left, low, right, high = (bounds[0] - ox + inset, bounds[1] - oy + inset,
+                              bounds[2] - ox - inset, bounds[3] - oy - inset)
+    protected = radius + inset
+    _require(all(isfinite(n) for n in (left, low, right, high, px, py, protected, high - low, right - left))
+             and left < px - protected < px + protected < right
+             and low < py - protected < py + protected < high,
+             "圆岛设置", "按刀径补偿后，外框没有完整容纳圆岛。")
+    count = max(1, int(((Decimal(str(high)) - Decimal(str(low))) / Decimal(str(stepover)))
+                       .to_integral_value(rounding=ROUND_CEILING)))
+    _require(count < 250, "圆岛设置", "扫描行数超限。")
+    lanes = []
+    for row in range(count + 1):
+        y = high if row == count else low + (high - low) * row / count
+        dy = abs(y - py)
+        spans = [(left, right)]
+        if dy < protected:
+            delta_sq = (protected - dy) * (protected + dy)
+            _require(isfinite(delta_sq), "圆岛设置", "圆岛弦线溢出。")
+            dx = sqrt(delta_sq)
+            spans = [(left, px - dx), (px + dx, right)]
+        if row % 2:
+            spans = [(b, a) for a, b in reversed(spans)]
+        lanes.extend((row, (x0, y), (x1, y)) for x0, x1 in spans)
+    return lanes
+
+
+def _close_binary(actual, expected):
+    return abs(actual - expected) <= 2 * max(ulp(actual), ulp(expected))
+
+
+def _check_island_distance(data, scan, center, radius, tool, where):
+    _fields(data, "basis island_center_mm island_radius_mm cutter_radius_mm center_distance_mm "
+                  "required_center_distance_mm clearance_mm", where)
+    _require(data["basis"] == "ideal_circular_xy_cut_only"
+             and _vector(data["island_center_mm"], 2, where) == tuple(map(float, center))
+             and _num(data["island_radius_mm"], where) == radius
+             and _num(data["cutter_radius_mm"], where) == tool, where, "声明的圆岛或刀具与归档设置不符。")
+    (x0, y), (x1, _) = scan
+    lo, hi = sorted((Fraction(x0), Fraction(x1)))
+    cx, cy = center
+    dx, dy = min(max(cx, lo), hi) - cx, Fraction(y) - cy
+    required = Fraction(radius) + Fraction(tool)
+    _require(dx ** 2 + dy ** 2 >= required ** 2, where, "按归档几何独立复算，刀具侵入圆岛。")
+    try:
+        distance, minimum = hypot(float(dx), float(dy)), float(required)
+    except OverflowError as exc:
+        raise WorkbenchError("INVALID_AUDIT_REPORT", f"{where}：距离超出可表示范围。") from exc
+    _require(isfinite(distance) and isfinite(minimum), where, "距离超出可表示范围。")
+    claimed = [_num(data[k], where) for k in ("center_distance_mm", "required_center_distance_mm", "clearance_mm")]
+    expected = (distance, minimum, max(0.0, distance - minimum))
+    _require(all(x >= 0 and _close_binary(x, y) for x, y in zip(claimed, expected, strict=True)),
+             where, "记录的圆岛距离或余量不等于独立复算值。")
+
+
+def _report_header(report, version, extra=""):
+    _fields(report, "schema_version scope units document_id revision plan_hash mode work_origin_mm row_count levels"
+            + extra, "报告")
+    _index(report["schema_version"], version, "版本")
     _require(report["scope"] == "offline_preview_only" and report["units"] == "mm", "报告", "只接受毫米离线审核报告。")
     _require(type(report["document_id"]) is str and _DOCUMENT_ID.fullmatch(report["document_id"]), "报告", "文档 ID 无效。")
     _require(type(report["plan_hash"]) is str and _DIGEST.fullmatch(report["plan_hash"]), "报告", "预览哈希无效。")
@@ -254,7 +319,79 @@ def validate_report(report) -> dict:
     _require(type(report["row_count"]) is int and report["row_count"] > 0, "报告", "动作计数无效。")
     if report["row_count"] > MAX_REPORT_ROWS:
         raise WorkbenchError("AUDIT_REPORT_LIMIT", "审核报告动作超过上限。")
-    _vector(report["work_origin_mm"], 2, "工件原点")
+    return _vector(report["work_origin_mm"], 2, "工件原点")
+
+
+def _validate_circle_island_report(report):
+    origin = _report_header(report, CIRCLE_ISLAND_REPORT_VERSION, " circle_island_setup")
+    _require(report["mode"] == PLAIN_RECTANGLE_MODE, "报告", "版本 2 仅允许矩形单圆岛。")
+    setup = report["circle_island_setup"]
+    label = "circle_island_setup"
+    _fields(setup, "boundary_entity_id island_entity_id boundary_drawing_bounds_mm island_center_drawing_mm "
+                    "island_radius_mm tool_diameter_mm stepover_mm stock_bounds_mm safety_z_mm", label)
+    border, island = setup["boundary_entity_id"], setup["island_entity_id"]
+    _require(type(border) is str and border and type(island) is str and island and border != island,
+             label, "外框和圆岛需要两个不同的图元 ID。")
+    original_bounds = _vector(setup["boundary_drawing_bounds_mm"], 4, label)
+    original_center = _vector(setup["island_center_drawing_mm"], 2, label)
+    stock = _vector(setup["stock_bounds_mm"], 4, label)
+    radius, diameter, step, safe = (_num(setup[key], label) for key in (
+        "island_radius_mm", "tool_diameter_mm", "stepover_mm", "safety_z_mm",
+    ))
+    _require(radius > EPSILON and EPSILON < diameter <= 1_000_000 and EPSILON < step <= diameter
+             and EPSILON < safe <= 1_000_000 and stock[0] < stock[2] and stock[1] < stock[3],
+             label, "圆岛、刀径、步距、毛坯或虚拟安全高度无效。")
+    cutter = diameter / 2
+    lanes = _island_layout(original_bounds, original_center, cutter, radius, step, origin)
+    center = tuple(Fraction(p) - Fraction(q) for p, q in zip(original_center, origin, strict=True))
+    levels = report["levels"]
+    _require(type(levels) is list and 1 <= len(levels) <= 100, "报告", "深度层数无效。")
+    prior_z, previous, row_count, reference = 0, None, 0, None
+    for i, level in enumerate(levels):
+        where = f"levels[{i}]"
+        _fields(level, "level_index z_mm paths", where)
+        _index(level["level_index"], i, where)
+        z = _num(level["z_mm"], where)
+        _require(z < prior_z, where, "深度层必须从零以下按顺序递深。")
+        prior_z = z
+        paths = level["paths"]
+        _require(type(paths) is list and len(paths) == len(lanes), where, "与归档设置复算的扫描段数量不同。")
+        xy = []
+        for j, (path, (row, start, end)) in enumerate(zip(paths, lanes, strict=True)):
+            at = f"{where}.paths[{j}]"
+            _require(type(path) is dict and type(path.get("rows")) is list, at, "缺少动作列表。")
+            row_count += len(path["rows"])
+            if row_count > MAX_REPORT_ROWS:
+                raise WorkbenchError("AUDIT_REPORT_LIMIT", "审核报告动作超过上限。")
+            previous, _, scan = _read_path(path, j, PLAIN_RECTANGLE_MODE, z, previous, safe, at,
+                                          circle_island=True)
+            _index(path["scan_row"], row, at)
+            _require(path["entity_id"] == border and path["island_entity_id"] == island, at, "外框或圆岛 ID 不符。")
+            sweep = path["stock_sweep"]
+            _require(tuple(sweep["stock_bounds_mm"]) == stock and sweep["cutter_radius_mm"] == cutter,
+                     at, "毛坯或刀径与归档设置不符。")
+            a, b = scan
+            _require((a[0] < b[0]) == (row % 2 == 0)
+                     and all(_close_binary(x, y) for x, y in zip((*a, *b), (*start, *end), strict=True)),
+                     at, "横向扫描分段、端点或行序与归档设置不符。")
+            _check_island_distance(path["island_clearance"], scan, center, radius, cutter, at)
+            xy.append((row, a, b))
+        if reference is None:
+            reference = xy
+        _require(xy == reference, where, "所有深度层必须有完全相同的 XY 分段和次序。")
+    _index(report["row_count"], row_count, "报告动作计数")
+    return {"schema_version": CIRCLE_ISLAND_REPORT_VERSION, "scope": report["scope"], "units": report["units"],
+            "mode": PLAIN_RECTANGLE_MODE, "audit_profile": "rectangle_single_circle_island",
+            "plan_hash": report["plan_hash"], "row_count": row_count, "level_count": len(levels),
+            "path_count": len(levels) * len(lanes)}
+
+
+def validate_report(report) -> dict:
+    """Validate structure and internal consistency, not the absent source or physical safety."""
+    if (type(report) is dict and type(report.get("schema_version")) is int
+            and report["schema_version"] == CIRCLE_ISLAND_REPORT_VERSION):
+        return _validate_circle_island_report(report)
+    _report_header(report, 1)
     mode = report["mode"]
     _require(mode in AUDIT_MODES, "报告", "刀路模式无效。")
     scanning = mode in SCAN_AUDIT_MODES
@@ -362,8 +499,10 @@ def verify_report(path: Path, expected_sha256: str | None = None) -> dict:
     try:
         report = json.loads(raw.decode("utf-8"), object_pairs_hook=_parse_pairs, parse_constant=_reject_constant)
     except (ValueError, RecursionError) as exc:
-        raise WorkbenchError("INVALID_AUDIT_REPORT", "不是有效的版本 1 UTF-8 JSON 审核报告。") from exc
+        raise WorkbenchError("INVALID_AUDIT_REPORT", "不是有效的 UTF-8 JSON 审核报告。") from exc
     summary = validate_report(report)
     digest = sha256(raw).hexdigest()
-    return {**summary, "bytes_read": len(raw), "sha256": digest,
-            "sha256_matches": None if expected_sha256 is None else expected_sha256.lower() == digest}
+    matches = None if expected_sha256 is None else expected_sha256.lower() == digest
+    if summary["schema_version"] == CIRCLE_ISLAND_REPORT_VERSION and matches is False:
+        raise WorkbenchError("AUDIT_REPORT_SHA_MISMATCH", "圆岛审核报告与提供的可信 SHA-256 不符。")
+    return {**summary, "bytes_read": len(raw), "sha256": digest, "sha256_matches": matches}
