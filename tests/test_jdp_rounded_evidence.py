@@ -4,8 +4,10 @@ import asyncio
 from functools import partial
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -152,6 +154,49 @@ class JdpRoundedEvidenceTests(unittest.TestCase):
 
             with patch("engraving.mcp_bridge.request_tool", side_effect=dispatch):
                 asyncio.run(run())
+
+    def test_windows_path_and_handle_ctime_may_differ_without_file_change(self):
+        # Model CPython 3.12 on Windows, including a descriptor-only change
+        # with identical size, mtime, path, and bytes. This also runs on Linux.
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            write_fixtures(root)
+            write_manifest(root)
+            paths = {root / name for name in (MANIFEST, JDP, DXF)}
+            sources = {((st := p.stat()).st_dev, st.st_ino) for p in paths}
+            old_stat, old_fstat = Path.stat, os.fstat
+            change_handle_only = False
+
+            def times(info, ctime):
+                keys = ("st_mode", "st_ino", "st_dev", "st_size", "st_mtime_ns")
+                return SimpleNamespace(**{key: getattr(info, key) for key in keys},
+                                       st_birthtime_ns=70, st_ctime_ns=ctime)
+
+            def path_stat(path, *args, **kwargs):
+                info = old_stat(path, *args, **kwargs)
+                return times(info, 70) if path in paths else info
+
+            def handle_stat(fd):
+                info = old_fstat(fd)
+                if (info.st_dev, info.st_ino) in sources:
+                    return times(info, 90 if not change_handle_only else 91)
+                return info
+
+            def compare_then_mutate(*args, **kwargs):
+                nonlocal change_handle_only
+                result = compare_jdp_dxf_rounded_rectangle(*args, **kwargs)
+                change_handle_only = True
+                return result
+
+            with (patch("engraving.jdp_rounded_evidence._WINDOWS", True),
+                  patch.object(Path, "stat", path_stat),
+                  patch("engraving.jdp_rounded_evidence.os.fstat", side_effect=handle_stat)):
+                report = inspect_rounded_reference_evidence(root, MANIFEST)
+                self.assertTrue(report["geometry_comparison"]["within_tolerance"])
+                with patch("engraving.jdp_rounded_evidence.compare_jdp_dxf_rounded_rectangle",
+                           side_effect=compare_then_mutate):
+                    self.assert_error(root, "REFERENCE_FILE_CHANGED")
+                self.assertTrue(change_handle_only)
 
     def test_hashed_snapshot_bound_to_parser_and_changed_file_fails(self):
         with TemporaryDirectory() as tmp:

@@ -20,6 +20,10 @@
 
 软件打开相同工作区后，从 MCP 调 `inspect_rounded_reference_evidence({"path":"rounded-reference.json"})`。来源如由提供者声明为原版，`source` 写 `{"type":"declared_jdpaint","build":"5.21.3.1029"}`（示例号，不替代实际记录）；该文字不会提升验证状态。每份文件的摘要和几何都使用同一次读入的字节；发现文件或路径变化、坏版本、单位/图层不符、未知或重复键则不返回通过结果。哈希均对上但几何超差时，返回 `geometry_comparison.within_tolerance=false` 并标出偏差；切勿仅检查 MCP 外层的 `ok`。
 
+### Windows 文件变化判断（086.1）
+
+路径与文件句柄之间使用相同语义的时间字段匹配；各自前后仍核对元数据。Windows 下两种接口给出的 ctime 不同不再误报文件改动，文件句柄或路径真的发生变化仍拒绝。SHA-256 和几何分析仍绑定同一次读取的字节。
+
 ## 复测与后续验收
 
 1. 按[顺序清单](jdpaint-test-ledger.md)准备环境。在仓库根设置 `$env:PYTHONPATH = "src;tests"`，运行 `& $py -m unittest -v test_jdp_rounded_evidence.JdpRoundedEvidenceTests`；Windows 再运行 `& $py -m unittest -v test_bridge.BridgeTests.test_jdp_rounded_reference_evidence_through_desktop_stdio`。测试会自建图纸、清单和工作区。

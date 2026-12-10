@@ -19,6 +19,7 @@ MAX_MANIFEST_BYTES = 8 * 1024
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
 MAX_TOLERANCE_MM = 0.1
 _NOMINAL_ROUNDING_MM = 0.001
+_WINDOWS = os.name == "nt"
 
 
 def _require(condition: bool, reason: str) -> None:
@@ -101,8 +102,12 @@ def _resolved(workspace: Path, path: Path) -> Path:
     return resolved
 
 
-def _stamp(info: os.stat_result) -> tuple[int, ...]:
-    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+def _stamp(info: os.stat_result, *, across_interfaces: bool = False) -> tuple[int, ...]:
+    # CPython 3.12 on Windows normalizes path stat ctime to creation time,
+    # but descriptor fstat ctime can be the NTFS change time. Compare birthtime
+    # only for path-to-handle matching; keep ctime within each interface.
+    time = info.st_birthtime_ns if _WINDOWS and across_interfaces else info.st_ctime_ns
+    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, time
 
 
 def _open_readonly(name, flags):
@@ -113,13 +118,20 @@ def _open_readonly(name, flags):
 class _Snapshot:
     original: Path
     resolved: Path
-    stamp: tuple[int, ...]
+    path_stamp: tuple[int, ...]
+    handle_stamp: tuple[int, ...]
     data: bytes
 
     def check_current(self, workspace: Path) -> None:
         try:
-            same = (_resolved(workspace, self.original) == self.resolved
-                    and _stamp(self.resolved.stat()) == self.stamp)
+            def same_path() -> bool:
+                return (_resolved(workspace, self.original) == self.resolved
+                        and _stamp(self.resolved.stat()) == self.path_stamp)
+
+            same = same_path()
+            if same:
+                with open(self.resolved, "rb", opener=_open_readonly) as stream:
+                    same = _stamp(os.fstat(stream.fileno())) == self.handle_stamp and same_path()
         except (OSError, RuntimeError, WorkbenchError):
             same = False
         if not same:
@@ -138,7 +150,8 @@ def _snapshot(workspace: Path, path: Path, limit: int) -> _Snapshot:
         with open(resolved, "rb", opener=_open_readonly) as stream:
             before = os.fstat(stream.fileno())
             check(before)
-            if _stamp(visible) != _stamp(before) or _resolved(workspace, path) != resolved:
+            if (_stamp(visible, across_interfaces=True) != _stamp(before, across_interfaces=True)
+                    or _resolved(workspace, path) != resolved):
                 raise WorkbenchError("REFERENCE_FILE_CHANGED", "证据打开时文件或路径已变化。")
             data = stream.read(limit + 1)
             if _stamp(before) != _stamp(os.fstat(stream.fileno())) or len(data) != before.st_size:
@@ -147,7 +160,7 @@ def _snapshot(workspace: Path, path: Path, limit: int) -> _Snapshot:
         raise WorkbenchError("FILE_NOT_FOUND", "找不到证据清单或来源文件。") from error
     except (OSError, RuntimeError) as error:
         raise WorkbenchError("INVALID_FILE", "无法只读打开证据文件。") from error
-    saved = _Snapshot(path, resolved, _stamp(before), data)
+    saved = _Snapshot(path, resolved, _stamp(visible), _stamp(before), data)
     saved.check_current(workspace)
     return saved
 
