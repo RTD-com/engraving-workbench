@@ -124,6 +124,7 @@ MCP `check_part_measurements` 可[复核二维图纸尺寸与手填实测值](do
 - MCP `verify_rounded_reference_toolpath` 可[核对既有的圆角样件离线刀路审核文件](docs/jdp-rounded-toolpath-binding.md)是否属于这两份图纸；按三个深度逐段复算，两份图均须匹配，不重新生成刀路。
 - MCP `compare_jdp_dxf_open_line_arc_chain` 可[只读对照两份开放描线](docs/jdp-dxf-open-chain.md)的直线、真圆弧、直线，允许整链反向，报告首次超差段。
 - [双源沿线验收](docs/jdp-open-cam-roundtrip.md)逐层核对 JDP 或 R12 描线的三段离线刀心、虚拟空移与保存重开，不是设备程序。
+- [沿线审核真弧复核](docs/on-line-arc-readback.md)独立复算半径、带符号扫角和跨层一致性，通过不等于与源图相符。
 - 「文件 → 预检 DXF」和 MCP `preflight_dxf` 在不换工程、不写文件的情况下核对普通 DXF。报告文件单位来源或需显式选择的单位、模型空间类型/图层计数以及不支持的对象；问题示例最多 20 条，类型和图层各限 32 组，其余单列总数。没有有效单位时，尚未做完整的几何检查。选择与正式导入相同的 `source_unit`、`preserve_layer_state`；预检不跳过问题对象，也不自动导入。桌面可在同窗口选择[图块展开、直角旋转和文件里的等比倍率](docs/dxf-translated-blocks.md#桌面确认导入050)，重新预检通过后才可点击「按本次预检设置导入」。
 - MCP 预检与导入可显式传入 [`spline_tolerance_mm`（毫米）](docs/dxf-spline.md)，把支持的开放或闭合二维三次样条转换为保留原图层的折线。开放样条支持部分多跨度曲线；闭合仅接受首尾精确同点的单跨度。默认仍拒绝样条；可先核对预检的近似对象与顶点计数。
 - MCP 也可独立传入 [`ellipse_tolerance_mm`（毫米）](docs/dxf-ellipse.md)，预检及导入标准的二维完整 DXF 椭圆为闭合折线；保留图层和色号，不自动封闭椭圆弧。

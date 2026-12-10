@@ -4,7 +4,7 @@ from decimal import Decimal, ROUND_CEILING
 from fractions import Fraction
 from hashlib import sha256
 import json
-from math import dist, fsum, hypot, isclose, isfinite, radians, sqrt, ulp
+from math import cos, dist, fsum, hypot, isclose, isfinite, radians, sin, sqrt, ulp
 from pathlib import Path
 import re
 
@@ -17,6 +17,9 @@ from .storage import MAX_AUDIT_REPORT_BYTES, validate_cam_audit_filename
 
 _DIGEST = re.compile(r"[0-9a-fA-F]{64}")
 _DOCUMENT_ID = re.compile(r"[0-9a-f]{32}")
+# Numerical limits for v1 on-line readback, never machining tolerances.
+_ARC_ROUNDING_FLOOR_MM = 1e-9
+_ARC_ROUNDING_CEILING_MM = 1e-5
 
 
 def _require(condition, where: str, reason: str) -> None:
@@ -73,6 +76,34 @@ def _validate_stock_sweep(data, where, *, basis="ideal_circular_xy_cut_only"):
     for margin in margins.values():
         if margin is not None:
             _num(margin, where)
+
+
+def _check_on_line_arc(a, b, center, radius: float, sweep: float, where: str) -> None:
+    # Budget for subtracting quantized world coordinates, hypot, and the
+    # products/sums of a rotation. Cap it instead of accepting coarse input.
+    rounding = max(_ARC_ROUNDING_FLOOR_MM, 16 * max(ulp(value) for value in
+                                                   (*a[:2], *b[:2], *center[:2], radius)))
+    _require(rounding <= _ARC_ROUNDING_CEILING_MM, where, "坐标精度不足以独立核验圆弧。")
+    start = (a[0] - center[0], a[1] - center[1])
+    end = (b[0] - center[0], b[1] - center[1])
+    angle = radians(sweep)
+    full = abs(sweep) == 360
+    chord = 2 * radius * abs(sin(angle / 2))
+    _require(radius > 4 * rounding and (full or chord > 4 * rounding),
+             where, "圆弧过小或端点位移不可分辨。")
+    _require(abs(hypot(*start) - radius) <= rounding and abs(hypot(*end) - radius) <= rounding,
+             where, "首末端到圆心的距离与声明半径不符。")
+    c, s = cos(angle), sin(angle)
+    rotated = start if full else (start[0] * c - start[1] * s, start[0] * s + start[1] * c)
+    _require(dist(rotated, end) <= rounding, where, "按带符号扫角旋转不能到达所写末端。")
+
+
+def _arc_positions(path: dict) -> dict:
+    """Indexed by cut ordinal, not row index (later levels may start with travel)."""
+    cuts = (row for row in path["rows"] if row["motion"] == "cut")
+    return {i: (row["row_index"], (tuple(row["start_mm"][:2]), tuple(row["end_mm"][:2]),
+                                  tuple(row["center_mm"][:2]), row["radius_mm"], row["sweep_deg"]))
+            for i, row in enumerate(cuts) if row["geometry"] == "arc"}
 
 
 def _read_path(path, path_index, mode, z, previous, safe_z, where, *, circle_island=False, two_islands=False):
@@ -142,6 +173,8 @@ def _read_path(path, path_index, mode, z, previous, safe_z, where, *, circle_isl
                 radius = _num(row["radius_mm"], location)
                 sweep = _num(row["sweep_deg"], location)
                 _require(center[2] == z and radius > 0 and 0 < abs(sweep) <= 360, location, "圆弧字段无效。")
+                if mode == "on_line":
+                    _check_on_line_arc(a, b, center, radius, sweep, location)
                 cut_lengths.append(radius * radians(abs(sweep)))
             else:
                 cut_lengths.append(dist(a, b))
@@ -535,6 +568,7 @@ def validate_report(report) -> dict:
     _require(type(levels) is list and levels, "报告", "缺少深度层。")
     rows, path_count = 0, 0
     signature = None
+    on_line_reference_arcs = []
     previous, safe_z, prior_z = None, None, 0
     for level_index, level in enumerate(levels):
         label = f"levels[{level_index}]"
@@ -598,6 +632,16 @@ def validate_report(report) -> dict:
                     _require(hole not in seen_holes, where, "同一深度层重复孔心。")
                     seen_holes.add(hole)
                     entry += (hole,)
+            if mode == "on_line":
+                arcs = _arc_positions(path)
+                if level_index == 0:
+                    on_line_reference_arcs.append({i: geometry for i, (_, geometry) in arcs.items()})
+                elif path_index < len(on_line_reference_arcs):
+                    first = on_line_reference_arcs[path_index]
+                    for i, (row_index, geometry) in arcs.items():
+                        _require(geometry == first.get(i), f"{where}.rows[{row_index}]",
+                                 "圆弧的 XY 几何或方向与第一层不一致。")
+                    _require(arcs.keys() == first.keys(), where, "与第一层相比缺少圆弧段。")
             entries.append(entry)
             path_count += 1
         if signature is None:

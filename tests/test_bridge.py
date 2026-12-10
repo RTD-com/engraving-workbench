@@ -347,6 +347,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_on_line_arc_readback_through_desktop_stdio(self):
+        from functools import partial
+        from test_on_line_arc_readback import exercise_on_line_arc_readback
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_on_line_arc_readback(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_jdp_open_cam_roundtrip_through_two_desktops(self):
         from functools import partial
         from test_jdp_open_cam_roundtrip import exercise_open_cam_roundtrip
