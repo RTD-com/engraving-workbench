@@ -712,6 +712,10 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         cam_audit.validate_options(plan_hash, level_index, path_index, offset, limit)
         result = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash)
+        if (result["parameters"]["mode"] == cam_audit.PLAIN_RECTANGLE_MODE
+                and result.get("verification") == cam_audit.TWO_ISLAND_VERIFICATION):
+            pair = cam_audit.two_island_evidence(result, self._cam_entities(doc, entity_ids))
+            return cam_audit.audit_page(result, level_index, path_index, offset, limit, two_islands=pair)
         evidence = self._circle_island_audit_evidence(result, doc, entity_ids)
         return cam_audit.audit_page(result, level_index, path_index, offset, limit, circle_island=evidence)
 
