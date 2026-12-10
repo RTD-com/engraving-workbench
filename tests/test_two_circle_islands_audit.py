@@ -120,7 +120,8 @@ async def exercise_two_circle_islands(test, request, workspace):
     three = await ok("cam_preview", **triplet)
     await rejects("AUDIT_UNSUPPORTED", "cam_audit", **triplet, **sample, plan_hash=three["plan_hash"])
     await rejects("POCKET_ISLAND_CLEARANCE", "cam_preview", **(query | {"entity_ids": [left, outer, crowding]}))
-    await rejects("AUDIT_UNSUPPORTED", "cam_export_audit_json", **bound, output_path="two-islands.cam-audit.json")
+    await rejects("AUDIT_UNSUPPORTED", "cam_export_audit_json", **triplet, plan_hash=three["plan_hash"],
+                  output_path="three-islands.cam-audit.json")
     test.assertEqual(await ok("get_document"), doc)
     moved = await ok("move_entities", entity_ids=[left], delta_mm=[1, 0], **guard(doc))
     await rejects("STALE_DOCUMENT", "cam_audit", **bound, **sample)

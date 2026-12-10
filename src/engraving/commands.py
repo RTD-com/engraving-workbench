@@ -712,12 +712,17 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         cam_audit.validate_options(plan_hash, level_index, path_index, offset, limit)
         result = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash)
-        if (result["parameters"]["mode"] == cam_audit.PLAIN_RECTANGLE_MODE
-                and result.get("verification") == cam_audit.TWO_ISLAND_VERIFICATION):
-            pair = cam_audit.two_island_evidence(result, self._cam_entities(doc, entity_ids))
+        pair = self._two_islands_audit_evidence(result, doc, entity_ids)
+        if pair is not None:
             return cam_audit.audit_page(result, level_index, path_index, offset, limit, two_islands=pair)
         evidence = self._circle_island_audit_evidence(result, doc, entity_ids)
         return cam_audit.audit_page(result, level_index, path_index, offset, limit, circle_island=evidence)
+
+    def _two_islands_audit_evidence(self, preview, doc, entity_ids):
+        if (preview["parameters"]["mode"] == cam_audit.PLAIN_RECTANGLE_MODE
+                and preview.get("verification") == cam_audit.TWO_ISLAND_VERIFICATION):
+            return cam_audit.two_island_evidence(preview, self._cam_entities(doc, entity_ids))
+        return None
 
     def _circle_island_audit_evidence(self, preview, doc, entity_ids):
         if (preview["parameters"]["mode"] == cam_audit.PLAIN_RECTANGLE_MODE
@@ -742,8 +747,12 @@ class Commands:
         storage.validate_cam_audit_filename(path)
         preview = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash)
         evidence = self._circle_island_audit_evidence(preview, doc, entity_ids)
-        report = (cam_audit.audit_report(preview) if evidence is None else
-                  cam_audit.audit_report(preview, circle_island=evidence))
+        if evidence is not None:
+            report = cam_audit.audit_report(preview, circle_island=evidence)
+        elif (pair := self._two_islands_audit_evidence(preview, doc, entity_ids)) is not None:
+            report = cam_audit.audit_report(preview, two_islands=pair)
+        else:
+            report = cam_audit.audit_report(preview)
         if report["mode"] in cam_audit.PREVALIDATED_REPORT_MODES:
             from .cam_audit_verify import validate_report
             validate_report(report)

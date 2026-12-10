@@ -388,7 +388,7 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def cam_export_audit_json(output_path: str, entity_ids: list[str], spec: CamPreviewInput,
                               document_id: str, expected_revision: NonNegativeInt, plan_hash: str) -> dict[str, Any]:
-        """将线上、闭环、U/L 单凹口、矩形单圆岛、无岛矩形/圆形或等刀径钻孔归档为离线 .cam-audit.json；不含机床指令。"""
+        """将线上、闭环、U/L 单凹口、矩形单/双圆岛、无岛矩形/圆形或等刀径钻孔归档为离线 .cam-audit.json；不含机床指令。"""
         return call("cam_export_audit_json", output_path=output_path, entity_ids=entity_ids,
                     spec=spec.model_dump(exclude_none=True, exclude_unset=True), document_id=document_id,
                     expected_revision=expected_revision, plan_hash=plan_hash)
