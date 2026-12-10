@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 ENTITY_PAGE_LIMIT = 100
 MAX_SAVED_CAM_OPERATIONS = 100
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
-FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "cam_verify_audit_json", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
+FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "save_part_measurement_report",
@@ -350,6 +350,11 @@ class Commands:
                 "document_id": current["document_id"], "revision": current["revision"],
                 "geometry_sha256": binding, "check_count": current["check_count"],
                 "all_passed": current["all_passed"]}
+
+    def verify_part_measurement_report(self, path: Path | str, expected_sha256: str | None = None) -> dict:
+        from .part_measurement_verify import verify_part_measurement_report
+
+        return verify_part_measurement_report(Path(path), expected_sha256)
 
     def snap_point(self, document_id: str, point_mm, tolerance_mm, kinds=None) -> dict:
         doc = self._check(document_id)
