@@ -439,6 +439,15 @@ def make_server(workspace: Path) -> MCPServer:
                     units=units, checks=[row.model_dump() for row in checks])
 
     @server.strict_tool
+    def save_part_measurement_report(
+        output_path: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt, units: Literal["mm"],
+        checks: Annotated[list[PartMeasurementInput], Field(min_length=1, max_length=MAX_MEASUREMENT_CHECKS)],
+    ) -> dict[str, Any]:
+        """将当前图纸与手填数值的二维复核另存为新的 .part-measurements.json，不修改工程、不出机床程序。"""
+        return call("save_part_measurement_report", output_path=output_path, document_id=document_id,
+                    expected_revision=expected_revision, units=units, checks=[row.model_dump() for row in checks])
+
+    @server.strict_tool
     def cam_check_setup(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """只读对照第一道已存工序的原点、毛坯和虚拟安全高度；标记过期，不重算或验证上机安全。"""
         return call("cam_check_setup", document_id=document_id, expected_revision=expected_revision)

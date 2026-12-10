@@ -561,6 +561,41 @@ def write_cam_audit_json(report: dict, path: Path) -> dict:
     return {"filename": path.name, "bytes_written": size, "sha256": sha256(raw).hexdigest()}
 
 
+PART_MEASUREMENT_REPORT_SUFFIX = ".part-measurements.json"
+MAX_PART_MEASUREMENT_REPORT_BYTES = 256 * 1024
+_WINDOWS_DEVICE_STEMS = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+    f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "123456789¹²³"
+}
+
+
+def validate_part_measurement_report_filename(path: Path) -> None:
+    name = path.name
+    stem = name[:-len(PART_MEASUREMENT_REPORT_SUFFIX)]
+    if (not name.endswith(PART_MEASUREMENT_REPORT_SUFFIX) or not stem.strip(". ")
+            or any(ord(c) < 32 or c in '<>:"/\\|?*' for c in name)
+            or name.split(".", 1)[0].rstrip(" ").upper() in _WINDOWS_DEVICE_STEMS):
+        raise WorkbenchError("INVALID_FILE", "请用普通文件名，扩展名须为小写 .part-measurements.json。")
+
+
+def write_part_measurement_report(report: dict, path: Path) -> dict:
+    validate_part_measurement_report_filename(path)
+    try:
+        payload = json.dumps(report, ensure_ascii=False, allow_nan=False, sort_keys=True,
+                             separators=(",", ":")) + "\n"
+        raw = payload.encode("utf-8")
+    except (ValueError, UnicodeError) as error:
+        raise WorkbenchError("INVALID_MEASUREMENTS", "量测记录包含无法保存的文字或数字。") from error
+    if len(raw) > MAX_PART_MEASUREMENT_REPORT_BYTES:
+        raise WorkbenchError("MEASUREMENT_REPORT_LIMIT", "量测记录超过 256 KiB，未写入。")
+
+    def verify(temporary):
+        if temporary.read_bytes() != raw:
+            raise WorkbenchError("IO_ERROR", "量测记录落盘内容与预期不符。")
+
+    size = _atomic_write(path, lambda stream: stream.write(payload), verify=verify)
+    return {"filename": path.name, "bytes_written": size, "sha256": sha256(raw).hexdigest()}
+
+
 def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> int:
     if not path.name.lower().endswith(".cad.json"):
         raise WorkbenchError("INVALID_FILE", "工程文件名应以 .cad.json 结尾。")

@@ -34,6 +34,7 @@ TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
 FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "cam_verify_audit_json", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
+    "save_part_measurement_report",
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
@@ -332,6 +333,23 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         report = part_measurements.compare(doc.drawing.entities, units, checks)
         return {"document_id": doc.id, "revision": doc.revision, **report}
+
+    def save_part_measurement_report(self, output_path: Path | str, *, document_id: str, expected_revision: int,
+                                     units: str, checks: list[dict]) -> dict:
+        current = self.check_part_measurements(document_id=document_id, expected_revision=expected_revision,
+                                               units=units, checks=checks)
+        if not current["checks"]:
+            raise WorkbenchError("EMPTY_MEASUREMENT_REPORT", "没有检查项，未写入量测记录。")
+        ids = sorted({key for row in current["checks"] for key in row["entity_ids"]})
+        selected = self._entities(self.document, ids)
+        binding = cam.geometry_fingerprint(selected)
+        report = {"format": "engraving-workbench-part-measurements", "schema_version": 1,
+                  "measurement_source": "manual_input_only", "geometry_sha256": binding, **current}
+        written = storage.write_part_measurement_report(report, Path(output_path))
+        return {**written, "schema_version": report["schema_version"], "scope": report["scope"],
+                "document_id": current["document_id"], "revision": current["revision"],
+                "geometry_sha256": binding, "check_count": current["check_count"],
+                "all_passed": current["all_passed"]}
 
     def snap_point(self, document_id: str, point_mm, tolerance_mm, kinds=None) -> dict:
         doc = self._check(document_id)
@@ -1493,7 +1511,7 @@ class Commands:
                     raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请选择当前项目中的路径。")
                 params["path"] = path
             if name in {"relief_export_obj", "relief_crop_png", "relief_export_level_dxf",
-                        "relief_export_batch_dxf", "cam_export_audit_json"}:
+                        "relief_export_batch_dxf", "cam_export_audit_json", "save_part_measurement_report"}:
                 workspace = workspace.resolve()
                 supplied = params["output_path"]
                 if not isinstance(supplied, str) or not supplied.strip():
