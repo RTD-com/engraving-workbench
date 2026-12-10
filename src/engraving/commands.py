@@ -44,6 +44,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_polyline_engraving_depth_profile", "inspect_arc_engraving_depth_profile",
     "inspect_mixed_trace_engraving_depth_profile", "render_mixed_trace_engraving_depth_review",
     "save_mixed_trace_depth_recipe", "inspect_saved_mixed_trace_depth_recipe",
+    "inspect_mixed_trace_v_groove_width",
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
@@ -477,6 +478,18 @@ class Commands:
             work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions,
         )
         return render_review(report)
+
+    def inspect_mixed_trace_v_groove_width(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, anchors: list[dict], cone: dict, sample_fractions: list[float] | None = None,
+    ) -> dict:
+        from .mixed_v_groove_width import inspect_widths
+
+        report = self.inspect_mixed_trace_engraving_depth_profile(
+            document_id=document_id, expected_revision=expected_revision, entity_id=entity_id,
+            work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions,
+        )
+        return inspect_widths(report, cone)
 
     def save_mixed_trace_depth_recipe(
         self, *, workspace: Path, output_path: str, document_id: str, expected_revision: int,
