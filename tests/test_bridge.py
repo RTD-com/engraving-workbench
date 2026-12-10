@@ -357,6 +357,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_line_depth_profile_through_desktop_stdio(self):
+        from functools import partial
+        from test_line_depth_profile import exercise_line_depth
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_line_depth(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_open_source_audit_through_desktop_stdio(self):
         from functools import partial
         from test_jdp_open_audit import exercise_open_source_binding

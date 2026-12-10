@@ -15,6 +15,7 @@ from .commands import ENTITY_PAGE_LIMIT
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
 from .jdp_dxf_compare import MAX_COMPARE_TOLERANCE_MM, MAX_DXF_COMPARE_LAYER, MIN_COMPARE_TOLERANCE_MM
 from .jdp_rounded_evidence import MAX_PATH_CHARS as REFERENCE_MAX_PATH_CHARS
+from .line_depth_profile import MAX_DEPTH_ANCHORS, MAX_DEPTH_SAMPLES, MAX_GEOMETRY_MM
 from .local_ipc import request_tool
 from .part_measurements import (
     MAX_ENTITY_ID_LENGTH, MAX_LENGTH_MM, MAX_MEASUREMENT_CHECKS, MAX_TOLERANCE_MM, MIN_LENGTH_MM, MeasurementKind,
@@ -29,6 +30,18 @@ type NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
 type CamMode = Literal["on_line", "closed_profile", "pocket_raster", "round_pocket",
                        "annular_pocket", "eccentric_pocket", "convex_pocket", "notched_pocket",
                        "corner_pocket", "drill_points"]
+
+
+type DepthFraction = Annotated[StrictFloat, Field(ge=0, le=1, allow_inf_nan=False)]
+type DepthCoordinate = Annotated[StrictFloat, Field(ge=-MAX_GEOMETRY_MM, le=MAX_GEOMETRY_MM,
+                                                   allow_inf_nan=False)]
+
+
+class LineDepthAnchorInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    fraction: DepthFraction
+    depth_mm: Annotated[StrictFloat, Field(ge=0, le=MAX_GEOMETRY_MM, allow_inf_nan=False)]
 
 
 class TraceCalibrationInput(BaseModel):
@@ -534,6 +547,20 @@ def make_server(workspace: Path) -> MCPServer:
         """只读将图纸矩形宽高、圆径或圆心距与手填实测毫米值比较；留空标未量测，不证明实物合格。"""
         return call("check_part_measurements", document_id=document_id, expected_revision=expected_revision,
                     units=units, checks=[row.model_dump() for row in checks])
+
+    @server.strict_tool
+    def inspect_line_engraving_depth_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)],
+        expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """只读查看单条直线的变深几何剖面，按源起终点及用户锚点插值，不生成刀路指令。"""
+        return call("inspect_line_engraving_depth_profile", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors], sample_fractions=sample_fractions)
 
     @server.strict_tool
     def save_part_measurement_report(
