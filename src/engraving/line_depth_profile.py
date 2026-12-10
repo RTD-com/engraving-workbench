@@ -35,15 +35,7 @@ def _check_spacing(fractions: list[float], length: float, field: str) -> None:
         raise WorkbenchError("INVALID_DEPTH_PROFILE", f"{field}比例须严格递增、不得重复或过近。")
 
 
-def inspect_line(line: Line, *, work_origin_mm: Point, anchors: list[dict],
-                 sample_fractions: list[float] | None = None) -> dict:
-    if not isinstance(line, Line):
-        raise WorkbenchError("UNSUPPORTED_DEPTH_PROFILE_GEOMETRY", "变深剖面只支持单条二维直线。")
-    start, end = _xy(line.start, "直线起点"), _xy(line.end, "直线末点")
-    origin = _xy(work_origin_mm, "工件原点")
-    length = dist(start, end)
-    if length < MIN_SPACING_MM:
-        raise WorkbenchError("DEGENERATE_DEPTH_PROFILE_LINE", "直线长度不足以区分变深剖面的端点。")
+def _profile_inputs(anchors, sample_fractions, length: float) -> tuple[list[float], list[float], list[float]]:
     if type(anchors) is not list or not 2 <= len(anchors) <= MAX_DEPTH_ANCHORS:
         raise WorkbenchError("INVALID_DEPTH_PROFILE", f"请提供 2 至 {MAX_DEPTH_ANCHORS} 个深度锚点。")
     fractions, depths = [], []
@@ -62,6 +54,30 @@ def inspect_line(line: Line, *, work_origin_mm: Point, anchors: list[dict],
     samples = [_number(t, 0, 1, f"抽查 {i} 比例") for i, t in enumerate(sample_fractions)]
     _check_spacing(samples, length, "抽查")
 
+    return fractions, depths, samples
+
+
+def _depth_at(t: float, fractions: list[float], depths: list[float]) -> float:
+    i = bisect_right(fractions, t) - 1
+    if fractions[i] == t:
+        return depths[i]
+    if depths[i] == depths[i + 1]:
+        return depths[i]
+    progress = (t - fractions[i]) / (fractions[i + 1] - fractions[i])
+    return (1 - progress) * depths[i] + progress * depths[i + 1]
+
+
+def inspect_line(line: Line, *, work_origin_mm: Point, anchors: list[dict],
+                 sample_fractions: list[float] | None = None) -> dict:
+    if not isinstance(line, Line):
+        raise WorkbenchError("UNSUPPORTED_DEPTH_PROFILE_GEOMETRY", "变深剖面只支持单条二维直线。")
+    start, end = _xy(line.start, "直线起点"), _xy(line.end, "直线末点")
+    origin = _xy(work_origin_mm, "工件原点")
+    length = dist(start, end)
+    if length < MIN_SPACING_MM:
+        raise WorkbenchError("DEGENERATE_DEPTH_PROFILE_LINE", "直线长度不足以区分变深剖面的端点。")
+    fractions, depths, samples = _profile_inputs(anchors, sample_fractions, length)
+
     a = (start[0] - origin[0], start[1] - origin[1])
     b = (end[0] - origin[0], end[1] - origin[1])
     dx, dy = end[0] - start[0], end[1] - start[1]
@@ -69,15 +85,6 @@ def inspect_line(line: Line, *, work_origin_mm: Point, anchors: list[dict],
     def at(t: float, depth: float) -> dict:
         xy = a if t == 0 else b if t == 1 else (a[0] + dx * t, a[1] + dy * t)
         return {"fraction": t, "distance_mm": length * t, "work_xy_mm": list(xy), "depth_mm": depth}
-
-    def depth_at(t: float) -> float:
-        i = bisect_right(fractions, t) - 1
-        if fractions[i] == t:
-            return depths[i]
-        if depths[i] == depths[i + 1]:
-            return depths[i]
-        progress = (t - fractions[i]) / (fractions[i + 1] - fractions[i])
-        return (1 - progress) * depths[i] + progress * depths[i + 1]
 
     points = [at(fraction, depth) for fraction, depth in zip(fractions, depths, strict=True)]
     return {
@@ -94,6 +101,6 @@ def inspect_line(line: Line, *, work_origin_mm: Point, anchors: list[dict],
         "anchors": points,
         "segments": [{"segment_index": i, "start": first, "end": second}
                      for i, (first, second) in enumerate(zip(points, points[1:]))],
-        "samples": [at(t, depth_at(t)) for t in samples],
+        "samples": [at(t, _depth_at(t, fractions, depths)) for t in samples],
         "machine_acceptance": "not_assessed",
     }

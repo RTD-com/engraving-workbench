@@ -563,6 +563,20 @@ def make_server(workspace: Path) -> MCPServer:
                     anchors=[row.model_dump() for row in anchors], sample_fractions=sample_fractions)
 
     @server.strict_tool
+    def inspect_polyline_engraving_depth_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)],
+        expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """只读查看开放直段多段线的变深几何剖面，保留所有原始转角。"""
+        return call("inspect_polyline_engraving_depth_profile", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors], sample_fractions=sample_fractions)
+
+    @server.strict_tool
     def save_part_measurement_report(
         output_path: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt, units: Literal["mm"],
         checks: Annotated[list[PartMeasurementInput], Field(min_length=1, max_length=MAX_MEASUREMENT_CHECKS)],
