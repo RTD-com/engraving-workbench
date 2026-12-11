@@ -447,6 +447,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_extended_trace_handoff_through_desktop_stdio(self):
+        from functools import partial
+        from test_extended_trace_handoff import exercise_extended_trace_handoff
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_extended_trace_handoff(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_extended_trace_depth_schedule_through_desktop_stdio(self):
         from functools import partial
         from test_extended_trace_depth_schedule import exercise_extended_trace_depth_schedule

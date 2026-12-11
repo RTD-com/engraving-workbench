@@ -11,7 +11,7 @@ from .document import WorkbenchError
 from .extended_mixed_trace_depth import _checked_extended_mixed_trace
 from .geometry import ArcSpan, Point
 from .jdp_dxf_compare import _arc_deviations
-from .jdp_rounded_evidence import _snapshot, _workspace_path
+from .jdp_rounded_evidence import _Snapshot, _snapshot, _workspace_path
 from .line_depth_profile import _xy
 from .segments import Segment
 from .storage import validate_cam_audit_filename
@@ -90,8 +90,9 @@ def _compare(edge: Segment, row: dict, where: str) -> tuple[float, float, float,
     return bound, length_delta, center_delta, radius_delta, sweep_delta, length
 
 
-def verify_extended_trace_audit(workspace: Path, *, geometry, entity_id: str, audit_path: str,
-                                expected_audit_sha256: str, expected_work_origin_mm) -> dict:
+def _verify_extended_trace_audit_evidence(workspace: Path, *, geometry, entity_id: str, audit_path: str,
+                                          expected_audit_sha256: str, expected_work_origin_mm
+                                          ) -> tuple[dict, _Snapshot]:
     origin = _xy(expected_work_origin_mm, "调用者的工件原点")
     if type(expected_audit_sha256) is not str or fullmatch(r"[a-fA-F0-9]{64}", expected_audit_sha256) is None:
         raise WorkbenchError("INVALID_ARGUMENT", "请提供独立可信的 64 位 SHA-256。")
@@ -135,12 +136,7 @@ def verify_extended_trace_audit(workspace: Path, *, geometry, entity_id: str, au
                  and abs(row_path["cut_length_mm"] - total) <= XY_TOLERANCE_MM,
                  f"{label}：有序切段总长与原图不符。")
 
-    try:
-        _plain_file(workspace, path)
-        snapshot.check_current(workspace)
-    except WorkbenchError as error:
-        raise WorkbenchError("EXTENDED_TRACE_AUDIT_FILE_CHANGED", "复核期间审核报告或路径已改变。") from error
-    return {
+    result = {
         "scope": "offline_four_segment_source_audit_only", "schema_version": summary["schema_version"],
         "units": "mm", "entity_id": entity_id, "source_identity": "not_verified",
         "report_sha256": digest, "sha256_matches": True, "report_structure_valid": True, "geometry_matches": True,
@@ -153,3 +149,22 @@ def verify_extended_trace_audit(workspace: Path, *, geometry, entity_id: str, au
         "max_arc_sweep_delta_deg": maxima[4], "xy_tolerance_mm": XY_TOLERANCE_MM,
         "sweep_tolerance_deg": SWEEP_TOLERANCE_DEG, "machine_acceptance": "not_assessed",
     }
+    return result, snapshot
+
+
+def _check_audit_current(workspace: Path, snapshot: _Snapshot) -> None:
+    try:
+        _plain_file(workspace, snapshot.original)
+        snapshot.check_current(workspace)
+    except WorkbenchError as error:
+        raise WorkbenchError("EXTENDED_TRACE_AUDIT_FILE_CHANGED", "复核期间审核报告或路径已改变。") from error
+
+
+def verify_extended_trace_audit(workspace: Path, *, geometry, entity_id: str, audit_path: str,
+                                expected_audit_sha256: str, expected_work_origin_mm) -> dict:
+    result, snapshot = _verify_extended_trace_audit_evidence(
+        workspace, geometry=geometry, entity_id=entity_id, audit_path=audit_path,
+        expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
+    )
+    _check_audit_current(workspace.resolve(), snapshot)
+    return result
