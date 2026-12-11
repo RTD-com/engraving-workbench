@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 from math import inf
 
+from . import pocket
 from .document import Entity, WorkbenchError
 from .geometry import (
     Arc, Polyline, arc_span, bounds_of, geometry_dict, geometry_type, number, point, translate, validate_extents,
@@ -49,14 +50,14 @@ def parameters(spec: dict) -> dict:
     if not isinstance(spec, dict):
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数必须是对象。")
     required = {"mode", "tool_diameter_mm", "depth_mm", "max_stepdown_mm", "safety_z_mm", "stock_bounds_mm"}
-    if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation"}:
+    if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm"}:
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数缺失或包含未知字段。")
     mode = spec["mode"]
-    if mode not in ("on_line", "closed_profile"):
-        raise WorkbenchError("INVALID_ARGUMENT", "只支持线上走线和闭环轮廓。")
+    if mode not in ("on_line", "closed_profile", "pocket_raster"):
+        raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓和单圆岛口袋。")
     compensation = spec.get("compensation", "auto" if mode == "closed_profile" else "none")
-    if compensation not in ("auto", "inside", "outside", "none") or (mode == "on_line" and compensation != "none"):
-        raise WorkbenchError("INVALID_ARGUMENT", "线上模式不能附加补偿，闭环请指定有效补偿方式。")
+    if compensation not in ("auto", "inside", "outside", "none") or (mode != "closed_profile" and compensation != "none"):
+        raise WorkbenchError("INVALID_ARGUMENT", "只有闭环轮廓支持显式补偿；口袋自动保留外框和岛。")
     try:
         diameter, depth, step, safe_z = (number(spec[k]) for k in
                                         ("tool_diameter_mm", "depth_mm", "max_stepdown_mm", "safety_z_mm"))
@@ -67,9 +68,20 @@ def parameters(spec: dict) -> dict:
         raise WorkbenchError("INVALID_ARGUMENT", "刀径、深度、分层上限必须为有效正值。")
     if not EPSILON < safe_z <= 1_000_000:
         raise WorkbenchError("INVALID_SAFE_Z", "安全平面必须高于毛坯顶面 Z=0。")
-    return dict(mode=mode, compensation=compensation, tool_diameter_mm=diameter, depth_mm=depth, max_stepdown_mm=step,
-                safety_z_mm=safe_z, stock_bounds_mm=list(_box(spec["stock_bounds_mm"])),
-                work_origin_mm=list(origin))
+    result = dict(mode=mode, compensation=compensation, tool_diameter_mm=diameter, depth_mm=depth, max_stepdown_mm=step,
+                  safety_z_mm=safe_z, stock_bounds_mm=list(_box(spec["stock_bounds_mm"])),
+                  work_origin_mm=list(origin))
+    if mode == "pocket_raster":
+        try:
+            stepover = number(spec.get("stepover_mm"))
+        except (ValueError, OverflowError) as exc:
+            raise WorkbenchError("INVALID_STEPOVER", "口袋需要明确毫米横向步距。") from exc
+        if not EPSILON < stepover <= diameter:
+            raise WorkbenchError("INVALID_STEPOVER", "步距必须大于零且不超过刀径。")
+        result["stepover_mm"] = stepover
+    elif "stepover_mm" in spec:
+        raise WorkbenchError("INVALID_STEPOVER", "只有口袋模式接受步距。")
+    return result
 
 
 def _relations(shapes, *, output=False):
@@ -126,12 +138,18 @@ def _require_edges(identifier, geometry):
 
 
 def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
-    if mode not in ("on_line", "closed_profile"):
+    if mode not in ("on_line", "closed_profile", "pocket_raster"):
         raise WorkbenchError("INVALID_ARGUMENT", "未知刀路模式。")
     if not entities or len({e.id for e in entities}) != len(entities):
         raise WorkbenchError("INVALID_ARGUMENT", "请选择非空且不重复的对象。")
     if len(entities) > MAX_SEGMENTS or sum(_segment_count(e.geometry) for e in entities) > MAX_SEGMENTS:
         raise WorkbenchError("TOO_COMPLEX", f"一次预览最多支持 {MAX_SEGMENTS} 个几何段。")
+    if mode == "pocket_raster":
+        border, island = pocket.identify(entities)
+        return {"units": "mm", "contours": [
+            {"entity_id": border.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
+            {"entity_id": island.id, "closed": True, "nesting_depth": 1, "role": "pocket_island"},
+        ]}
     shapes = [(e.id, e.geometry) for e in entities]
     for identifier, geometry in shapes:
         edges = _require_edges(identifier, geometry)
@@ -155,8 +173,16 @@ def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
     ]}
 
 
-def preview(entities: list[Entity], spec: dict) -> dict:
-    spec = parameters(spec)
+def _cutter_bounds(identifier, geometry, stock_bounds):
+    bb = bounds_of(geometry)
+    left, bottom, right, top = stock_bounds
+    if (bb.min_x < left - EPSILON or bb.min_y < bottom - EPSILON
+            or bb.max_x > right + EPSILON or bb.max_y > top + EPSILON):
+        raise WorkbenchError("OUT_OF_BOUNDS", f"对象 {identifier} 的刀心超出毛坯检查范围。")
+    return bb
+
+
+def _contour_paths(entities, spec):
     mode = spec["mode"]
     contour_rows = inspect(entities, mode)["contours"]
     xy_offset = tuple(-v for v in spec["work_origin_mm"])
@@ -180,11 +206,7 @@ def preview(entities: list[Entity], spec: dict) -> dict:
                 _ring(geom)
             except (ValueError, WorkbenchError) as exc:
                 raise WorkbenchError("OFFSET_COLLAPSE", f"对象 {entity.id} 无法生成单一补偿轮廓。{exc}") from exc
-        bb = bounds_of(geom)
-        left, bottom, right, top = spec["stock_bounds_mm"]
-        if (bb.min_x < left - EPSILON or bb.min_y < bottom - EPSILON
-                or bb.max_x > right + EPSILON or bb.max_y > top + EPSILON):
-            raise WorkbenchError("OUT_OF_BOUNDS", f"对象 {entity.id} 的刀心超出毛坯检查范围。")
+        bb = _cutter_bounds(entity.id, geom, spec["stock_bounds_mm"])
         coords.append((row, geom, side, bb, edges))
     if mode == "closed_profile":
         try:
@@ -194,6 +216,24 @@ def preview(entities: list[Entity], spec: dict) -> dict:
         if new_depths != [row["nesting_depth"] for row in contour_rows]:
             raise WorkbenchError("OFFSET_COLLAPSE", "补偿后轮廓包含关系发生变化。")
         coords.sort(key=lambda item: -(item[0]["nesting_depth"] or 0))
+    return coords
+
+
+def preview(entities: list[Entity], spec: dict) -> dict:
+    spec = parameters(spec)
+    mode = spec["mode"]
+    if mode == "pocket_raster":
+        border, island, lines = pocket.raster_lines(entities, spec["tool_diameter_mm"] / 2,
+                                                   spec["stepover_mm"], tuple(spec["work_origin_mm"]))
+        coords = []
+        for row, line in lines:
+            details = {"entity_id": border.id, "island_entity_id": island.id, "scan_row": row,
+                       "closed": False, "nesting_depth": None, "role": "pocket_scan"}
+            edges = _require_edges(border.id, line)
+            bb = _cutter_bounds(border.id, line, spec["stock_bounds_mm"])
+            coords.append((details, line, "keep_island", bb, edges))
+    else:
+        coords = _contour_paths(entities, spec)
 
     depth = Decimal(str(spec["depth_mm"]))
     step = Decimal(str(spec["max_stepdown_mm"]))
@@ -228,4 +268,6 @@ def preview(entities: list[Entity], spec: dict) -> dict:
             last_xy = end
         levels.append({"z_mm": z, "paths": paths})
     return {"schema_version": 1, "scope": "offline_preview_only", "units": "mm",
-            "verification": "cutter_center_xy_bounds_only", "parameters": spec, "levels": levels}
+            "verification": ("analytic_2d_circle_island_clearance" if mode == "pocket_raster"
+                             else "cutter_center_xy_bounds_only"),
+            "parameters": spec, "levels": levels}

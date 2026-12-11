@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import tempfile
+from time import monotonic
 import unittest
 from unittest.mock import patch
 
@@ -52,15 +53,17 @@ class TraceDesktopTests(unittest.TestCase):
         self.assertIsNotNone(load_image, "工作台缺少图片描线入口")
         return load_image(self.image, settings=settings)
 
-    def await_state(self, job_id, expected):
-        for _ in range(200):
+    def await_state(self, job_id, expected, *, timeout=3.0):
+        deadline = monotonic() + timeout
+        while True:
             state = self.window.trace.get_image_trace(job_id)
             if state["status"] == expected:
                 return state
             if state["status"] in {"failed", "cancelled", "stale"}:
                 self.fail(f"描线任务提前终止: {state}")
+            if monotonic() >= deadline:
+                self.fail(f"描线任务在 {timeout:g}s 内未进入 {expected}: {state}")
             QTest.qWait(10)
-        self.fail(f"描线任务未进入 {expected}: {state}")
 
     def test_calibration_picks_follow_source_pixels_after_zoom(self):
         started = self.load()
@@ -136,11 +139,12 @@ class TraceDesktopTests(unittest.TestCase):
         self.assertTrue(image.save(str(self.image)))
 
         job = self.load()
-        loaded = self.await_state(job["job_id"], "loaded")
+        # Decoding the 8.1 MP source can take several seconds on Windows CI.
+        loaded = self.await_state(job["job_id"], "loaded", timeout=15.0)
         self.assertEqual(loaded["image_size"], [3000, 2700])
         self.assertTrue(self.window.trace_panel.roi_button.isEnabled())
         self.window.trace_panel._restart(roi=(0, 0, 180, 125))
-        review = self.await_state(self.window.trace.job.id, "review")
+        review = self.await_state(self.window.trace.job.id, "review", timeout=15.0)
         self.assertEqual([p["closed"] for p in review["paths"]], [True])
 
     def test_late_review_issues_are_paged_and_locatable(self):
