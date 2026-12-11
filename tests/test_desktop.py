@@ -367,6 +367,7 @@ class DesktopTests(unittest.TestCase):
                 self.assertTrue(tab._hover.isActive())
                 leave(tab)
                 self.assertFalse(tab._hover.isActive())
+                self.assertFalse(tab.menu().isVisible())
                 enter(tab)
                 try:
                     deadline = monotonic() + 1.5
