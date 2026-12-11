@@ -1,10 +1,11 @@
 """Conservative cutter-centre raster previews for supported pocket profiles."""
+from collections.abc import Iterable
 from decimal import Decimal, ROUND_CEILING
 from fractions import Fraction
-from math import ceil, hypot, sqrt
+from math import ceil, fsum, hypot, isfinite, sqrt
 
 from .document import Entity, WorkbenchError
-from .geometry import Bounds, Circle, Line, Point, Polyline, bounds_of
+from .geometry import Bounds, Circle, Line, Point, Polyline, bounds_of, translate
 from .segments import EPSILON
 
 MAX_SCAN_ROWS = 250
@@ -38,6 +39,42 @@ def identify(entities: list[Entity]) -> tuple[Entity, list[Entity]]:
             raise WorkbenchError("POCKET_ISLAND_OUTSIDE", "圆岛必须严格位于矩形内部，不可接触外框。")
     return boundary, islands
 
+
+def _drawing_delta(value: float, origin: float, reference: float) -> float:
+    # Compare the represented work coordinate with the original drawing coordinate.
+    try:
+        return fsum((value, origin, -reference))
+    except (OverflowError, ValueError) as exc:
+        raise WorkbenchError("DEGENERATE_GEOMETRY", "口袋工件坐标超出可表示范围。") from exc
+
+
+def _validate_scan_rows(runs: Iterable[tuple[int, Line]], box: Bounds, circles: tuple[Circle, ...],
+                        tool_radius: float, stepover: float, origin: Point) -> None:
+    ox, oy = origin
+    # The rounding allowance is relative to the requested stepover, including for tiny pockets.
+    spacing_limit = stepover * (1 + 1e-12)
+    previous_row = None
+    previous_y = None
+    for row, line in runs:
+        lo, hi = sorted((line.start[0], line.end[0]))
+        y = line.start[1]
+        if hi - lo <= EPSILON:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以表示有效的口袋扫描段。")
+        if row != previous_row:
+            if previous_y is not None and not 0 < y - previous_y <= spacing_limit:
+                raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保证口袋最大步距。")
+            previous_row, previous_y = row, y
+        wall_clearance = min(_drawing_delta(lo, ox, box.min_x), -_drawing_delta(hi, ox, box.max_x),
+                             _drawing_delta(y, oy, box.min_y), -_drawing_delta(y, oy, box.max_y))
+        if wall_clearance < tool_radius:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保留口袋外框的刀具余量。")
+        for circle in circles:
+            closest_dx = max(_drawing_delta(lo, ox, circle.center[0]),
+                             -_drawing_delta(hi, ox, circle.center[0]), 0.0)
+            if hypot(closest_dx, _drawing_delta(y, oy, circle.center[1])) < circle.radius + tool_radius:
+                raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保留圆岛的刀具余量。")
+
+
 def raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
                  origin: Point) -> tuple[Entity, list[Entity], list[tuple[int, Line]]]:
     boundary, islands = identify(entities)
@@ -46,6 +83,8 @@ def raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
     inset = tool_radius + _CLEARANCE_MM
     left, right = box.min_x - ox + inset, box.max_x - ox - inset
     bottom, top = box.min_y - oy + inset, box.max_y - oy - inset
+    if not all(isfinite(value) for value in (left, right, bottom, top)):
+        raise WorkbenchError("DEGENERATE_GEOMETRY", "口袋工件坐标超出可表示范围。")
     if right - left <= EPSILON or top - bottom <= EPSILON:
         raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后矩形内没有足够余量。")
     protected: list[tuple[float, float, float]] = []
@@ -53,6 +92,8 @@ def raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
         circle = island.geometry
         radius = circle.radius + inset
         center_x, center_y = circle.center[0] - ox, circle.center[1] - oy
+        if not all(isfinite(value) for value in (center_x, center_y, radius)):
+            raise WorkbenchError("DEGENERATE_GEOMETRY", "口袋工件坐标超出可表示范围。")
         if not (left + EPSILON < center_x - radius < center_x + radius < right - EPSILON and
                 bottom + EPSILON < center_y - radius < center_y + radius < top - EPSILON):
             raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后岛与外框间没有连续余量。")
@@ -86,6 +127,16 @@ def raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
         for x1, x2 in slices:
             if abs(x2 - x1) > EPSILON:
                 runs.append((row, Line((x1, y), (x2, y))))
+
+    circles = tuple(island.geometry for island in islands)
+    _validate_scan_rows(runs, box, circles, tool_radius, stepover, origin)
+    if ox or oy:
+        # The desktop overlay translates the same line segments back to drawing coordinates.
+        try:
+            drawing_runs = ((row, translate(line, origin)) for row, line in runs)
+            _validate_scan_rows(drawing_runs, box, circles, tool_radius, stepover, (0, 0))
+        except (OverflowError, ValueError) as exc:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", "口袋回到图纸后的坐标超出可表示范围。") from exc
     return boundary, islands, runs
 
 

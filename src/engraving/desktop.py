@@ -425,8 +425,7 @@ class WorkbenchWindow(QMainWindow):
         self.canvas.render(document.drawing, selection, fit=new_document)
         active_stamp = getattr(self, "_cam_stamp", None)
         if active_stamp and active_stamp != (document.id, document.revision):
-            self.canvas.set_cam_preview()
-            self._cam_stamp = None
+            self._cam_invalidate()
             if self._cam_dock.isVisible():
                 self._cam_status.setText("工程已变化，请重新计算预览。")
         self.entity_label.setText(f"{state['entity_count']} 个对象")
@@ -883,7 +882,18 @@ class WorkbenchWindow(QMainWindow):
         self._cam_status.setWordWrap(True)
         dock.setWidget(panel)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
-        dock.visibilityChanged.connect(lambda visible: None if visible else self.canvas.set_cam_preview())
+
+        def clear_preview():
+            self._cam_stamp = None
+            self.canvas.set_cam_preview()
+            depth.clear()
+
+        def clear_on_hide(visible):
+            if not visible and dock.isHidden() and self._cam_dock is dock:
+                self._cam_invalidate()
+
+        self._cam_invalidate = clear_preview
+        dock.visibilityChanged.connect(clear_on_hide)
         return dock, layout, form, depth
 
     def _render_cam_level(self, result, depth: QComboBox):
@@ -977,14 +987,15 @@ class WorkbenchWindow(QMainWindow):
         layout.addStretch(1)
         commit_button.setEnabled(False)
         pending = {}
+        clear_preview = self._cam_invalidate
 
         def invalidate():
             pending.clear()
             commit_button.setEnabled(False)
-            self._cam_stamp = None
-            self.canvas.set_cam_preview()
-            depth.clear()
+            clear_preview()
             self._cam_status.setText("请计算离线预览。")
+
+        self._cam_invalidate = invalidate
 
         def calculate():
             invalidate()
@@ -1020,17 +1031,17 @@ class WorkbenchWindow(QMainWindow):
         def commit():
             if not pending:
                 return
+            previous = pending["result"]
             try:
                 result = self.commands.cam_commit(ids, pending["spec"], **pending["guard"],
-                                                  plan_hash=pending["result"]["plan_hash"],
+                                                  plan_hash=previous["plan_hash"],
                                                   request_id=uuid4().hex)
             except WorkbenchError as error:
                 invalidate()
                 self._cam_status.setText(str(error))
                 return
-            prev = pending["result"]
             invalidate()
-            self._render_cam_level(prev, depth)
+            self._render_cam_level(previous, depth)
             self._cam_status.setText(f"工序已加入工程：{result['operation_id'][:8]}。请保存工程。")
 
         preview_button.clicked.connect(calculate)

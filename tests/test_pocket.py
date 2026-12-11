@@ -47,6 +47,60 @@ class PocketTests(unittest.TestCase):
         self.error(ids, {**SETTINGS, "stepover_mm": 0.01}, "TOO_COMPLEX")
         self.error(ids, {**SETTINGS, "stock_bounds_mm": [0, 0, 25, 40]}, "OUT_OF_BOUNDS")
 
+    def test_rejects_rounding_inside_island_keepout(self):
+        settings = {**SETTINGS, "work_origin_mm": [1e12, 0], "stepover_mm": 1,
+                    "stock_bounds_mm": [-1e12 - 5, -5, -1e12 + 65, 45]}
+        self.error([self.border, self.island], settings, "DEGENERATE_GEOMETRY")
+
+    def test_rejects_rounding_inside_rectangle_wall_clearance(self):
+        c = self.commands
+        border = c.create_polyline([(0.00005, 0), (60, 0), (60, 40), (0.00005, 40)],
+                                   True, **c.guard())["entity_id"]
+        settings = {**SETTINGS, "work_origin_mm": [1e12, 0],
+                    "stock_bounds_mm": [-1e12 - 5, -5, -1e12 + 65, 45]}
+        self.error([border, self.island], settings, "DEGENERATE_GEOMETRY")
+
+    def test_rejects_rounded_scan_spacing_above_stepover(self):
+        settings = {**SETTINGS, "work_origin_mm": [0, 1e12], "stepover_mm": 3.6,
+                    "stock_bounds_mm": [-5, -1e12 - 5, 65, -1e12 + 45]}
+        self.error([self.border, self.island], settings, "DEGENERATE_GEOMETRY")
+
+    def test_rejects_rounding_that_exceeds_a_small_stepover(self):
+        c = self.commands
+        w = 4.4e-6
+        border = c.create_polyline([(0, 0), (w, 0), (w, w), (0, w)],
+                                   True, **c.guard())["entity_id"]
+        island = c.create_circle((w / 2, w / 2), 5e-8, **c.guard())["entity_id"]
+        settings = {**SETTINGS, "tool_diameter_mm": 1e-7, "stepover_mm": 1.1e-8,
+                    "work_origin_mm": [0, 5e7], "stock_bounds_mm": [-5, -5e7 - 1, 65, -5e7 + 1]}
+        self.error([border, island], settings, "DEGENERATE_GEOMETRY")
+
+    def test_rejects_keepout_violated_when_returning_to_drawing_coordinates(self):
+        c = self.commands
+        origin = 1e12
+        border = c.create_polyline([(origin, origin), (origin + 60, origin),
+                                    (origin + 60, origin + 40), (origin, origin + 40)],
+                                   True, **c.guard())["entity_id"]
+        island = c.create_circle((origin + 30, origin + 20), 6, **c.guard())["entity_id"]
+        settings = {**SETTINGS, "work_origin_mm": [origin, origin], "stepover_mm": 1}
+        self.error([border, island], settings, "DEGENERATE_GEOMETRY")
+
+    def test_canvas_keeps_a_scan_line_at_large_drawing_coordinates(self):
+        from engraving.canvas import drawing_path
+        from engraving.geometry import Line
+
+        path = drawing_path(Line((1e14, 1e14), (1e14 + 5, 1e14)))
+        self.assertFalse(path.isEmpty())
+        self.assertEqual(path.elementCount(), 2)
+        self.assertEqual((path.elementAt(0).x, path.elementAt(1).x), (1e14, 1e14 + 5))
+
+    def test_canvas_preserves_straight_path_endpoints_of_different_magnitudes(self):
+        from engraving.canvas import drawing_path
+        from engraving.geometry import Line
+
+        path = drawing_path(Line((1e16, 0), (1.5, 0)))
+        self.assertEqual((path.elementAt(0).x, path.elementAt(1).x), (1e16, 1.5))
+
     def test_independent_minimum_distance_and_noncutting_transfers(self):
         c = self.commands
         state = c.get_document()

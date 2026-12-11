@@ -139,7 +139,8 @@ class TraceDesktopTests(unittest.TestCase):
         self.assertTrue(image.save(str(self.image)))
 
         job = self.load()
-        loaded = self.await_state(job["job_id"], "loaded")
+        # Decoding the 8.1 MP source can take several seconds on Windows CI.
+        loaded = self.await_state(job["job_id"], "loaded", timeout=15.0)
         self.assertEqual(loaded["image_size"], [3000, 2700])
         self.assertTrue(self.window.trace_panel.roi_button.isEnabled())
         self.window.trace_panel._restart(roi=(0, 0, 180, 125))

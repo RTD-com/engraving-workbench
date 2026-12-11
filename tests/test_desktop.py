@@ -265,7 +265,7 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(window.inspector.isVisible())
         self.assertTrue(window.canvas.isVisible())
 
-    def test_cam_panel_calls_shared_preview_and_can_commit(self):
+    def _open_circle_cam_panel(self):
         window = WorkbenchWindow(ROOT)
         self.addCleanup(window.deleteLater)
         window.show()
@@ -275,6 +275,10 @@ class DesktopTests(unittest.TestCase):
         self.application.processEvents()
         panel = window.findChild(QDockWidget, "camPreviewDock")
         self.assertTrue(panel.isVisible())
+        return window, item, panel
+
+    def test_cam_panel_calls_shared_preview_and_can_commit(self):
+        window, item, panel = self._open_circle_cam_panel()
         button = next(b for b in panel.findChildren(QPushButton) if b.text() == "计算预览")
         commit = next(b for b in panel.findChildren(QPushButton) if b.text() == "保存工序")
         self.assertFalse(commit.isEnabled())
@@ -293,6 +297,32 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(saved["preview"]["levels"], expected["levels"])
         window.commands.move_entities([item], (1, 0), **window.commands.guard())
         self.assertFalse(window.canvas._cam_paths)
+
+    def test_cam_preview_survives_window_minimize_and_restore(self):
+        window, _, panel = self._open_circle_cam_panel()
+        preview = next(b for b in panel.findChildren(QPushButton) if b.text() == "计算预览")
+        preview.click()
+        self.assertEqual(len(window.canvas._cam_paths), 1)
+        window.showMinimized()
+        self.application.processEvents()
+        window.showNormal()
+        self.application.processEvents()
+        self.assertEqual(len(window.canvas._cam_paths), 1)
+        panel.close()
+        self.assertFalse(window.canvas._cam_paths)
+
+    def test_cam_edit_clears_pending_preview_and_disables_save(self):
+        window, item, panel = self._open_circle_cam_panel()
+        preview = next(b for b in panel.findChildren(QPushButton) if b.text() == "计算预览")
+        commit = next(b for b in panel.findChildren(QPushButton) if b.text() == "保存工序")
+        picker = next(x for x in panel.findChildren(QComboBox) if x.accessibleName() == "刀路深度")
+        preview.click()
+        self.assertEqual(picker.count(), 3)
+        self.assertTrue(commit.isEnabled())
+        window.commands.move_entities([item], (1, 0), **window.commands.guard())
+        self.assertFalse(window.canvas._cam_paths)
+        self.assertEqual(picker.count(), 0)
+        self.assertFalse(commit.isEnabled())
 
     def test_workbench_fits_a_small_display_at_150_percent(self):
         window = WorkbenchWindow(ROOT)

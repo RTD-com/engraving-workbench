@@ -5,9 +5,10 @@ from fractions import Fraction
 from math import fsum, hypot, isfinite
 
 from . import pocket
+from .cam import preview_segments
 from .document import Entity, WorkbenchError
 from .geometry import Circle, Line, bounds_of, geometry_from_dict
-from .segments import EPSILON, segments_of
+from .segments import EPSILON
 
 MAX_AUDIT_PAGE = 64
 MAX_REPORT_ROWS = 10_000
@@ -398,7 +399,7 @@ def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
         segments, total = (), len(motions)
     else:
         shape = path["centerline"]
-        segments = segments_of(geometry_from_dict(shape["type"], shape))
+        segments = preview_segments(geometry_from_dict(shape["type"], shape))
         total = len(segments) + len(motions) - 1  # replace the one cut marker with its geometry
         sweep = _stock_sweep(path["bounds_mm"], params)
         extra = {}

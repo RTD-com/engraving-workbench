@@ -11,6 +11,8 @@
 
 MCP 工具：`cam_inspect`、`cam_preview`、`cam_audit`、`cam_export_audit_json`、`cam_verify_audit_json`、`cam_commit`、`cam_list`、`cam_get`。先 `get_document` 取得文档和修订，再明确传入实体 ID。预览返回 `plan_hash`；保存使用同一参数、同一工程、同一版本与唯一的 `request_id`。同一个有效请求重复交付不会写两次；不要用旧哈希提交不同内容。修改、重开后先重新读取状态。错误会给出稳定代码，例如 `OPEN_CONTOUR`、`DUPLICATE_EDGE`、`SELF_INTERSECTION`、`AMBIGUOUS_NESTING`、`OFFSET_COLLAPSE`、`OUT_OF_BOUNDS` 或 `STALE_DOCUMENT`。
 
+工件坐标转换使路径退化、扁平或超出可表示范围时，返回 `DEGENERATE_GEOMETRY`。未经补偿且未指定走向或起点的整周圆弧沿用图纸的起点进行进退刀和离线审核。
+
 ### 从外部图纸开始，不依赖鼠标选区
 
 1. 用 `get_document` 读当前工程和版本，然后 `import_dxf`。R12 无单位时明确传 `source_unit: "mm"`；要保留图层状态传 `preserve_layer_state: true`。
@@ -62,6 +64,8 @@ MCP 工具：`cam_inspect`、`cam_preview`、`cam_audit`、`cam_export_audit_jso
 这只是对预览几何的核查；包围框不是去料地图，不能证明锥刀/刀柄、夹具或机器插补的安全性。它不写文件或工序，也不生成机器可执行的路径。
 
 ## 矩形口袋预览（可选圆岛）
+
+预览还对照工件坐标和回到图纸后的每段，复核外框/圆岛刀具余量与最大步距；数值精度不够时返回 `DEGENERATE_GEOMETRY`，不保留部分预览。
 
 选中闭合的轴对齐四顶点矩形；有圆岛才加选岛，再选择「口袋：矩形外框（可选圆岛）」。无岛时，逐行以整段预览。输入小于或等于刀径的横向步距，界面按行显示光栅式切削；同一行如果遇到岛，会被拆成独立段，跨岛只走安全平面，不添加穿岛切削线。窄到没有连续余量、岛触边、形状超出支持范围时直接报错。切换模式后请重新预览。
 
