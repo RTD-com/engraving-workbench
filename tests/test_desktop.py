@@ -346,16 +346,28 @@ class DesktopTests(unittest.TestCase):
         draw_actions = window.menuBar().actions()[3].menu().actions()
         line = next(action for action in draw_actions if action.text() == "直线")
         self.assertIn(line, drawing.menu().actions())
+
+        def enter(tab):
+            pos = tab.rect().center()
+            # Offscreen Qt does not reliably deliver native cursor enter events.
+            tab.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
+            QApplication.sendEvent(tab, QEnterEvent(
+                QPointF(pos), QPointF(tab.mapTo(window, pos)), QPointF(tab.mapToGlobal(pos)),
+            ))
+
+        def leave(tab):
+            tab.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
+            QApplication.sendEvent(tab, QEvent(QEvent.Type.Leave))
+
         for tab in (drawing, view):
             with self.subTest(tab=tab.text()):
                 self.assertFalse(tab.menu().isVisible())
-                pos = tab.rect().center()
-                # Offscreen Qt does not reliably deliver native cursor enter events.
-                tab.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
                 try:
-                    QApplication.sendEvent(tab, QEnterEvent(
-                        QPointF(pos), QPointF(tab.mapTo(window, pos)), QPointF(tab.mapToGlobal(pos)),
-                    ))
+                    enter(tab)
+                    self.assertTrue(tab._hover.isActive())
+                    leave(tab)
+                    self.assertFalse(tab._hover.isActive())
+                    enter(tab)
                     deadline = monotonic() + 1.5
                     while not tab.menu().isVisible() and monotonic() < deadline:
                         QTest.qWait(10)
@@ -364,8 +376,8 @@ class DesktopTests(unittest.TestCase):
                     self.assertFalse(tab.menu().isVisible())
                 finally:
                     tab.menu().close()
-                    tab.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
-                    QApplication.sendEvent(tab, QEvent(QEvent.Type.Leave))
+                    leave(tab)
+
         # Keyboard access must not depend on hover; schedule Escape for Qt's menu loop.
         view.setFocus()
         shown = []
