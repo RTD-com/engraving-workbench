@@ -58,7 +58,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_mixed_trace_v_groove_width", "inspect_mixed_trace_v_groove_target_width",
     "check_mixed_trace_v_groove_width_targets", "check_mixed_trace_v_groove_width_span",
     "check_mixed_trace_v_groove_width_batch",
-    "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "create_capsule_outline", "create_capsule_mounting_plate", "move_entities", "undo", "redo",
+    "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "create_capsule_outline", "create_capsule_mounting_plate", "check_capsule_mounting_clearance", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours",
@@ -978,6 +978,26 @@ class Commands:
         self._changed()
         return {"document_id": doc.id, "revision": doc.revision, "entity_ids": list(ids),
                 "outline_id": ids[0], "hole_ids": list(ids[1:]), "wall_check": details}
+
+    def check_capsule_mounting_clearance(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], minimum_wall_mm: float,
+    ) -> dict:
+        from .capsule_clearance import check_clearances
+
+        doc = self._write_guard(document_id, expected_revision)
+        if type(hole_entity_ids) is not list or len(hole_entity_ids) != 2:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要两个明确的圆孔图元 ID。")
+        ids = [outline_entity_id, *hole_entity_ids]
+        if any(type(e) is not str or not 1 <= len(e) <= part_measurements.MAX_ENTITY_ID_LENGTH for e in ids):
+            raise WorkbenchError("INVALID_ARGUMENT", "需要三个有效的图元 ID。")
+        if len(set(ids)) != 3:
+            raise WorkbenchError("INVALID_ARGUMENT", "外轮廓与两个孔须是三个不同图元。")
+        outline, a, b = self._entities(doc, ids)
+        result = check_clearances(outline.geometry, (a.geometry, b.geometry), minimum_wall_mm)
+        self._write_guard(document_id, expected_revision)
+        return {**result, "document_id": doc.id, "revision": doc.revision, "outline_entity_id": outline.id,
+                "holes": [{"entity_id": entity.id, **row} for entity,row in zip((a,b), result["holes"], strict=True)]}
 
     def create_polyline(self, vertices_mm, closed: bool = False, *, document_id: str,
                         expected_revision: int, layer: str = "0", preview: bool = False) -> dict:
