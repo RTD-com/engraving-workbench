@@ -759,6 +759,29 @@ def make_server(workspace: Path) -> MCPServer:
                     engraving=engraving.model_dump(), profile=profile.model_dump())
 
     @server.strict_tool
+    def preview_capsule_plate_line_arc_then_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        line_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        arc_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, minimum_between_marks_mm: PositiveFiniteFloat,
+        engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+    ) -> dict[str, Any]:
+        """只读核对横直线与真半圆刻纹的各项净距；依次预览两条独立刻纹、孔与外形。"""
+        return call("preview_capsule_plate_line_arc_then_profile", document_id=document_id,
+                    expected_revision=expected_revision, outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, line_entity_id=line_entity_id, arc_entity_id=arc_entity_id,
+                    work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+                    minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    minimum_between_marks_mm=minimum_between_marks_mm,
+                    engraving=engraving.model_dump(), profile=profile.model_dump())
+
+    @server.strict_tool
     def verify_capsule_semicircle_handoff(
         document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
         outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],

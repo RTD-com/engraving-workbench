@@ -49,6 +49,7 @@ py -3.12 -m venv .venv
 [真半圆刻纹](docs/capsule-semicircle-preview.md)保留原圆弧，检查端点之外的弧顶、弧底和到孔的最近点。
 [两阶段离线交付核对](docs/capsule-semicircle-handoff.md)检查已存刻纹和轮廓是否对应同一打开工程与修订；不会改工程或旧报告。
 「加工 → 真半圆木牌整件预览…」可在桌面[分阶段和深度查看](docs/capsule-desktop-preview.md)，改图或参数后不保留旧刀路。
+[同板横直线与真半圆](docs/capsule-line-arc-preview.md)通过内部命令同时核对两条刻纹与孔、外壁及彼此的净距。
 
 ## 图片逆向描线
 
