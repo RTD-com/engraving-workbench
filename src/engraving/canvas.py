@@ -34,8 +34,15 @@ def drawing_path(geometry) -> QPainterPath:
     path = QPainterPath()
     match geometry:
         case Line(start, end):
-            path.moveTo(_pt(start))
-            path.lineTo(_pt(end))
+            first, last = _pt(start), _pt(end)
+            path.moveTo(first)
+            path.lineTo(last)
+            if path.elementCount() == 1 and start != end:
+                # Qt can discard a short line at large absolute coordinates.
+                path = QPainterPath(QPointF())
+                path.lineTo(QPointF(1, 0))
+                path.setElementPositionAt(0, first.x(), first.y())
+                path.setElementPositionAt(1, last.x(), last.y())
         case Circle(center, radius):
             path.addEllipse(_rect(center, radius))
         case Arc():

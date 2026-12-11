@@ -675,6 +675,7 @@ class WorkbenchWindow(QMainWindow):
             ("闭环：全部向外补偿", ("closed_profile", "outside")),
             ("闭环：不补偿", ("closed_profile", "none")),
             ("线上：单线 / 曲线", ("on_line", "none")),
+            ("口袋：矩形外框与单圆岛", ("pocket_raster", "none")),
         ):
             mode.addItem(title, value)
         form.addRow("方式", mode)
@@ -684,6 +685,7 @@ class WorkbenchWindow(QMainWindow):
                 ("depth_mm", "总深度 (mm)", 2.5),
                 ("max_stepdown_mm", "单层上限 (mm)", 1),
                 ("safety_z_mm", "安全 Z (mm)", 5),
+                ("stepover_mm", "步距 (mm，仅口袋)", 2),
                 ("work_origin_mm", "工件原点 X,Y (mm)", "0, 0"),
                 ("stock_bounds_mm", "毛坯左,下,右,上 (mm)",
                  ", ".join(f"{box[k]+d:.9g}" for k,d in
@@ -717,7 +719,8 @@ class WorkbenchWindow(QMainWindow):
             try:
                 spec = {key: ([float(v) for v in f.text().replace("，", ",").split(",")]
                               if key in ("work_origin_mm", "stock_bounds_mm") else float(f.text()))
-                        for key, f in fields.items()}
+                        for key, f in fields.items()
+                        if key != "stepover_mm" or mode.currentData()[0] == "pocket_raster"}
                 spec["mode"], spec["compensation"] = mode.currentData()
                 result = self.commands.cam_preview(ids, spec, **current)
             except (ValueError, OverflowError, WorkbenchError) as error:
@@ -748,7 +751,12 @@ class WorkbenchWindow(QMainWindow):
         commit_button.clicked.connect(commit)
         for field in fields.values():
             field.textChanged.connect(invalidate)
-        mode.currentIndexChanged.connect(invalidate)
+        def mode_changed():
+            fields["stepover_mm"].setEnabled(mode.currentData()[0] == "pocket_raster")
+            invalidate()
+
+        mode.currentIndexChanged.connect(mode_changed)
+        mode_changed()
         dock.show()
 
     def open_saved_cam_preview(self):
