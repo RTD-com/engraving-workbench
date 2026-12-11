@@ -54,7 +54,7 @@ def parameters(spec: dict) -> dict:
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数缺失或包含未知字段。")
     mode = spec["mode"]
     if mode not in ("on_line", "closed_profile", "pocket_raster"):
-        raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓和单圆岛口袋。")
+        raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓和矩形口袋。")
     compensation = spec.get("compensation", "auto" if mode == "closed_profile" else "none")
     if compensation not in ("auto", "inside", "outside", "none") or (mode != "closed_profile" and compensation != "none"):
         raise WorkbenchError("INVALID_ARGUMENT", "只有闭环轮廓支持显式补偿；口袋自动保留外框和岛。")
@@ -146,10 +146,13 @@ def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
         raise WorkbenchError("TOO_COMPLEX", f"一次预览最多支持 {MAX_SEGMENTS} 个几何段。")
     if mode == "pocket_raster":
         border, island = pocket.identify(entities)
-        return {"units": "mm", "contours": [
+        contours = [
             {"entity_id": border.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
-            {"entity_id": island.id, "closed": True, "nesting_depth": 1, "role": "pocket_island"},
-        ]}
+        ]
+        if island is not None:
+            contours.append({"entity_id": island.id, "closed": True,
+                             "nesting_depth": 1, "role": "pocket_island"})
+        return {"units": "mm", "contours": contours}
     shapes = [(e.id, e.geometry) for e in entities]
     for identifier, geometry in shapes:
         edges = _require_edges(identifier, geometry)
@@ -222,16 +225,21 @@ def _contour_paths(entities, spec):
 def preview(entities: list[Entity], spec: dict) -> dict:
     spec = parameters(spec)
     mode = spec["mode"]
+    verification = "cutter_center_xy_bounds_only"
     if mode == "pocket_raster":
         border, island, lines = pocket.raster_lines(entities, spec["tool_diameter_mm"] / 2,
                                                    spec["stepover_mm"], tuple(spec["work_origin_mm"]))
+        verification = ("analytic_2d_circle_island_clearance" if island is not None
+                        else "analytic_2d_rectangular_clearance")
+        island_fields = {"island_entity_id": island.id} if island is not None else {}
+        side = "keep_island" if island is not None else "inside"
         coords = []
         for row, line in lines:
-            details = {"entity_id": border.id, "island_entity_id": island.id, "scan_row": row,
+            details = {"entity_id": border.id, **island_fields, "scan_row": row,
                        "closed": False, "nesting_depth": None, "role": "pocket_scan"}
             edges = _require_edges(border.id, line)
             bb = _cutter_bounds(border.id, line, spec["stock_bounds_mm"])
-            coords.append((details, line, "keep_island", bb, edges))
+            coords.append((details, line, side, bb, edges))
     else:
         coords = _contour_paths(entities, spec)
 
@@ -268,6 +276,4 @@ def preview(entities: list[Entity], spec: dict) -> dict:
             last_xy = end
         levels.append({"z_mm": z, "paths": paths})
     return {"schema_version": 1, "scope": "offline_preview_only", "units": "mm",
-            "verification": ("analytic_2d_circle_island_clearance" if mode == "pocket_raster"
-                             else "cutter_center_xy_bounds_only"),
-            "parameters": spec, "levels": levels}
+            "verification": verification, "parameters": spec, "levels": levels}
