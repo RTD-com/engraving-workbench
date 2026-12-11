@@ -58,7 +58,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_mixed_trace_v_groove_width", "inspect_mixed_trace_v_groove_target_width",
     "check_mixed_trace_v_groove_width_targets", "check_mixed_trace_v_groove_width_span",
     "check_mixed_trace_v_groove_width_batch",
-    "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "create_capsule_outline", "create_capsule_mounting_plate", "check_capsule_mounting_clearance", "move_entities", "undo", "redo",
+    "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "create_capsule_outline", "create_capsule_mounting_plate", "check_capsule_mounting_clearance", "move_capsule_mounting_holes", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours",
@@ -979,13 +979,9 @@ class Commands:
         return {"document_id": doc.id, "revision": doc.revision, "entity_ids": list(ids),
                 "outline_id": ids[0], "hole_ids": list(ids[1:]), "wall_check": details}
 
-    def check_capsule_mounting_clearance(
-        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
-        hole_entity_ids: list[str], minimum_wall_mm: float,
-    ) -> dict:
-        from .capsule_clearance import check_clearances
-
-        doc = self._write_guard(document_id, expected_revision)
+    def _capsule_mounting_entities(
+        self, doc: Document, outline_entity_id: str, hole_entity_ids: list[str],
+    ) -> tuple[Entity, Entity, Entity]:
         if type(hole_entity_ids) is not list or len(hole_entity_ids) != 2:
             raise WorkbenchError("INVALID_ARGUMENT", "需要两个明确的圆孔图元 ID。")
         ids = [outline_entity_id, *hole_entity_ids]
@@ -994,10 +990,68 @@ class Commands:
         if len(set(ids)) != 3:
             raise WorkbenchError("INVALID_ARGUMENT", "外轮廓与两个孔须是三个不同图元。")
         outline, a, b = self._entities(doc, ids)
+        return outline, a, b
+
+    def check_capsule_mounting_clearance(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], minimum_wall_mm: float,
+    ) -> dict:
+        from .capsule_clearance import check_clearances
+
+        doc = self._write_guard(document_id, expected_revision)
+        outline, a, b = self._capsule_mounting_entities(doc, outline_entity_id, hole_entity_ids)
         result = check_clearances(outline.geometry, (a.geometry, b.geometry), minimum_wall_mm)
         self._write_guard(document_id, expected_revision)
         return {**result, "document_id": doc.id, "revision": doc.revision, "outline_entity_id": outline.id,
                 "holes": [{"entity_id": entity.id, **row} for entity,row in zip((a,b), result["holes"], strict=True)]}
+
+    def move_capsule_mounting_holes(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], target_centers_mm, minimum_wall_mm: float, preview: bool = True,
+    ) -> dict:
+        from .capsule_clearance import check_clearances
+
+        doc = self._write_guard(document_id, expected_revision)
+        outline, a, b = self._capsule_mounting_entities(doc, outline_entity_id, hole_entity_ids)
+        self._require_editable(doc, [a, b])
+        if type(preview) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "预览选项需要布尔值。")
+        if type(target_centers_mm) is not list or len(target_centers_mm) != 2:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要按圆孔顺序提供两个绝对目标坐标。")
+        try:
+            centers = tuple(point(center) for center in target_centers_mm)
+        except (ValueError, TypeError, OverflowError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+
+        # Existing inputs must be valid shapes, but their present placement
+        # may be unsafe for the design. It is the target, not the start, that
+        # must meet the caller's minimum wall in order to write.
+        current = check_clearances(outline.geometry, (a.geometry, b.geometry), minimum_wall_mm)
+        goals = (Circle(centers[0], a.geometry.radius), Circle(centers[1], b.geometry.radius))
+        edits = {e.id: replace(e, geometry=g) for e,g in zip((a,b), goals, strict=True) if e.geometry != g}
+        proof = check_clearances(outline.geometry, goals, minimum_wall_mm) if edits else current
+        doc = self._write_guard(document_id, expected_revision)
+        if not proof["fits"]:
+            status = "insufficient_wall"
+        elif not edits:
+            status = "unchanged"
+        elif preview:
+            status = "preview_only"
+        else:
+            doc.edit(replace(doc.drawing, entities=tuple(edits.get(e.id, e) for e in doc.drawing.entities)))
+            self._changed()
+            status = "applied"
+        applied = status == "applied"
+        return {
+            **proof, "document_id": doc.id, "revision": doc.revision, "outline_entity_id": outline.id,
+            "preview": preview, "status": status, "applied": applied,
+            "moved_entity_ids": list(edits) if applied else [],
+            "holes": [
+                {"entity_id": entity.id, "original_center_mm": list(entity.geometry.center),
+                 "target_center_mm": list(goal.center), **row}
+                for entity,goal,row in zip((a,b), goals, proof["holes"], strict=True)
+            ],
+        }
 
     def create_polyline(self, vertices_mm, closed: bool = False, *, document_id: str,
                         expected_revision: int, layer: str = "0", preview: bool = False) -> dict:

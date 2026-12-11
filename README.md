@@ -40,6 +40,7 @@ py -3.12 -m venv .venv
 内部 MCP 的 [长圆轮廓](docs/capsule-outline.md)能直接画横向或纵向木牌；短边决定两端真半圆，预览后可按当前版本提交。
 [带两孔的长圆木牌](docs/capsule-mounting-plate.md)可在一次编辑中画出外轮廓和双安装孔，分别核对孔到外边和孔间的净距。
 [改图后复核孔壁厚](docs/capsule-hole-clearance.md)可直接检查已有长圆和两个圆孔，不重画、不自动移孔。
+[先核对再移孔](docs/capsule-hole-move.md)默认只预览两孔的绝对目标，壁厚不足时保留原图，合格后可整笔应用。
 
 ## 图片逆向描线
 
