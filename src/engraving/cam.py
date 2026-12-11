@@ -3,13 +3,16 @@
 from decimal import Decimal, ROUND_CEILING
 from hashlib import sha256
 import json
+from math import inf
 
 from .document import Entity, WorkbenchError
-from .geometry import Polyline, bounds_of, geometry_dict, geometry_type, number, point, translate
+from .geometry import (
+    Arc, Polyline, arc_span, bounds_of, geometry_dict, geometry_type, number, point, translate, validate_extents,
+)
 from .regions import (
     _bounds, _overlapping_pairs, _ring, offset_contour,
 )
-from .segments import EPSILON, intersections, is_closed, point_on_segment, same_support, segments_of
+from .segments import EPSILON, Segment, intersections, is_closed, point_on_segment, same_support, segments_of
 
 MAX_SEGMENTS = 1000
 MAX_DEPTH_LEVELS = 100
@@ -99,6 +102,29 @@ def _segment_count(geometry):
     return len(segments_of(geometry))
 
 
+def _usable_edge(edge: Segment) -> bool:
+    if edge.start == edge.end or not EPSILON < edge.length < inf:
+        return False
+    if edge.arc is None:
+        return True
+    left, bottom, right, top = _bounds(edge)
+    return left < right and bottom < top
+
+
+def _require_edges(identifier, geometry):
+    if isinstance(geometry, Polyline) and any(first.xy == second.xy for first, second in geometry.segments()):
+        raise WorkbenchError("DEGENERATE_GEOMETRY", f"对象 {identifier} 有零长度段。")
+    message = f"对象 {identifier} 没有有效路径。"
+    try:
+        validate_extents(geometry)
+        edges = segments_of(geometry)
+        if edges and all(_usable_edge(edge) for edge in edges):
+            return edges
+    except (ValueError, OverflowError) as exc:
+        raise WorkbenchError("DEGENERATE_GEOMETRY", message) from exc
+    raise WorkbenchError("DEGENERATE_GEOMETRY", message)
+
+
 def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
     if mode not in ("on_line", "closed_profile"):
         raise WorkbenchError("INVALID_ARGUMENT", "未知刀路模式。")
@@ -108,11 +134,7 @@ def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
         raise WorkbenchError("TOO_COMPLEX", f"一次预览最多支持 {MAX_SEGMENTS} 个几何段。")
     shapes = [(e.id, e.geometry) for e in entities]
     for identifier, geometry in shapes:
-        if isinstance(geometry, Polyline) and any(first.xy == second.xy for first, second in geometry.segments()):
-            raise WorkbenchError("DEGENERATE_GEOMETRY", f"对象 {identifier} 有零长度段。")
-        edges = segments_of(geometry)
-        if not edges or any(edge.length <= EPSILON for edge in edges):
-            raise WorkbenchError("DEGENERATE_GEOMETRY", f"对象 {identifier} 没有有效路径。")
+        edges = _require_edges(identifier, geometry)
         if mode == "closed_profile":
             if not is_closed(geometry):
                 raise WorkbenchError("OPEN_CONTOUR", f"对象 {identifier} 不是闭合轮廓。")
@@ -140,7 +162,11 @@ def preview(entities: list[Entity], spec: dict) -> dict:
     xy_offset = tuple(-v for v in spec["work_origin_mm"])
     coords = []
     for entity, row in zip(entities, contour_rows):
-        geom = translate(entity.geometry, xy_offset)
+        try:
+            geom = translate(entity.geometry, xy_offset)
+        except (ValueError, OverflowError) as exc:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", f"对象 {entity.id} 的工件坐标超出可表示范围。") from exc
+        edges = _require_edges(entity.id, geom)
         side = spec["compensation"]
         if side == "auto":
             side = "outside" if row["role"] == "outer" else "inside"
@@ -150,17 +176,21 @@ def preview(entities: list[Entity], spec: dict) -> dict:
                 if len(result) != 1:
                     raise ValueError("补偿产生多个不连通边界。")
                 geom = result[0]
+                edges = _require_edges(entity.id, geom)
                 _ring(geom)
-            except ValueError as exc:
+            except (ValueError, WorkbenchError) as exc:
                 raise WorkbenchError("OFFSET_COLLAPSE", f"对象 {entity.id} 无法生成单一补偿轮廓。{exc}") from exc
         bb = bounds_of(geom)
         left, bottom, right, top = spec["stock_bounds_mm"]
         if (bb.min_x < left - EPSILON or bb.min_y < bottom - EPSILON
                 or bb.max_x > right + EPSILON or bb.max_y > top + EPSILON):
             raise WorkbenchError("OUT_OF_BOUNDS", f"对象 {entity.id} 的刀心超出毛坯检查范围。")
-        coords.append((row, geom, side, bb))
+        coords.append((row, geom, side, bb, edges))
     if mode == "closed_profile":
-        new_depths = _relations([(row["entity_id"], geom) for row, geom, _, _ in coords], output=True)
+        try:
+            new_depths = _relations([(row["entity_id"], geom) for row, geom, _, _, _ in coords], output=True)
+        except ValueError as exc:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标中的轮廓已退化。") from exc
         if new_depths != [row["nesting_depth"] for row in contour_rows]:
             raise WorkbenchError("OFFSET_COLLAPSE", "补偿后轮廓包含关系发生变化。")
         coords.sort(key=lambda item: -(item[0]["nesting_depth"] or 0))
@@ -169,7 +199,7 @@ def preview(entities: list[Entity], spec: dict) -> dict:
     step = Decimal(str(spec["max_stepdown_mm"]))
     level_count = int((depth / step).to_integral_value(rounding=ROUND_CEILING))
     if (level_count > MAX_DEPTH_LEVELS or len(coords) * level_count > MAX_PATHS
-            or sum(_segment_count(geom) for _, geom, _, _ in coords) * level_count > MAX_OUTPUT_SEGMENTS):
+            or sum(len(edges) for _, _, _, _, edges in coords) * level_count > MAX_OUTPUT_SEGMENTS):
         raise WorkbenchError("TOO_COMPLEX", "离线预览超出层数、路径数或输出段数上限。")
 
     safe_z = spec["safety_z_mm"]
@@ -178,12 +208,13 @@ def preview(entities: list[Entity], spec: dict) -> dict:
     for index in range(1, level_count + 1):
         z = -float(min(depth, step * index))
         paths = []
-        for row, geom, side, bb in coords:
-            edges = segments_of(geom)
-            start = list(edges[0].start)
-            end = list(edges[-1].end)
-            if row["closed"]:
-                end = start
+        for row, geom, side, bb, edges in coords:
+            start = edges[0].start
+            if row["closed"] and isinstance(geom, Arc):
+                # A full-turn ARC retains its own start angle when exported in the preview.
+                span = arc_span(geom)
+                start = span.at(span.start)
+            end = start if row["closed"] else edges[-1].end
             motions = []
             if last_xy is not None and last_xy != start:
                 motions.append({"kind": "travel", "from_mm": [*last_xy, safe_z], "to_mm": [*start, safe_z]})

@@ -70,9 +70,9 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 - `get_image_trace` 按作业 ID 查询。`offset` 和 `limit` 同时用于候选路径和提示的页。状态为 `loaded` 时底图已可显示，可调整选区或参数。状态为 `review` 时可核对分层与提示。
 - `apply_image_trace` 使用当前文档版本、候选的 `review_revision` 及已确认的路径角色。确认后查到 `applied`，用返回图层名传给 `export_dxf(layer_names=...)`。MCP 和桌面使用同一个作业。
 
-## 二维加工预览（开发中）
+## 离线二维加工预览
 
-支持桌面「加工」面板和 MCP 的离线二维刀心预览、分层及工序持久化。详见 [AI 二维加工预览](docs/ai-cam-preview.md)。不生成 NC/ENG，也不控制机床。
+桌面「加工」面板、MCP 和 CLI 共用二维刀心预览。桌面与 MCP 可保存分层轮廓工序，编辑引用几何后工序会标为过期。输出限于工序和离线预览数据。 [AI 二维加工预览](docs/ai-cam-preview.md)
 
 ## 文件互通
 

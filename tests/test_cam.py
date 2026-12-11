@@ -84,6 +84,72 @@ class CamTests(unittest.TestCase):
         self.assertEqual(result["centerline"]["end"], [2.0, 3.0])
         self.assertFalse(result["closed"])
 
+    def test_work_origin_rejects_collapsed_paths_without_editing(self):
+        c = self.commands
+        line = c.create_line((0, 0), (0.00001, 0), **c.guard())["entity_id"]
+        polyline = c.create_polyline([(0, 0), (0.00001, 0), (1, 1)], False,
+                                     **c.guard())["entity_id"]
+        circle = c.create_circle((0, 0), 0.00001, **c.guard())["entity_id"]
+        spec = {**SPEC, "work_origin_mm": [1e12, 1e12], "compensation": "none",
+                "stock_bounds_mm": [-1e12 - 2, -1e12 - 2, -1e12 + 2, -1e12 + 2]}
+        before = c.get_document()
+        for entity, mode in ((line, "on_line"), (polyline, "on_line"), (circle, "closed_profile")):
+            with self.subTest(entity=entity):
+                with self.assertRaises(WorkbenchError) as captured:
+                    c.cam_preview([entity], {**spec, "mode": mode}, **c.guard())
+                self.assertEqual(captured.exception.code, "DEGENERATE_GEOMETRY")
+                self.assertEqual(c.get_document(), before)
+
+    def test_work_origin_rejects_arc_flattened_along_one_axis(self):
+        c = self.commands
+        circle = c.create_circle((0, 0), 0.00001, **c.guard())["entity_id"]
+        bulge_arc = c.create_polyline([(0, 0, 0.00001), (2, 0)], False, **c.guard())["entity_id"]
+        line = c.create_line((0, 0), (2, 0), **c.guard())["entity_id"]
+        spec = {**SPEC, "work_origin_mm": [0, 1e12], "compensation": "none",
+                "stock_bounds_mm": [-2, -1e12 - 2, 4, -1e12 + 2]}
+        before = c.get_document()
+        for entity, mode in ((circle, "closed_profile"), (bulge_arc, "on_line")):
+            with self.subTest(mode=mode):
+                with self.assertRaises(WorkbenchError) as captured:
+                    c.cam_preview([entity], {**spec, "mode": mode}, **c.guard())
+                self.assertEqual(captured.exception.code, "DEGENERATE_GEOMETRY")
+                self.assertEqual(c.get_document(), before)
+        preview = c.cam_preview([line], {**spec, "mode": "on_line"}, **c.guard())
+        self.assertEqual(preview["levels"][0]["paths"][0]["centerline"]["end"], [2, -1e12])
+
+    def test_work_origin_rejects_unrepresentable_coordinates(self):
+        c = self.commands
+        entity = c.create_line((1e308, 0), (1e308, 2), **c.guard())["entity_id"]
+        spec = {**SPEC, "mode": "on_line", "work_origin_mm": [-1e308, 0]}
+        before = c.get_document()
+        with self.assertRaises(WorkbenchError) as captured:
+            c.cam_preview([entity], spec, **c.guard())
+        self.assertEqual(captured.exception.code, "DEGENERATE_GEOMETRY")
+        self.assertEqual(c.get_document(), before)
+
+    def test_full_turn_dxf_arc_uses_its_start_for_approach_and_retract(self):
+        import ezdxf
+
+        c = self.commands
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp, "full-turn.dxf")
+            drawing = ezdxf.new("R12")
+            drawing.modelspace().add_arc((0, 0), 5, 90, 450)
+            drawing.saveas(source)
+            c.import_dxf(source, source_unit="mm", **c.guard())
+        entity = c.document.drawing.entities[0].id
+        spec = {**SPEC, "compensation": "none", "stock_bounds_mm": [-10, -10, 10, 10]}
+        preview = c.cam_preview([entity], spec, **c.guard())
+        for level in preview["levels"]:
+            path = level["paths"][0]
+            self.assertEqual(path["centerline"], {"type": "ARC", "center": [0, 0], "radius": 5,
+                                                  "start_angle": 90, "end_angle": 450})
+            approach, _, retract = path["motions"]
+            self.assertEqual((approach["kind"], retract["kind"]), ("approach", "retract"))
+            for xy in (approach["to_mm"][:2], retract["from_mm"][:2]):
+                self.assertAlmostEqual(xy[0], 0)
+                self.assertAlmostEqual(xy[1], 5)
+
     def test_revision_replay_undo_and_project_reopen(self):
         c = self.commands
         outer, holes = plate(c)
