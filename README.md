@@ -101,6 +101,8 @@ MCP `cam_export_audit_json` 可把同一份固定深度预览（含等刀径钻�
 [双真弧 JDP 与 R12 对照](docs/jdp-dxf-two-arc-comparison.md)核对两个源弧和中间直段，只在整链方向唯一通过时报告匹配。
 
 [双真弧离线刀路核对](docs/two-arc-trace-offline-audit.md)逐层检查原形、方向及独立给定的层深；不更改当前工程。
+
+[双真弧原图与审核串验](docs/two-arc-trace-source-handoff.md)把独立 JDP、R12、当前线稿和已有审核对到一起，防止各自合格但拿错工程。
 [原图到审核的贯通核对](docs/extended-trace-source-handoff.md)把两份来源、当前四段线稿和已存离线审核对到一起，防止两边各自合格却拿错工程。
 [直弧混合深度审图](docs/mixed-depth-review-svg.md)可把同一线稿的平面真弧和累计深度放在一张静态 SVG 中，仅供离线核对。
 [离线深度配方](docs/mixed-depth-recipe.md)可另存直弧线稿的工件原点和深度锚点；重开相同工程，核对原图形后再复算。

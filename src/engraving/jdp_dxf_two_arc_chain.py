@@ -1,5 +1,6 @@
 """Conservative source-to-source comparison for open arc–line–arc drawings."""
 
+from dataclasses import dataclass
 from fractions import Fraction
 from math import dist, fsum, radians
 from pathlib import Path
@@ -65,10 +66,21 @@ def _length(edges: tuple[_Edge, ...]) -> float:
     return fsum(e.arc.radius*radians(abs(e.arc.sweep)) if e.arc else dist(e.start,e.end) for e in edges)
 
 
-def compare_jdp_dxf_two_arc_open_chain(
+@dataclass(frozen=True, slots=True)
+class _TwoArcSourceEvidence:
+    jdp: tuple[_Edge, ...]
+    dxf: tuple[_Edge, ...]
+    snapshots: tuple[_Snapshot, _Snapshot]
+    report: dict
+
+    def check_current(self, workspace: Path) -> None:
+        _check_sources_current(workspace, *self.snapshots)
+
+
+def _compare_two_arc_sources(
     workspace: Path, *, jdp_path: str, dxf_path: str, jdp_layer: str, dxf_layer: str, dxf_source_unit: str,
     expected_jdp_sha256: str, expected_dxf_sha256: str,
-) -> dict:
+) -> _TwoArcSourceEvidence:
     _validate_args(jdp_layer, dxf_layer, XY_TOLERANCE_MM, dxf_source_unit)
     if dxf_source_unit != "mm":
         raise WorkbenchError("UNIT_REQUIRED", "须明确确认 R12 DXF 是毫米。")
@@ -106,8 +118,7 @@ def compare_jdp_dxf_two_arc_open_chain(
         peer = rows[first-1]["dxf_source_segment"]
     if rows:
         bound = max(row["deviation_bound_mm"] for row in rows)
-    _check_sources_current(workspace, j_file, d_file)
-    return {
+    report = {
         "scope": "selected_two_arc_open_chain_sources_only", "units": "mm", "jdp_version": "0x5021",
         "jdp_layer": jdp_layer, "dxf_layer": dxf_layer, "dxf_source_unit_evidence": units,
         "sha256": {"jdp": j_sha, "r12_dxf": d_sha}, "sha256_matches": True,
@@ -121,3 +132,17 @@ def compare_jdp_dxf_two_arc_open_chain(
         "jdp_joint_gaps_mm": list(j_gaps), "dxf_joint_gaps_mm": list(d_gaps), "segments": rows,
         "jdp_source_length_mm": _length(jdp), "dxf_source_length_mm": _length(dxf),
     }
+    return _TwoArcSourceEvidence(jdp, dxf, (j_file, d_file), report)
+
+
+def compare_jdp_dxf_two_arc_open_chain(
+    workspace: Path, *, jdp_path: str, dxf_path: str, jdp_layer: str, dxf_layer: str, dxf_source_unit: str,
+    expected_jdp_sha256: str, expected_dxf_sha256: str,
+) -> dict:
+    evidence = _compare_two_arc_sources(
+        workspace, jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+        dxf_source_unit=dxf_source_unit, expected_jdp_sha256=expected_jdp_sha256,
+        expected_dxf_sha256=expected_dxf_sha256,
+    )
+    evidence.check_current(workspace.resolve())
+    return evidence.report
