@@ -51,6 +51,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
     "inspect_polyline_engraving_depth_profile", "inspect_arc_engraving_depth_profile",
     "inspect_mixed_trace_engraving_depth_profile", "inspect_extended_mixed_trace_depth_profile",
+    "inspect_two_arc_trace_depth_profile",
     "render_mixed_trace_engraving_depth_review",
     "save_mixed_trace_depth_recipe", "inspect_saved_mixed_trace_depth_recipe",
     "inspect_mixed_trace_v_groove_width", "inspect_mixed_trace_v_groove_target_width",
@@ -557,6 +558,21 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         entity, = self._entities(doc, [entity_id])
         result = inspect_extended_mixed_trace(
+            entity.geometry, work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions,
+        )
+        return {"document_id": doc.id, "revision": doc.revision, "entity_id": entity.id, **result}
+
+    def inspect_two_arc_trace_depth_profile(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, anchors: list[dict], sample_fractions: list[float] | None = None,
+    ) -> dict:
+        from .two_arc_trace_depth import inspect_two_arc_trace
+
+        if type(entity_id) is not str or not 1 <= len(entity_id) <= part_measurements.MAX_ENTITY_ID_LENGTH:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一条开放双圆弧线稿的稳定对象 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        entity, = self._entities(doc, [entity_id])
+        result = inspect_two_arc_trace(
             entity.geometry, work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions,
         )
         return {"document_id": doc.id, "revision": doc.revision, "entity_id": entity.id, **result}

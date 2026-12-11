@@ -51,6 +51,19 @@ def _require_simple(points: list[Point], bulge: float) -> None:
         raise WorkbenchError(_ERROR, "直段与选定圆弧存在额外相交，或交点边界不确定。")
 
 
+def _validate_arc_segment(segment: Segment, endpoints: list[Point], *, error_code: str = _ERROR) -> None:
+    span = segment.arc
+    if (span is None or not MIN_SWEEP_DEG <= abs(span.sweep) <= 360 - MIN_SWEEP_DEG
+            or not MIN_SPACING_MM <= span.radius <= MAX_GEOMETRY_MM or segment.length < MIN_SPACING_MM):
+        raise WorkbenchError(error_code, "圆弧扫角、半径或真实弧长超出可复核范围。")
+    _xy(span.center, "圆弧中心")
+    ends = (span.at(span.start), span.at(span.start + span.sweep))
+    if any(dist(x, y) > MIN_SPACING_MM / 16 for x, y in zip(ends, endpoints, strict=True)):
+        raise WorkbenchError(error_code, "真弧端点无法准确重建源接头。")
+    for point in (*ends, *(span.at(deg) for deg in (0, 90, 180, 270) if span.includes(deg))):
+        _xy(point, "圆弧范围")
+
+
 def _checked(geometry: Polyline) -> tuple[list[Point], float, tuple[Segment, ...]]:
     if not isinstance(geometry, Polyline) or geometry.closed or len(geometry.vertices) != 4:
         raise WorkbenchError("UNSUPPORTED_DEPTH_PROFILE_GEOMETRY", "需要恰四个顶点的开放直线—圆弧—直线。")
@@ -62,17 +75,9 @@ def _checked(geometry: Polyline) -> tuple[list[Point], float, tuple[Segment, ...
         raise WorkbenchError(_ERROR, "源点重复或过近。")
     trace = Polyline(tuple(Vertex(*p, q) for p, q in zip(points, bulges, strict=True)))
     first, middle, last = pieces = segments_of(trace)
-    span = middle.arc
-    if (span is None or first.arc is not None or last.arc is not None
-            or not MIN_SWEEP_DEG <= abs(span.sweep) <= 360 - MIN_SWEEP_DEG
-            or not MIN_SPACING_MM <= span.radius <= MAX_GEOMETRY_MM or middle.length < MIN_SPACING_MM):
+    if first.arc is not None or last.arc is not None:
         raise WorkbenchError(_ERROR, "圆弧扫角、半径或真实弧长超出可复核范围。")
-    _xy(span.center, "圆弧中心")
-    ends = (span.at(span.start), span.at(span.start + span.sweep))
-    if any(dist(x, y) > MIN_SPACING_MM / 16 for x, y in zip(ends, points[1:3], strict=True)):
-        raise WorkbenchError(_ERROR, "真弧端点无法准确重建源接头。")
-    for point in (*ends, *(span.at(deg) for deg in (0, 90, 180, 270) if span.includes(deg))):
-        _xy(point, "圆弧范围")
+    _validate_arc_segment(middle, points[1:3])
     _require_simple(points, bulges[1])
     return points, bulges[1], pieces
 
@@ -80,11 +85,12 @@ def _checked(geometry: Polyline) -> tuple[list[Point], float, tuple[Segment, ...
 def inspect_mixed_trace(geometry: Polyline, *, work_origin_mm: Point, anchors: list[dict],
                         sample_fractions: list[float] | None = None) -> dict:
     points, bulge, pieces = _checked(geometry)
-    return _inspect_checked_chain(points, bulge, pieces, scope="offline_mixed_trace_engraving_depth_geometry_only",
+    return _inspect_checked_chain(points, pieces, scope="offline_mixed_trace_engraving_depth_geometry_only",
+                                  source_arcs={"source_arc_bulge": bulge},
                                   work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions)
 
 
-def _inspect_checked_chain(points: list[Point], bulge: float, pieces: tuple[Segment, ...], *, scope: str,
+def _inspect_checked_chain(points: list[Point], pieces: tuple[Segment, ...], *, scope: str, source_arcs: dict,
                            work_origin_mm: Point, anchors: list[dict], sample_fractions: list[float] | None) -> dict:
     """Interpolate only geometry already checked for reliable source order and topology."""
     origin = _xy(work_origin_mm, "工件原点")
@@ -136,7 +142,7 @@ def _inspect_checked_chain(points: list[Point], bulge: float, pieces: tuple[Segm
         "scope": scope,
         "units": "mm", "profile_interpolation": "piecewise_linear",
         "depth_reference": "nonnegative_below_surface", "direction": "source_vertex_order",
-        "source_vertices_mm": [list(p) for p in points], "source_arc_bulge": bulge,
+        "source_vertices_mm": [list(p) for p in points], **source_arcs,
         "work_origin_mm": list(origin), "total_length_mm": length,
         "min_depth_mm": min(depths), "max_depth_mm": max(depths),
         "anchors": [locations[t] for t in fractions], "source_vertices": [locations[t] for t in vertices],

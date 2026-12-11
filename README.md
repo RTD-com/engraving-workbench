@@ -92,6 +92,7 @@ MCP `cam_export_audit_json` 可把同一份固定深度预览（含等刀径钻�
 [开放真圆弧变深剖面](docs/arc-engraving-depth-profile.md)通过 MCP `inspect_arc_engraving_depth_profile` 按真实弧长查询深度，每段保留弧心、半径与扫角。
 [直弧混合变深剖面](docs/mixed-trace-engraving-depth-profile.md)通过 MCP 按直线和真实弧长核对单条开放图形的深度，保留两个原始接头。
 [四段真弧线稿复核](docs/extended-mixed-trace-depth.md)另支持附加一段直线并保留第三个接头，正反均按真实累计长度计算。
+[双真弧线稿复核](docs/two-arc-trace-depth.md)新增两条分离圆弧带中间直段的离线几何检查，不把两弧简化为直线。
 [四段离线报告对照](docs/extended-trace-offline-audit.md)逐层核对当前同一线稿与已存审核，能识别只在末层出现的尾段偏移。
 [四段报告逐层深度核对](docs/extended-trace-depth-schedule-audit.md)以独立给定的终深和单层上限核对每层，不把同一终深和层数误当作同一方案。
 [四段 JDP 与 R12 对照](docs/jdp-dxf-four-segment-comparison.md)只读核对两份来源的段序、真弧和原接缝，支持整链反向。

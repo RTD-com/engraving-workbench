@@ -96,6 +96,7 @@ def _checked_extended_mixed_trace(geometry: Polyline) -> tuple[list[Point], floa
 def inspect_extended_mixed_trace(geometry: Polyline, *, work_origin_mm: Point, anchors: list[dict],
                                  sample_fractions: list[float] | None = None) -> dict:
     points, bulge, pieces, arc_index = _checked_extended_mixed_trace(geometry)
-    result = _inspect_checked_chain(points, bulge, pieces, scope=_SCOPE, work_origin_mm=work_origin_mm,
+    result = _inspect_checked_chain(points, pieces, scope=_SCOPE, work_origin_mm=work_origin_mm,
+                                    source_arcs={"source_arc_bulge": bulge},
                                     anchors=anchors, sample_fractions=sample_fractions)
     return {**result, "source_arc_segment_index": arc_index}
