@@ -58,12 +58,22 @@ class PocketTests(unittest.TestCase):
                                    True, **c.guard())["entity_id"]
         settings = {**SETTINGS, "work_origin_mm": [1e12, 0],
                     "stock_bounds_mm": [-1e12 - 5, -5, -1e12 + 65, 45]}
-        self.error([border, self.island], settings, "DEGENERATE_GEOMETRY")
+        for selection in ([border], [border, self.island]):
+            with self.subTest(island_count=len(selection)-1):
+                self.error(selection, settings, "DEGENERATE_GEOMETRY")
 
     def test_rejects_rounded_scan_spacing_above_stepover(self):
         settings = {**SETTINGS, "work_origin_mm": [0, 1e12], "stepover_mm": 3.6,
                     "stock_bounds_mm": [-5, -1e12 - 5, 65, -1e12 + 45]}
-        self.error([self.border, self.island], settings, "DEGENERATE_GEOMETRY")
+        for selection in ([self.border], [self.border, self.island]):
+            with self.subTest(island_count=len(selection)-1):
+                self.error(selection, settings, "DEGENERATE_GEOMETRY")
+
+    def test_rejects_plain_pocket_extent_lost_in_work_coordinates(self):
+        settings = {**SETTINGS, "work_origin_mm": [1e18, 0],
+                    "stock_bounds_mm": [-1e18 - 1024, -5, -1e18 + 1024, 45]}
+        self.error([self.border], settings, "DEGENERATE_GEOMETRY")
+        self.error([self.border, self.island], settings, "POCKET_CLEARANCE")
 
     def test_rejects_rounding_that_exceeds_a_small_stepover(self):
         c = self.commands
@@ -140,6 +150,15 @@ class PocketTests(unittest.TestCase):
                 a, b = sorted(segments)
                 self.assertLess(a[1], 30)
                 self.assertGreater(b[0], 30)
+
+    def test_plain_rectangle_preflight_reports_only_boundary(self):
+        c = self.commands
+        before = c.get_document()
+        result = c.cam_inspect([self.border], mode="pocket_raster", **c.guard())
+        self.assertEqual(result, {"units": "mm", "contours": [
+            {"entity_id": self.border, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
+        ]})
+        self.assertEqual(c.get_document(), before)
 
     def test_plain_rectangle_cli_round_trip_and_clearance(self):
         c = Commands()

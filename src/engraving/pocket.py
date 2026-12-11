@@ -85,8 +85,12 @@ def raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
     bottom, top = box.min_y - oy + inset, box.max_y - oy - inset
     if not all(isfinite(value) for value in (left, right, bottom, top)):
         raise WorkbenchError("DEGENERATE_GEOMETRY", "口袋工件坐标超出可表示范围。")
-    if right - left <= EPSILON or top - bottom <= EPSILON:
+    if not islands and min(box.width, box.height) <= 2 * inset + EPSILON:
         raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后矩形内没有足够余量。")
+    if right - left <= EPSILON or top - bottom <= EPSILON:
+        if not islands:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标精度不足以表示口袋的有效范围。")
+        raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后岛与外框间没有连续余量。")
     protected: list[tuple[float, float, float]] = []
     for island in islands:
         circle = island.geometry
