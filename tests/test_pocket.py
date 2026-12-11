@@ -1,6 +1,9 @@
 from collections import defaultdict
+import json
 from math import hypot
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -32,7 +35,11 @@ class PocketTests(unittest.TestCase):
         triangle = c.create_polyline([(0, 0), (60, 0), (30, 50)], True, **c.guard())["entity_id"]
         near_edge = c.create_circle((8, 20), 6, **c.guard())["entity_id"]
         outside = c.create_circle((59, 20), 6, **c.guard())["entity_id"]
-        self.error([self.border], SETTINGS, "POCKET_SELECTION")
+        narrow = c.create_polyline([(0, 0), (60, 0), (60, 4), (0, 4)],
+                                   True, **c.guard())["entity_id"]
+        self.error([narrow], SETTINGS, "POCKET_CLEARANCE")
+        self.error([self.island], SETTINGS, "POCKET_SELECTION")
+        self.error([triangle], SETTINGS, "POCKET_RECTANGLE_REQUIRED")
         self.error([triangle, self.island], SETTINGS, "POCKET_RECTANGLE_REQUIRED")
         self.error([self.border, outside], SETTINGS, "POCKET_ISLAND_OUTSIDE")
         self.error([self.border, near_edge], SETTINGS, "POCKET_CLEARANCE")
@@ -51,12 +58,22 @@ class PocketTests(unittest.TestCase):
                                    True, **c.guard())["entity_id"]
         settings = {**SETTINGS, "work_origin_mm": [1e12, 0],
                     "stock_bounds_mm": [-1e12 - 5, -5, -1e12 + 65, 45]}
-        self.error([border, self.island], settings, "DEGENERATE_GEOMETRY")
+        for selection in ([border], [border, self.island]):
+            with self.subTest(island_count=len(selection) - 1):
+                self.error(selection, settings, "DEGENERATE_GEOMETRY")
 
     def test_rejects_rounded_scan_spacing_above_stepover(self):
         settings = {**SETTINGS, "work_origin_mm": [0, 1e12], "stepover_mm": 3.6,
                     "stock_bounds_mm": [-5, -1e12 - 5, 65, -1e12 + 45]}
-        self.error([self.border, self.island], settings, "DEGENERATE_GEOMETRY")
+        for selection in ([self.border], [self.border, self.island]):
+            with self.subTest(island_count=len(selection) - 1):
+                self.error(selection, settings, "DEGENERATE_GEOMETRY")
+
+    def test_rejects_plain_pocket_extent_lost_in_work_coordinates(self):
+        settings = {**SETTINGS, "work_origin_mm": [1e18, 0],
+                    "stock_bounds_mm": [-1e18 - 1024, -5, -1e18 + 1024, 45]}
+        self.error([self.border], settings, "DEGENERATE_GEOMETRY")
+        self.error([self.border, self.island], settings, "POCKET_CLEARANCE")
 
     def test_rejects_rounding_that_exceeds_a_small_stepover(self):
         c = self.commands
@@ -133,6 +150,59 @@ class PocketTests(unittest.TestCase):
                 a, b = sorted(segments)
                 self.assertLess(a[1], 30)
                 self.assertGreater(b[0], 30)
+
+    def test_plain_rectangle_preflight_reports_only_boundary(self):
+        c = self.commands
+        before = c.get_document()
+        result = c.cam_inspect([self.border], mode="pocket_raster", **c.guard())
+        self.assertEqual(result, {"units": "mm", "contours": [
+            {"entity_id": self.border, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
+        ]})
+        self.assertEqual(c.get_document(), before)
+
+    def test_plain_rectangle_cli_round_trip_and_clearance(self):
+        c = Commands()
+        border = c.create_polyline([(0, 0), (60, 0), (60, 40), (0, 40)],
+                                   True, **c.guard())["entity_id"]
+        settings = {**SETTINGS, "work_origin_mm": [10, 5], "stock_bounds_mm": [-15,-10,55,40]}
+        ids = [border]
+        preview = c.cam_preview(ids, settings, **c.guard())
+        self.assertEqual(preview["verification"], "analytic_2d_rectangular_clearance")
+        for layer in preview["levels"]:
+            ys = []
+            for index, path in enumerate(layer["paths"]):
+                self.assertEqual(path["scan_row"], index)
+                self.assertNotIn("island_entity_id", path)
+                (x1, y1), (x2, y2) = (path["centerline"][key] for key in ("start", "end"))
+                lo, hi = sorted((x1, x2))
+                self.assertAlmostEqual(lo, -8, places=5)
+                self.assertAlmostEqual(hi, 48, places=5)
+                self.assertEqual(x1 < x2, index % 2 == 0)
+                self.assertEqual(y1, y2)
+                ys.append(y1)
+            self.assertAlmostEqual(ys[0], -3, places=5)
+            self.assertAlmostEqual(ys[-1], 33, places=5)
+            self.assertLessEqual(max(b-a for a,b in zip(ys, ys[1:])), 3)
+
+        guard = c.guard()
+        operation = c.cam_commit(ids, settings, **guard, plan_hash=preview["plan_hash"],
+                                 request_id="plain-rectangle")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            drawing = root / "rectangle.cad.json"
+            c.save_project_as(drawing, **c.guard())
+            before = drawing.read_bytes()
+            spec_file = root / "pocket.json"
+            spec_file.write_text(json.dumps(settings), encoding="utf-8")
+            result = subprocess.run([sys.executable, "-m", "engraving.cam_cli", "--workspace", tmp,
+                                     "--drawing", drawing.name, "--settings", spec_file.name,
+                                     "--all-entities"], check=True, capture_output=True, text=True, timeout=30)
+            self.assertEqual(json.loads(result.stdout)["levels"], preview["levels"])
+            self.assertEqual(drawing.read_bytes(), before)
+            reopened = Commands()
+            reopened.open_project(drawing, **reopened.guard())
+            saved = reopened.cam_get(reopened.document.id, operation["operation_id"])
+            self.assertEqual(saved["preview"]["levels"], preview["levels"])
 
     def test_offset_origin_persists_and_move_marks_old_preview_stale(self):
         c = self.commands
