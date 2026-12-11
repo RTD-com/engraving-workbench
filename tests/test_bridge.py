@@ -477,6 +477,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_jdp_dxf_two_arc_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_dxf_two_arc_chain import exercise_jdp_dxf_two_arc
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_jdp_dxf_two_arc(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_two_arc_trace_depth_through_desktop_stdio(self):
         from functools import partial
         from test_two_arc_trace_depth import exercise_two_arc_trace_depth

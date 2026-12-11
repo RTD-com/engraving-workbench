@@ -55,20 +55,24 @@ def _source(workspace: Path, name: str, suffix: str, expected: str):
 
 
 def _read_jdp(snapshot, layer: str) -> tuple[_Edge, ...]:
+    return _read_directed_composite(snapshot, layer, 4, "四", _bad)
+
+
+def _read_directed_composite(snapshot: _Snapshot, layer: str, count: int, count_word: str, bad) -> tuple[_Edge, ...]:
     try:
         shape = _read_selected_composite(snapshot.resolved, layer, snapshot=snapshot.data, require_visible_layer=True)
     except WorkbenchError as error:
         if error.code == "COMPARE_ROUNDED_RECTANGLE":
-            raise _bad("JDP", "指定图元须为开放复合线链。") from error
+            raise bad("JDP", "指定图元须为开放复合线链。") from error
         raise
-    if shape.closed or len(shape.segments) != 4:
-        raise _bad("JDP", "须为恰四段且未声明闭合的复合线链。")
+    if shape.closed or len(shape.segments) != count:
+        raise bad("JDP", f"须为恰{count_word}段且未声明闭合的复合线链。")
     rows = []
     for segment in shape.segments:
         arc = None
         if segment.arc is not None:
             if segment.source_angles_rad is None:
-                raise _bad("JDP", "圆弧缺少原始有向角。")
+                raise bad("JDP", "圆弧缺少原始有向角。")
             start, end = segment.source_angles_rad
             arc = ArcSpan(segment.arc.center, segment.arc.radius, degrees(start), degrees(end-start))
         rows.append(_Edge(segment.start, segment.end, arc))
@@ -95,28 +99,32 @@ def _pattern(edges: tuple[_Edge, ...]) -> tuple[bool, ...]:
 def _recognize(source: str, edges: tuple[_Edge, ...]) -> tuple[float, ...]:
     if _pattern(edges) not in ((False,True,False,False),(False,False,True,False)):
         raise _bad(source, "只接受直—弧—直—直或整链反向。")
+    return _recognize_raw_chain(source, edges, _bad)
+
+
+def _recognize_raw_chain(source: str, edges: tuple[_Edge, ...], bad) -> tuple[float, ...]:
     for edge in edges:
         a = edge.arc
         values = (*edge.start, *edge.end) + ((*a.center, a.radius) if a is not None else ())
         if any(not isfinite(n) or 16*ulp(n) > XY_TOLERANCE_MM for n in values):
-            raise _bad(source, "坐标或半径无法满足固定复核差限。")
+            raise bad(source, "坐标或半径无法满足固定复核差限。")
         if dist(edge.start, edge.end) <= _RECOGNITION_MM:
-            raise _bad(source, "段端距离不足或退化。")
+            raise bad(source, "段端距离不足或退化。")
         if a is not None and (
             not _ARC_GUARD_DEG < abs(a.sweep) < 360-_ARC_GUARD_DEG
             or a.radius <= 0 or max(dist(edge.start,a.at(a.start)),
                                     dist(edge.end,a.at(a.start+a.sweep))) > XY_TOLERANCE_MM
         ):
-            raise _bad(source, "不是可核对原端点和走向的非退化真圆弧。")
+            raise bad(source, "不是可核对原端点和走向的非退化真圆弧。")
     if dist(edges[0].start,edges[-1].end) <= _RECOGNITION_MM:
-        raise _bad(source, "首尾实际闭合或过近。")
+        raise bad(source, "首尾实际闭合或过近。")
     gaps = tuple(dist(a.end,b.start) for a,b in zip(edges,edges[1:]))
     if any(gap > _RECOGNITION_MM for gap in gaps):
-        raise _bad(source, "接缝超出读入范围或局部错向，不补线、不吸附。")
+        raise bad(source, "接缝超出读入范围或局部错向，不补线、不吸附。")
     return gaps
 
 
-def _segment(a: _Edge, b: _Edge, i: int, reverse: bool) -> dict:
+def _segment(a: _Edge, b: _Edge, i: int, reverse: bool, *, segment_count: int = 4) -> dict:
     ends = [dist(a.start,b.start),dist(a.end,b.end)]
     bound = max(ends)
     details = {}
@@ -134,7 +142,7 @@ def _segment(a: _Edge, b: _Edge, i: int, reverse: bool) -> dict:
         details["sweep_difference_deg"] = sweep_delta
     match = (same_direction and max(bound,length_delta) <= XY_TOLERANCE_MM
              and details.get("sweep_difference_deg",0) <= SWEEP_TOLERANCE_DEG)
-    return {**details, "jdp_source_segment":i,"dxf_source_segment":5-i if reverse else i,
+    return {**details, "jdp_source_segment":i,"dxf_source_segment":segment_count+1-i if reverse else i,
             "kind":"line" if a.arc is None else "arc","same_direction":same_direction,
             "deviation_bound_mm":bound,"length_difference_mm":length_delta,"within_tolerance":match,
             "endpoint_deviations_mm":ends,"jdp_endpoints_mm":[list(a.start),list(a.end)],
@@ -149,12 +157,16 @@ class _ExtendedSourceEvidence:
     report: dict
 
     def check_current(self, workspace: Path) -> None:
-        for image in self.snapshots:
-            try:
-                _plain_source(workspace, image.original)
-                image.check_current(workspace)
-            except WorkbenchError as error:
-                raise WorkbenchError("REFERENCE_FILE_CHANGED", "对照期间来源文件或路径发生改变。") from error
+        _check_sources_current(workspace, *self.snapshots)
+
+
+def _check_sources_current(workspace: Path, *snapshots: _Snapshot) -> None:
+    for image in snapshots:
+        try:
+            _plain_source(workspace, image.original)
+            image.check_current(workspace)
+        except WorkbenchError as error:
+            raise WorkbenchError("REFERENCE_FILE_CHANGED", "对照期间来源文件或路径发生改变。") from error
 
 
 def _compare_extended_sources(
