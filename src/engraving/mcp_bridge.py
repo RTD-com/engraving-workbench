@@ -614,6 +614,19 @@ def make_server(workspace: Path) -> MCPServer:
                     height_mm=height_mm, document_id=document_id, expected_revision=expected_revision,
                     layer=layer, preview=preview)
 
+    @server.strict_tool
+    def create_capsule_mounting_plate(
+        lower_left_mm: TracePixelPoint, width_mm: PositiveFiniteFloat, height_mm: PositiveFiniteFloat,
+        hole_diameter_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_layer: StrictStr = "0", hole_layer: StrictStr = "0", preview: StrictBool = False,
+    ) -> dict[str, Any]:
+        """绘制轴向长圆和两个同轴安装孔，逐项检查设计净壁厚；预览不写工程。"""
+        return call("create_capsule_mounting_plate", lower_left_mm=lower_left_mm, width_mm=width_mm,
+                    height_mm=height_mm, hole_diameter_mm=hole_diameter_mm, minimum_wall_mm=minimum_wall_mm,
+                    document_id=document_id, expected_revision=expected_revision,
+                    outline_layer=outline_layer, hole_layer=hole_layer, preview=preview)
+
     @server.tool(structured_output=True)
     def create_polyline(vertices_mm: list[list[float]], document_id: str,
                         expected_revision: int, closed: bool = False, layer: str = "0",
