@@ -222,6 +222,62 @@ class PocketTests(unittest.TestCase):
             reopened.move_entities([self.island], (1,0), **reopened.guard())
             self.assertTrue(reopened.cam_get(reopened.document.id, saved["operation_id"])["stale"])
 
+    def test_two_islands_split_the_same_scan_and_reload(self):
+        c = self.commands
+        second = c.create_circle((47, 20), 4, **c.guard())["entity_id"]
+        ids = [self.island, self.border, second]
+        guard = c.guard()
+        result = c.cam_preview(ids, SETTINGS, **guard)
+        self.assertEqual(result["verification"], "analytic_2d_multiple_circle_island_clearance")
+        self.assertEqual(result["levels"], c.cam_preview(ids[::-1], SETTINGS, **guard)["levels"])
+        for layer in result["levels"]:
+            rows = defaultdict(list)
+            for path in layer["paths"]:
+                self.assertEqual(path["island_entity_ids"], sorted([self.island, second]))
+                (x1, y), (x2, _) = (path["centerline"][key] for key in ("start", "end"))
+                lo, hi = sorted((x1, x2))
+                rows[path["scan_row"]].append((lo, hi))
+                for x, radius in ((30, 6), (47, 4)):
+                    self.assertGreaterEqual(hypot(min(max(x, lo), hi) - x, y - 20), radius + 2)
+                for motion in path["motions"]:
+                    if motion["kind"] == "travel":
+                        self.assertEqual((motion["from_mm"][2], motion["to_mm"][2]), (6, 6))
+            self.assertIn(3, map(len, rows.values()))
+
+        saved = c.cam_commit(ids, SETTINGS, **guard, plan_hash=result["plan_hash"],
+                             request_id="two-islands")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "two.cad.json"
+            c.save_project_as(path, **c.guard())
+            reloaded = Commands()
+            reloaded.open_project(path, **reloaded.guard())
+            operation = reloaded.cam_get(reloaded.document.id, saved["operation_id"])
+            self.assertEqual(operation["preview"]["levels"], result["levels"])
+            reloaded.move_entities([second], (1, 0), **reloaded.guard())
+            self.assertTrue(reloaded.cam_get(reloaded.document.id, saved["operation_id"])["stale"])
+
+    def test_denies_multi_island_tangency_and_narrow_clearance(self):
+        c = self.commands
+        for x, r in ((40, 4), (42, 4), (44, 4)):
+            with self.subTest(center_x=x):
+                island = c.create_circle((x, 20), r, **c.guard())["entity_id"]
+                self.error([island, self.border, self.island], SETTINGS, "POCKET_ISLAND_CLEARANCE")
+        island = c.create_circle((63, 20), 4, **c.guard())["entity_id"]
+        self.error([island, self.border, self.island], SETTINGS, "POCKET_ISLAND_OUTSIDE")
+
+    def test_rejects_narrow_island_gap_hidden_by_work_origin_rounding(self):
+        c = self.commands
+        border = c.create_polyline([(0, 0), (56, 0), (56, 24), (0, 24)],
+                                   True, **c.guard())["entity_id"]
+        # The island edges are 3.999999 mm apart, with the tightest gap between scan rows.
+        first = c.create_circle((20.000002, 11.3661), 6.000005, **c.guard())["entity_id"]
+        second = c.create_circle((34.000006, 11.3661), 4, **c.guard())["entity_id"]
+        for origin_x in (0, -(2 ** 35)):
+            with self.subTest(origin_x=origin_x):
+                settings = {**SETTINGS, "work_origin_mm": [origin_x, 0], "stepover_mm": 4,
+                            "stock_bounds_mm": [-origin_x - 5, -5, -origin_x + 61, 29]}
+                self.error([first, border, second], settings, "POCKET_ISLAND_CLEARANCE")
+
     def test_mcp_schema_and_desktop_render_share_raster_geometry(self):
         import asyncio
         from unittest.mock import patch
@@ -240,6 +296,7 @@ class PocketTests(unittest.TestCase):
                     c.create_polyline([(0, 0), (60, 0), (60, 40), (0, 40)],
                                       True, **c.guard())["entity_id"],
                     c.create_circle((30, 20), 6, **c.guard())["entity_id"],
+                    c.create_circle((47, 20), 4, **c.guard())["entity_id"],
                 ]
                 c.select_entities(ids)
                 window.open_cam_preview()
