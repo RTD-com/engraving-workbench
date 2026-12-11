@@ -61,7 +61,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "check_mixed_trace_v_groove_width_batch",
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "create_capsule_outline", "create_capsule_mounting_plate", "check_capsule_mounting_clearance", "move_capsule_mounting_holes",
     "resize_capsule_mounting_outline", "preview_capsule_plate_engrave_then_profile",
-    "preview_capsule_plate_multiline_then_profile", "move_entities", "undo", "redo",
+    "preview_capsule_plate_multiline_then_profile", "preview_capsule_plate_polyline_then_profile", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours",
@@ -1199,6 +1199,47 @@ class Commands:
             "stage_order": ["engraving_lines", "holes_and_outer_profile"], "clearance": proof,
             "work_origin_mm": mark_spec["work_origin_mm"], "stock_bounds_mm": mark_spec["stock_bounds_mm"],
             "stages": [{"kind": "engraving_lines", "preview": first},
+                       {"kind": "holes_and_outer_profile", "preview": second}],
+        }
+
+    def preview_capsule_plate_polyline_then_profile(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], engraving_entity_id: str, work_origin_mm, stock_bounds_mm,
+        safety_z_mm: float, minimum_wall_mm: float, minimum_mark_clearance_mm: float,
+        engraving: dict, profile: dict,
+    ) -> dict:
+        from .capsule_job_preview import capsule_preview_parameters
+        from .capsule_polyline_preview import plaque_polyline_clearance
+
+        doc = self._write_guard(document_id, expected_revision)
+        outline, a, b = self._capsule_mounting_entities(doc, outline_entity_id, hole_entity_ids)
+        plate_ids = [outline.id, a.id, b.id]
+        if (type(engraving_entity_id) is not str or not 1 <= len(engraving_entity_id) <= part_measurements.MAX_ENTITY_ID_LENGTH
+                or engraving_entity_id in plate_ids):
+            raise WorkbenchError("INVALID_ARGUMENT", "连贯刻纹须是第四个不同图元的 ID。")
+        trace, = self._entities(doc, [engraving_entity_id])
+        layers = {layer.name.casefold(): layer.visible for layer in doc.drawing.layers}
+        for label, item in (("外轮廓", outline), ("孔 1", a), ("孔 2", b), ("刻纹", trace)):
+            if not layers[item.layer.casefold()]:
+                raise WorkbenchError("CAPSULE_JOB_ENTITY_HIDDEN", f"{label}在隐藏图层，不能用于整件预览。")
+        mark_spec, cut_spec = capsule_preview_parameters(
+            work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+            engraving=engraving, profile=profile,
+        )
+        proof = plaque_polyline_clearance(
+            outline.geometry, (a.geometry,b.geometry), trace.geometry, (a.id,b.id),
+            mark_diameter_mm=mark_spec["tool_diameter_mm"], work_origin_mm=mark_spec["work_origin_mm"],
+            minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+        )
+        first = self.cam_preview([trace.id], mark_spec, document_id, expected_revision)
+        second = self.cam_preview(plate_ids, cut_spec, document_id, expected_revision)
+        self._write_guard(document_id, expected_revision)
+        return {
+            "document_id": doc.id, "revision": doc.revision, "units": "mm",
+            "scope": "offline_polyline_plaque_preview_only", "machine_acceptance": "not_assessed",
+            "stage_order": ["engraving_polyline", "holes_and_outer_profile"], "clearance": proof,
+            "work_origin_mm": mark_spec["work_origin_mm"], "stock_bounds_mm": mark_spec["stock_bounds_mm"],
+            "stages": [{"kind": "engraving_polyline", "preview": first},
                        {"kind": "holes_and_outer_profile", "preview": second}],
         }
 
