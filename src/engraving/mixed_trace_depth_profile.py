@@ -80,9 +80,16 @@ def _checked(geometry: Polyline) -> tuple[list[Point], float, tuple[Segment, ...
 def inspect_mixed_trace(geometry: Polyline, *, work_origin_mm: Point, anchors: list[dict],
                         sample_fractions: list[float] | None = None) -> dict:
     points, bulge, pieces = _checked(geometry)
+    return _inspect_checked_chain(points, bulge, pieces, scope="offline_mixed_trace_engraving_depth_geometry_only",
+                                  work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions)
+
+
+def _inspect_checked_chain(points: list[Point], bulge: float, pieces: tuple[Segment, ...], *, scope: str,
+                           work_origin_mm: Point, anchors: list[dict], sample_fractions: list[float] | None) -> dict:
+    """Interpolate only geometry already checked for reliable source order and topology."""
     origin = _xy(work_origin_mm, "工件原点")
     lengths = [p.length for p in pieces]
-    prefixes = [fsum(lengths[:i]) for i in range(4)]
+    prefixes = [fsum(lengths[:i]) for i in range(len(points))]
     length = prefixes[-1]
     vertices = [n / length for n in prefixes]
     fractions, depths, samples = _profile_inputs(anchors, sample_fractions, length)
@@ -126,7 +133,7 @@ def inspect_mixed_trace(geometry: Polyline, *, work_origin_mm: Point, anchors: l
         sections.append(section)
 
     return {
-        "scope": "offline_mixed_trace_engraving_depth_geometry_only",
+        "scope": scope,
         "units": "mm", "profile_interpolation": "piecewise_linear",
         "depth_reference": "nonnegative_below_surface", "direction": "source_vertex_order",
         "source_vertices_mm": [list(p) for p in points], "source_arc_bulge": bulge,

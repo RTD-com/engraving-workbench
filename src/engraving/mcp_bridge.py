@@ -651,6 +651,19 @@ def make_server(workspace: Path) -> MCPServer:
                     anchors=[row.model_dump() for row in anchors], sample_fractions=sample_fractions)
 
     @server.strict_tool
+    def inspect_extended_mixed_trace_depth_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """只读按累计真弧长度检查一条开放四段线稿；保留三个原始接头，不改图、不出机床程序。"""
+        return call("inspect_extended_mixed_trace_depth_profile", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors], sample_fractions=sample_fractions)
+
+    @server.strict_tool
     def render_mixed_trace_engraving_depth_review(
         document_id: Annotated[StrictStr, Field(min_length=1)],
         expected_revision: NonNegativeInt,
