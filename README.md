@@ -41,6 +41,7 @@ py -3.12 -m venv .venv
 [带两孔的长圆木牌](docs/capsule-mounting-plate.md)可在一次编辑中画出外轮廓和双安装孔，分别核对孔到外边和孔间的净距。
 [改图后复核孔壁厚](docs/capsule-hole-clearance.md)可直接检查已有长圆和两个圆孔，不重画、不自动移孔。
 [先核对再移孔](docs/capsule-hole-move.md)默认只预览两孔的绝对目标，壁厚不足时保留原图，合格后可整笔应用。
+[复核保存的木牌离线刀路](docs/capsule-plate-offline-audit.md)逐层检查当前水平长圆、两个孔、独立刀径和深度；移孔后旧报告不能当作当前刀路。
 
 ## 图片逆向描线
 

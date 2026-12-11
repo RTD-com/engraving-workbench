@@ -487,6 +487,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_capsule_plate_audit_through_desktop_stdio(self):
+        from functools import partial
+        from test_capsule_plate_audit import exercise_capsule_plate_audit
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_capsule_plate_audit(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_capsule_hole_move_through_desktop_stdio(self):
         from test_capsule_hole_move import exercise_capsule_hole_move
 

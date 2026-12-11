@@ -641,6 +641,26 @@ def make_server(workspace: Path) -> MCPServer:
                     document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def verify_capsule_plate_offline_audit(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        audit_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        expected_audit_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        expected_tool_diameter_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+        expected_final_depth_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+        expected_max_stepdown_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+    ) -> dict[str, Any]:
+        """只读核对水平双孔长圆当前图纸与已存 v1 离线内外补偿；不生成路径、不执行。"""
+        return call("verify_capsule_plate_offline_audit", document_id=document_id, expected_revision=expected_revision,
+                    outline_entity_id=outline_entity_id, hole_entity_ids=hole_entity_ids, audit_path=audit_path,
+                    expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
+                    expected_tool_diameter_mm=expected_tool_diameter_mm, expected_final_depth_mm=expected_final_depth_mm,
+                    expected_max_stepdown_mm=expected_max_stepdown_mm)
+
+    @server.strict_tool
     def move_capsule_mounting_holes(
         outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
         hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],

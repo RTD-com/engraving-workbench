@@ -44,6 +44,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
     "verify_extended_trace_offline_depth_schedule",
     "verify_extended_trace_source_handoff", "verify_two_arc_trace_source_handoff",
     "compare_jdp_dxf_two_arc_open_chain", "verify_two_arc_trace_offline_audit",
+    "verify_capsule_plate_offline_audit",
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
@@ -1004,6 +1005,25 @@ class Commands:
         self._write_guard(document_id, expected_revision)
         return {**result, "document_id": doc.id, "revision": doc.revision, "outline_entity_id": outline.id,
                 "holes": [{"entity_id": entity.id, **row} for entity,row in zip((a,b), result["holes"], strict=True)]}
+
+    def verify_capsule_plate_offline_audit(
+        self, *, workspace: Path, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], audit_path: str, expected_audit_sha256: str, expected_work_origin_mm,
+        expected_tool_diameter_mm: float, expected_final_depth_mm: float, expected_max_stepdown_mm: float,
+    ) -> dict:
+        from .capsule_plate_audit import verify_capsule_plate_audit
+
+        doc = self._write_guard(document_id, expected_revision)
+        outline, a, b = self._capsule_mounting_entities(doc, outline_entity_id, hole_entity_ids)
+        result = verify_capsule_plate_audit(
+            workspace, outline=outline.geometry, holes=(a.geometry, b.geometry),
+            outline_id=outline.id, hole_ids=(a.id, b.id), audit_path=audit_path,
+            expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
+            expected_tool_diameter_mm=expected_tool_diameter_mm, expected_final_depth_mm=expected_final_depth_mm,
+            expected_max_stepdown_mm=expected_max_stepdown_mm,
+        )
+        self._write_guard(document_id, expected_revision)
+        return {"document_id": doc.id, "revision": doc.revision, **result}
 
     def move_capsule_mounting_holes(
         self, *, document_id: str, expected_revision: int, outline_entity_id: str,
