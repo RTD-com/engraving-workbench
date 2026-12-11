@@ -689,6 +689,29 @@ def make_server(workspace: Path) -> MCPServer:
                     engraving=engraving.model_dump(), profile=profile.model_dump())
 
     @server.strict_tool
+    def preview_capsule_plate_multiline_then_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        engraving_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                        Field(min_length=2, max_length=4)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, minimum_between_marks_mm: PositiveFiniteFloat,
+        engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+    ) -> dict[str, Any]:
+        """核对 2 至 4 条独立直刻线彼此以及到孔、外壁的净距；只读返回两组离线预览。"""
+        return call("preview_capsule_plate_multiline_then_profile", document_id=document_id,
+                    expected_revision=expected_revision, outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, engraving_entity_ids=engraving_entity_ids,
+                    work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+                    minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    minimum_between_marks_mm=minimum_between_marks_mm,
+                    engraving=engraving.model_dump(), profile=profile.model_dump())
+
+    @server.strict_tool
     def resize_capsule_mounting_outline(
         outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
         hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],

@@ -44,6 +44,7 @@ py -3.12 -m venv .venv
 [复核保存的木牌离线刀路](docs/capsule-plate-offline-audit.md)逐层检查当前水平长圆、两个孔、独立刀径和深度；移孔后旧报告不能当作当前刀路。
 [孔位不动改外形](docs/capsule-resize.md)只改水平长圆的宽高，固定左下定位，净壁不够时不落图。
 [木牌的刻线和轮廓整件预览](docs/capsule-job-preview.md)先查刻线净距，按先刻线、再孔和外形的顺序返回两个离线预览，不写入工序。
+[多条独立刻线](docs/capsule-multiline-preview.md)可一次核对 2–4 条刻线彼此及到孔、外壁的净距，通过才返回同一块木牌的两组预览。
 
 ## 图片逆向描线
 
