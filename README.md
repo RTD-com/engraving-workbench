@@ -47,6 +47,7 @@ py -3.12 -m venv .venv
 [多条独立刻线](docs/capsule-multiline-preview.md)可一次核对 2–4 条刻线彼此及到孔、外壁的净距，通过才返回同一块木牌的两组预览。
 [一笔连贯折线刻纹](docs/capsule-polyline-preview.md)保留转角，逐段检查到孔和外壁的净距，并拦截回折和非相邻段相交。
 [真半圆刻纹](docs/capsule-semicircle-preview.md)保留原圆弧，检查端点之外的弧顶、弧底和到孔的最近点。
+[两阶段离线交付核对](docs/capsule-semicircle-handoff.md)检查已存刻纹和轮廓是否对应同一打开工程与修订；不会改工程或旧报告。
 
 ## 图片逆向描线
 
