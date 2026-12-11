@@ -92,7 +92,7 @@ def raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
             raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标精度不足以表示口袋的有效范围。")
         raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后岛与外框间没有连续余量。")
     protected: list[tuple[float, float, float]] = []
-    for island in islands:
+    for index, island in enumerate(islands):
         circle = island.geometry
         radius = circle.radius + inset
         center_x, center_y = circle.center[0] - ox, circle.center[1] - oy
@@ -101,8 +101,14 @@ def raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
         if not (left + EPSILON < center_x - radius < center_x + radius < right - EPSILON and
                 bottom + EPSILON < center_y - radius < center_y + radius < top - EPSILON):
             raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后岛与外框间没有连续余量。")
-        if any(hypot(center_x - x, center_y - y) <= radius + r + EPSILON for x, y, r in protected):
-            raise WorkbenchError("POCKET_ISLAND_CLEARANCE", "刀具补偿后的圆岛相切或重叠，无法预览。")
+        for previous, (x, y, r) in zip(islands[:index], protected, strict=True):
+            # A distant work origin can round both centers apart. Check the
+            # protected gap in drawing coordinates too, before sampling rows.
+            other = previous.geometry
+            drawing_gap = hypot(circle.center[0] - other.center[0], circle.center[1] - other.center[1])
+            work_gap = hypot(center_x - x, center_y - y)
+            if min(drawing_gap, work_gap) <= radius + r + EPSILON:
+                raise WorkbenchError("POCKET_ISLAND_CLEARANCE", "刀具补偿后的圆岛相切或重叠，无法预览。")
         protected.append((center_x, center_y, radius))
     span = Decimal(str(top)) - Decimal(str(bottom))
     intervals = max(1, int((span / Decimal(str(stepover))).to_integral_value(rounding=ROUND_CEILING)))

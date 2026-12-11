@@ -69,7 +69,7 @@ MCP 工具：`cam_inspect`、`cam_preview`、`cam_audit`、`cam_export_audit_jso
 
 选中闭合的轴对齐四顶点矩形；有圆岛才加选岛，再选择「口袋：矩形外框（可选圆岛）」。无岛时每行是一条完整扫描线，逐行换向；`cam_inspect` 只列矩形外框，圆岛仅在明确加选时列出。输入小于或等于刀径的横向步距，界面按行显示光栅式切削；同一行如果遇到岛，会被拆成独立段，跨岛只走安全平面，不添加穿岛切削线。窄到没有连续余量、岛触边、形状超出支持范围时直接报错。切换模式后请重新预览。
 
-MCP 和 CLI 参数使用 `"mode": "pocket_raster"`、`"stepover_mm": 3`，不传闭环补偿参数。无岛结果标注 `analytic_2d_rectangular_clearance`；带岛结果仍标注 `analytic_2d_circle_island_clearance`。两者仅验证理想平面模型中切削段的几何余量。矩形角落余料、切削覆盖、刀柄、夹具及抬刀空间不是这份验证的结论，不能用于上机。
+MCP 和 CLI 参数使用 `"mode": "pocket_raster"`、`"stepover_mm": 3`，不传闭环补偿参数。无岛结果标注 `analytic_2d_rectangular_clearance`；单岛标注 `analytic_2d_circle_island_clearance`，多岛标注 `analytic_2d_multiple_circle_island_clearance`。多岛补偿后的间距在图纸和工件坐标分别检查，不能以远原点的坐标舍入把窄缝判为合格。三者仅验证理想平面模型中切削段的几何余量。矩形角落余料、切削覆盖、刀柄、夹具及抬刀空间不是这份验证的结论，不能用于上机。
 
 ### 无岛矩形逐段核查（068）
 

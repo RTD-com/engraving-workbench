@@ -280,6 +280,20 @@ class PocketTests(unittest.TestCase):
         island = c.create_circle((63, 20), 4, **c.guard())["entity_id"]
         self.error([island, self.border, self.island], SETTINGS, "POCKET_ISLAND_OUTSIDE")
 
+    def test_rejects_narrow_island_gap_hidden_by_work_origin_rounding(self):
+        c = self.commands
+        border = c.create_polyline([(0, 0), (56, 0), (56, 24), (0, 24)],
+                                   True, **c.guard())["entity_id"]
+        # The narrowest gap is between scan rows. At a large translation,
+        # rounding the two centers apart must not remove the rejection.
+        first = c.create_circle((20.000002, 11.3661), 6.000005, **c.guard())["entity_id"]
+        second = c.create_circle((34.000006, 11.3661), 4, **c.guard())["entity_id"]
+        for origin_x in (0, -(2 ** 35)):
+            with self.subTest(origin_x=origin_x):
+                settings = {**SETTINGS, "work_origin_mm": [origin_x, 0], "stepover_mm": 4,
+                            "stock_bounds_mm": [-origin_x - 5, -5, -origin_x + 61, 29]}
+                self.error([first, border, second], settings, "POCKET_ISLAND_CLEARANCE")
+
     def test_mcp_schema_and_desktop_render_share_raster_geometry(self):
         import asyncio
         from unittest.mock import patch
