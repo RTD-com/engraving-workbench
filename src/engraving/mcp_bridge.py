@@ -18,6 +18,7 @@ from .jdp_rounded_evidence import MAX_PATH_CHARS as REFERENCE_MAX_PATH_CHARS
 from .line_depth_profile import MAX_DEPTH_ANCHORS, MAX_DEPTH_SAMPLES, MAX_GEOMETRY_MM
 from .local_ipc import request_tool
 from .mixed_v_groove_width import MAX_V_ANGLE_DEG, MIN_EFFECTIVE_DIAMETER_MM, MIN_V_ANGLE_DEG
+from .mixed_v_groove_width_batch import MAX_WIDTH_BATCH_CASES
 from .mixed_v_groove_width_check import MAX_WIDTH_CHECKS, MAX_WIDTH_TOLERANCE_MM, MIN_WIDTH_TOLERANCE_MM
 from .part_measurements import (
     MAX_ENTITY_ID_LENGTH, MAX_LENGTH_MM, MAX_MEASUREMENT_CHECKS, MAX_TOLERANCE_MM, MIN_LENGTH_MM, MeasurementKind,
@@ -70,6 +71,14 @@ class VGrooveWidthSpanInput(BaseModel):
     target_width_mm: Annotated[StrictFloat, Field(ge=0, le=MAX_GEOMETRY_MM, allow_inf_nan=False)]
     tolerance_mm: Annotated[StrictFloat, Field(ge=MIN_WIDTH_TOLERANCE_MM, le=MAX_WIDTH_TOLERANCE_MM,
                                              allow_inf_nan=False)]
+
+
+class VGrooveWidthCaseInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]
+    anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)]
+    span: VGrooveWidthSpanInput
 
 
 class IdealVGrooveConeInput(BaseModel):
@@ -711,6 +720,18 @@ def make_server(workspace: Path) -> MCPServer:
         return call("check_mixed_trace_v_groove_width_span", document_id=document_id,
                     expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
                     anchors=[row.model_dump() for row in anchors], cone=cone.model_dump(), span=span.model_dump())
+
+    @server.strict_tool
+    def check_mixed_trace_v_groove_width_batch(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        cone: IdealVGrooveConeInput,
+        cases: Annotated[list[VGrooveWidthCaseInput], Field(min_length=1, max_length=MAX_WIDTH_BATCH_CASES)],
+    ) -> dict[str, Any]:
+        """按顺序核对同一工程多条独立线稿的理想槽宽。输入无效则整批拒绝，不改图、不输出设备程序。"""
+        return call("check_mixed_trace_v_groove_width_batch", document_id=document_id,
+                    expected_revision=expected_revision, work_origin_mm=work_origin_mm, cone=cone.model_dump(),
+                    cases=[row.model_dump() for row in cases])
 
     @server.strict_tool
     def save_mixed_trace_depth_recipe(
