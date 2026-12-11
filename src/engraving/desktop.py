@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 from . import storage
 from .cam import POCKET_MODES
 from .canvas import Canvas
+from .capsule_preview_panel import MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
 from .commands import Commands
 from .document import WorkbenchError
 from .editor_tools import EditorTools
@@ -233,6 +234,7 @@ class WorkbenchWindow(QMainWindow):
         )
         cam_menu = self.menuBar().addMenu("加工")
         self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
+        self._action(cam_menu, CAPSULE_PREVIEW_TITLE, lambda: open_capsule_preview(self))
         self._action(cam_menu, "灰度浮雕高度预览…", lambda: open_relief_preview(self))
         self._action(cam_menu, "灰度浮雕剖面…", lambda: open_relief_preview(self, section=True))
         self._action(cam_menu, "灰度浮雕导出 OBJ…", lambda: open_relief_preview(self, export=True))
@@ -428,6 +430,8 @@ class WorkbenchWindow(QMainWindow):
             self._cam_invalidate()
             if self._cam_dock.isVisible():
                 self._cam_status.setText("工程已变化，请重新计算预览。")
+        if selection_refresh := getattr(self, "_cam_selection_refresh", None):
+            selection_refresh()
         self.entity_label.setText(f"{state['entity_count']} 个对象")
         names = {"LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线"}
         summary = "  ·  ".join(f"{count} {names[kind]}" for kind, count in state["entity_counts"].items())
@@ -861,13 +865,14 @@ class WorkbenchWindow(QMainWindow):
             except WorkbenchError as error:
                 self.show_error(error)
 
-    def _make_cam_panel(self):
+    def _make_cam_panel(self, *, scroll_settings=False):
         old = getattr(self, "_cam_dock", None)
         if old is not None:
             old.hide()
             self.removeDockWidget(old)
             old.deleteLater()
         self._cam_stamp = None
+        self._cam_selection_refresh = None
         self.canvas.set_cam_preview()
         dock = self._cam_dock = QDockWidget("加工 · 离线刀路预览", self)
         dock.setObjectName("camPreviewDock")
@@ -875,7 +880,18 @@ class WorkbenchWindow(QMainWindow):
         panel = QWidget(dock)
         layout = QVBoxLayout(panel)
         form = QFormLayout()
-        layout.addLayout(form)
+        if scroll_settings:
+            settings = QWidget()
+            settings.setLayout(form)
+            scroll = QScrollArea(panel)
+            scroll.setObjectName("camSettingsScroll")
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setWidget(settings)
+            layout.addWidget(scroll, 1)
+        else:
+            layout.addLayout(form)
         depth = QComboBox()
         depth.setAccessibleName("刀路深度")
         self._cam_status = label("绿实线：刀心；紫虚线：安全平面空移。不是碰撞验证。")
