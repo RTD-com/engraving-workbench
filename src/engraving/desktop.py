@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 from . import storage
 from .cam import POCKET_MODES
 from .canvas import Canvas
-from .capsule_preview_panel import MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
+from .capsule_preview_panel import LAYER_MENU_TITLE, MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
 from .commands import Commands
 from .document import WorkbenchError
 from .editor_tools import EditorTools
@@ -235,6 +235,7 @@ class WorkbenchWindow(QMainWindow):
         cam_menu = self.menuBar().addMenu("加工")
         self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
         self._action(cam_menu, CAPSULE_PREVIEW_TITLE, lambda: open_capsule_preview(self))
+        self._action(cam_menu, LAYER_MENU_TITLE, lambda: open_capsule_preview(self, by_layer=True))
         self._action(cam_menu, "灰度浮雕高度预览…", lambda: open_relief_preview(self))
         self._action(cam_menu, "灰度浮雕剖面…", lambda: open_relief_preview(self, section=True))
         self._action(cam_menu, "灰度浮雕导出 OBJ…", lambda: open_relief_preview(self, export=True))

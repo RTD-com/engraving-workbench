@@ -144,4 +144,6 @@ $py = '.\.venv\Scripts\python.exe'
 | 125 | 横直线加真半圆的整件预览 · 同批提交 `feat: preview separate line and semicircle marks`（前置 119、122） | `& $py -m unittest -v test_capsule_line_arc_preview.CapsuleLineArcPreviewTests`；桌面联测 `& $py -m unittest -v test_bridge.BridgeTests.test_capsule_line_arc_preview_through_desktop_stdio` | [同板 R4 样件](capsule-line-arc-preview.md)：1 mm 通过、弧顶 0.75 mm 拒绝；弧另一侧最近是两个弧端。审核两条独立路径，无连接切线；重开复验不写入。 |
 | 126 | 通过四个明确图层预览木牌 DXF · 同批提交 `feat: preview imported plaque by role layers`（前置 125） | `& $py -m unittest -v test_capsule_layer_workflow.CapsuleLayerWorkflowTests`；桌面联测 `& $py -m unittest -v test_bridge.BridgeTests.test_capsule_layer_workflow_through_desktop_stdio` | [独立毫米 R12](capsule-role-layers.md)：源文件右孔先写，实际左孔先预览；说明层不参与。目标层多一条直线、隐藏、错类型或过期均拦截，不修改文件。 |
 
+| 127 | 桌面从四个图层预览木牌 · 同批提交 `feat: preview layered plaques on desktop`（前置 124、125、126） | `& $py -m unittest -v test_capsule_layer_panel.CapsuleLayerPanelTests test_capsule_preview_panel.CapsulePreviewPanelTests`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_capsule_layer_workflow_through_desktop_stdio test_bridge.BridgeTests.test_capsule_line_arc_preview_through_desktop_stdio` | [桌面毫米 R12](capsule-layer-panel.md)：独立横线与真半圆，先左孔后右孔再外形，三层；空层、多件、隐藏和换工程均不留旧路径。单改选区不撤销按层预览。不保存或导出。 |
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。

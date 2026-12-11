@@ -8,6 +8,9 @@ from .geometry import Arc, Circle, Polyline
 
 
 MENU_TITLE = "真半圆木牌整件预览…"
+LAYER_MENU_TITLE = "按图层预览木牌…"
+_LAYER_ROLES = (("outline", "外框"), ("holes", "圆孔"), ("line", "直刻线"), ("arc", "半圆刻纹"))
+_LAYER_INSTRUCTION = "请选择外框、圆孔、直刻线和半圆刻纹各自所在的可见图层，无需点选图元。"
 _STAGES = ("1 · 半圆刻纹", "2 · 两孔与外形")
 _SELECTION = "请选择一个水平长圆外框、两个圆孔和一条横弦半圆。"
 
@@ -27,20 +30,37 @@ def _selected_parts(doc):
     return outlines[0], holes, arcs[0]
 
 
-def open_capsule_preview(window):
+def open_capsule_preview(window, *, by_layer=False):
     dock, layout, form, depth = window._make_cam_panel(scroll_settings=True)
-    dock.setWindowTitle("加工 · 木牌整件预览")
+    stages = ("1 · 横直线与真半圆", _STAGES[1]) if by_layer else _STAGES
+    dock.setWindowTitle("加工 · 按图层预览木牌" if by_layer else "加工 · 木牌整件预览")
     dock.setMinimumWidth(238)
     form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-    dock.setObjectName("capsuleSemicirclePreviewDock")
+    dock.setObjectName("capsuleLayerPreviewDock" if by_layer else "capsuleSemicirclePreviewDock")
     source = QLabel()
     source.setTextFormat(Qt.TextFormat.PlainText)
     source.setWordWrap(True)
-    source.setObjectName("capsulePreviewSelection")
-    layout.insertWidget(0, source)
+    source.setObjectName("capsulePreviewRoles" if by_layer else "capsulePreviewSelection")
+    # Keep the potentially long layer summary within the compact settings
+    # scroller, leaving the stage, depth, and calculate controls reachable.
+    if by_layer:
+        form.addRow(source)
+    else:
+        layout.insertWidget(0, source)
 
     doc = window.commands.document
-    box = window.commands.measure_bounds(doc.id, list(doc.selection))["bounds"] if doc.selection else None
+    roles = {}
+    if by_layer:
+        for key, label in _LAYER_ROLES:
+            role = roles[key] = QComboBox()
+            role.setObjectName(f"capsuleRole_{key}")
+            role.setAccessibleName(f"{label}图层")
+            role.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            role.setMinimumContentsLength(8)
+            form.addRow(f"{label}图层", role)
+        source.setText(_LAYER_INSTRUCTION)
+    box = (window.commands.measure_bounds(doc.id, list(doc.selection))["bounds"]
+           if doc.selection and not by_layer else None)
     stock = ""
     if box:
         edges = (("min_x", -5), ("min_y", -5), ("max_x", 5), ("max_y", 5))
@@ -68,6 +88,8 @@ def open_capsule_preview(window):
     field("safety_z_mm", "安全 Z (mm)", 5)
     field("minimum_wall_mm", "最小孔壁 (mm)", 5)
     field("minimum_mark_clearance_mm", "最小刻纹净距 (mm)", 5)
+    if by_layer:
+        field("minimum_between_marks_mm", "两条刻纹最小净距 (mm)", 1)
     for phase, title, defaults in (("engraving", "刻纹", (2,.5,.5)), ("profile", "轮廓", (4,2.5,1))):
         for key, name, initial in zip(("tool_diameter_mm","depth_mm","max_stepdown_mm"),
                                       ("刀径","终深","单层上限"),defaults,strict=True):
@@ -77,7 +99,7 @@ def open_capsule_preview(window):
     stage = QComboBox()
     stage.setObjectName("capsulePreviewStage")
     stage.setAccessibleName("木牌预览阶段")
-    stage.addItems(_STAGES)
+    stage.addItems(stages)
     picks.addRow("显示阶段", stage)
     picks.addRow("预览深度", depth)
     layout.addLayout(picks)
@@ -89,7 +111,8 @@ def open_capsule_preview(window):
     layout.addWidget(status)
 
     clear_canvas = window._cam_invalidate
-    selection_stamp = None
+    source_stamp = None
+    visible_roles = []
     pending = None
 
     def invalidate():
@@ -101,15 +124,58 @@ def open_capsule_preview(window):
             depth.setEnabled(False)
             clear_canvas()
         status.setText("请计算离线预览。绿实线为刀心，紫虚线为空移。")
+        if by_layer:
+            source.setText(_LAYER_INSTRUCTION)
+
+    def chosen_roles():
+        return {key: box.currentData() for key, box in roles.items()}
+
+    def check_role_choices():
+        chosen = chosen_roles()
+        all_set = all(chosen.values())
+        unique = all_set and len({name.casefold() for name in chosen.values()}) == len(roles)
+        run.setEnabled(unique)
+        if not all_set:
+            status.setText("请先指定四个可见图层。")
+        elif not unique:
+            status.setText("四个角色须指定不同图层。")
+        return chosen if unique else None
+
+    def role_changed():
+        invalidate()
+        check_role_choices()
+
+    def refresh_roles(current, same_document):
+        nonlocal visible_roles
+        visible = sorted((layer.name for layer in current.drawing.layers if layer.visible), key=str.casefold)
+        if not same_document or visible != visible_roles:
+            previous = chosen_roles() if same_document else {}
+            for key, box in roles.items():
+                with QSignalBlocker(box):
+                    box.clear()
+                    box.addItem("请选择图层")
+                    for name in visible:
+                        box.addItem(name, name)
+                        box.setItemData(box.count() - 1, name, Qt.ItemDataRole.ToolTipRole)
+                    index = box.findData(previous[key]) if previous.get(key) else -1
+                    box.setCurrentIndex(max(0, index))
+            visible_roles = visible
+        check_role_choices()
 
     def selection_refresh():
-        nonlocal selection_stamp
+        nonlocal source_stamp
         current = window.commands.document
-        stamp = (current.id, current.revision, frozenset(current.selection))
-        if selection_stamp == stamp:
+        stamp = (current.id, current.revision)
+        if not by_layer:
+            stamp += (frozenset(current.selection),)
+        if source_stamp == stamp:
             return
-        selection_stamp = stamp
+        same_document = source_stamp is not None and source_stamp[0] == current.id
+        source_stamp = stamp
         invalidate()
+        if by_layer:
+            refresh_roles(current, same_document)
+            return
         parts = _selected_parts(current)
         run.setEnabled(parts is not None)
         if parts is None:
@@ -122,23 +188,44 @@ def open_capsule_preview(window):
         status.setText("选区或图纸已更新，请计算整件预览。")
 
     def redraw(index):
-        if pending is None or not 0 <= index < len(_STAGES):
+        if pending is None or not 0 <= index < len(stages):
             return
         result = pending["stages"][index]["preview"]
         window._render_cam_level(result, depth)
         depth.setEnabled(True)
-        outer = pending["clearance"]["outer_clearance_lower_bound_mm"]
-        status.setText(f"{_STAGES[index]} · {len(result['levels'])} 层\n刻纹到外壁 ≥ {outer:.6g} mm。\n"
+        proof = pending["clearance"]
+        limit = "outer_clearance_lower_bound_mm"
+        outer = min(proof["line"][limit], proof["semicircle"][limit]) if by_layer else proof[limit]
+        clearance = f"刻纹到外壁 ≥ {outer:.6g} mm。"
+        if by_layer:
+            gap = proof["between_marks"]["clearance_lower_bound_mm"]
+            clearance += f"\n两条刻纹净距 ≥ {gap:.6g} mm。"
+        status.setText(f"{stages[index]} · {len(result['levels'])} 层\n{clearance}\n"
                        "绿：刀心；紫虚线：空移。仅离线。")
+
+    def display_roles(result):
+        matches = result["roles"]
+        types = {"POLYLINE": "闭合外框", "CIRCLE": "圆孔", "LINE": "直线", "ARC": "圆弧"}
+        notes = [f"{label}：{matches[key]['layer']} · {len(matches[key]['entities'])} "
+                 f"{types[matches[key]['entities'][0]['type']]}" for key, label in _LAYER_ROLES]
+        for i, item in enumerate(matches["holes"]["entities"], 1):
+            xy = window.commands.get_entity(result["document_id"], item["entity_id"])["center"]
+            notes.append(f"孔 {i} ({xy[0]:.6g}, {xy[1]:.6g}) mm")
+        source.setText("\n".join(notes))
 
     def calculate():
         nonlocal pending
         invalidate()
-        parts = _selected_parts(window.commands.document)
-        if parts is None:
-            status.setText(_SELECTION)
-            return
-        outline, holes, arc = parts
+        if by_layer:
+            chosen = check_role_choices()
+            if chosen is None:
+                return
+        else:
+            parts = _selected_parts(window.commands.document)
+            if parts is None:
+                status.setText(_SELECTION)
+                return
+            outline, holes, arc = parts
         try:
             args = {}
             for key, entry in fields.items():
@@ -156,9 +243,15 @@ def open_capsule_preview(window):
             for name in ("engraving", "profile"):
                 args[name] = {key: args.pop(f"{name}_{key}")
                               for key in ("tool_diameter_mm","depth_mm","max_stepdown_mm")}
-            pending = window.commands.preview_capsule_plate_semicircle_then_profile(
-                outline_entity_id=outline.id, hole_entity_ids=[hole.id for hole in holes],
-                engraving_entity_id=arc.id, **args, **window.commands.guard())
+            if by_layer:
+                result = window.commands.preview_capsule_plate_by_role_layers(
+                    role_layers=chosen, **args, **window.commands.guard())
+                display_roles(result)
+            else:
+                result = window.commands.preview_capsule_plate_semicircle_then_profile(
+                    outline_entity_id=outline.id, hole_entity_ids=[hole.id for hole in holes],
+                    engraving_entity_id=arc.id, **args, **window.commands.guard())
+            pending = result
         except (ValueError, OverflowError, WorkbenchError) as error:
             status.setText(str(error))
             return
@@ -170,6 +263,8 @@ def open_capsule_preview(window):
     stage.currentIndexChanged.connect(redraw)
     run.clicked.connect(calculate)
     for entry in fields.values():
-        entry.textChanged.connect(invalidate)
+        entry.textChanged.connect(role_changed if by_layer else invalidate)
+    for box in roles.values():
+        box.currentIndexChanged.connect(role_changed)
     selection_refresh()
     dock.show()
