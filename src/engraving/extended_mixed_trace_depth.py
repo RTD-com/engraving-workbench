@@ -67,8 +67,7 @@ def _check_extra_leg(points: list[Point], bulge: float) -> None:
         raise WorkbenchError(_ERROR, "新增直段接近、进入或穿过圆弧的支持圆，未通过保守间隙检查。")
 
 
-def inspect_extended_mixed_trace(geometry: Polyline, *, work_origin_mm: Point, anchors: list[dict],
-                                 sample_fractions: list[float] | None = None) -> dict:
+def _checked_extended_mixed_trace(geometry: Polyline) -> tuple[list[Point], float, tuple[Segment, ...], int]:
     if not isinstance(geometry, Polyline) or geometry.closed or len(geometry.vertices) != 5:
         raise WorkbenchError("UNSUPPORTED_DEPTH_PROFILE_GEOMETRY",
                              "需要恰五个顶点的开放直线—圆弧—直线—直线或其整链反向。")
@@ -91,6 +90,12 @@ def inspect_extended_mixed_trace(geometry: Polyline, *, work_origin_mm: Point, a
     else:
         _check_extra_leg(points[::-1], -bulge)
         pieces = (Segment(points[0], points[1]), *triple)
+    return points, bulge, pieces, arc_index
+
+
+def inspect_extended_mixed_trace(geometry: Polyline, *, work_origin_mm: Point, anchors: list[dict],
+                                 sample_fractions: list[float] | None = None) -> dict:
+    points, bulge, pieces, arc_index = _checked_extended_mixed_trace(geometry)
     result = _inspect_checked_chain(points, bulge, pieces, scope=_SCOPE, work_origin_mm=work_origin_mm,
                                     anchors=anchors, sample_fractions=sample_fractions)
     return {**result, "source_arc_segment_index": arc_index}

@@ -38,8 +38,11 @@ DUAL_FILE_TOOLS = {
 }
 FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 # Preserve these literal workspace-relative names for their own file checks.
-WORKSPACE_PLAN_TOOLS = {"save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan"}
-FILE_TOOLS |= WORKSPACE_PLAN_TOOLS
+RAW_WORKSPACE_FILE_TOOLS = {
+    "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
+    "verify_extended_trace_offline_audit",
+}
+FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
@@ -332,6 +335,23 @@ class Commands:
             jdp_layer=jdp_layer, dxf_layer=dxf_layer, expected_jdp_sha256=expected_jdp_sha256,
             expected_dxf_sha256=expected_dxf_sha256, expected_audit_sha256=expected_audit_sha256,
         )
+
+    def verify_extended_trace_offline_audit(
+        self, *, workspace: Path, document_id: str, expected_revision: int, entity_id: str,
+        audit_path: str, expected_audit_sha256: str, expected_work_origin_mm,
+    ) -> dict:
+        from .extended_trace_audit import verify_extended_trace_audit
+
+        if type(entity_id) is not str or not 1 <= len(entity_id) <= part_measurements.MAX_ENTITY_ID_LENGTH:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一个稳定的四段线稿对象 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        entity, = self._entities(doc, [entity_id])
+        result = verify_extended_trace_audit(
+            workspace, geometry=entity.geometry, entity_id=entity_id, audit_path=audit_path,
+            expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
+        )
+        self._write_guard(document_id, expected_revision)
+        return {"document_id": doc.id, "revision": doc.revision, **result}
 
     def import_jdp(self, path: Path | str, *, document_id: str, expected_revision: int,
                    source_unit: str | None = None) -> dict:
@@ -1820,7 +1840,7 @@ class Commands:
             raise WorkbenchError("UNKNOWN_TOOL", "命令不在二维工作台的工具列表中。")
         try:
             params = arguments.copy()
-            if name in WORKSPACE_PLAN_TOOLS | {"inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath",
+            if name in RAW_WORKSPACE_FILE_TOOLS | {"inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath",
                         "verify_open_chain_source_audit", "save_mixed_trace_depth_recipe",
                         "inspect_saved_mixed_trace_depth_recipe"}:
                 return getattr(self, name)(workspace=workspace, **params)
