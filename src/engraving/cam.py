@@ -145,12 +145,14 @@ def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
     if len(entities) > MAX_SEGMENTS or sum(_segment_count(e.geometry) for e in entities) > MAX_SEGMENTS:
         raise WorkbenchError("TOO_COMPLEX", f"一次预览最多支持 {MAX_SEGMENTS} 个几何段。")
     if mode == "pocket_raster":
-        border, island = pocket.identify(entities)
+        if len(entities) > 2:
+            raise WorkbenchError("POCKET_SELECTION", "请选择一个轴对齐矩形外框，可另选一个圆形岛。")
+        border, islands = pocket.identify(entities)
         contours = [
             {"entity_id": border.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
         ]
-        if island is not None:
-            contours.append({"entity_id": island.id, "closed": True,
+        if islands:
+            contours.append({"entity_id": islands[0].id, "closed": True,
                              "nesting_depth": 1, "role": "pocket_island"})
         return {"units": "mm", "contours": contours}
     shapes = [(e.id, e.geometry) for e in entities]
@@ -227,12 +229,19 @@ def preview(entities: list[Entity], spec: dict) -> dict:
     mode = spec["mode"]
     verification = "cutter_center_xy_bounds_only"
     if mode == "pocket_raster":
-        border, island, lines = pocket.raster_lines(entities, spec["tool_diameter_mm"] / 2,
-                                                   spec["stepover_mm"], tuple(spec["work_origin_mm"]))
-        verification = ("analytic_2d_circle_island_clearance" if island is not None
-                        else "analytic_2d_rectangular_clearance")
-        island_fields = {"island_entity_id": island.id} if island is not None else {}
-        side = "keep_island" if island is not None else "inside"
+        border, islands, lines = pocket.raster_lines(
+            entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]),
+        )
+        if len(islands) > 1:
+            verification = "analytic_2d_multiple_circle_island_clearance"
+            island_fields = {"island_entity_ids": [island.id for island in islands]}
+        elif islands:
+            verification = "analytic_2d_circle_island_clearance"
+            island_fields = {"island_entity_id": islands[0].id}
+        else:
+            verification = "analytic_2d_rectangular_clearance"
+            island_fields = {}
+        side = "keep_island" if islands else "inside"
         coords = []
         for row, line in lines:
             details = {"entity_id": border.id, **island_fields, "scan_row": row,
