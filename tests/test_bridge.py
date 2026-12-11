@@ -437,6 +437,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_jdp_dxf_extended_chain_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_dxf_extended_chain import exercise_jdp_dxf_extended_chain
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_jdp_dxf_extended_chain(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_extended_trace_audit_through_desktop_stdio(self):
         from functools import partial
         from test_extended_trace_audit import exercise_extended_trace_audit

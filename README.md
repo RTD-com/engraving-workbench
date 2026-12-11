@@ -93,6 +93,7 @@ MCP `cam_export_audit_json` 可把同一份固定深度预览（含等刀径钻�
 [直弧混合变深剖面](docs/mixed-trace-engraving-depth-profile.md)通过 MCP 按直线和真实弧长核对单条开放图形的深度，保留两个原始接头。
 [四段真弧线稿复核](docs/extended-mixed-trace-depth.md)另支持附加一段直线并保留第三个接头，正反均按真实累计长度计算。
 [四段离线报告对照](docs/extended-trace-offline-audit.md)逐层核对当前同一线稿与已存审核，能识别只在末层出现的尾段偏移。
+[四段 JDP 与 R12 对照](docs/jdp-dxf-four-segment-comparison.md)只读核对两份来源的段序、真弧和原接缝，支持整链反向。
 [直弧混合深度审图](docs/mixed-depth-review-svg.md)可把同一线稿的平面真弧和累计深度放在一张静态 SVG 中，仅供离线核对。
 [离线深度配方](docs/mixed-depth-recipe.md)可另存直弧线稿的工件原点和深度锚点；重开相同工程，核对原图形后再复算。
 [理想 V 槽理论宽度](docs/mixed-v-groove-width.md)可顺同一条直弧线稿复核深度与截面宽度，不推断实际切削。

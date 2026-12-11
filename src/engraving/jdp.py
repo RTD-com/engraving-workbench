@@ -340,7 +340,8 @@ def _object(
 
 def _drawing(data: mmap.mmap | bytes, audit: _Preflight | None = None, *,
              layer_blockers: _LayerBlockers | None = None,
-             select_composite: str | None = None) -> Drawing | dict | _Composite:
+             select_composite: str | None = None,
+             require_visible_composite_layer: bool = False) -> Drawing | dict | _Composite:
     diagnostic = audit is not None or layer_blockers is not None
     size = len(data)
     if size < _HEADER_SIZE or data[:8] != b"JDPAINT\0":
@@ -398,6 +399,8 @@ def _drawing(data: mmap.mmap | bytes, audit: _Preflight | None = None, *,
             continue
         selected = layer_blockers if layer_blockers is not None and name == layer_blockers.name else None
         selected_source_name = select_composite is not None and name == select_composite
+        if selected_source_name and require_visible_composite_layer and not flags & _VISIBLE:
+            raise WorkbenchError("COMPARE_HIDDEN_LAYER", "JDP 指定图层不可见。")
         name = name or f"图层{index}"
         key = name.casefold()
         if key in layers:
@@ -473,11 +476,13 @@ def read_jdp(path: Path, source_unit: str | None = None) -> Drawing:
     return _load(path, source_unit, _drawing)
 
 
-def _read_selected_composite(path: Path, layer: str, *, snapshot: bytes | None = None) -> _Composite:
+def _read_selected_composite(path: Path, layer: str, *, snapshot: bytes | None = None,
+                             require_visible_layer: bool = False) -> _Composite:
     """Strictly read all records, but return the chosen raw segment geometry before join normalization."""
-    if snapshot is not None:
-        return _drawing(snapshot, select_composite=layer)
-    return _load(path, "mm", lambda data: _drawing(data, select_composite=layer))
+    def parse(data):
+        return _drawing(data, select_composite=layer, require_visible_composite_layer=require_visible_layer)
+
+    return parse(snapshot) if snapshot is not None else _load(path, "mm", parse)
 
 
 def preflight_jdp(path: Path, source_unit: str | None = None) -> dict:

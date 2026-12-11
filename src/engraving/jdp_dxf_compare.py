@@ -58,7 +58,8 @@ def _checked_arc(geometry: Geometry) -> ArcSpan:
 
 
 def _read_r12_shape(path: Path, layer: str, source_unit: str | None, *,
-                    allow_arc: bool = False, allow_polyline: bool = False, snapshot: bytes | None = None
+                    allow_arc: bool = False, allow_polyline: bool = False, snapshot: bytes | None = None,
+                    require_visible_layer: bool = False
                     ) -> tuple[Line | Circle | ArcSpan | Polyline, str]:
     with _dxf_input(path, errors="strict", snapshot=snapshot) as source:
         if source.loaded_dxfversion != "AC1009":
@@ -67,6 +68,10 @@ def _read_r12_shape(path: Path, layer: str, source_unit: str | None, *,
         if header not in (0, UNIT_CODES["mm"]):
             raise WorkbenchError("UNIT_MISMATCH", "基础图元对照只接受毫米 DXF。")
         scale = _scale(source, source_unit)
+        if require_visible_layer and layer in source.layers:
+            selected = source.layers.get(layer)
+            if selected.is_off() or selected.is_frozen():
+                raise WorkbenchError("COMPARE_HIDDEN_LAYER", "DXF 指定图层不可见。")
         if any(not layout.is_modelspace and len(layout) for layout in source.layouts):
             raise WorkbenchError("COMPARE_PRIMITIVE", "基础图元对照不忽略图纸空间实体。")
 
