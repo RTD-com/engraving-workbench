@@ -487,6 +487,19 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_capsule_outline_through_desktop_stdio(self):
+        from test_capsule_outline import exercise_capsule_outline
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_outline(self, request, workspace)
+
+        asyncio.run(exercise())
+
     def test_two_arc_trace_handoff_through_desktop_stdio(self):
         from functools import partial
         from test_two_arc_trace_handoff import exercise_two_arc_trace_handoff

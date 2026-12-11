@@ -2,10 +2,10 @@
 
 from collections.abc import Callable
 from dataclasses import replace
-from math import asin, degrees, dist, hypot, radians, sqrt, tan
+from math import asin, degrees, dist, fsum, hypot, radians, sqrt, tan, ulp
 
 from .geometry import (
-    Arc, ArcSpan, Circle, Geometry, Line, Point, Polyline, Vertex, arc_span, bulge_span, number, point, positive_radius,
+    Arc, ArcSpan, Circle, Geometry, Line, Point, Polyline, Vertex, arc_span, bounds_of, bulge_span, number, point, positive_radius,
 )
 from .drawing_curves import spline_shape
 from .segments import (
@@ -65,6 +65,61 @@ def rounded_rectangle(lower_left_mm, width_mm, height_mm, radius_mm) -> Polyline
         Vertex(x1, top), Vertex(x0, top, arc),
         Vertex(x, y1), Vertex(x, y0, arc),
     ), True)
+
+
+_CAPSULE_COORD_LIMIT_MM = 1_000_000
+_CAPSULE_MIN_FEATURE_MM = 1e-6
+
+
+def capsule_outline(lower_left_mm, width_mm, height_mm) -> Polyline:
+    """A CCW closed axis-aligned outline with two diameter-defined semicircles."""
+    x, y = point(lower_left_mm)
+    w, h = number(width_mm), number(height_mm)
+    if w <= 0 or h <= 0:
+        raise ValueError("长圆的宽度和高度必须大于零。")
+    if w == h:
+        raise ValueError("等宽高不是长圆；圆形请用圆命令。")
+    limit = _CAPSULE_COORD_LIMIT_MM
+    if max(abs(x), abs(y), w, h) > limit:
+        raise ValueError("长圆的坐标和尺寸超出可核对的 ±1,000,000 mm 范围。")
+    right, top = x + w, y + h
+    if max(abs(right), abs(top)) > limit:
+        raise ValueError("长圆的包围盒超出可核对的 ±1,000,000 mm 范围。")
+    r = min(w, h) / 2
+    straight = abs(w - h)
+    tol = 8 * max(ulp(v) for v in (x, y, right, top, w, h))
+    if min(r, straight) <= max(_CAPSULE_MIN_FEATURE_MM, 16 * tol):
+        raise ValueError("长圆的端弧或中间直段太短，无法可靠表示。")
+    if w > h:
+        left_center_x, right_center_x = x + r, fsum((x, w, -r))
+        data = ((left_center_x, y, 0), (right_center_x, y, 1),
+                (right_center_x, top, 0), (left_center_x, top, 1))
+        inside = x < left_center_x < right_center_x < right and y < top
+    else:
+        bottom_center_y, top_center_y = y + r, fsum((y, h, -r))
+        data = ((x, bottom_center_y, 1), (right, bottom_center_y, 0),
+                (right, top_center_y, 1), (x, top_center_y, 0))
+        inside = y < bottom_center_y < top_center_y < top and x < right
+    if not inside:
+        raise ValueError("当前坐标不能保留长圆的四个不同接点。")
+    outline = Polyline(tuple(Vertex(*row) for row in data), closed=True)
+    pieces = segments_of(outline)
+    box = bounds_of(outline)
+    # The shared axis coordinates make the joins tangent. Verify that the
+    # actual stored arc and bound calculations preserve the requested sizes.
+    if (len(pieces) != 4 or sum(e.arc is not None for e in pieces) != 2 or
+            max(abs(a-b) for a,b in zip((box.min_x, box.min_y, box.max_x, box.max_y, box.width, box.height),
+                                       (x, y, right, top, w, h), strict=True)) > tol):
+        raise ValueError("当前数值精度不能保留长圆的外框。")
+    for edge in pieces:
+        arc = edge.arc
+        if arc is None:
+            if abs(edge.length - straight) > tol:
+                raise ValueError("当前数值精度不能保留长圆的直段长度。")
+        elif (arc.sweep != 180 or abs(arc.radius-r) > tol
+              or dist(arc.at(arc.start), edge.start) > tol or dist(arc.at(arc.start+180), edge.end) > tol):
+            raise ValueError("当前数值精度不能保留相切的长圆半圆。")
+    return outline
 
 
 def _line_ref(geometry: ReferenceGeometry) -> Line:
