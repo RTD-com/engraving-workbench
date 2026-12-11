@@ -97,10 +97,14 @@ def fixture(root):
         [(*xy,b) for xy,b in zip(regular,(0,BULGE,0,0,0),strict=True)],format="xyb",dxfattribs={"layer":"WOOD_R12"})
     shape.vertices[2].dxf.location = (10,-5,.0005)
     nonplanar.saveas(root / "nonplanar.dxf")
-    plain = (root / DXF).read_bytes()
+    # ezdxf uses platform-native LF/CRLF. Normalize the synthetic source
+    # while locating its header, then exercise each text line ending.
+    plain = (root / DXF).read_bytes().replace(b"\r\n",b"\n")
     header_word = b"$ACADVER\n  1\nAC1009\n"
-    assert header_word in plain
-    (root / "inches.dxf").write_bytes(plain.replace(header_word,header_word+b"  9\n$INSUNITS\n 70\n1\n",1))
+    assert plain.count(header_word) == 1
+    inches = plain.replace(header_word,header_word+b"  9\n$INSUNITS\n 70\n1\n",1)
+    (root / "inches.dxf").write_bytes(inches)
+    (root / "inches-crlf.dxf").write_bytes(inches.replace(b"\n",b"\r\n"))
     return {p.name:p.read_bytes() for p in root.iterdir() if p.is_file()}
 
 
@@ -193,7 +197,8 @@ async def exercise_jdp_dxf_extended_chain(test, request, root):
     for name,code in (("hidden.jdp","COMPARE_HIDDEN_LAYER"),("unknown.jdp","UNSUPPORTED_GEOMETRY"),
                       ("extra.jdp","COMPARE_ENTITY_COUNT"),("local-flip.jdp","UNSUPPORTED_GEOMETRY"),
                       ("near-closed.jdp",ERROR),("extra.dxf","COMPARE_ENTITY_COUNT"),
-                      ("nonplanar.dxf",ERROR),("inches.dxf","UNIT_MISMATCH")):
+                      ("nonplanar.dxf",ERROR),("inches.dxf","UNIT_MISMATCH"),
+                      ("inches-crlf.dxf","UNIT_MISMATCH")):
         typ = Path(name).suffix[1:]
         with test.subTest(name=name):
             await reject(code,args | {f"{typ}_path":name,f"expected_{typ}_sha256":sha256(raw[name]).hexdigest()})
