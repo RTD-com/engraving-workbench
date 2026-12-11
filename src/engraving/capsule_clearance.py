@@ -63,6 +63,17 @@ def _capsule_axis(outline: Polyline) -> _CapsuleAxis:
     return _CapsuleAxis(major, low, high, (bottom+top)/2, radius)
 
 
+def _canonical_horizontal_axis(outline: Polyline, *, unsupported_code: str) -> _CapsuleAxis:
+    """The horizontal lower-left/CCW vertex order used by 113 and 114."""
+    axis = _capsule_axis(outline)
+    low, high, across, radius = axis.low, axis.high, axis.across, axis.radius
+    wanted = ((low, across-radius, 0), (high, across-radius, 1),
+              (high, across+radius, 0), (low, across+radius, 1))
+    if axis.major != 0 or tuple((v.x, v.y, v.bulge) for v in outline.vertices) != wanted:
+        raise WorkbenchError(unsupported_code, "只接受 113/114 水平长圆的默认起点及正向四接点。")
+    return axis
+
+
 def _checked_hole(hole: Circle, label: int) -> tuple[ExactXY, Fraction]:
     if not isinstance(hole, Circle):
         raise WorkbenchError(_HOLE_ERROR, f"孔 {label} 必须是完整圆图元。")

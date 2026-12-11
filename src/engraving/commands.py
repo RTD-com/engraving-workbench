@@ -59,7 +59,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_mixed_trace_v_groove_width", "inspect_mixed_trace_v_groove_target_width",
     "check_mixed_trace_v_groove_width_targets", "check_mixed_trace_v_groove_width_span",
     "check_mixed_trace_v_groove_width_batch",
-    "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "create_capsule_outline", "create_capsule_mounting_plate", "check_capsule_mounting_clearance", "move_capsule_mounting_holes", "move_entities", "undo", "redo",
+    "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "create_capsule_outline", "create_capsule_mounting_plate", "check_capsule_mounting_clearance", "move_capsule_mounting_holes",
+    "resize_capsule_mounting_outline", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours",
@@ -1071,6 +1072,45 @@ class Commands:
                  "target_center_mm": list(goal.center), **row}
                 for entity,goal,row in zip((a,b), goals, proof["holes"], strict=True)
             ],
+        }
+
+    def resize_capsule_mounting_outline(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], width_mm: float, height_mm: float, minimum_wall_mm: float,
+        preview: bool = True,
+    ) -> dict:
+        from .capsule_resize import resized_capsule
+        from .capsule_clearance import check_clearances
+
+        doc = self._write_guard(document_id, expected_revision)
+        outline, a, b = self._capsule_mounting_entities(doc, outline_entity_id, hole_entity_ids)
+        self._require_editable(doc, [outline])
+        if type(preview) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "预览选项需要布尔值。")
+        target, before_box, target_box = resized_capsule(outline.geometry, width_mm, height_mm)
+        proof = check_clearances(target, (a.geometry, b.geometry), minimum_wall_mm)
+        doc = self._write_guard(document_id, expected_revision)
+        if not proof["fits"]:
+            status = "insufficient_wall"
+        elif target == outline.geometry:
+            status = "unchanged"
+        elif preview:
+            status = "preview_only"
+        else:
+            # Keep the two hole entities completely unchanged and leave the
+            # saved operation intact; its source fingerprint becomes stale.
+            edited = replace(outline, geometry=target)
+            doc.edit(replace(doc.drawing, entities=tuple(edited if e.id == outline.id else e
+                                                          for e in doc.drawing.entities)))
+            self._changed()
+            status = "applied"
+        return {
+            **proof, "document_id": doc.id, "revision": doc.revision, "outline_entity_id": outline.id,
+            "preview": preview, "status": status, "applied": status == "applied",
+            "before_bounds_mm": before_box.as_dict(), "target_bounds_mm": target_box.as_dict(),
+            "target_outline": {"type": "POLYLINE", **geometry_dict(target)},
+            "holes": [{"entity_id": e.id, "center_mm": list(e.geometry.center), "radius_mm": e.geometry.radius, **row}
+                      for e,row in zip((a,b), proof["holes"], strict=True)],
         }
 
     def create_polyline(self, vertices_mm, closed: bool = False, *, document_id: str,

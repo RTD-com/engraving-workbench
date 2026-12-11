@@ -8,7 +8,7 @@ from pathlib import Path
 from re import fullmatch
 
 from .cam_audit_verify import _parse_report_json, validate_report
-from .capsule_clearance import _capsule_axis, _checked_hole, check_clearances
+from .capsule_clearance import _canonical_horizontal_axis, _checked_hole, check_clearances
 from .document import WorkbenchError
 from .extended_trace_audit import (
     SWEEP_TOLERANCE_DEG, XY_TOLERANCE_MM, _MAX_BYTES, _check_audit_current,
@@ -38,12 +38,8 @@ class _ExpectedPath:
 
 def _expected_paths(outline: Polyline, holes: tuple[Circle, Circle], outline_id: str,
                     hole_ids: tuple[str, str], cutter: Fraction) -> tuple[_ExpectedPath, ...]:
-    axis = _capsule_axis(outline)
+    axis = _canonical_horizontal_axis(outline, unsupported_code=_GEOMETRY)
     low, high, across, radius = axis.low, axis.high, axis.across, axis.radius
-    want_vertices = ((low, across-radius, 0), (high, across-radius, 1),
-                     (high, across+radius, 0), (low, across+radius, 1))
-    _require(axis.major == 0 and tuple((v.x, v.y, v.bulge) for v in outline.vertices) == want_vertices,
-             "只接受 113/114 水平长圆的默认起点及正向四接点。", _GEOMETRY)
     # Require disjoint holes strictly inside the source. This is a narrow
     # topology check, not the caller's production wall requirement.
     _require(check_clearances(outline, holes, EPSILON)["fits"],
