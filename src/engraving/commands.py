@@ -3,6 +3,7 @@
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
+import json
 from math import cos, dist, fsum, radians, sin
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
@@ -10,13 +11,13 @@ from uuid import uuid4
 
 from ezdxf.lldxf.validator import is_valid_layer_name
 
-from .document import Document, Drawing, Entity, Layer, WorkbenchError
+from .document import CamOperation, Document, Drawing, Entity, Layer, WorkbenchError
 from .geometry import (
     Arc, Circle, Geometry, Line, Polyline, Vertex, bounds_of, combined_bounds, geometry_dict, geometry_from_dict,
     geometry_type, make_polyline, mirror, number, point, positive_radius, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, constructions, contours, drawing_curves, regions, storage
+from . import arc_constructions, cam, constructions, contours, drawing_curves, regions, storage
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -38,7 +39,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "offset_contours", "boolean_contours", "list_layers", "create_layer", "update_layer", "delete_layer",
     "set_entity_style", "measure_geometry", "create_text_outlines", "array_polar", "distribute_entities",
-    "check_layout_frame",
+    "check_layout_frame", "cam_inspect", "cam_preview", "cam_commit", "cam_get", "cam_list",
 } | TRACE_TOOLS
 
 
@@ -326,7 +327,7 @@ class Commands:
         added = tuple(Entity(uuid4().hex, geometry, layer_names[role]) for role, geometry in validated)
         entities = drawing.entities + added
         self._verify_extent(entity.geometry for entity in entities)
-        doc.edit(Drawing(layers, entities))
+        doc.edit(replace(doc.drawing, layers=layers, entities=entities))
         entity_ids = [entity.id for entity in added]
         doc.selection = tuple(entity_ids)
         self._changed()
@@ -513,6 +514,76 @@ class Commands:
                     "gaps": gaps, "branches": branches, "unpaired_endpoints": unpaired}
 
         return self._calculate(inspect)
+
+    @classmethod
+    def _cam_entities(cls, doc, entity_ids):
+        selected = cls._entities(doc, entity_ids)
+        if len(selected) != len(entity_ids):
+            raise WorkbenchError("INVALID_ARGUMENT", "刀路选区不能包含重复对象。")
+        return selected
+
+    def cam_inspect(self, entity_ids: list[str], document_id: str, expected_revision: int,
+                    mode: str = "closed_profile") -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        return cam.inspect(self._cam_entities(doc, entity_ids), mode)
+
+    def cam_preview(self, entity_ids: list[str], spec: dict, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        entities = self._cam_entities(doc, entity_ids)
+        result = cam.preview(entities, spec)
+        source_hash = cam.geometry_fingerprint(entities)
+        plan_hash = cam.canonical_digest({"document_id": doc.id, "revision": doc.revision,
+                                          "source_hash": source_hash, "result": result})
+        return {"document_id": doc.id, "revision": doc.revision, "entity_ids": list(entity_ids),
+                "plan_hash": plan_hash, **result}
+
+    def cam_commit(self, entity_ids: list[str], spec: dict, document_id: str, expected_revision: int,
+                   plan_hash: str, request_id: str) -> dict:
+        doc = self._check(document_id)
+        if not isinstance(request_id, str) or not 1 <= len(request_id) <= 128 or not request_id.strip():
+            raise WorkbenchError("INVALID_ARGUMENT", "需要非空的请求 ID（最长 128 字符）。")
+        if not isinstance(plan_hash, str) or len(plan_hash) != 64:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要当前预览的哈希。")
+        settings = json.dumps(cam.parameters(spec), sort_keys=True)
+        for existing in doc.drawing.cam_operations:
+            if existing.request_id == request_id:
+                if (existing.plan_hash != plan_hash or existing.entity_ids != tuple(entity_ids)
+                        or existing.settings_json != settings):
+                    raise WorkbenchError("REQUEST_CONFLICT", "请求 ID 已绑定其他预览。")
+                return {"operation_id": existing.id, "revision": doc.revision, "replayed": True}
+        if len(doc.drawing.cam_operations) >= 100:
+            raise WorkbenchError("TOO_COMPLEX", "单工程最多保存 100 个预览工序。")
+        result = self.cam_preview(entity_ids, spec, document_id, expected_revision)
+        if result["plan_hash"] != plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "参数、对象或预览已变化，请重新预览。")
+        entities = self._entities(doc, entity_ids)
+        operation = CamOperation(uuid4().hex, request_id, plan_hash, cam.geometry_fingerprint(entities),
+                                 tuple(entity_ids), settings)
+        doc.edit(replace(doc.drawing, cam_operations=doc.drawing.cam_operations + (operation,)))
+        self._changed()
+        return {"operation_id": operation.id, "revision": doc.revision, "replayed": False}
+
+    @staticmethod
+    def _cam_entry(doc, operation: CamOperation) -> tuple[dict, list[Entity]]:
+        index = {e.id: e for e in doc.drawing.entities}
+        entities = [index[e] for e in operation.entity_ids if e in index]
+        stale = len(entities) != len(operation.entity_ids) or cam.geometry_fingerprint(entities) != operation.source_hash
+        return {"operation_id": operation.id, "entity_ids": list(operation.entity_ids),
+                "parameters": json.loads(operation.settings_json), "stale": stale}, entities
+
+    def cam_list(self, document_id: str) -> dict:
+        doc = self._check(document_id)
+        return {"revision": doc.revision,
+                "operations": [self._cam_entry(doc, o)[0] for o in doc.drawing.cam_operations]}
+
+    def cam_get(self, document_id: str, operation_id: str) -> dict:
+        doc = self._check(document_id)
+        for operation in doc.drawing.cam_operations:
+            if operation.id == operation_id:
+                info, entities = self._cam_entry(doc, operation)
+                result = None if info["stale"] else cam.preview(entities, info["parameters"])
+                return {**info, "revision": doc.revision, "preview": result}
+        raise WorkbenchError("UNKNOWN_OPERATION", "找不到加工预览工序。")
 
     def join_contours(self, entity_ids: list[str], tolerance_mm=0.01, *, document_id: str, expected_revision: int,
                       preview: bool = False) -> dict:

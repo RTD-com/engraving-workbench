@@ -112,6 +112,8 @@ class Canvas(QGraphicsView):
         self._snap_marker = None
         self._accept_pick = None
         self._preview = ()
+        self._cam_paths = ()
+        self._cam_travel = ()
         self._marked = ()
         self._frame = None
         self._trace_image = None
@@ -166,6 +168,11 @@ class Canvas(QGraphicsView):
                 target = self._fit_bounds(bounds)
                 self.setSceneRect(self.sceneRect().united(target))
                 self.fitInView(target, Qt.AspectRatioMode.KeepAspectRatio)
+        self.viewport().update()
+
+    def set_cam_preview(self, paths=(), travel=()):
+        self._cam_paths = tuple(drawing_path(shape) for shape in paths)
+        self._cam_travel = tuple(drawing_path(shape) for shape in travel)
         self.viewport().update()
 
     def mark_positions(self, points=()):
@@ -384,6 +391,16 @@ class Canvas(QGraphicsView):
                 trace_pen.setCosmetic(True)
                 painter.setPen(trace_pen)
                 painter.drawPath(path)
+            painter.restore()
+        if self._cam_paths or self._cam_travel:
+            painter.save()
+            for paths, color, style in ((self._cam_travel, "#785695", Qt.PenStyle.DashLine),
+                                        (self._cam_paths, "#00826d", Qt.PenStyle.SolidLine)):
+                pen = QPen(QColor(color), 1.8, style)
+                pen.setCosmetic(True)
+                painter.setPen(pen)
+                for path in paths:
+                    painter.drawPath(path)
             painter.restore()
         if self._preview or self._frame or self._marked:
             painter.save()

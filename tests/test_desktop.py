@@ -1,16 +1,18 @@
 import os
 from pathlib import Path
 import tempfile
+from time import monotonic
 import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import ezdxf
-from PySide6.QtCore import QPoint, QPointF, QTimer, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QTimer, Qt
+from PySide6.QtGui import QEnterEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QInputDialog,
+    QApplication, QCheckBox, QDockWidget, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QInputDialog,
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QToolButton,
 )
 
@@ -247,12 +249,12 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(window.deleteLater)
         window.show()
         menu_actions = window.menuBar().actions()
-        self.assertEqual([action.text() for action in menu_actions], ["文件", "编辑", "变换", "绘制", "视图"])
+        self.assertEqual([action.text() for action in menu_actions], ["文件", "编辑", "变换", "绘制", "视图", "加工"])
         file_menu = menu_actions[0].menu()
         save = next(action for action in file_menu.actions() if action.text() == "保存")
         self.assertTrue(any(button.defaultAction() is save for button in window.findChildren(QToolButton)))
 
-        view_menu = menu_actions[-1].menu()
+        view_menu = menu_actions[4].menu()
         inspector_toggle = next(action for action in view_menu.actions() if action.text() == "显示属性面板")
         self.assertTrue(window.inspector.isVisible())
         window.resize(920, 580)
@@ -262,6 +264,65 @@ class DesktopTests(unittest.TestCase):
         inspector_toggle.trigger()
         self.assertTrue(window.inspector.isVisible())
         self.assertTrue(window.canvas.isVisible())
+
+    def _open_circle_cam_panel(self):
+        window = WorkbenchWindow(ROOT)
+        self.addCleanup(window.deleteLater)
+        window.show()
+        item = window.commands.create_circle((10, 10), 5, **window.commands.guard())["entity_id"]
+        window.commands.select_entities([item])
+        window.open_cam_preview()
+        self.application.processEvents()
+        panel = window.findChild(QDockWidget, "camPreviewDock")
+        self.assertTrue(panel.isVisible())
+        return window, item, panel
+
+    def test_cam_panel_calls_shared_preview_and_can_commit(self):
+        window, item, panel = self._open_circle_cam_panel()
+        button = next(b for b in panel.findChildren(QPushButton) if b.text() == "计算预览")
+        commit = next(b for b in panel.findChildren(QPushButton) if b.text() == "保存工序")
+        self.assertFalse(commit.isEnabled())
+        with patch.object(window.commands, "cam_preview", wraps=window.commands.cam_preview) as shared:
+            button.click()
+        args, kwargs = shared.call_args
+        expected = window.commands.cam_preview(*args, **kwargs)
+        self.assertEqual(len(window.canvas._cam_paths), 1)
+        self.assertTrue(commit.isEnabled())
+        picker = next(x for x in panel.findChildren(QComboBox) if x.accessibleName() == "刀路深度")
+        self.assertEqual([picker.itemText(i) for i in range(picker.count())], ["-1 mm", "-2 mm", "-2.5 mm"])
+        picker.setCurrentIndex(2)
+        commit.click()
+        operations = window.commands.cam_list(window.commands.document.id)["operations"]
+        saved = window.commands.cam_get(window.commands.document.id, operations[0]["operation_id"])
+        self.assertEqual(saved["preview"]["levels"], expected["levels"])
+        window.commands.move_entities([item], (1, 0), **window.commands.guard())
+        self.assertFalse(window.canvas._cam_paths)
+
+    def test_cam_preview_survives_window_minimize_and_restore(self):
+        window, _, panel = self._open_circle_cam_panel()
+        preview = next(b for b in panel.findChildren(QPushButton) if b.text() == "计算预览")
+        preview.click()
+        self.assertEqual(len(window.canvas._cam_paths), 1)
+        window.showMinimized()
+        self.application.processEvents()
+        window.showNormal()
+        self.application.processEvents()
+        self.assertEqual(len(window.canvas._cam_paths), 1)
+        panel.close()
+        self.assertFalse(window.canvas._cam_paths)
+
+    def test_cam_edit_clears_pending_preview_and_disables_save(self):
+        window, item, panel = self._open_circle_cam_panel()
+        preview = next(b for b in panel.findChildren(QPushButton) if b.text() == "计算预览")
+        commit = next(b for b in panel.findChildren(QPushButton) if b.text() == "保存工序")
+        picker = next(x for x in panel.findChildren(QComboBox) if x.accessibleName() == "刀路深度")
+        preview.click()
+        self.assertEqual(picker.count(), 3)
+        self.assertTrue(commit.isEnabled())
+        window.commands.move_entities([item], (1, 0), **window.commands.guard())
+        self.assertFalse(window.canvas._cam_paths)
+        self.assertEqual(picker.count(), 0)
+        self.assertFalse(commit.isEnabled())
 
     def test_workbench_fits_a_small_display_at_150_percent(self):
         window = WorkbenchWindow(ROOT)
@@ -285,15 +346,27 @@ class DesktopTests(unittest.TestCase):
         draw_actions = window.menuBar().actions()[3].menu().actions()
         line = next(action for action in draw_actions if action.text() == "直线")
         self.assertIn(line, drawing.menu().actions())
-        self.assertFalse(drawing.menu().isVisible())
-        QTest.mouseMove(window.canvas.viewport(), QPoint(10, 10))
-        QTest.mouseMove(drawing, drawing.rect().center())
-        QTest.qWait(290)
-        self.assertTrue(drawing.menu().isVisible())
-        QTest.keyClick(drawing.menu(), Qt.Key.Key_Escape)
-        self.assertFalse(drawing.menu().isVisible())
+        for tab in (drawing, view):
+            with self.subTest(tab=tab.text()):
+                self.assertFalse(tab.menu().isVisible())
+                pos = tab.rect().center()
+                # Offscreen Qt does not reliably deliver native cursor enter events.
+                tab.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
+                try:
+                    QApplication.sendEvent(tab, QEnterEvent(
+                        QPointF(pos), QPointF(tab.mapTo(window, pos)), QPointF(tab.mapToGlobal(pos)),
+                    ))
+                    deadline = monotonic() + 1.5
+                    while not tab.menu().isVisible() and monotonic() < deadline:
+                        QTest.qWait(10)
+                    self.assertTrue(tab.menu().isVisible())
+                    QTest.keyClick(tab.menu(), Qt.Key.Key_Escape)
+                    self.assertFalse(tab.menu().isVisible())
+                finally:
+                    tab.menu().close()
+                    tab.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
+                    QApplication.sendEvent(tab, QEvent(QEvent.Type.Leave))
         # Keyboard access must not depend on hover; schedule Escape for Qt's menu loop.
-        QTest.mouseMove(window.canvas.viewport(), QPoint(10, 10))
         view.setFocus()
         shown = []
         view.menu().aboutToShow.connect(lambda: shown.append(True))

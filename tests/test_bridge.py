@@ -79,6 +79,29 @@ class BridgeTests(unittest.TestCase):
             await asyncio.sleep(0.05)
         self.fail(job)
 
+    def test_cam_preview_and_commit_over_desktop_stdio(self):
+        async def exercise():
+            async with self.desktop_bridge() as (client, _, initial):
+                guard = {"document_id": initial["document_id"], "expected_revision": initial["revision"]}
+                entity = await self.bridge_ok(client, "create_circle", center_mm=[5.0, 5.0],
+                                              radius_mm=2.0, **guard)
+                guard["expected_revision"] = entity["revision"]
+                ids = [entity["entity_id"]]
+                spec = dict(mode="closed_profile", tool_diameter_mm=2.0, depth_mm=2.0,
+                            max_stepdown_mm=1.0, safety_z_mm=4.0, stock_bounds_mm=[0.0, 0.0, 10.0, 10.0])
+                prior = await self.bridge_ok(client, "get_document")
+                preview = await self.bridge_ok(client, "cam_preview", entity_ids=ids, spec=spec, **guard)
+                self.assertEqual(preview["levels"][0]["paths"][0]["centerline"]["radius"], 3.0)
+                self.assertEqual(await self.bridge_ok(client, "get_document"), prior)
+                commit = await self.bridge_ok(client, "cam_commit", entity_ids=ids, spec=spec,
+                                             plan_hash=preview["plan_hash"], request_id="bridge-cam", **guard)
+                saved = await self.bridge_ok(client, "cam_get", document_id=initial["document_id"],
+                                            operation_id=commit["operation_id"])
+                self.assertFalse(saved["stale"])
+                self.assertEqual(saved["preview"]["levels"], preview["levels"])
+
+        asyncio.run(exercise())
+
     def test_stdio_trace_uses_desktop_job_and_selected_layers(self):
         async def exercise():
             async with self.trace_bridge() as (client, workspace, initial):

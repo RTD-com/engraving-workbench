@@ -43,9 +43,20 @@ class Entity:
 
 
 @dataclass(frozen=True, slots=True)
+class CamOperation:
+    id: str
+    request_id: str
+    plan_hash: str
+    source_hash: str
+    entity_ids: tuple[str, ...]
+    settings_json: str
+
+
+@dataclass(frozen=True, slots=True)
 class Drawing:
     layers: tuple[Layer, ...] = (Layer("0"),)
     entities: tuple[Entity, ...] = ()
+    cam_operations: tuple[CamOperation, ...] = ()
 
 
 class Document:
