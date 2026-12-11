@@ -76,6 +76,14 @@ async def exercise_capsule_outline(test,request,root):
         ctx = dict(document_id=doc["document_id"])
         return doc, await ok("get_selection",**ctx), await ok("cam_list",**ctx)
 
+    def entries():
+        return {p.name for p in root.iterdir()}
+
+    # The live desktop owns the workspace and may already hold its lock.
+    # Check that only our explicitly requested files are added, not that
+    # the directory used by the desktop started literally empty.
+    initial_entries = entries()
+    test.assertTrue({DXF,PROJECT}.isdisjoint(initial_entries))
     for layer in ("WOOD_X","WOOD_Y","LOCK"):
         await ok("create_layer",name=layer,**guard(await ok("get_document")))
     await ok("update_layer",name="LOCK",locked=True,**guard(await ok("get_document")))
@@ -88,7 +96,7 @@ async def exercise_capsule_outline(test,request,root):
         test.assertEqual(preview["preview"],[want])
         source_shapes.append(want)
     test.assertEqual(await state(),before)
-    test.assertEqual(list(root.iterdir()),[])
+    test.assertEqual(entries(),initial_entries)
 
     for bad, message in (({"width_mm":20},"圆命令"),({"width_mm":20+1e-10},"太短"),
                          ({"lower_left_mm":[1e13,1e13]},"范围"),({"lower_left_mm":[999990,-5]},"包围盒"),
@@ -97,7 +105,7 @@ async def exercise_capsule_outline(test,request,root):
     for preview in (True,False):
         await reject(TOOL,"LAYER_NOT_EDITABLE",HORIZONTAL | envelope | {"layer":"LOCK","preview":preview})
     test.assertEqual(await state(),before)
-    test.assertEqual(list(root.iterdir()),[])
+    test.assertEqual(entries(),initial_entries)
 
     x = await ok(TOOL,**HORIZONTAL,**envelope)
     xid = x["entity_id"]
@@ -142,7 +150,7 @@ async def exercise_capsule_outline(test,request,root):
             test.assertEqual(row["end_mm"],[*CUT_VERTICES[(i+1)%4],level["z_mm"]])
         test.assertAlmostEqual(audit["cut_length_mm"],80+24*pi,delta=1e-12)
     test.assertEqual(await state(),ready)
-    test.assertEqual(list(root.iterdir()),[])
+    test.assertEqual(entries(),initial_entries)
 
     await ok("export_dxf",path=DXF,layer_names=["WOOD_X","WOOD_Y"],**guard(ready[0]))
     raw_dxf = ezdxf.readfile(root / DXF)
@@ -174,13 +182,16 @@ async def exercise_capsule_outline(test,request,root):
         test.assertEqual({k:got[k] for k in shape},shape)
         measured = await ok("measure_bounds",entity_ids=[row["id"]],document_id=imported["document_id"])
         test.assertEqual(bbox(measured["bounds"]),box)
-    test.assertCountEqual((p.name for p in root.iterdir()),(DXF,PROJECT))
+    test.assertEqual(entries(),initial_entries | {DXF,PROJECT})
 
 
 class CapsuleOutlineTests(unittest.TestCase):
     def test_both_axes_history_independent_r12_and_fixed_depth_preview(self):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()
+            # Model the desktop-owned entry in the dispatch-only environment.
+            marker = root / ".engraving.lock"
+            marker.write_bytes(b"desktop sentinel")
             cmd, mcp = Commands(), make_server(root)
 
             def local(ws,name,args):
@@ -194,6 +205,7 @@ class CapsuleOutlineTests(unittest.TestCase):
 
             with patch("engraving.mcp_bridge.request_tool",side_effect=local):
                 asyncio.run(exercise_capsule_outline(self,request,root))
+            self.assertEqual(marker.read_bytes(),b"desktop sentinel")
 
     def test_finite_numeric_bounds_and_decimal_translation(self):
         cmd = Commands()
