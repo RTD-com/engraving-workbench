@@ -734,6 +734,29 @@ def make_server(workspace: Path) -> MCPServer:
                     cases=[row.model_dump() for row in cases])
 
     @server.strict_tool
+    def save_mixed_trace_v_groove_width_plan(
+        output_path: Annotated[StrictStr, Field(min_length=1, max_length=120)],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        cone: IdealVGrooveConeInput,
+        cases: Annotated[list[VGrooveWidthCaseInput], Field(min_length=1, max_length=MAX_WIDTH_BATCH_CASES)],
+    ) -> dict[str, Any]:
+        """明确另存绑定当前多条线稿的槽宽验收标准；不覆盖、不改工程、不输出设备程序。"""
+        return call("save_mixed_trace_v_groove_width_plan", output_path=output_path, document_id=document_id,
+                    expected_revision=expected_revision, work_origin_mm=work_origin_mm, cone=cone.model_dump(),
+                    cases=[row.model_dump() for row in cases])
+
+    @server.strict_tool
+    def inspect_saved_mixed_trace_v_groove_width_plan(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=120)],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")] | None = None,
+    ) -> dict[str, Any]:
+        """逐条验证方案绑定的稳定 ID 与原始几何，再整批重算当前工程的理论槽宽。"""
+        return call("inspect_saved_mixed_trace_v_groove_width_plan", path=path, document_id=document_id,
+                    expected_revision=expected_revision, expected_sha256=expected_sha256)
+
+    @server.strict_tool
     def save_mixed_trace_depth_recipe(
         output_path: Annotated[StrictStr, Field(min_length=1, max_length=120)],
         document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,

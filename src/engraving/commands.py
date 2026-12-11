@@ -37,6 +37,9 @@ DUAL_FILE_TOOLS = {
     "compare_jdp_dxf_open_line_arc_chain",
 }
 FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
+# Preserve these literal workspace-relative names for their own file checks.
+WORKSPACE_PLAN_TOOLS = {"save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan"}
+FILE_TOOLS |= WORKSPACE_PLAN_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
@@ -550,6 +553,44 @@ class Commands:
             )
 
         return check_batch(validated, evaluate)
+
+    def save_mixed_trace_v_groove_width_plan(
+        self, *, workspace: Path, output_path: str, document_id: str, expected_revision: int,
+        work_origin_mm, cone: dict, cases: list[dict],
+    ) -> dict:
+        from .mixed_v_width_review_plan import bind_geometry, write_plan
+
+        report = self.check_mixed_trace_v_groove_width_batch(
+            document_id=document_id, expected_revision=expected_revision, work_origin_mm=work_origin_mm,
+            cone=cone, cases=cases,
+        )
+        doc = self._write_guard(document_id, expected_revision)
+        bindings = bind_geometry(cases, lambda eid: self._entities(doc, [eid])[0].geometry)
+        return write_plan(workspace.resolve(), output_path, report, cases, bindings)
+
+    def inspect_saved_mixed_trace_v_groove_width_plan(
+        self, *, workspace: Path, path: str, document_id: str, expected_revision: int,
+        expected_sha256: str | None = None,
+    ) -> dict:
+        from .mixed_v_width_review_plan import SCOPE, VERSION, bind_geometry, finish_read, read_plan
+
+        doc = self._write_guard(document_id, expected_revision)
+        workspace = workspace.resolve()
+        plan, digest, snapshot = read_plan(workspace, path, expected_sha256)
+        bindings = bind_geometry(plan["cases"], lambda eid: self._entities(doc, [eid])[0].geometry)
+        cases = [{key: row[key] for key in ("entity_id", "anchors", "span")} for row in plan["cases"]]
+        report = self.check_mixed_trace_v_groove_width_batch(
+            document_id=document_id, expected_revision=expected_revision,
+            work_origin_mm=plan["work_origin_mm"], cone=plan["cone"], cases=cases,
+        )
+        finish_read(workspace, snapshot)
+        self._write_guard(document_id, expected_revision)
+        return {"scope": SCOPE, "schema_version": VERSION, "units": "mm", "document_id": doc.id,
+                "revision": doc.revision, "plan_sha256": digest,
+                "expected_sha256_matched": True if expected_sha256 is not None else None,
+                "source_matches": True, "machine_acceptance": "not_assessed", "batch": report,
+                "source_bindings": [{"entity_id": case["entity_id"], "geometry_sha256": sha}
+                                    for case, sha in zip(cases, bindings, strict=True)]}
 
     def save_mixed_trace_depth_recipe(
         self, *, workspace: Path, output_path: str, document_id: str, expected_revision: int,
@@ -1763,7 +1804,7 @@ class Commands:
             raise WorkbenchError("UNKNOWN_TOOL", "命令不在二维工作台的工具列表中。")
         try:
             params = arguments.copy()
-            if name in {"inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath",
+            if name in WORKSPACE_PLAN_TOOLS | {"inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath",
                         "verify_open_chain_source_audit", "save_mixed_trace_depth_recipe",
                         "inspect_saved_mixed_trace_depth_recipe"}:
                 return getattr(self, name)(workspace=workspace, **params)
