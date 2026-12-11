@@ -51,6 +51,7 @@ py -3.12 -m venv .venv
 「加工 → 真半圆木牌整件预览…」可在桌面[分阶段和深度查看](docs/capsule-desktop-preview.md)，改图或参数后不保留旧刀路。
 [同板横直线与真半圆](docs/capsule-line-arc-preview.md)通过内部命令同时核对两条刻纹与孔、外壁及彼此的净距。
 [按图层预览 DXF 木牌](docs/capsule-role-layers.md)在导入后按指定的四个角色识别图元，不用逐个点选。桌面也可从「加工 → 按图层预览木牌…」[指定图层、分阶段审图](docs/capsule-layer-panel.md)。
+[木牌两阶段离线审图 SVG](docs/capsule-layer-review.md)由内部命令返回，两阶段可各选一层，并排共用同一工件坐标与比例。
 
 ## 图片逆向描线
 

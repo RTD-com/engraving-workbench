@@ -146,4 +146,6 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 127 | 桌面从四个图层预览木牌 · 同批提交 `feat: preview layered plaques on desktop`（前置 124、125、126） | `& $py -m unittest -v test_capsule_layer_panel.CapsuleLayerPanelTests test_capsule_preview_panel.CapsulePreviewPanelTests`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_capsule_layer_workflow_through_desktop_stdio test_bridge.BridgeTests.test_capsule_line_arc_preview_through_desktop_stdio` | [桌面毫米 R12](capsule-layer-panel.md)：独立横线与真半圆，先左孔后右孔再外形，三层；空层、多件、隐藏和换工程均不留旧路径。单改选区不撤销按层预览。不保存或导出。 |
 
+| 128 | 木牌双阶段同尺度离线 SVG · 同批提交 `feat: compare plaque stages in a static review`（前置 096、126、127） | `& $py -m unittest -v test_capsule_layer_review.CapsuleLayerReviewTests`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_capsule_layer_review_through_desktop_stdio test_bridge.BridgeTests.test_capsule_layer_workflow_through_desktop_stdio` | [同尺度 R12 审图](capsule-layer-review.md)：左 −0.5 / 右 −2.5 mm；共用毛坯、保留两刻纹和真圆；错层、深度越界、过期均拒绝，无文件写入。 |
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。
