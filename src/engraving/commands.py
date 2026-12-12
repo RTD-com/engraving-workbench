@@ -45,7 +45,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
     "verify_extended_trace_source_handoff", "verify_two_arc_trace_source_handoff",
     "compare_jdp_dxf_two_arc_open_chain", "verify_two_arc_trace_offline_audit",
     "verify_capsule_plate_offline_audit", "verify_capsule_semicircle_handoff", "verify_capsule_plate_layer_handoff",
-    "save_paired_plaque_setup", "inspect_saved_paired_plaque_setup",
+    "save_paired_plaque_setup", "inspect_saved_paired_plaque_setup", "render_paired_plaque_setup_review",
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
@@ -1395,6 +1395,12 @@ class Commands:
     def inspect_saved_paired_plaque_setup(
         self, *, workspace: Path, path: str, expected_sha256: str, document_id: str, expected_revision: int,
     ) -> dict:
+        return self._read_live_paired_setup(workspace=workspace, path=path, expected_sha256=expected_sha256,
+                                            document_id=document_id, expected_revision=expected_revision,
+                                            build=lambda verified: verified)
+
+    def _read_live_paired_setup(self, *, workspace: Path, path: str, expected_sha256: str, document_id: str,
+                                expected_revision: int, build: Callable[[dict], dict]) -> dict:
         from . import paired_plaque_setup as setup
 
         doc = self._write_guard(document_id, expected_revision)
@@ -1407,13 +1413,28 @@ class Commands:
         setup.verify_bindings(doc.drawing, jobs, recipe["bindings"])
         preview = self.preview_capsule_plate_batch_by_role_layers(document_id=document_id,
                                                                  expected_revision=expected_revision, jobs=jobs)
+        result = build({"scope": setup.SCOPE, "schema_version": setup.VERSION, "units": "mm",
+                        "recipe_sha256": digest, "source_matches": True, "machine_acceptance": "not_assessed",
+                        "preview": preview})
+        # Keep the original file and revision guards through both recompute and
+        # any SVG rendering. No verified work product escapes before these checks.
         setup.finish_read(workspace, snapshot)
         current = self._write_guard(document_id, expected_revision)
         if setup.project_locator(workspace, current) != project:
             raise WorkbenchError("PAIRED_SETUP_SOURCE_MISMATCH", "复算期间工程已另存，未返回结果。")
-        return {"scope": setup.SCOPE, "schema_version": setup.VERSION, "units": "mm",
-                "recipe_sha256": digest, "source_matches": True, "machine_acceptance": "not_assessed",
-                "preview": preview}
+        return result
+
+    def render_paired_plaque_setup_review(
+        self, *, workspace: Path, path: str, expected_sha256: str, document_id: str, expected_revision: int,
+        selections: list[dict],
+    ) -> dict:
+        from .paired_plaque_review import render_paired_plaque_review, validate_selections
+
+        choices = validate_selections(selections)
+        return self._read_live_paired_setup(
+            workspace=workspace, path=path, expected_sha256=expected_sha256, document_id=document_id,
+            expected_revision=expected_revision, build=lambda verified: render_paired_plaque_review(verified, choices),
+        )
 
     def render_capsule_plate_layer_review(
         self, *, document_id: str, expected_revision: int, role_layers: dict, work_origin_mm, stock_bounds_mm,

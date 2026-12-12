@@ -158,4 +158,6 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 132 | 保存双木牌离线配方并重开复核 · 同批提交 `feat: save and verify paired plaque setups`（前置 097、130、131） | `& $py -m unittest -v test_paired_plaque_setup test_capsule_layer_batch test_capsule_layer_handoff test_mixed_depth_recipe`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_paired_plaque_setup_through_desktop_stdio` | [同工程双木牌复算](paired-plaque-setup.md)：SHA-256、稳定 ID 与有向原图形；第二件刻线移 0.25 mm 或同外框反向仍拒绝全份，重开新 ID 用当前几何算出原坐标与每层 Z。不写图纸、不发布。 |
 
+| 133 | 双木牌配方的四格同尺度离线审图 · 同批提交 `feat: render verified paired plaque review`（前置 128、131、132） | `& $py -m unittest -v test_paired_plaque_review test_paired_plaque_setup test_capsule_layer_review test_capsule_layer_batch`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_paired_plaque_review_through_desktop_stdio` | [四格真值](paired-plaque-review.md)：四格 5.76 SVG 单位/mm、A −0.5/−2 与 B −0.25/−2.25，真弧及圆孔；读时变更、错深度、坏第二件拒绝整张。不写文件。 |
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。

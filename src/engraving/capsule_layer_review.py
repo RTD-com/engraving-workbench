@@ -35,15 +35,22 @@ def _xy(p):
     return " ".join(_num(n) for n in p)
 
 
+def _stock_fit_scale(stock):
+    xmin, ymin, xmax, ymax = stock
+    x0, y0, x1, y1 = BOARD
+    w, h = xmax - xmin, ymax - ymin
+    if not (isfinite(w) and w > 0 and isfinite(h) and h > 0):
+        _unrenderable()
+    return w, h, min((x1 - x0) / w, (y1 - y0) / h)
+
+
 class _Projection:
-    def __init__(self, stock):
-        self.xmin, ymin, xmax, self.ymax = stock
+    def __init__(self, stock, *, scale=None):
+        self.xmin, _, _, self.ymax = stock
         x0, y0, x1, y1 = BOARD
-        w, h = xmax - self.xmin, self.ymax - ymin
-        if not (isfinite(w) and w > 0 and isfinite(h) and h > 0):
-            _unrenderable()
-        self.scale = min((x1 - x0) / w, (y1 - y0) / h)
-        if not isfinite(self.scale) or self.scale <= 0:
+        w, h, fit_scale = _stock_fit_scale(stock)
+        self.scale = fit_scale if scale is None else scale
+        if not isfinite(self.scale) or not 0 < self.scale <= fit_scale:
             _unrenderable()
         self.w, self.h = w * self.scale, h * self.scale
         self.x0 = (x0 + x1 - self.w) / 2
@@ -120,7 +127,7 @@ class _Projection:
         return f'<path id="{ident}" d="{data}"/>'
 
 
-def _panel(projection, x, title, selected, prefix, index):
+def _panel(projection, x, title, selected, prefix, index, *, y=129):
     cuts, travel = [], []
     for i, row in enumerate(selected["paths"], 1):
         path = row["centerline"]
@@ -132,7 +139,7 @@ def _panel(projection, x, title, selected, prefix, index):
                 if a != b:
                     travel.append(f'<path id="{prefix}-travel-{len(travel)+1}" d="{projection.stroke(a, b)}"/>')
     depth = selected["z_mm"]
-    panel = f'''<g id="{prefix}" transform="translate({x} 129)">
+    panel = f'''<g id="{prefix}" transform="translate({x} {y})">
 <rect width="482" height="327" rx="14" fill="#fffcf7" stroke="#e1d8ca"/>
 <text x="22" y="31" font-size="19" font-weight="bold">{title}</text>
 <text x="22" y="56" font-size="14" fill="#474c51">第 {index+1} 层 · Z = {depth:.12g} mm</text>
@@ -147,10 +154,8 @@ def _panel(projection, x, title, selected, prefix, index):
     return panel, len(cuts), len(travel)
 
 
-def render_capsule_layer_review(preview, engraving_level_index, profile_level_index):
-    """The input is the result of Commands.preview_capsule_plate_by_role_layers."""
-    validate_indexes(engraving_level_index, profile_level_index)
-    choices = (engraving_level_index, profile_level_index)
+def _selected_levels(preview, choices):
+    validate_indexes(*choices)
     levels = []
     for title, i, stage in zip(STAGE_LABELS, choices, preview["stages"], strict=True):
         available = stage["preview"]["levels"]
@@ -158,6 +163,13 @@ def render_capsule_layer_review(preview, engraving_level_index, profile_level_in
             raise WorkbenchError("PLAQUE_REVIEW_LEVEL_OUT_OF_RANGE",
                                  f"{title}只有 {len(available)} 层，深度索引 {i} 不存在。")
         levels.append(available[i])
+    return levels
+
+
+def render_capsule_layer_review(preview, engraving_level_index, profile_level_index):
+    """The input is the result of Commands.preview_capsule_plate_by_role_layers."""
+    choices = (engraving_level_index, profile_level_index)
+    levels = _selected_levels(preview, choices)
 
     projection = _Projection(preview["stock_bounds_mm"])
     panels, summary = [], []
