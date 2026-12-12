@@ -154,4 +154,6 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 130 | 分层木牌双阶段全深度归档核对 · 同批提交 `feat: bind layered plaque audit handoff`（前置 123、126、129） | `& $py -m unittest -v test_capsule_layer_handoff test_capsule_semicircle_handoff`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_capsule_layer_handoff_through_desktop_stdio test_bridge.BridgeTests.test_capsule_semicircle_handoff_through_desktop_stdio` | [分层木牌交接](capsule-layer-handoff.md)：刻纹是独立直线和半圆，轮廓先双孔后外框；首层 −0.9/−1 不同但终深同为 −2.5 必须拒绝；旧工程、错弧、错文件、错摘要或读时变化均不返回半份。 |
 
+| 131 | 同图双木牌独立离线预览 · 同批提交 `feat: preview two layered plaques independently`（前置 126、130） | `& $py -m unittest -v test_capsule_layer_batch.CapsuleLayerBatchTests`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_capsule_layer_batch_through_desktop_stdio test_bridge.BridgeTests.test_capsule_layer_handoff_through_desktop_stdio` | [八角色 R12](capsule-layer-batch.md)：两套手算工作坐标及层深，倒序不串件；坏第二件不返回半份。远原点不能掩盖略短于 1 mm 的净距；适用及不适用门槛详见复测页。 |
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。

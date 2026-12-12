@@ -16,7 +16,7 @@ _ROLES = (
 _KEYS = {role for role, *_ in _ROLES}
 
 
-def resolve_capsule_roles(drawing: Drawing, role_layers: dict) -> tuple[dict, dict]:
+def validated_role_layer_names(role_layers: dict) -> dict[str, str]:
     if type(role_layers) is not dict or role_layers.keys() != _KEYS:
         raise WorkbenchError("INVALID_ARGUMENT", "须明确给出外框、圆孔、直刻线和半圆刻纹四个图层名。")
 
@@ -31,7 +31,11 @@ def resolve_capsule_roles(drawing: Drawing, role_layers: dict) -> tuple[dict, di
             raise WorkbenchError("CAPSULE_ROLE_LAYER_DUPLICATE",
                                  f"{label}与{requested[normalized]}须指定不同图层。")
         requested[normalized] = label
+    return requested
 
+
+def resolve_capsule_roles(drawing: Drawing, role_layers: dict) -> tuple[dict, dict]:
+    requested = validated_role_layer_names(role_layers)
     live_layers = {}
     for layer in drawing.layers:
         key = layer.name.casefold()

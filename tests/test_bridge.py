@@ -539,6 +539,19 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_capsule_layer_batch_through_desktop_stdio(self):
+        from test_capsule_layer_batch import exercise_capsule_layer_batch
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_layer_batch(self, request, workspace)
+
+        asyncio.run(exercise())
+
     def test_capsule_layer_review_through_desktop_stdio(self):
         from test_capsule_layer_review import exercise_capsule_layer_review
 

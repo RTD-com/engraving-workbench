@@ -63,7 +63,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "resize_capsule_mounting_outline", "preview_capsule_plate_engrave_then_profile",
     "preview_capsule_plate_multiline_then_profile", "preview_capsule_plate_polyline_then_profile",
     "preview_capsule_plate_semicircle_then_profile", "preview_capsule_plate_line_arc_then_profile",
-    "preview_capsule_plate_by_role_layers", "render_capsule_plate_layer_review", "move_entities", "undo", "redo",
+    "preview_capsule_plate_by_role_layers", "preview_capsule_plate_batch_by_role_layers",
+    "render_capsule_plate_layer_review", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours",
@@ -1347,6 +1348,24 @@ class Commands:
         )
         self._write_guard(document_id, expected_revision)
         return {**preview, "role_resolution": "explicit_layers_of_current_drawing", "roles": evidence}
+
+    def preview_capsule_plate_batch_by_role_layers(
+        self, *, document_id: str, expected_revision: int, jobs: list[dict],
+    ) -> dict:
+        from .capsule_layer_batch import preview_capsule_layer_batch
+
+        doc = self._write_guard(document_id, expected_revision)
+
+        def preview(**params):
+            return self.preview_capsule_plate_by_role_layers(
+                document_id=document_id, expected_revision=expected_revision, **params,
+            )
+
+        results = preview_capsule_layer_batch(jobs, preview)
+        self._write_guard(document_id, expected_revision)
+        return {"scope": "offline_capsule_layer_batch_preview_only", "machine_acceptance": "not_assessed",
+                "document_id": doc.id, "revision": expected_revision, "units": "mm",
+                "cross_piece_transitions": "not_generated", "jobs": results}
 
     def render_capsule_plate_layer_review(
         self, *, document_id: str, expected_revision: int, role_layers: dict, work_origin_mm, stock_bounds_mm,
