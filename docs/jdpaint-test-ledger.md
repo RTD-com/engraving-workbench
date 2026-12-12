@@ -172,4 +172,6 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 139 | 真圆角双孔矩形木板净壁与离线预览 · 同批提交 `feat: preview rounded boards with two holes`（前置 085、115、119，主线验收 001–009） | `& $py -m unittest -v test_rounded_board_preview test_cam_order test_round_pocket`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_rounded_board_preview_through_desktop_stdio` | [独立 R12 真圆角样件](rounded-board-preview.md)：100×60 R10、两 Ø4 孔；真实弧壁 3 mm 等值，角处 x=6.75 拒绝、7.25 通过。Ø2 真弧补偿、跨层孔优先、失真、毛坯和原件不写。 |
 
+| 140 | 桌面加工菜单真圆角双孔木板离线预览 · 同批提交 `feat: show rounded board previews on desktop`（前置 139、124，验收 001–009） | `& $py -m unittest -v test_rounded_board_panel test_rounded_board_preview test_capsule_preview_panel test_desktop`；保留联测 `& $py -m unittest -v test_bridge.BridgeTests.test_rounded_board_preview_through_desktop_stdio` | [桌面真圆角预览](rounded-board-desktop.md)：明确选区，真弧与 R1 两孔、三层及图纸/工件净壁；宽窄窗、最小化、改回、坏第二孔、关闭或重开均按规则处理，无文件写入。 |
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。

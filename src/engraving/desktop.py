@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 from . import storage
 from .cam import POCKET_MODES
 from .canvas import Canvas
+from .rounded_board_panel import DOCK_NAME as ROUNDED_BOARD_DOCK, MENU_TITLE as ROUNDED_BOARD_TITLE, open_rounded_board_preview
 from .capsule_preview_panel import LAYER_MENU_TITLE, MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
 from .commands import Commands
 from .document import WorkbenchError
@@ -240,6 +241,7 @@ class WorkbenchWindow(QMainWindow):
         )
         cam_menu = self.menuBar().addMenu("加工")
         self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
+        self._action(cam_menu, ROUNDED_BOARD_TITLE, lambda: open_rounded_board_preview(self))
         self._action(cam_menu, CAPSULE_PREVIEW_TITLE, lambda: open_capsule_preview(self))
         self._action(cam_menu, LAYER_MENU_TITLE, lambda: open_capsule_preview(self, by_layer=True))
         self._action(cam_menu, PAIRED_PLAQUE_AUTHOR_TITLE, lambda: open_paired_plaque_author(self))
@@ -1596,6 +1598,8 @@ class WorkbenchWindow(QMainWindow):
                 self._paired_plaque_author.reject()
             if self._paired_plaque_check_dialog is not None:
                 self._paired_plaque_check_dialog.reject()
+            if (dock := getattr(self, "_cam_dock", None)) is not None and dock.objectName() == ROUNDED_BOARD_DOCK:
+                self._cam_invalidate()
             self.trace.close()
             event.accept()
         else:
