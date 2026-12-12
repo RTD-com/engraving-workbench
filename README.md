@@ -1,6 +1,8 @@
 # 二维精雕工作台 · Engraving Workbench
 
-用于精绘轮廓、从图片提取中心线和生成 R12 DXF 的 Windows 二维 CAD 工作台。桌面画布和 Codex 的本地 MCP 使用同一工程、选区和撤销历史。
+**产品目标**是做一款可独立安装和使用的 Windows 精雕软件。以北京精雕 JDPaint 5.21 为首个对照版本，逐项对齐功能、操作习惯和结果。用户既能在桌面直接操作，也能让 AI 在同一工程中完成任务，逐步预览、确认和撤销。[产品目标与验收方法](docs/product-goal.md)
+
+**当前主线**支持二维绘图与编辑、图片描线、部分 JDP 5.21 二维图形只读迁移、R12 DXF 互通和离线二维加工预览。桌面和 Codex 的本地 MCP 共享工程、选区和撤销历史。原版等价性需逐项实测，当前预览不输出机床程序。
 
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
