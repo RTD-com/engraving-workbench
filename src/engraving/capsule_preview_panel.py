@@ -1,8 +1,11 @@
 """Desktop-only presentation of the shared two-stage offline plaque preview."""
 
-from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QLineEdit, QPushButton
+from pathlib import Path
 
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtWidgets import QComboBox, QFileDialog, QFormLayout, QLabel, QLineEdit, QPushButton
+
+from . import storage
 from .document import WorkbenchError
 from .geometry import Arc, Circle, Polyline
 
@@ -106,6 +109,12 @@ def open_capsule_preview(window, *, by_layer=False):
     run = QPushButton("计算整件预览")
     run.setObjectName("capsulePreviewCalculate")
     layout.addWidget(run)
+    save = None
+    if by_layer:
+        save = QPushButton("另存审图 SVG…")
+        save.setObjectName("capsuleReviewSave")
+        save.setToolTip("把两个阶段各自选择的深度存成同一张离线审图。不能上机。")
+        layout.addWidget(save)
     status = window._cam_status
     status.setTextFormat(Qt.TextFormat.PlainText)
     layout.addWidget(status)
@@ -114,10 +123,18 @@ def open_capsule_preview(window, *, by_layer=False):
     source_stamp = None
     visible_roles = []
     pending = None
+    review_args = None
+    levels = [0, 0]
+    review_epoch = 0
+    saving = False
 
     def invalidate():
-        nonlocal pending
-        pending = None
+        nonlocal pending, review_args, review_epoch
+        pending = review_args = None
+        if save is not None:
+            levels[:] = [0, 0]
+            review_epoch += 1
+            save.setEnabled(False)
         with QSignalBlocker(stage), QSignalBlocker(depth):
             stage.setCurrentIndex(-1)
             stage.setEnabled(False)
@@ -191,8 +208,11 @@ def open_capsule_preview(window, *, by_layer=False):
         if pending is None or not 0 <= index < len(stages):
             return
         result = pending["stages"][index]["preview"]
-        window._render_cam_level(result, depth)
+        window._render_cam_level(result, depth, level_index=levels[index])
         depth.setEnabled(True)
+        if save is not None:
+            save.setEnabled(not saving)
+            show_save_depths()
         proof = pending["clearance"]
         limit = "outer_clearance_lower_bound_mm"
         outer = min(proof["line"][limit], proof["semicircle"][limit]) if by_layer else proof[limit]
@@ -213,8 +233,64 @@ def open_capsule_preview(window, *, by_layer=False):
             notes.append(f"孔 {i} ({xy[0]:.6g}, {xy[1]:.6g}) mm")
         source.setText("\n".join(notes))
 
+    def show_save_depths():
+        z = [s["preview"]["levels"][i]["z_mm"] for s, i in zip(pending["stages"], levels, strict=True)]
+        save.setToolTip(f"另存：刻纹 {z[0]:g} mm，轮廓 {z[1]:g} mm。仅供离线审图。")
+
+    def remember_depth(index):
+        nonlocal review_epoch
+        phase = stage.currentIndex()
+        if pending is None or not 0 <= phase < len(levels):
+            return
+        if 0 <= index < len(pending["stages"][phase]["preview"]["levels"]) and levels[phase] != index:
+            levels[phase] = index
+            review_epoch += 1
+            show_save_depths()
+
+    def save_review():
+        nonlocal saving
+        if pending is None or review_args is None or saving:
+            return
+        shown, args, indexes, epoch = pending, review_args, tuple(levels), review_epoch
+        guard = {key: args[key] for key in ("document_id", "expected_revision")}
+
+        def still_current():
+            return (window._cam_dock is dock and not dock.isHidden() and pending is shown
+                    and review_epoch == epoch and window.commands.guard() == guard)
+
+        if not still_current():
+            return
+        saving = True
+        save.setEnabled(False)
+        try:
+            filename, _ = QFileDialog.getSaveFileName(
+                window, "另存木牌离线审图", str(window.workspace / "木牌-离线审图.svg"), "SVG 审图 (*.svg)",
+                options=QFileDialog.Option.DontConfirmOverwrite,
+            )
+            if not filename:
+                return
+            if not still_current():
+                raise WorkbenchError("STALE_PREVIEW", "预览或深度已变化，请确认后再另存。")
+            report = window.commands.render_capsule_plate_layer_review(
+                **args, engraving_level_index=indexes[0], profile_level_index=indexes[1])
+            expected = [(s["preview"]["plan_hash"], i, s["preview"]["levels"][i]["z_mm"])
+                        for s, i in zip(shown["stages"], indexes, strict=True)]
+            actual = [(s["plan_hash"], s["level_index"], s["z_mm"]) for s in report["stages"]]
+            if (not still_current() or report["document_id"] != guard["document_id"]
+                    or report["revision"] != guard["expected_revision"] or actual != expected):
+                raise WorkbenchError("STALE_PREVIEW", "审图与当前预览不一致，请重新计算。")
+            target = storage.write_capsule_review_svg(report, Path(filename), window.workspace)
+            status.setText(f"已另存 {target.name}。仅供离线审图，不能上机。")
+        except WorkbenchError as error:
+            if window._cam_dock is dock and not dock.isHidden():
+                status.setText(str(error))
+        finally:
+            saving = False
+            if window._cam_dock is dock:
+                save.setEnabled(pending is not None and not dock.isHidden())
+
     def calculate():
-        nonlocal pending
+        nonlocal pending, review_args
         invalidate()
         if by_layer:
             chosen = check_role_choices()
@@ -244,9 +320,10 @@ def open_capsule_preview(window, *, by_layer=False):
                 args[name] = {key: args.pop(f"{name}_{key}")
                               for key in ("tool_diameter_mm","depth_mm","max_stepdown_mm")}
             if by_layer:
-                result = window.commands.preview_capsule_plate_by_role_layers(
-                    role_layers=chosen, **args, **window.commands.guard())
+                args = dict(role_layers=chosen, **args, **window.commands.guard())
+                result = window.commands.preview_capsule_plate_by_role_layers(**args)
                 display_roles(result)
+                review_args = args
             else:
                 result = window.commands.preview_capsule_plate_semicircle_then_profile(
                     outline_entity_id=outline.id, hole_entity_ids=[hole.id for hole in holes],
@@ -262,6 +339,9 @@ def open_capsule_preview(window, *, by_layer=False):
     window._cam_selection_refresh = selection_refresh
     stage.currentIndexChanged.connect(redraw)
     run.clicked.connect(calculate)
+    if save is not None:
+        depth.currentIndexChanged.connect(remember_depth)
+        save.clicked.connect(save_review)
     for entry in fields.values():
         entry.textChanged.connect(role_changed if by_layer else invalidate)
     for box in roles.values():

@@ -148,4 +148,6 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 128 | 木牌双阶段同尺度离线 SVG · 同批提交 `feat: compare plaque stages in a static review`（前置 096、126、127） | `& $py -m unittest -v test_capsule_layer_review.CapsuleLayerReviewTests`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_capsule_layer_review_through_desktop_stdio test_bridge.BridgeTests.test_capsule_layer_workflow_through_desktop_stdio` | [同尺度 R12 审图](capsule-layer-review.md)：左 −0.5 / 右 −2.5 mm；共用毛坯、保留两刻纹和真圆；错层、深度越界、过期均拒绝，无文件写入。 |
 
+| 129 | 桌面另存双阶段离线 SVG · 同批提交 `feat: save plaque review from desktop`（前置 127、128） | `& $py -m unittest -v test_capsule_layer_panel_save test_capsule_layer_panel test_capsule_preview_panel`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_capsule_layer_review_through_desktop_stdio` | [桌面另存复测](capsule-review-save.md)：两阶段记住各自层深；真实保存回读 −0.5/−2.5 mm；取消、旧文件、目录越界、深度改回、改图、渲染或同步失败均不留部分 SVG。 |
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。

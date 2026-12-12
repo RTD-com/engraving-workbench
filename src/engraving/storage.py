@@ -607,6 +607,39 @@ def write_part_measurement_report(report: dict, path: Path) -> dict:
     return {"filename": path.name, "bytes_written": size, "sha256": sha256(raw).hexdigest()}
 
 
+def write_capsule_review_svg(review: dict, target: Path, workspace: Path) -> Path:
+    """Persist an internal static plaque review, without following a destination link."""
+    name = target.name
+    stem = name[:-4]
+    if (target.suffix.lower() != ".svg" or not stem.strip(". ")
+            or any(ord(c) < 32 or c in '<>:"/\\|?*' for c in name)
+            or name.split(".", 1)[0].rstrip(" ").upper() in _WINDOWS_DEVICE_STEMS):
+        raise WorkbenchError("INVALID_FILE", "审图文件须用普通文件名，扩展名为 .svg。")
+    try:
+        root = workspace.resolve(strict=True)
+        parent = (root / target).parent.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise WorkbenchError("IO_ERROR", "请选择工作区内一个已存在的目录。") from error
+    if not parent.is_relative_to(root):
+        raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "只能另存到当前工作区内。")
+    path = parent / name
+    if path.is_symlink():
+        raise WorkbenchError("OUTPUT_EXISTS", "目标已是链接，请使用新的审图文件名。")
+    if review.get("scope") != "offline_capsule_layer_review_only" or review.get("svg_media_type") != "image/svg+xml":
+        raise WorkbenchError("INVALID_FILE", "结果不是木牌双阶段离线审图。")
+    payload = review["svg"]
+    raw = payload.encode("utf-8")
+
+    def verify(temporary):
+        if temporary.read_bytes() != raw:
+            raise WorkbenchError("IO_ERROR", "审图临时文件与预期不符。")
+        if parent.resolve(strict=True) != parent:
+            raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "目标目录已变化，请重新选择。")
+
+    _atomic_write(path, lambda stream: stream.write(payload), verify=verify)
+    return path
+
+
 def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> int:
     if not path.name.lower().endswith(".cad.json"):
         raise WorkbenchError("INVALID_FILE", "工程文件名应以 .cad.json 结尾。")

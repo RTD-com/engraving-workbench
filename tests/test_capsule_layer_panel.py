@@ -82,7 +82,7 @@ class CapsuleLayerPanelTests(unittest.TestCase):
                 self.assertFalse(run.isEnabled())
                 self._pick(boxes, key, layer)
             self.assertTrue(run.isEnabled())
-            self.assertEqual({button.text() for button in dock.findChildren(QPushButton)}, {"计算整件预览"})
+            self.assertEqual({button.text() for button in dock.findChildren(QPushButton)}, {"计算整件预览", "另存审图 SVG…"})
             self._assert_empty(window, stage, depth)
             with patch.object(cmd, "preview_capsule_plate_by_role_layers",
                               wraps=cmd.preview_capsule_plate_by_role_layers) as command:

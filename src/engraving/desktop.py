@@ -913,7 +913,7 @@ class WorkbenchWindow(QMainWindow):
         dock.visibilityChanged.connect(clear_on_hide)
         return dock, layout, form, depth
 
-    def _render_cam_level(self, result, depth: QComboBox):
+    def _render_cam_level(self, result, depth: QComboBox, *, level_index=0):
         guard = self.commands.guard()
         self._cam_stamp = (guard["document_id"], guard["expected_revision"])
 
@@ -937,13 +937,14 @@ class WorkbenchWindow(QMainWindow):
         with QSignalBlocker(depth):
             depth.clear()
             depth.addItems([f"{level['z_mm']:g} mm" for level in result["levels"]])
+            depth.setCurrentIndex(level_index)
         # Only one preview callback may own the same layer picker.
         old = getattr(depth, "_cam_show_level", None)
         if old is not None:
             depth.currentIndexChanged.disconnect(old)
         depth._cam_show_level = show_level
         depth.currentIndexChanged.connect(show_level)
-        show_level(0)
+        show_level(level_index)
 
     def open_cam_preview(self):
         doc = self.commands.document
