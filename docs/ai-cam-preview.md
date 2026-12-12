@@ -39,7 +39,9 @@ MCP 提供 `cam_inspect`、`cam_preview`、`cam_commit`、`cam_list` 和 `cam_ge
 
 选中闭合的轴对齐四顶点矩形，最多加选 8 个圆岛，再选择「口袋：矩形外框（可选圆岛）」。输入小于或等于刀径的横向步距。无岛时每行是一条完整扫描线，逐行换向。遇到圆岛的行会分成独立段，跨岛只在预览安全平面空移。圆岛触边或刀具补偿后外框余量不足时会报错。补偿后的圆岛相切或重叠时返回 `POCKET_ISLAND_CLEARANCE`。切换模式后请重新预览。
 
-MCP 和 CLI 使用 `"mode": "pocket_raster"`，并提供 `"stepover_mm"`。`cam_inspect` 支持外框及可选的单个圆岛。预览核对理想平面模型中切削段的几何余量。无岛预览标注 `analytic_2d_rectangular_clearance`。单圆岛预览标注 `analytic_2d_circle_island_clearance`，扫描段包含 `island_entity_id`。多圆岛预览标注 `analytic_2d_multiple_circle_island_clearance`，扫描段包含按 ID 排序的 `island_entity_ids`。
+MCP 的 `cam_inspect` 可用 `"mode": "pocket_raster"` 对矩形外框和最多 8 个圆岛做只读预检。`contours` 以外框开头，其余圆岛按 ID 升序排列。只选圆岛时返回 `POCKET_SELECTION`。
+
+MCP 和 CLI 的预览使用 `"mode": "pocket_raster"`，并提供 `"stepover_mm"`。预览核对理想平面模型中切削段的几何余量。无岛预览标注 `analytic_2d_rectangular_clearance`。单圆岛预览标注 `analytic_2d_circle_island_clearance`，扫描段包含 `island_entity_id`。多圆岛预览标注 `analytic_2d_multiple_circle_island_clearance`，扫描段包含按 ID 排序的 `island_entity_ids`。
 
 预览在图纸坐标和工件坐标中检查圆岛间距，并核对实际生成的刀心段及桌面画布的叠图。刀心段因坐标舍入而失去外框或圆岛余量，或扫描行超出最大步距时，返回 `DEGENERATE_GEOMETRY`。可以调整工件原点，再重新计算。
 
