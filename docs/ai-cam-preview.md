@@ -1,6 +1,6 @@
 # AI 二维加工预览
 
-这是一条独立实现的离线预览链，不是 JDPaint 控制程序，不做碰撞、刀具/夹具、材料去除或实机安全验证。没有 NC/ENG 导出或机床控制。轮廓与口袋的横向检查框核对**刀心包围盒**。圆心钻孔的横向检查框核对**圆形投影**。
+这是一条独立实现的离线预览链，不是 JDPaint 控制程序，不做碰撞、刀具/夹具、材料去除或实机安全验证。没有 NC/ENG 导出或机床控制。轮廓与矩形口袋的横向检查框核对**刀心包围盒**，圆形口袋核对**整个圆形外框**，圆心钻孔核对**圆形投影**。
 
 ## 桌面与 MCP
 
@@ -44,6 +44,14 @@ MCP 的 `cam_inspect` 可用 `"mode": "pocket_raster"` 对矩形外框和最多 
 MCP 和 CLI 的预览使用 `"mode": "pocket_raster"`，并提供 `"stepover_mm"`。预览核对理想平面模型中切削段的几何余量。无岛预览标注 `analytic_2d_rectangular_clearance`。单圆岛预览标注 `analytic_2d_circle_island_clearance`，扫描段包含 `island_entity_id`。多圆岛预览标注 `analytic_2d_multiple_circle_island_clearance`，扫描段包含按 ID 排序的 `island_entity_ids`。
 
 预览在图纸坐标和工件坐标中检查圆岛间距，并核对实际生成的刀心段及桌面画布的叠图。刀心段因坐标舍入而失去外框或圆岛余量，或扫描行超出最大步距时，返回 `DEGENERATE_GEOMETRY`。可以调整工件原点，再重新计算。
+
+## 无岛圆形口袋预览
+
+只选一个圆，打开「加工 → 二维刀路预览」，选择「圆形口袋：无岛」。MCP 的 `cam_inspect` 使用 `mode="round_pocket"`，返回一个 `pocket_boundary`。MCP 和 CLI 预览参数使用 `"mode": "round_pocket"`，并指定大于零且不超过刀径的 `stepover_mm`。矩形口袋仍使用 `pocket_raster`。
+
+例如，圆心为 (30, 20) mm，工件原点为 (10, 5) mm，圆直径 20 mm，刀径 4 mm，最大步距 3 mm。每层有 6 条交替换向的水平弦线，端点到工件圆心 (20, 15) mm 的距离均小于 8 mm。紫色虚线表示预览安全平面上的空移。
+
+多选、选中非圆对象、刀具补偿后余量不足、外框超出毛坯或扫描超过 250 行时会拒绝预览。工件坐标或图纸坐标的舍入导致圆心失真、扫描行重合、超步距或刀具余量不足时返回 `DEGENERATE_GEOMETRY`。预览仅核对二维几何，不能证明材料已完全清除。
 
 ## 等直径圆心钻孔（仅离线）
 

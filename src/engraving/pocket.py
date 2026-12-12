@@ -1,4 +1,4 @@
-"""Conservative raster cutter-centre candidates for a rectangle with optional round islands."""
+"""Conservative cutter-centre raster previews for rectangular and circular pockets."""
 from collections.abc import Iterable
 from decimal import Decimal, ROUND_CEILING
 from math import fsum, hypot, isfinite, sqrt
@@ -143,3 +143,57 @@ def raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
         except (OverflowError, ValueError) as exc:
             raise WorkbenchError("DEGENERATE_GEOMETRY", "口袋回到图纸后的坐标超出可表示范围。") from exc
     return boundary, islands, runs
+
+
+def identify_round(entities: list[Entity]) -> Entity:
+    if len(entities) != 1 or not isinstance(entities[0].geometry, Circle):
+        raise WorkbenchError("ROUND_POCKET_SELECTION", "圆形口袋仅接受单个无岛的圆形外框。")
+    return entities[0]
+
+
+def _validate_chords(rows: list[tuple[int, Line]], center: Point, limit: float, stepover: float,
+                     offset: Point = (0, 0)) -> None:
+    # Reproduce the desktop's actual addition, including rounding back to the drawing.
+    previous_y = None
+    for _, line in rows:
+        x1, x2 = line.start[0] + offset[0], line.end[0] + offset[0]
+        y = line.start[1] + offset[1]
+        if previous_y is not None and not 0 < y - previous_y <= stepover * (1 + 1e-12):
+            raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保证圆形口袋的扫描步距。")
+        previous_y = y
+        # A horizontal chord is farthest from the center at one of its endpoints.
+        dx = max(abs(x1 - center[0]), abs(x2 - center[0]))
+        if abs(x2 - x1) <= EPSILON or not hypot(dx, y - center[1]) < limit:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保留圆形口袋的有效弦线与刀具余量。")
+
+
+def round_raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
+                       origin: Point) -> tuple[Entity, Circle, list[tuple[int, Line]]]:
+    boundary = identify_round(entities)
+    circle = boundary.geometry
+    limit = circle.radius - tool_radius
+    radius = limit - _CLEARANCE_MM
+    if radius <= EPSILON:
+        raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后圆形口袋没有足够余量。")
+    count = int((2 * Decimal(str(radius)) / Decimal(str(stepover))).to_integral_value(rounding=ROUND_CEILING))
+    if count > MAX_SCAN_ROWS:
+        raise WorkbenchError("TOO_COMPLEX", f"圆形口袋预览最多生成 {MAX_SCAN_ROWS} 行。")
+    cx, cy = circle.center[0] - origin[0], circle.center[1] - origin[1]
+    if not isfinite(cx) or not isfinite(cy) or hypot(
+            _drawing_delta(cx, origin[0], circle.center[0]),
+            _drawing_delta(cy, origin[1], circle.center[1])) > EPSILON:
+        raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标无法准确表示圆形口袋的圆心。")
+    rows = []
+    # Uniform lane centres avoid zero-length chords at exact tangencies.
+    for row in range(count):
+        dy = radius * ((2 * row + 1) / count - 1)
+        dx = sqrt((radius - abs(dy)) * (radius + abs(dy)))
+        left, right = cx - dx, cx + dx
+        y = cy + dy
+        if row % 2:
+            left, right = right, left
+        rows.append((row, Line((left, y), (right, y))))
+    _validate_chords(rows, (cx, cy), limit, stepover)
+    if origin != (0, 0):
+        _validate_chords(rows, circle.center, limit, stepover, origin)
+    return boundary, Circle((cx, cy), circle.radius), rows
