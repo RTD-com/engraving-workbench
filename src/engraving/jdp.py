@@ -473,7 +473,8 @@ def _load(path: Path, source_unit: str | None, reader: Callable[[mmap.mmap], _T]
 
 def read_jdp(path: Path, source_unit: str | None = None) -> Drawing:
     """Read one supported millimetre JDP. Return a drawing only after full validation."""
-    return _load(path, source_unit, _drawing)
+    return _load(path, source_unit, _drawing).with_import_source(
+        "jdp", "mm", "explicit" if source_unit is not None else "known_format")
 
 
 def _read_selected_composite(path: Path, layer: str, *, snapshot: bytes | None = None,
