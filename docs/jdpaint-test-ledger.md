@@ -166,4 +166,6 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 136 | 双木牌全部分层写入独立离线清单 · 同批提交 `feat: archive all paired plaque preview depths`（前置 131–135） | `& $py -m unittest -v test_paired_plaque_check test_paired_plaque_setup test_paired_plaque_review test_paired_plaque_author`；桌面联测 `& $py -m unittest -v test_bridge.BridgeTests.test_paired_plaque_check_through_desktop_stdio` | [全深度档案](paired-plaque-check.md)：独立 R12 两件不同原点，弧顶参与 XY 极值。B 终深相同首层变化可见；无工序、无设备指令。配方/图形/工程路径在落盘中变动，以及已有目标、错摘要、越界链接均不得产出。 |
 
+| 137 | 只读复核已交接的双木牌验收清单 · 同批提交 `feat: verify archived paired plaque checks`（前置 131、132、136） | `& $py -m unittest -v test_paired_plaque_verify test_paired_plaque_check test_paired_plaque_setup test_paired_plaque_review`；桌面联测 `& $py -m unittest -v test_bridge.BridgeTests.test_paired_plaque_verify_through_desktop_stdio` | [双摘要与逐层复算](paired-plaque-verify.md)：正确摘要不能替代同工程、同配方、同层数据；独立 R12 弧顶、首层/末层、数量和坐标、重复字段、末尾失效及只读校验。 |
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。

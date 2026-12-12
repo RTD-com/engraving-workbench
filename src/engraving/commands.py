@@ -46,7 +46,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
     "compare_jdp_dxf_two_arc_open_chain", "verify_two_arc_trace_offline_audit",
     "verify_capsule_plate_offline_audit", "verify_capsule_semicircle_handoff", "verify_capsule_plate_layer_handoff",
     "save_paired_plaque_setup", "inspect_saved_paired_plaque_setup", "render_paired_plaque_setup_review",
-    "save_paired_plaque_check",
+    "save_paired_plaque_check", "verify_saved_paired_plaque_check",
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
@@ -1445,6 +1445,26 @@ class Commands:
             expected_revision=expected_revision, build=build_check,
             publish=lambda report, check_live: write_check(output, report, check_live),
         )
+
+    def verify_saved_paired_plaque_check(
+        self, *, workspace: Path, path: str, expected_sha256: str, recipe_path: str,
+        expected_recipe_sha256: str, document_id: str, expected_revision: int,
+    ) -> dict:
+        from .paired_plaque_verify import finish_check, read_check, verify_check
+
+        self._write_guard(document_id, expected_revision)
+        workspace = workspace.resolve()
+        report, digest, snapshot = read_check(workspace, path, expected_sha256)
+        result = self._read_live_paired_setup(
+            workspace=workspace, path=recipe_path, expected_sha256=expected_recipe_sha256,
+            document_id=document_id, expected_revision=expected_revision,
+            build=lambda verified: verify_check(report, digest, verified),
+        )
+        # The setup snapshot and project stamp were just checked. Recheck
+        # the archived summary too: a hash of its old bytes is not enough.
+        finish_check(workspace, snapshot)
+        self._write_guard(document_id, expected_revision)
+        return result
 
     def render_paired_plaque_setup_review(
         self, *, workspace: Path, path: str, expected_sha256: str, document_id: str, expected_revision: int,

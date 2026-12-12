@@ -57,6 +57,7 @@ py -3.12 -m venv .venv
 [桌面双木牌配方审图](docs/paired-plaque-desktop.md)位于「加工」菜单，可核验已有配方并在桌面查看四格，不写工序。
 [桌面新建双木牌配方](docs/paired-plaque-author.md)可给两件分别设置角色及工艺，预检后显式另存配方并取得摘要。
 [双木牌全层离线清单](docs/paired-plaque-check.md)按可信配方核对两件、另存每一层的深度、刀心 XY 范围与路径数量；不是机器可执行文件。
+[复核已归档双木牌清单](docs/paired-plaque-verify.md)用两份原可信摘要按打开的 CAD 逐层复算，定位工件、阶段和不一致的字段；只读。
 [木牌两阶段离线审图 SVG](docs/capsule-layer-review.md)由内部命令返回，两阶段可各选一层，并排共用同一工件坐标与比例。桌面可在按图层预览面板[另存这张 SVG](docs/capsule-review-save.md)。
 [配对核验分层木牌的刀路归档](docs/capsule-layer-handoff.md)可对照当前四图层，一次核对独立的刻纹与双孔外框报告的全部深度。
 

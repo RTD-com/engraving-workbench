@@ -877,6 +877,19 @@ def make_server(workspace: Path) -> MCPServer:
                     document_id=document_id, expected_revision=expected_revision, output_path=output_path)
 
     @server.strict_tool
+    def verify_saved_paired_plaque_check(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
+        expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        recipe_path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
+        expected_recipe_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按两份可信摘要及当前 CAD 复核双木牌每层离线清单。只读，不评估实机。"""
+        return call("verify_saved_paired_plaque_check", path=path, expected_sha256=expected_sha256,
+                    recipe_path=recipe_path, expected_recipe_sha256=expected_recipe_sha256,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def render_paired_plaque_setup_review(
         path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
         expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
