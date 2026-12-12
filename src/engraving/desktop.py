@@ -1208,12 +1208,18 @@ class WorkbenchWindow(QMainWindow):
         if widgets is None:
             return
         dialog, layout, form = widgets
+        dialog.setMinimumWidth(420)
         operations = QListWidget(dialog)
         operations.setAccessibleName("工序顺序")
-        for row in entries:
+        modes = {"on_line": "线上", "closed_profile": "闭环", "pocket_raster": "口袋",
+                 "round_pocket": "圆形口袋", "drill_points": "钻孔"}
+        for original, row in enumerate(entries, 1):
+            operation_id = row["operation_id"]
             mode = row["parameters"]["mode"]
-            item = QListWidgetItem(f"{mode} · {row['operation_id'][:8]}" + (" · 已过期" if row["stale"] else ""))
-            item.setData(Qt.ItemDataRole.UserRole, row["operation_id"])
+            stale = " · 已过期" if row["stale"] else ""
+            item = QListWidgetItem(f"原第 {original} 道 · {modes.get(mode, mode)} · {operation_id[:8]}{stale}")
+            item.setToolTip(operation_id)
+            item.setData(Qt.ItemDataRole.UserRole, operation_id)
             operations.addItem(item)
         form.addRow("从上到下", operations)
         buttons = QHBoxLayout()
@@ -1242,9 +1248,9 @@ class WorkbenchWindow(QMainWindow):
         def apply():
             ids = [operations.item(i).data(Qt.ItemDataRole.UserRole) for i in range(operations.count())]
             result = self.commands.cam_reorder(ids, **guard)
-            return {"notice": "已保存工序顺序。" if result["changed"] else "工序顺序未变化。"}
+            return {"notice": "已调整工序顺序，请保存工程。" if result["changed"] else "工序顺序未变化。"}
 
-        self._command_buttons(dialog, layout, apply)
+        self._command_buttons(dialog, layout, apply, guard=guard)
         dialog.open()
 
     def _command_form(self, title):
@@ -1273,7 +1279,7 @@ class WorkbenchWindow(QMainWindow):
         layout.addLayout(form)
         return dialog, layout, form
 
-    def _command_buttons(self, dialog, layout, operation, *, preview=None, fit_preview=False):
+    def _command_buttons(self, dialog, layout, operation, *, preview=None, fit_preview=False, guard=None):
         error_label = label("", "error")
         error_label.setWordWrap(True)
         layout.addWidget(error_label)
@@ -1283,6 +1289,9 @@ class WorkbenchWindow(QMainWindow):
         layout.addWidget(buttons)
 
         def execute():
+            if guard is not None and self.commands.guard() != guard:
+                self._invalidate_form(dialog)
+                return
             try:
                 result = operation()
             except (ValueError, OverflowError, WorkbenchError) as error:

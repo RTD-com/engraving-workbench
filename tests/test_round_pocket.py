@@ -45,7 +45,7 @@ class RoundPocketTests(unittest.TestCase):
                     self.assertEqual(motion["kind"], "travel")
                     self.assertEqual((motion["from_mm"][2], motion["to_mm"][2]), (6, 6))
             self.assertEqual(len(y_values), 6)
-            self.assertLessEqual(max(b - a for a, b in zip(y_values, y_values[1:])), 3)
+            self.assertTrue(all(0 < b - a <= 3 for a, b in zip(y_values, y_values[1:])))
         stored = c.cam_commit(ids, SPEC, **guard, plan_hash=result["plan_hash"], request_id="round")
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp) / "round.cad.json"
@@ -79,6 +79,50 @@ class RoundPocketTests(unittest.TestCase):
                     c.cam_preview(ids, settings, **c.guard())
                 self.assertEqual(error.exception.code, code)
                 self.assertEqual(c.get_document(), before)
+
+    def test_small_stepover_cannot_round_up_or_collapse_rows(self):
+        c = self.c
+        ids = [c.create_circle((30, 20), 2.000004, **c.guard())["entity_id"]]
+        spec = {**SPEC, "stepover_mm": 1.01e-6}
+        before = c.get_document()
+        normal = c.cam_preview(ids, spec, **c.guard())
+        self.assertEqual(len(normal["levels"][0]["paths"]), 6)
+        for shift in (1e9, 1e12):
+            with self.subTest(shift=shift):
+                far = {**spec, "work_origin_mm": [0, -shift], "stock_bounds_mm": [0, shift, 50, shift + 40]}
+                with self.assertRaises(WorkbenchError) as error:
+                    c.cam_preview(ids, far, **c.guard())
+                self.assertEqual(error.exception.code, "DEGENERATE_GEOMETRY")
+                self.assertEqual(c.get_document(), before)
+
+    def test_chords_must_remain_inside_in_work_and_drawing_coordinates(self):
+        c = self.c
+        for center, radius, origin, stock in (
+            ((1e16, 20), 10, [1e16, 0], [-10, 0, 10, 40]),  # return rounds a chord beyond R8
+            ((30.000002, 20), 3.0000001, [-2**35, 0], [2**35, 0, 2**35 + 50, 40]),
+            ((30, 20), 3, [-2**35, 0], [2**35, 0, 2**35 + 50, 40]),  # exact tangency
+            ((1e308, 20), 10, [-1e308, 0], [-10, 0, 10, 40]),
+        ):
+            with self.subTest(center=center, radius=radius):
+                ids = [c.create_circle(center, radius, **c.guard())["entity_id"]]
+                before = c.get_document()
+                with self.assertRaises(WorkbenchError) as error:
+                    c.cam_preview(ids, {**SPEC, "work_origin_mm": origin, "stock_bounds_mm": stock}, **c.guard())
+                self.assertEqual(error.exception.code, "DEGENERATE_GEOMETRY")
+                self.assertEqual(c.get_document(), before)
+
+    def test_stock_limits_use_radius_even_when_bounds_round_to_the_wall(self):
+        c = self.c
+        shift = 2**35
+        ids = [c.create_circle((30, 20), 3.0000001, **c.guard())["entity_id"]]
+        before = c.get_document()
+        spec = {**SPEC, "work_origin_mm": [-shift, 0], "stock_bounds_mm": [shift+27, 0, shift+40, 40]}
+        with self.assertRaises(WorkbenchError) as error:
+            c.cam_preview(ids, spec, **c.guard())
+        self.assertEqual(error.exception.code, "OUT_OF_BOUNDS")
+        valid = c.cam_preview(ids, {**spec, "stock_bounds_mm": [shift+26, 0, shift+40, 40]}, **c.guard())
+        self.assertEqual(len(valid["levels"][0]["paths"]), 1)
+        self.assertEqual(c.get_document(), before)
 
     def test_desktop_and_mcp_share_round_mode(self):
         from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QPushButton

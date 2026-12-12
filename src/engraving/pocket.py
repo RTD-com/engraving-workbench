@@ -180,16 +180,39 @@ def identify_eccentric(entities: list[Entity]) -> tuple[Entity, Entity]:
     return boundary, island
 
 
+def _validate_round_chords(rows: list[tuple[int, Line]], center: Point, limit: float, stepover: float,
+                           offset: Point = (0, 0)) -> None:
+    # Reproduce the desktop's addition, including rounding back to the drawing.
+    previous_y = None
+    for _, line in rows:
+        x1, x2 = line.start[0] + offset[0], line.end[0] + offset[0]
+        y = line.start[1] + offset[1]
+        if previous_y is not None and not 0 < y - previous_y <= stepover * (1 + 1e-12):
+            raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保证圆形口袋的扫描步距。")
+        previous_y = y
+        dx = max(abs(x1 - center[0]), abs(x2 - center[0]))
+        if abs(x2 - x1) <= EPSILON or not hypot(dx, y - center[1]) < limit:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保留圆形口袋的有效弦线与刀具余量。")
+
+
 def round_raster_lines(boundary: Entity, tool_radius: float, stepover: float,
                        origin: Point, *, island: Entity | None = None) -> tuple[Circle, list[tuple[int, Line]]]:
     circle = boundary.geometry
-    radius = circle.radius - tool_radius - _CLEARANCE_MM
+    limit = circle.radius - tool_radius
+    radius = limit - _CLEARANCE_MM
     protection = island.geometry.radius + tool_radius if island is not None else 0.0
     inner_radius = protection + _CLEARANCE_MM if island is not None else 0.0
     cx, cy = circle.center[0] - origin[0], circle.center[1] - origin[1]
     ix, iy = (cx, cy) if island is None else (island.geometry.center[0] - origin[0],
                                               island.geometry.center[1] - origin[1])
-    if radius - inner_radius - hypot(ix - cx, iy - cy) <= EPSILON:
+    if island is None:
+        if radius <= EPSILON:
+            raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后圆形口袋没有足够余量。")
+        if not isfinite(cx) or not isfinite(cy) or hypot(
+                _drawing_delta(cx, origin[0], circle.center[0]),
+                _drawing_delta(cy, origin[1], circle.center[1])) > EPSILON:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标无法准确表示圆形口袋的圆心。")
+    elif radius - inner_radius - hypot(ix - cx, iy - cy) <= EPSILON:
         raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后圆形口袋没有足够余量。")
     count = int((2 * Decimal(str(radius)) / Decimal(str(stepover))).to_integral_value(rounding=ROUND_CEILING))
     if count > MAX_SCAN_ROWS:
@@ -210,11 +233,15 @@ def round_raster_lines(boundary: Entity, tool_radius: float, stepover: float,
             spans = [(right, left) for left, right in reversed(spans)]
         for x1, x2 in spans:
             closest = min(max(ix, min(x1, x2)), max(x1, x2))
-            if ((x2 - x1) * (-1 if row % 2 else 1) <= EPSILON
-                    or max(hypot(x1 - cx, y - cy), hypot(x2 - cx, y - cy)) > circle.radius - tool_radius
+            if island is not None and ((x2 - x1) * (-1 if row % 2 else 1) <= EPSILON
+                    or max(hypot(x1 - cx, y - cy), hypot(x2 - cx, y - cy)) > limit
                     or hypot(closest - ix, y - iy) < protection):
                 raise WorkbenchError("POCKET_CLEARANCE", "当前坐标精度无法保留圆形口袋的刀具余量。")
             rows.append((row, Line((x1, y), (x2, y))))
+    if island is None:
+        _validate_round_chords(rows, (cx, cy), limit, stepover)
+        if origin != (0, 0):
+            _validate_round_chords(rows, circle.center, limit, stepover, origin)
     return Circle((cx, cy), circle.radius), rows
 
 

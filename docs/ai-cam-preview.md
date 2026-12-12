@@ -1,6 +1,6 @@
 # AI 二维加工预览（开发分支）
 
-这是一条独立实现的离线预览链，不是 JDPaint 控制程序，不做碰撞、刀具/夹具、材料去除或实机安全验证。没有 NC/ENG 导出或机床控制。轮廓与口袋的横向检查框核对**刀心包围盒**；圆心钻孔核对**圆形投影**，不代表真实扫掠体已经验证。
+这是一条独立实现的离线预览链，不是 JDPaint 控制程序，不做碰撞、刀具/夹具、材料去除或实机安全验证。没有 NC/ENG 导出或机床控制。轮廓与矩形口袋的横向检查框核对**刀心包围盒**；无岛圆形口袋额外核对**整个圆形外框**，圆心钻孔核对**圆形投影**。这些不代表真实扫掠体已经验证。
 
 ## 桌面与 MCP
 
@@ -9,7 +9,7 @@
 3. 「计算预览」不改工程。分层选择器显示刀心实线与空移虚线。保存工序后，再使用常规「保存」持久化。当引用实体删除或其几何改变时，已存工序显示过期。
 4. 已存工序可用「加工 → 查看保存的工序」重新预览。保存的工序随撤销/重做；普通无工序工程继续使用 v2，有工序用 v3。老程序不能读含 v3 工序的文件；用 DXF 只移交几何，不能移交工序。
 
-MCP 工具：`cam_inspect`、`cam_preview`、`cam_audit`、`cam_export_audit_json`、`cam_verify_audit_json`、`cam_commit`、`cam_list`、`cam_get`。先 `get_document` 取得文档和修订，再明确传入实体 ID。预览返回 `plan_hash`；保存使用同一参数、同一工程、同一版本与唯一的 `request_id`。同一个有效请求重复交付不会写两次；不要用旧哈希提交不同内容。修改、重开后先重新读取状态。错误会给出稳定代码，例如 `OPEN_CONTOUR`、`DUPLICATE_EDGE`、`SELF_INTERSECTION`、`AMBIGUOUS_NESTING`、`OFFSET_COLLAPSE`、`OUT_OF_BOUNDS` 或 `STALE_DOCUMENT`。
+MCP 工具：`cam_inspect`、`cam_preview`、`cam_audit`、`cam_export_audit_json`、`cam_verify_audit_json`、`cam_commit`、`cam_list`、`cam_get`、`cam_reorder`。先 `get_document` 取得文档和修订，再明确传入实体 ID。预览返回 `plan_hash`；保存使用同一参数、同一工程、同一版本与唯一的 `request_id`。同一个有效请求重复交付不会写两次；不要用旧哈希提交不同内容。修改、重开后先重新读取状态。错误会给出稳定代码，例如 `OPEN_CONTOUR`、`DUPLICATE_EDGE`、`SELF_INTERSECTION`、`AMBIGUOUS_NESTING`、`OFFSET_COLLAPSE`、`OUT_OF_BOUNDS` 或 `STALE_DOCUMENT`。
 
 工件坐标转换使路径退化、扁平或超出可表示范围时，返回 `DEGENERATE_GEOMETRY`。未经补偿且未指定走向或起点的整周圆弧沿用图纸的起点进行进退刀和离线审核。
 
@@ -111,11 +111,11 @@ MCP 和 CLI 参数使用 `"mode": "pocket_raster"`、`"stepover_mm": 3`，不传
 
 ## 已保存工序排序
 
-在「加工 → 调整工序顺序」中上移或下移，点「确定」后才修改工程。AI 先用 `cam_list` 读取工序与版本，再用 `cam_reorder(operation_ids, document_id, expected_revision)` 提交完整的新顺序。重复、缺失、陌生 ID 或过时版本不会写入；相同顺序不新增撤销记录。排序只改变列表与保存顺序，不改变单个工序的预览或过期状态。
+在「加工 → 调整工序顺序」中上移或下移，点「确定」后才修改工程。AI 先用 `cam_list` 读取工序与版本，再用 `cam_reorder(operation_ids, document_id, expected_revision)` 提交完整的新顺序。重复、缺失、陌生 ID 或过时版本不会写入；相同顺序不新增撤销记录。排序只改变列表与保存顺序，不改变单个工序的预览或过期状态。每行标出窗口打开时的原位次，悬停可看完整 ID。若期间改图或另一个入口改变顺序，点确认会提示重开并禁用旧确认；重开使用最新列表。
 
 ## 圆形外框无岛口袋
 
-选中一个圆，在「加工」选择「圆形口袋：无岛」。MCP 与 CLI 使用 `mode: "round_pocket"` 和 `stepover_mm`；已有矩形继续用 `pocket_raster`。计算先从圆半径扣除刀具半径和数值余量，再在剩余区域排往返弦线；跨行仅显示预览空移。多选、无余量或外框超出毛坯会被拒绝。弦线只验证二维几何余量，不证明材料覆盖或上机安全。
+选中一个圆，在「加工」选择「圆形口袋：无岛」。MCP 与 CLI 使用 `mode: "round_pocket"` 和 `stepover_mm`；已有矩形继续用 `pocket_raster`。计算先从圆半径扣除刀具半径和数值余量，再在剩余区域排往返弦线；跨行仅显示预览空移。多选、无余量或外框超出毛坯会被拒绝。圆形外框用圆心到毛坯最近边的距离与半径比较；工件与图纸两套坐标都检查弦线刀具余量和有效正步距，避免大偏移把扫描行压成同一行。弦线只验证二维几何余量，不证明材料覆盖或上机安全。
 
 ### 无岛圆形逐段核查（070）
 

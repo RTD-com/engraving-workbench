@@ -384,8 +384,15 @@ def preview(entities: list[Entity], spec: dict) -> dict:
             tuple(spec["work_origin_mm"]), island=island)
         box = bounds_of(footprint)
         left, bottom, right, top = spec["stock_bounds_mm"]
-        if (box.min_x < left - EPSILON or box.min_y < bottom - EPSILON
-                or box.max_x > right + EPSILON or box.max_y > top + EPSILON):
+        if island is None:
+            # Center-to-edge subtraction avoids losing a sub-ULP overhang
+            # when the outline's bounding box is rounded at a far origin.
+            x, y = footprint.center
+            outside = min(x - left, y - bottom, right - x, top - y) + EPSILON < footprint.radius
+        else:
+            outside = (box.min_x < left - EPSILON or box.min_y < bottom - EPSILON
+                       or box.max_x > right + EPSILON or box.max_y > top + EPSILON)
+        if outside:
             raise WorkbenchError("OUT_OF_BOUNDS", "圆形口袋外框超出毛坯检查范围。")
         coords = [
             ({"entity_id": border.id, **fields, "scan_row": row, "closed": False,

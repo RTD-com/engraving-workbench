@@ -1,4 +1,4 @@
-# 主线 001–007 验收教训与后续回归
+# 主线 001–009 验收教训与后续回归
 
 记录的是合并提交相对其第一父提交的实际改动，不把最初开发功能、后来补的断言和 PR 描述中的人工复核混为一谈。新功能按下方门槛设计测试，同时保留旧用例。发现同类错误时修实现并加针对性回归，不降低精度或放宽成功条件让测试变绿。
 
@@ -11,6 +11,8 @@
 | [005 / PR #8](https://github.com/RTD-com/engraving-workbench/pull/8)，`d95f99e` | Ø4 刀具拒绝 3.999999 mm 岛间隙，普通原点和远原点结果一致；最窄点刻意放在扫描行之间。另核双岛跨行拆三段、间隙/相切/越界、只在预览安全面空移和移动后旧工序失效。 | 边界测试包含刚合格、刚不合格和恰好边界；用两坐标系中更严格的结果，不靠恰好采中最近点。 |
 | [006 / PR #9](https://github.com/RTD-com/engraving-workbench/pull/9)，`7c6460b` | `test_inspection_reports_zero_one_and_multiple_islands`：外框优先、岛按 ID、只选岛拒绝，全程只读。 | 预检确保稳定身份与合法缺省，不把选区顺序当几何顺序。 |
 | [007 / PR #10](https://github.com/RTD-com/engraving-workbench/pull/10)，`b099eeb` | `test_work_origin_rounding_cannot_merge_targets_or_hide_projection_overhang`、`test_saved_drill_preview_labels_the_green_circles_as_projections`：远原点不能隐藏圆心合并、移位、投影吞边或失真；重开仍不能把投影当作切削轨迹。 | 先比较中心至毛坯边而非显示外框；复核工作图和图纸往返、不放宽几何容差，重开标签表意一致。 |
+| [008 / PR #11](https://github.com/RTD-com/engraving-workbench/pull/11)，`494dd78` | `test_desktop_distinguishes_saved_operations_with_the_same_id_prefix`、`test_stale_desktop_order_blocks_confirmation_until_reopened`：同前缀的同类工序显示原位次，完整 ID 有工具提示；并发改序后首次确认禁用旧窗口。原序不改 revision 和重做，保存重开仍同几何。 | 用户可辨识标识，不用缩略 ID 提交；确认核当前工程，取消、重复、未知、截短、过期不写。 |
+| [009 / PR #12](https://github.com/RTD-com/engraving-workbench/pull/12)，`ce79a85` | `test_small_stepover_cannot_round_up_or_collapse_rows`、`test_chords_must_remain_inside_in_work_and_drawing_coordinates`、`test_stock_limits_use_radius_even_when_bounds_round_to_the_wall`：远原点的扫描行不能重合或超步距，两坐标刀心弦端必须严格内收。防止圆外框真实越界被浮点包围盒舍入隐藏。 | 对每行两端和实际步进分别验证；先比较圆心距毛坯边缘和半径，再画外接框；真正的圆不能用边界看似齐平判定。 |
 
 ## 新功能测试门槛
 
