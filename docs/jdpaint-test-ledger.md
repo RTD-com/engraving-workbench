@@ -168,4 +168,6 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 137 | 只读复核已交接的双木牌验收清单 · 同批提交 `feat: verify archived paired plaque checks`（前置 131、132、136） | `& $py -m unittest -v test_paired_plaque_verify test_paired_plaque_check test_paired_plaque_setup test_paired_plaque_review`；桌面联测 `& $py -m unittest -v test_bridge.BridgeTests.test_paired_plaque_verify_through_desktop_stdio` | [双摘要与逐层复算](paired-plaque-verify.md)：正确摘要不能替代同工程、同配方、同层数据；独立 R12 弧顶、首层/末层、数量和坐标、重复字段、末尾失效及只读校验。 |
 
+| 138 | 桌面加工菜单复核双木牌交接清单 · 同批提交 `feat: review archived plaque checks on desktop`（前置 134、136、137） | `& $py -m unittest -v test_paired_plaque_check_panel test_paired_plaque_verify test_paired_plaque_panel`；保留真实桌面 MCP `& $py -m unittest -v test_bridge.BridgeTests.test_paired_plaque_verify_through_desktop_stdio` | [桌面双摘要复核](paired-plaque-check-desktop.md)：两摘要都手输才可通过；真实菜单宽窄窗口、四个阶段层数、第二件同末深错首层的错误定位，取消/只选图元保留，输入/原图/双文件变更均失效，不写文件。 |
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。

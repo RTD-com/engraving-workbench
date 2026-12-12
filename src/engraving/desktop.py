@@ -23,6 +23,7 @@ from .document import WorkbenchError
 from .editor_tools import EditorTools
 from .geometry import Line, geometry_from_dict, translate
 from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open_paired_plaque_author
+from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, open_paired_plaque_check
 from .paired_plaque_panel import MENU_TITLE as PAIRED_PLAQUE_REVIEW_TITLE, open_paired_plaque_review
 from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count
 from .relief_panel import open_relief_batch, open_relief_crop, open_relief_preview
@@ -187,6 +188,7 @@ class WorkbenchWindow(QMainWindow):
         self._operation_form = None
         self._paired_plaque_dialog = None
         self._paired_plaque_author = None
+        self._paired_plaque_check_dialog = None
         self._pick_guard = None
         self.editor = EditorTools(self)
         self.trace = TraceSession(self.commands, self)
@@ -242,6 +244,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, LAYER_MENU_TITLE, lambda: open_capsule_preview(self, by_layer=True))
         self._action(cam_menu, PAIRED_PLAQUE_AUTHOR_TITLE, lambda: open_paired_plaque_author(self))
         self._action(cam_menu, PAIRED_PLAQUE_REVIEW_TITLE, lambda: open_paired_plaque_review(self))
+        self._action(cam_menu, PAIRED_PLAQUE_CHECK_TITLE, lambda: open_paired_plaque_check(self))
         self._action(cam_menu, "灰度浮雕高度预览…", lambda: open_relief_preview(self))
         self._action(cam_menu, "灰度浮雕剖面…", lambda: open_relief_preview(self, section=True))
         self._action(cam_menu, "灰度浮雕导出 OBJ…", lambda: open_relief_preview(self, export=True))
@@ -1582,6 +1585,8 @@ class WorkbenchWindow(QMainWindow):
                 self._paired_plaque_dialog.reject()
             if self._paired_plaque_author is not None:
                 self._paired_plaque_author.reject()
+            if self._paired_plaque_check_dialog is not None:
+                self._paired_plaque_check_dialog.reject()
             self.trace.close()
             event.accept()
         else:
