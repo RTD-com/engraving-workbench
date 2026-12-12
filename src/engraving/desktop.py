@@ -839,7 +839,7 @@ class WorkbenchWindow(QMainWindow):
             result = self.commands.cam_reorder(ids, **guard)
             return {"notice": "已调整工序顺序，请保存工程。" if result["changed"] else "工序顺序未变化。"}
 
-        self._command_buttons(dialog, layout, apply)
+        self._command_buttons(dialog, layout, apply, guard=guard)
         dialog.open()
 
     def _command_form(self, title):
@@ -868,7 +868,7 @@ class WorkbenchWindow(QMainWindow):
         layout.addLayout(form)
         return dialog, layout, form
 
-    def _command_buttons(self, dialog, layout, operation, *, preview=None, fit_preview=False):
+    def _command_buttons(self, dialog, layout, operation, *, preview=None, fit_preview=False, guard=None):
         error_label = label("", "error")
         error_label.setWordWrap(True)
         layout.addWidget(error_label)
@@ -878,6 +878,9 @@ class WorkbenchWindow(QMainWindow):
         layout.addWidget(buttons)
 
         def execute():
+            if guard is not None and self.commands.guard() != guard:
+                self._invalidate_form(dialog)
+                return
             try:
                 result = operation()
             except (ValueError, OverflowError, WorkbenchError) as error:

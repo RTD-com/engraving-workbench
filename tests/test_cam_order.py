@@ -116,6 +116,43 @@ class CamOrderTests(unittest.TestCase):
                 window.deleteLater()
                 app.processEvents()
 
+    def test_stale_desktop_order_blocks_confirmation_until_reopened(self):
+        from PySide6.QtWidgets import QApplication, QDialogButtonBox, QLabel, QListWidget, QPushButton
+        from engraving.desktop import WorkbenchWindow
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            window = WorkbenchWindow(Path(tmp))
+            try:
+                window.show()
+                c = window.commands
+                ids = make_operations(c)
+                window.open_cam_reorder()
+                dialog = window._operation_form
+                next(w for w in dialog.findChildren(QPushButton) if w.text() == "下移").click()
+                c.cam_reorder(ids[::-1], **c.guard())
+                newer = c.get_document()
+                confirm = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
+                confirm.click()
+                self.assertEqual(c.get_document(), newer)
+                self.assertEqual(current_order(c), ids[::-1])
+                self.assertTrue(dialog.isVisible())
+                self.assertFalse(confirm.isEnabled())
+                self.assertIn("重新打开", dialog.findChild(QLabel, "error").text())
+                dialog.reject()
+
+                window.open_cam_reorder()
+                fresh = window._operation_form
+                rows = fresh.findChild(QListWidget)
+                self.assertEqual([rows.item(i).toolTip() for i in range(3)], ids[::-1])
+                buttons = fresh.findChild(QDialogButtonBox)
+                self.assertTrue(buttons.button(QDialogButtonBox.StandardButton.Ok).isEnabled())
+                fresh.reject()
+            finally:
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
     def test_desktop_cancel_and_apply_then_mcp_reorder(self):
         from PySide6.QtWidgets import QApplication, QDialogButtonBox, QPushButton
         from engraving.desktop import WorkbenchWindow

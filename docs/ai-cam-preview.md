@@ -55,6 +55,8 @@ MCP 和 CLI 的预览使用 `"mode": "pocket_raster"`，并提供 `"stepover_mm"
 
 至少保存两道工序后，打开「加工 → 调整工序顺序」。选中一行，点「上移」或「下移」。每行的原序号对应打开窗口时的位置，悬停可查看完整工序 ID。点「取消」或按 Esc 放弃调整。点「确定」后，列表从上到下就是新顺序。再保存工程，重开时会保留这个顺序。
 
+如果调整期间工程或版本发生变化，点「确定」时窗口会提示重开并禁用确认。关闭窗口后重新打开，按最新列表调整。
+
 通过 MCP 调整时，先用 `get_document` 取得 `document_id`，再调用 `cam_list(document_id)`。按新顺序排列所有 `operation_id`，将完整列表作为 `operation_ids`，将列表返回的 `revision` 作为 `expected_revision`，调用 `cam_reorder(operation_ids, document_id, expected_revision)`。
 
 每个 ID 必须恰好出现一次。重复、遗漏或未知 ID 返回 `INVALID_OPERATION_ORDER`，工程或版本不符返回 `STALE_DOCUMENT`，均不写入。顺序相同返回 `changed: false`，不增加版本或撤销记录。实际调整只增加一次版本，可撤销和重做，单道工序的刀路与过期状态保持不变。
