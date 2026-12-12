@@ -1,5 +1,6 @@
 """Exercise the real CAM menu with two explicitly trusted offline files."""
 
+from contextlib import ExitStack
 from hashlib import sha256
 import json
 import os
@@ -213,6 +214,9 @@ class PairedPlaqueCheckPanelTests(unittest.TestCase):
                     d.verify.click()
                     self.assert_success(d)
 
+                    changed_file = []
+                    replacement = root / "temporary-copy.json"
+
                     def verify_then_change(**kwargs):
                         result = verify(**kwargs)
                         if race in trusted:
@@ -223,15 +227,45 @@ class PairedPlaqueCheckPanelTests(unittest.TestCase):
                             cmd.move_entities([line["id"]], [0, .25], **cmd.guard())
                             cmd.undo(**cmd.guard())
                         elif race == "file replaced by identical bytes":
-                            replacement = root / "temporary-copy.json"
-                            replacement.write_bytes(original[root / CHECK])
-                            replacement.replace(root / CHECK)
+                            target = root / CHECK
+                            before = target.stat()
+                            replacement.write_bytes(original[target])
+                            replacement.replace(target)
+                            after = target.stat()
+                            changed_file.extend(((before.st_dev, before.st_ino), (after.st_dev, after.st_ino)))
                         else:
                             (root / CHECK).write_bytes(original[root / CHECK]+b" ")
                         return result
 
-                    with patch.object(cmd, "verify_saved_paired_plaque_check", side_effect=verify_then_change):
+                    with ExitStack() as stack:
+                        if race == "file replaced by identical bytes":
+                            # Real fileChanged delivery was already exercised for both
+                            # inputs above. Here isolate the post-verification file
+                            # identity check from native watcher handle sharing; a
+                            # refused Windows rename is not the race under test.
+                            self.assertFalse(d.watcher.removePaths(d.watcher.files()))
+                            registered = set()
+
+                            def track(paths):
+                                registered.update(paths)
+                                return []
+
+                            def untrack(paths):
+                                registered.difference_update(paths)
+                                return []
+
+                            stack.enter_context(patch.object(d.watcher, "addPaths", side_effect=track))
+                            stack.enter_context(patch.object(d.watcher, "removePaths", side_effect=untrack))
+                            stack.enter_context(patch.object(d.watcher, "files", side_effect=lambda: sorted(registered)))
+                        stack.enter_context(patch.object(cmd, "verify_saved_paired_plaque_check",
+                                                         side_effect=verify_then_change))
                         d.verify.click()
+                    if race == "file replaced by identical bytes":
+                        self.assertEqual(len(changed_file), 2, f"替换未完成：{d.status.text()}")
+                        self.assertNotEqual(*changed_file, "新文件必须有不同的实际身份。")
+                        self.assertFalse(replacement.exists())
+                        self.assertEqual((root / CHECK).read_bytes(), original[root / CHECK])
+                        self.assertIn("已变化，请重新复核", d.status.text())
                     self.assert_empty(d)
                     if race == "file after verification":
                         (root / CHECK).write_bytes(original[root / CHECK])

@@ -170,6 +170,8 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 138 | 桌面加工菜单复核双木牌交接清单 · 同批提交 `feat: review archived plaque checks on desktop`（前置 134、136、137） | `& $py -m unittest -v test_paired_plaque_check_panel test_paired_plaque_verify test_paired_plaque_panel`；保留真实桌面 MCP `& $py -m unittest -v test_bridge.BridgeTests.test_paired_plaque_verify_through_desktop_stdio` | [桌面双摘要复核](paired-plaque-check-desktop.md)：两摘要都手输才可通过；真实菜单宽窄窗口、四个阶段层数、第二件同末深错首层的错误定位，取消/只选图元保留，输入/原图/双文件变更均失效，不写文件。 |
 
+138 补充回归（不另占编号）：`test_both_file_watches_and_cad_or_input_races_clear_old_success` 仍在真实 Qt 文件监视下分别改动两份输入，等待旧结果清除。同字节替换部分保留真正的磁盘原子替换，用独立注册状态隔离系统文件监视占用，先断言替换成功、文件身份不同且内容相同，再核对旧复核失效。读回比较原件和文件集合，不能把替换未执行算作验收通过。不改变软件行为。
+
 | 139 | 真圆角双孔矩形木板净壁与离线预览 · 同批提交 `feat: preview rounded boards with two holes`（前置 085、115、119，主线验收 001–009） | `& $py -m unittest -v test_rounded_board_preview test_cam_order test_round_pocket`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_rounded_board_preview_through_desktop_stdio` | [独立 R12 真圆角样件](rounded-board-preview.md)：100×60 R10、两 Ø4 孔；真实弧壁 3 mm 等值，角处 x=6.75 拒绝、7.25 通过。Ø2 真弧补偿、跨层孔优先、失真、毛坯和原件不写。 |
 
 | 140 | 桌面加工菜单真圆角双孔木板离线预览 · 同批提交 `feat: show rounded board previews on desktop`（前置 139、124，验收 001–009） | `& $py -m unittest -v test_rounded_board_panel test_rounded_board_preview test_capsule_preview_panel test_desktop`；保留联测 `& $py -m unittest -v test_bridge.BridgeTests.test_rounded_board_preview_through_desktop_stdio` | [桌面真圆角预览](rounded-board-desktop.md)：明确选区，真弧与 R1 两孔、三层及图纸/工件净壁；宽窄窗、最小化、改回、坏第二孔、关闭或重开均按规则处理，无文件写入。 |
