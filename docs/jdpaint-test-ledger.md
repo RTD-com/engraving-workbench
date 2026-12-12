@@ -150,4 +150,6 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 129 | 桌面另存双阶段离线 SVG · 同批提交 `feat: save plaque review from desktop`（前置 127、128） | `& $py -m unittest -v test_capsule_layer_panel_save test_capsule_layer_panel test_capsule_preview_panel`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_capsule_layer_review_through_desktop_stdio` | [桌面另存复测](capsule-review-save.md)：两阶段记住各自层深；真实保存回读 −0.5/−2.5 mm；取消、旧文件、目录越界、深度改回、改图、渲染或同步失败均不留部分 SVG。 |
 
+| 130 | 分层木牌双阶段全深度归档核对 · 同批提交 `feat: bind layered plaque audit handoff`（前置 123、126、129） | `& $py -m unittest -v test_capsule_layer_handoff test_capsule_semicircle_handoff`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_capsule_layer_handoff_through_desktop_stdio test_bridge.BridgeTests.test_capsule_semicircle_handoff_through_desktop_stdio` | [分层木牌交接](capsule-layer-handoff.md)：刻纹是独立直线和半圆，轮廓先双孔后外框；首层 −0.9/−1 不同但终深同为 −2.5 必须拒绝；旧工程、错弧、错文件、错摘要或读时变化均不返回半份。 |
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。

@@ -44,7 +44,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
     "verify_extended_trace_offline_depth_schedule",
     "verify_extended_trace_source_handoff", "verify_two_arc_trace_source_handoff",
     "compare_jdp_dxf_two_arc_open_chain", "verify_two_arc_trace_offline_audit",
-    "verify_capsule_plate_offline_audit", "verify_capsule_semicircle_handoff",
+    "verify_capsule_plate_offline_audit", "verify_capsule_semicircle_handoff", "verify_capsule_plate_layer_handoff",
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
@@ -1366,6 +1366,25 @@ class Commands:
         review = render_capsule_layer_review(preview, engraving_level_index, profile_level_index)
         self._write_guard(document_id, expected_revision)
         return review
+
+    def verify_capsule_plate_layer_handoff(
+        self, *, workspace: Path, document_id: str, expected_revision: int, role_layers: dict,
+        work_origin_mm, stock_bounds_mm, safety_z_mm: float, minimum_wall_mm: float,
+        minimum_mark_clearance_mm: float, minimum_between_marks_mm: float, engraving: dict, profile: dict,
+        engraving_report: dict, profile_report: dict,
+    ) -> dict:
+        from .capsule_semicircle_handoff import verify_capsule_plate_layer_handoff
+
+        previews = self.preview_capsule_plate_by_role_layers(
+            document_id=document_id, expected_revision=expected_revision, role_layers=role_layers,
+            work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+            minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+            minimum_between_marks_mm=minimum_between_marks_mm, engraving=engraving, profile=profile,
+        )
+        result = verify_capsule_plate_layer_handoff(workspace, previews, engraving_report=engraving_report,
+                                                      profile_report=profile_report)
+        self._write_guard(document_id, expected_revision)
+        return {**result, "document_id": document_id, "revision": expected_revision}
 
     def verify_capsule_semicircle_handoff(
         self, *, workspace: Path, document_id: str, expected_revision: int, outline_entity_id: str,

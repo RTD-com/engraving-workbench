@@ -52,6 +52,7 @@ py -3.12 -m venv .venv
 [同板横直线与真半圆](docs/capsule-line-arc-preview.md)通过内部命令同时核对两条刻纹与孔、外壁及彼此的净距。
 [按图层预览 DXF 木牌](docs/capsule-role-layers.md)在导入后按指定的四个角色识别图元，不用逐个点选。桌面也可从「加工 → 按图层预览木牌…」[指定图层、分阶段审图](docs/capsule-layer-panel.md)。
 [木牌两阶段离线审图 SVG](docs/capsule-layer-review.md)由内部命令返回，两阶段可各选一层，并排共用同一工件坐标与比例。桌面可在按图层预览面板[另存这张 SVG](docs/capsule-review-save.md)。
+[配对核验分层木牌的刀路归档](docs/capsule-layer-handoff.md)可对照当前四图层，一次核对独立的刻纹与双孔外框报告的全部深度。
 
 ## 图片逆向描线
 
