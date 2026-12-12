@@ -222,6 +222,23 @@ class PocketTests(unittest.TestCase):
             reopened.move_entities([self.island], (1,0), **reopened.guard())
             self.assertTrue(reopened.cam_get(reopened.document.id, saved["operation_id"])["stale"])
 
+    def test_inspection_reports_zero_one_and_multiple_islands(self):
+        c = self.commands
+        second = c.create_circle((47, 20), 4, **c.guard())["entity_id"]
+        for islands in ([], [self.island], [self.island, second]):
+            with self.subTest(count=len(islands)):
+                snapshot = c.get_document()
+                ids = sorted(islands)
+                result = c.cam_inspect([*reversed(ids), self.border], mode="pocket_raster", **c.guard())
+                self.assertEqual([(row["entity_id"], row["nesting_depth"], row["role"])
+                                  for row in result["contours"]],
+                                 [(self.border, 0, "pocket_boundary")]
+                                 + [(island, 1, "pocket_island") for island in ids])
+                self.assertEqual(c.get_document(), snapshot)
+        with self.assertRaises(WorkbenchError) as error:
+            c.cam_inspect([second], mode="pocket_raster", **c.guard())
+        self.assertEqual(error.exception.code, "POCKET_SELECTION")
+
     def test_two_islands_split_the_same_scan_and_reload(self):
         c = self.commands
         second = c.create_circle((47, 20), 4, **c.guard())["entity_id"]
