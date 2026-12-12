@@ -7,15 +7,91 @@ from typing import Annotated, Any, Literal
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 from PySide6.QtCore import QCoreApplication
 
+from .cam_audit import MAX_AUDIT_PAGE
+from .commands import ENTITY_PAGE_LIMIT
+from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
+from .jdp_dxf_compare import MAX_COMPARE_TOLERANCE_MM, MAX_DXF_COMPARE_LAYER, MIN_COMPARE_TOLERANCE_MM
+from .capsule_layer_batch import CAPSULE_BATCH_COUNT, CAPSULE_BATCH_LABEL_LIMIT
+from .capsule_layer_workflow import MAX_ROLE_LAYER_NAME
+from .paired_plaque_setup import MAX_NAME as MAX_PAIRED_SETUP_NAME
+from .jdp_rounded_evidence import MAX_PATH_CHARS as REFERENCE_MAX_PATH_CHARS
+from .line_depth_profile import MAX_DEPTH_ANCHORS, MAX_DEPTH_SAMPLES, MAX_GEOMETRY_MM
+from .segments import EPSILON
 from .local_ipc import request_tool
+from .mixed_v_groove_width import MAX_V_ANGLE_DEG, MIN_EFFECTIVE_DIAMETER_MM, MIN_V_ANGLE_DEG
+from .mixed_v_groove_width_batch import MAX_WIDTH_BATCH_CASES
+from .mixed_v_groove_width_check import MAX_WIDTH_CHECKS, MAX_WIDTH_TOLERANCE_MM, MIN_WIDTH_TOLERANCE_MM
+from .part_measurements import (
+    MAX_ENTITY_ID_LENGTH, MAX_LENGTH_MM, MAX_MEASUREMENT_CHECKS, MAX_TOLERANCE_MM, MIN_LENGTH_MM, MeasurementKind,
+)
 from .precision import AlignMode, SnapKind
+from .relief import MAX_BATCH_LEVELS
 
 type Position = list[StrictFloat]
 type TracePixelPoint = Annotated[Position, Field(min_length=2, max_length=2)]
+type PositiveFiniteFloat = Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)]
 type NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
+type CamMode = Literal["on_line", "closed_profile", "pocket_raster", "round_pocket",
+                       "annular_pocket", "eccentric_pocket", "convex_pocket", "notched_pocket",
+                       "corner_pocket", "drill_points"]
+
+
+type DepthFraction = Annotated[StrictFloat, Field(ge=0, le=1, allow_inf_nan=False)]
+type DepthCoordinate = Annotated[StrictFloat, Field(ge=-MAX_GEOMETRY_MM, le=MAX_GEOMETRY_MM,
+                                                   allow_inf_nan=False)]
+
+
+class LineDepthAnchorInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    fraction: DepthFraction
+    depth_mm: Annotated[StrictFloat, Field(ge=0, le=MAX_GEOMETRY_MM, allow_inf_nan=False)]
+
+
+class TargetVGrooveWidthAnchorInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    fraction: DepthFraction
+    target_width_mm: Annotated[StrictFloat, Field(ge=0, le=MAX_GEOMETRY_MM, allow_inf_nan=False)]
+
+
+class VGrooveWidthCheckInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    fraction: DepthFraction
+    target_width_mm: Annotated[StrictFloat, Field(ge=0, le=MAX_GEOMETRY_MM, allow_inf_nan=False)]
+    tolerance_mm: Annotated[StrictFloat, Field(ge=MIN_WIDTH_TOLERANCE_MM, le=MAX_WIDTH_TOLERANCE_MM,
+                                             allow_inf_nan=False)]
+
+
+class VGrooveWidthSpanInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    start_fraction: DepthFraction
+    end_fraction: DepthFraction
+    target_width_mm: Annotated[StrictFloat, Field(ge=0, le=MAX_GEOMETRY_MM, allow_inf_nan=False)]
+    tolerance_mm: Annotated[StrictFloat, Field(ge=MIN_WIDTH_TOLERANCE_MM, le=MAX_WIDTH_TOLERANCE_MM,
+                                             allow_inf_nan=False)]
+
+
+class VGrooveWidthCaseInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]
+    anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)]
+    span: VGrooveWidthSpanInput
+
+
+class IdealVGrooveConeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    tip_flat_diameter_mm: Annotated[StrictFloat, Field(ge=0, le=MAX_GEOMETRY_MM, allow_inf_nan=False)]
+    included_angle_deg: Annotated[StrictFloat, Field(ge=MIN_V_ANGLE_DEG, le=MAX_V_ANGLE_DEG, allow_inf_nan=False)]
+    max_effective_diameter_mm: Annotated[StrictFloat, Field(ge=MIN_EFFECTIVE_DIAMETER_MM, le=MAX_GEOMETRY_MM,
+                                                          allow_inf_nan=False)]
 
 
 class TraceCalibrationInput(BaseModel):
@@ -51,8 +127,12 @@ class TraceSettingsInput(BaseModel):
 class CamPreviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    mode: Literal["on_line", "closed_profile", "pocket_raster", "round_pocket", "drill_points"]
+    mode: CamMode
     compensation: Literal["auto", "inside", "outside", "none"] | None = None
+    direction: Literal["preserve", "clockwise", "counterclockwise"] = "preserve"
+    start_near_mm: TracePixelPoint = Field(
+        default_factory=lambda: [0.0, 0.0],
+        description="可省略：闭环起点的工件坐标参考 [X, Y]（毫米），在已有刀路节点中取最近。")
     stepover_mm: Annotated[StrictFloat, Field(gt=0)] | None = None
     tool_diameter_mm: Annotated[StrictFloat, Field(gt=0)]
     depth_mm: Annotated[StrictFloat, Field(gt=0)]
@@ -60,6 +140,64 @@ class CamPreviewInput(BaseModel):
     safety_z_mm: Annotated[StrictFloat, Field(gt=0)]
     stock_bounds_mm: Annotated[Position, Field(min_length=4, max_length=4)]
     work_origin_mm: TracePixelPoint = Field(default_factory=lambda: [0.0, 0.0])
+
+
+class CapsuleCamStageInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    tool_diameter_mm: PositiveFiniteFloat
+    depth_mm: PositiveFiniteFloat
+    max_stepdown_mm: PositiveFiniteFloat
+
+
+class CapsuleRoleLayersInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    outline: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ROLE_LAYER_NAME)]
+    holes: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ROLE_LAYER_NAME)]
+    line: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ROLE_LAYER_NAME)]
+    arc: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ROLE_LAYER_NAME)]
+
+
+class CapsuleLayerBatchJobInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    label: Annotated[StrictStr, Field(min_length=1, max_length=CAPSULE_BATCH_LABEL_LIMIT)]
+    role_layers: CapsuleRoleLayersInput
+    work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)]
+    stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)]
+    safety_z_mm: PositiveFiniteFloat
+    minimum_wall_mm: PositiveFiniteFloat
+    minimum_mark_clearance_mm: PositiveFiniteFloat
+    minimum_between_marks_mm: PositiveFiniteFloat
+    engraving: CapsuleCamStageInput
+    profile: CapsuleCamStageInput
+
+
+class PairedPlaqueReviewSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: Annotated[StrictStr, Field(min_length=1, max_length=CAPSULE_BATCH_LABEL_LIMIT)]
+    engraving_level_index: NonNegativeInt
+    profile_level_index: NonNegativeInt
+
+
+class CapsuleAuditFileInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)]
+    sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")]
+
+
+class PartMeasurementInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    check_id: Annotated[StrictStr, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")]
+    kind: MeasurementKind
+    entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                          Field(min_length=1, max_length=2)]
+    tolerance_mm: Annotated[StrictFloat, Field(ge=MIN_LENGTH_MM, le=MAX_TOLERANCE_MM)]
+    observed_mm: Annotated[StrictFloat, Field(ge=MIN_LENGTH_MM, le=MAX_LENGTH_MM)] | None = None
 
 
 class WorkbenchMCPServer(MCPServer):
@@ -99,18 +237,273 @@ def make_server(workspace: Path) -> MCPServer:
         """读取当前桌面文档。写操作需要返回的 document_id 和 revision。"""
         return call("get_document")
 
+    @server.strict_tool
+    def preflight_dxf(path: str, source_unit: Literal["mm", "cm", "m", "in", "ft"] | None = None,
+                      preserve_layer_state: StrictBool = False,
+                      spline_tolerance_mm: PositiveFiniteFloat | None = None,
+                      ellipse_tolerance_mm: PositiveFiniteFloat | None = None,
+                      ellipse_arc_tolerance_mm: PositiveFiniteFloat | None = None,
+                      flatten_translated_blocks: StrictBool = False,
+                      allow_quarter_turn_blocks: StrictBool = False,
+                      allow_uniform_scale_blocks: StrictBool = False) -> dict[str, Any]:
+        """预检 DXF，不换工程、不写文件。可显式给毫米容差，检查三次样条、平面完整椭圆或开放椭圆弧的折线近似；可显式检查图块展开，默认仅平移；另行允许 90/180/270 度或正等比缩放。"""
+        return call("preflight_dxf", path=path, source_unit=source_unit,
+                    preserve_layer_state=preserve_layer_state, spline_tolerance_mm=spline_tolerance_mm,
+                    ellipse_tolerance_mm=ellipse_tolerance_mm, ellipse_arc_tolerance_mm=ellipse_arc_tolerance_mm,
+                    flatten_translated_blocks=flatten_translated_blocks,
+                    allow_quarter_turn_blocks=allow_quarter_turn_blocks,
+                    allow_uniform_scale_blocks=allow_uniform_scale_blocks)
+
     @server.tool(structured_output=True)
     def import_dxf(path: str, document_id: str, expected_revision: int, source_unit: str | None = None,
-                   preserve_layer_state: StrictBool = False) -> dict[str, Any]:
-        """导入项目内的二维 DXF。文件无单位时传 mm、cm、m、in 或 ft。"""
+                   preserve_layer_state: StrictBool = False,
+                   spline_tolerance_mm: PositiveFiniteFloat | None = None,
+                   ellipse_tolerance_mm: PositiveFiniteFloat | None = None,
+                   ellipse_arc_tolerance_mm: PositiveFiniteFloat | None = None,
+                   flatten_translated_blocks: StrictBool = False,
+                   allow_quarter_turn_blocks: StrictBool = False,
+                   allow_uniform_scale_blocks: StrictBool = False) -> dict[str, Any]:
+        """导入二维 DXF。无单位时指定来源单位；样条、完整椭圆和开放椭圆弧的近似各自需要显式毫米容差；图块需显式允许展开，直角旋转和正等比缩放需分别允许。"""
         return call("import_dxf", path=path, document_id=document_id,
                     expected_revision=expected_revision, source_unit=source_unit,
-                    preserve_layer_state=preserve_layer_state)
+                    preserve_layer_state=preserve_layer_state, spline_tolerance_mm=spline_tolerance_mm,
+                    ellipse_tolerance_mm=ellipse_tolerance_mm, ellipse_arc_tolerance_mm=ellipse_arc_tolerance_mm,
+                    flatten_translated_blocks=flatten_translated_blocks,
+                    allow_quarter_turn_blocks=allow_quarter_turn_blocks,
+                    allow_uniform_scale_blocks=allow_uniform_scale_blocks)
 
     @server.tool(structured_output=True)
     def open_project(path: str, document_id: str, expected_revision: int) -> dict[str, Any]:
         """打开项目内的 .cad.json 工作台工程。"""
         return call("open_project", path=path, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def preflight_jdp(path: str, source_unit: Literal["mm"] | None = None) -> dict[str, Any]:
+        """只读检查项目内 0x5021 JDP 的可读图形和导入阻塞，不改变当前工程。"""
+        return call("preflight_jdp", path=path, source_unit=source_unit)
+
+    @server.strict_tool
+    def inspect_jdp_layer_blockers(
+        path: StrictStr, layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        offset: Annotated[StrictInt, Field(ge=0, le=JDP_BLOCKER_MAX_OFFSET)] = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=JDP_BLOCKER_MAX_PAGE)] = JDP_BLOCKER_DEFAULT_PAGE,
+    ) -> dict[str, Any]:
+        """只读分页定位指定原名 JDP 图层的阻塞顶层记录，不读未知内容、不导入。"""
+        return call("inspect_jdp_layer_blockers", path=path, layer=layer, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def compare_jdp_dxf_primitive(
+        jdp_path: StrictStr, dxf_path: StrictStr,
+        jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        dxf_layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_DXF_COMPARE_LAYER)],
+        tolerance_mm: Annotated[StrictFloat, Field(ge=MIN_COMPARE_TOLERANCE_MM, le=MAX_COMPARE_TOLERANCE_MM,
+                                                   allow_inf_nan=False)],
+        dxf_source_unit: Literal["mm"] | None = None,
+    ) -> dict[str, Any]:
+        """只读对照明确图层的一条直线或一个完整圆；无单位的 R12 DXF 必须明确为 mm。"""
+        return call("compare_jdp_dxf_primitive", jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer,
+                    dxf_layer=dxf_layer, tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit)
+
+    @server.strict_tool
+    def compare_jdp_dxf_arc(
+        jdp_path: StrictStr, dxf_path: StrictStr,
+        jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        dxf_layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_DXF_COMPARE_LAYER)],
+        tolerance_mm: Annotated[StrictFloat, Field(ge=MIN_COMPARE_TOLERANCE_MM, le=MAX_COMPARE_TOLERANCE_MM,
+                                                   allow_inf_nan=False)],
+        dxf_source_unit: Literal["mm"] | None = None,
+    ) -> dict[str, Any]:
+        """只读对照一条独立圆弧；结果是同扫角比例点位的保守毫米偏差上界。"""
+        return call("compare_jdp_dxf_arc", jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer,
+                    dxf_layer=dxf_layer, tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit)
+
+    @server.strict_tool
+    def compare_jdp_dxf_rounded_rectangle(
+        jdp_path: StrictStr, dxf_path: StrictStr,
+        jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        dxf_layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_DXF_COMPARE_LAYER)],
+        tolerance_mm: Annotated[StrictFloat, Field(ge=MIN_COMPARE_TOLERANCE_MM, le=MAX_COMPARE_TOLERANCE_MM,
+                                                   allow_inf_nan=False)],
+        dxf_source_unit: Literal["mm"] | None = None,
+    ) -> dict[str, Any]:
+        """只读对照单个轴对齐圆角矩形闭环，逐段报告保守毫米偏差上界。"""
+        return call("compare_jdp_dxf_rounded_rectangle", jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer,
+                    dxf_layer=dxf_layer, tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit)
+
+    @server.strict_tool
+    def compare_jdp_dxf_open_line_arc_chain(
+        jdp_path: StrictStr, dxf_path: StrictStr,
+        jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        dxf_layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_DXF_COMPARE_LAYER)],
+        tolerance_mm: Annotated[StrictFloat, Field(ge=MIN_COMPARE_TOLERANCE_MM, le=MAX_COMPARE_TOLERANCE_MM,
+                                                   allow_inf_nan=False)],
+        dxf_source_unit: Literal["mm"] | None = None,
+    ) -> dict[str, Any]:
+        """只读对照单条开放直线—真圆弧—直线，报告整链方向和首次超差段。"""
+        return call("compare_jdp_dxf_open_line_arc_chain", jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer,
+                    dxf_layer=dxf_layer, tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit)
+
+    @server.strict_tool
+    def compare_jdp_dxf_extended_open_chain(
+        jdp_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        dxf_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        dxf_layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_DXF_COMPARE_LAYER)],
+        dxf_source_unit: Literal["mm"],
+        expected_jdp_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_dxf_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+    ) -> dict[str, Any]:
+        """只读比较 JDP 与毫米 R12 的四段开放真弧线稿、原接缝和整链方向。"""
+        return call("compare_jdp_dxf_extended_open_chain", jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer,
+                    dxf_layer=dxf_layer, dxf_source_unit=dxf_source_unit, expected_jdp_sha256=expected_jdp_sha256,
+                    expected_dxf_sha256=expected_dxf_sha256)
+
+    @server.strict_tool
+    def compare_jdp_dxf_two_arc_open_chain(
+        jdp_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        dxf_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        dxf_layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_DXF_COMPARE_LAYER)],
+        dxf_source_unit: Literal["mm"],
+        expected_jdp_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_dxf_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+    ) -> dict[str, Any]:
+        """只读对照两份真弧—直线—真弧源图；整链方向唯一通过才匹配，不写入。"""
+        return call("compare_jdp_dxf_two_arc_open_chain", jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer,
+                    dxf_layer=dxf_layer, dxf_source_unit=dxf_source_unit,
+                    expected_jdp_sha256=expected_jdp_sha256, expected_dxf_sha256=expected_dxf_sha256)
+
+    @server.strict_tool
+    def inspect_rounded_reference_evidence(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+    ) -> dict[str, Any]:
+        """只读核对 100×60 R5 样件的两份文件摘要及几何，不认证来源或实机验收。"""
+        return call("inspect_rounded_reference_evidence", path=path)
+
+    @server.strict_tool
+    def verify_rounded_reference_toolpath(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        audit_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        expected_audit_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")],
+    ) -> dict[str, Any]:
+        """按双源文件和固定圆角样件设置，只读复核既有离线刀路审核文件。"""
+        return call("verify_rounded_reference_toolpath", path=path, audit_path=audit_path,
+                    expected_audit_sha256=expected_audit_sha256)
+
+    @server.strict_tool
+    def verify_open_chain_source_audit(
+        jdp_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        dxf_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        audit_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        dxf_layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_DXF_COMPARE_LAYER)],
+        expected_jdp_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")],
+        expected_dxf_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")],
+        expected_audit_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")],
+    ) -> dict[str, Any]:
+        """只读核对一条无补偿开放描线审核，逐层匹配可信摘要指定的 JDP 与毫米 R12 原图。"""
+        return call("verify_open_chain_source_audit", jdp_path=jdp_path, dxf_path=dxf_path, audit_path=audit_path,
+                    jdp_layer=jdp_layer, dxf_layer=dxf_layer, expected_jdp_sha256=expected_jdp_sha256,
+                    expected_dxf_sha256=expected_dxf_sha256, expected_audit_sha256=expected_audit_sha256)
+
+    @server.strict_tool
+    def verify_extended_trace_offline_audit(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        audit_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        expected_audit_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+    ) -> dict[str, Any]:
+        """核对已存离线 v1 报告、给定原点及当前四段线稿的每层几何；不写文件、不执行。"""
+        return call("verify_extended_trace_offline_audit", document_id=document_id, expected_revision=expected_revision,
+                    entity_id=entity_id, audit_path=audit_path, expected_audit_sha256=expected_audit_sha256,
+                    expected_work_origin_mm=expected_work_origin_mm)
+
+    @server.strict_tool
+    def verify_extended_trace_offline_depth_schedule(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        audit_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        expected_audit_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        expected_final_depth_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+        expected_max_stepdown_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+    ) -> dict[str, Any]:
+        """先核对四段线稿几何，再按独立给定的终深及单层上限核对报告的每层深度；不执行。"""
+        return call("verify_extended_trace_offline_depth_schedule", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, audit_path=audit_path,
+                    expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
+                    expected_final_depth_mm=expected_final_depth_mm,
+                    expected_max_stepdown_mm=expected_max_stepdown_mm)
+
+    @server.strict_tool
+    def verify_two_arc_trace_offline_audit(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        audit_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        expected_audit_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        expected_final_depth_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+        expected_max_stepdown_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+    ) -> dict[str, Any]:
+        """只读核对开放双真弧线稿和已存 v1 中心线报告的每层形状及独立预期深度；不写文件、不执行。"""
+        return call("verify_two_arc_trace_offline_audit", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, audit_path=audit_path,
+                    expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
+                    expected_final_depth_mm=expected_final_depth_mm,
+                    expected_max_stepdown_mm=expected_max_stepdown_mm)
+
+    @server.strict_tool
+    def verify_extended_trace_source_handoff(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        jdp_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        dxf_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        audit_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        dxf_layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_DXF_COMPARE_LAYER)],
+        dxf_source_unit: Literal["mm"],
+        expected_jdp_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_dxf_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_audit_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        expected_final_depth_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+        expected_max_stepdown_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+    ) -> dict[str, Any]:
+        """贯通核对两份来源、当前四段线稿与已存审核的平面和预期层深；不写入、不执行。"""
+        return call("verify_extended_trace_source_handoff", document_id=document_id, expected_revision=expected_revision,
+                    entity_id=entity_id, jdp_path=jdp_path, dxf_path=dxf_path, audit_path=audit_path,
+                    jdp_layer=jdp_layer, dxf_layer=dxf_layer, dxf_source_unit=dxf_source_unit,
+                    expected_jdp_sha256=expected_jdp_sha256, expected_dxf_sha256=expected_dxf_sha256,
+                    expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
+                    expected_final_depth_mm=expected_final_depth_mm,
+                    expected_max_stepdown_mm=expected_max_stepdown_mm)
+
+    @server.strict_tool
+    def verify_two_arc_trace_source_handoff(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        jdp_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        dxf_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        audit_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        dxf_layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_DXF_COMPARE_LAYER)],
+        dxf_source_unit: Literal["mm"],
+        expected_jdp_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_dxf_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_audit_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        expected_final_depth_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+        expected_max_stepdown_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+    ) -> dict[str, Any]:
+        """贯通核对两份来源、当前双真弧线稿与已存审核的平面和预期层深；不写入、不执行。"""
+        return call("verify_two_arc_trace_source_handoff", document_id=document_id, expected_revision=expected_revision,
+                    entity_id=entity_id, jdp_path=jdp_path, dxf_path=dxf_path, audit_path=audit_path,
+                    jdp_layer=jdp_layer, dxf_layer=dxf_layer, dxf_source_unit=dxf_source_unit,
+                    expected_jdp_sha256=expected_jdp_sha256, expected_dxf_sha256=expected_dxf_sha256,
+                    expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
+                    expected_final_depth_mm=expected_final_depth_mm,
+                    expected_max_stepdown_mm=expected_max_stepdown_mm)
 
     @server.strict_tool
     def import_jdp(path: str, document_id: str, expected_revision: StrictInt,
@@ -119,10 +512,94 @@ def make_server(workspace: Path) -> MCPServer:
         return call("import_jdp", path=path, document_id=document_id, expected_revision=expected_revision,
                     source_unit=source_unit)
 
+    @server.strict_tool
+    def relief_preview(path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                       z_min_mm: StrictFloat, z_max_mm: StrictFloat) -> dict[str, Any]:
+        """只读预览项目内的灰度 PNG 高度场；返回毫米坐标和逐行高度。"""
+        return call("relief_preview", path=path, width_mm=width_mm, height_mm=height_mm,
+                    z_min_mm=z_min_mm, z_max_mm=z_max_mm)
+
+    @server.strict_tool
+    def relief_section(path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                       z_min_mm: StrictFloat, z_max_mm: StrictFloat,
+                       start_mm: Position, end_mm: Position, sample_count: StrictInt = 51) -> dict[str, Any]:
+        """按起终点顺序双线性读取灰度浮雕直线剖面，不写工程。"""
+        return call("relief_section", path=path, width_mm=width_mm, height_mm=height_mm,
+                    z_min_mm=z_min_mm, z_max_mm=z_max_mm, start_mm=start_mm, end_mm=end_mm,
+                    sample_count=sample_count)
+
+    @server.strict_tool
+    def relief_export_obj(path: str, output_path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                          z_min_mm: StrictFloat, z_max_mm: StrictFloat,
+                          base_z_mm: StrictFloat | None = None) -> dict[str, Any]:
+        """导出三角 OBJ；提供底面毫米 Z 则封底和侧壁。不覆盖文件、不写工程。"""
+        return call("relief_export_obj", path=path, output_path=output_path, width_mm=width_mm,
+                    height_mm=height_mm, z_min_mm=z_min_mm, z_max_mm=z_max_mm, base_z_mm=base_z_mm)
+
+    @server.strict_tool
+    def relief_measure(path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                       z_min_mm: StrictFloat, z_max_mm: StrictFloat,
+                       base_z_mm: StrictFloat | None = None) -> dict[str, Any]:
+        """量测灰度浮雕网格范围和上表面积；有底面才按三角网格计算体积。只读。"""
+        return call("relief_measure", path=path, width_mm=width_mm, height_mm=height_mm,
+                    z_min_mm=z_min_mm, z_max_mm=z_max_mm, base_z_mm=base_z_mm)
+
+    @server.strict_tool
+    def relief_crop_png(path: str, output_path: str, left_px: StrictInt, top_px: StrictInt,
+                        width_px: StrictInt, height_px: StrictInt) -> dict[str, Any]:
+        """按左上零基像素裁剪灰度 PNG；不缩放、不覆盖、不写工程。"""
+        return call("relief_crop_png", path=path, output_path=output_path, left_px=left_px,
+                    top_px=top_px, width_px=width_px, height_px=height_px)
+
+    @server.strict_tool
+    def relief_level_preview(path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                             z_min_mm: StrictFloat, z_max_mm: StrictFloat, level_z_mm: StrictFloat) -> dict[str, Any]:
+        """返回按 OBJ 三角剖分求得的单层等高线段；不合并、不写工程。"""
+        return call("relief_level_preview", path=path, width_mm=width_mm, height_mm=height_mm,
+                    z_min_mm=z_min_mm, z_max_mm=z_max_mm, level_z_mm=level_z_mm)
+
+    @server.strict_tool
+    def relief_level_paths(path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                           z_min_mm: StrictFloat, z_max_mm: StrictFloat, level_z_mm: StrictFloat) -> dict[str, Any]:
+        """连接单层等高线段为折线或闭环；分岔拆开并返回节点，不写工程。"""
+        return call("relief_level_paths", path=path, width_mm=width_mm, height_mm=height_mm,
+                    z_min_mm=z_min_mm, z_max_mm=z_max_mm, level_z_mm=level_z_mm)
+
+    @server.strict_tool
+    def relief_export_level_dxf(path: str, output_path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                                z_min_mm: StrictFloat, z_max_mm: StrictFloat, level_z_mm: StrictFloat) -> dict[str, Any]:
+        """将无分岔的非空等高线投影到 XY，导出新 R12 DXF，不改工程。"""
+        return call("relief_export_level_dxf", path=path, output_path=output_path, width_mm=width_mm,
+                    height_mm=height_mm, z_min_mm=z_min_mm, z_max_mm=z_max_mm, level_z_mm=level_z_mm)
+
+    @server.strict_tool
+    def relief_level_batch(path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                           z_min_mm: StrictFloat, z_max_mm: StrictFloat,
+                           levels_z_mm: Annotated[list[StrictFloat], Field(min_length=1, max_length=MAX_BATCH_LEVELS)]) -> dict[str, Any]:
+        """按输入顺序预览多高度等高路径和分岔，保留空层，不写工程。"""
+        return call("relief_level_batch", path=path, width_mm=width_mm, height_mm=height_mm,
+                    z_min_mm=z_min_mm, z_max_mm=z_max_mm, levels_z_mm=levels_z_mm)
+
+    @server.strict_tool
+    def relief_export_batch_dxf(path: str, output_path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                                z_min_mm: StrictFloat, z_max_mm: StrictFloat,
+                                levels_z_mm: Annotated[list[StrictFloat], Field(min_length=1, max_length=MAX_BATCH_LEVELS)]) -> dict[str, Any]:
+        """导出多高度的二维 R12 DXF；返回原始 Z 与非空层的映射，不覆盖、不写工程。"""
+        return call("relief_export_batch_dxf", path=path, output_path=output_path, width_mm=width_mm,
+                    height_mm=height_mm, z_min_mm=z_min_mm, z_max_mm=z_max_mm, levels_z_mm=levels_z_mm)
+
     @server.tool(structured_output=True)
     def get_selection(document_id: str) -> dict[str, Any]:
         """读取当前画布的选区及对象 ID、类型。"""
         return call("get_selection", document_id=document_id)
+
+    @server.strict_tool
+    def list_entities(document_id: str, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+                      limit: Annotated[StrictInt, Field(ge=1, le=ENTITY_PAGE_LIMIT)] = 50,
+                      layer: str | None = None) -> dict[str, Any]:
+        """枚举当前版本的对象 ID、类型、图层。不选择对象；按 next_offset 续页，可按图层过滤。"""
+        return call("list_entities", document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit, layer=layer)
 
     @server.tool(structured_output=True)
     def get_entity(document_id: str, entity_id: str) -> dict[str, Any]:
@@ -166,6 +643,392 @@ def make_server(workspace: Path) -> MCPServer:
         """按毫米圆心和半径创建圆。用户给出直径时先除以二。"""
         return call("create_circle", center_mm=center_mm, radius_mm=radius_mm,
                     document_id=document_id, expected_revision=expected_revision, layer=layer)
+
+    @server.strict_tool
+    def create_rounded_rectangle(lower_left_mm: TracePixelPoint, width_mm: StrictFloat, height_mm: StrictFloat,
+                                 radius_mm: StrictFloat, document_id: str, expected_revision: NonNegativeInt,
+                                 layer: str = "0", preview: StrictBool = False) -> dict[str, Any]:
+        """创建统一半径的精确二维圆角矩形；宽高和半径以毫米计，preview 不写工程。"""
+        return call("create_rounded_rectangle", lower_left_mm=lower_left_mm, width_mm=width_mm,
+                    height_mm=height_mm, radius_mm=radius_mm, document_id=document_id,
+                    expected_revision=expected_revision, layer=layer, preview=preview)
+
+    @server.strict_tool
+    def create_capsule_outline(
+        lower_left_mm: TracePixelPoint, width_mm: PositiveFiniteFloat, height_mm: PositiveFiniteFloat,
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        layer: StrictStr = "0", preview: StrictBool = False,
+    ) -> dict[str, Any]:
+        """创建轴向长圆，宽高为毫米，短边决定两端真半圆；preview 不写工程。"""
+        return call("create_capsule_outline", lower_left_mm=lower_left_mm, width_mm=width_mm,
+                    height_mm=height_mm, document_id=document_id, expected_revision=expected_revision,
+                    layer=layer, preview=preview)
+
+    @server.strict_tool
+    def create_capsule_mounting_plate(
+        lower_left_mm: TracePixelPoint, width_mm: PositiveFiniteFloat, height_mm: PositiveFiniteFloat,
+        hole_diameter_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_layer: StrictStr = "0", hole_layer: StrictStr = "0", preview: StrictBool = False,
+    ) -> dict[str, Any]:
+        """绘制轴向长圆和两个同轴安装孔，逐项检查设计净壁厚；预览不写工程。"""
+        return call("create_capsule_mounting_plate", lower_left_mm=lower_left_mm, width_mm=width_mm,
+                    height_mm=height_mm, hole_diameter_mm=hole_diameter_mm, minimum_wall_mm=minimum_wall_mm,
+                    document_id=document_id, expected_revision=expected_revision,
+                    outline_layer=outline_layer, hole_layer=hole_layer, preview=preview)
+
+    @server.strict_tool
+    def check_capsule_mounting_clearance(
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        minimum_wall_mm: PositiveFiniteFloat,
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只读复核当前长圆内的两个圆孔，分别检查外壁及孔间净距。"""
+        return call("check_capsule_mounting_clearance", outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, minimum_wall_mm=minimum_wall_mm,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def verify_capsule_plate_offline_audit(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        audit_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        expected_audit_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        expected_tool_diameter_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+        expected_final_depth_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+        expected_max_stepdown_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+    ) -> dict[str, Any]:
+        """只读核对水平双孔长圆当前图纸与已存 v1 离线内外补偿；不生成路径、不执行。"""
+        return call("verify_capsule_plate_offline_audit", document_id=document_id, expected_revision=expected_revision,
+                    outline_entity_id=outline_entity_id, hole_entity_ids=hole_entity_ids, audit_path=audit_path,
+                    expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
+                    expected_tool_diameter_mm=expected_tool_diameter_mm, expected_final_depth_mm=expected_final_depth_mm,
+                    expected_max_stepdown_mm=expected_max_stepdown_mm)
+
+    @server.strict_tool
+    def preview_rounded_board_holes_then_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        minimum_wall_mm: PositiveFiniteFloat, work_origin_mm: TracePixelPoint,
+        stock_bounds_mm: Annotated[Position, Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, profile: CapsuleCamStageInput,
+    ) -> dict[str, Any]:
+        """核对一块四真圆角板和两个圆孔的净壁，再只读预览先孔后外框的分层刀心。"""
+        return call("preview_rounded_board_holes_then_profile", document_id=document_id,
+                    expected_revision=expected_revision, outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, minimum_wall_mm=minimum_wall_mm, work_origin_mm=work_origin_mm,
+                    stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm, profile=profile.model_dump())
+
+    @server.strict_tool
+    def preview_rounded_board_engrave_then_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        engraving_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+    ) -> dict[str, Any]:
+        """核对真圆角板直刻线到外壁和两孔的净距，并分开预览浅刻、两孔和外形；不保存或执行。"""
+        return call("preview_rounded_board_engrave_then_profile", document_id=document_id,
+                    expected_revision=expected_revision, outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, engraving_entity_id=engraving_entity_id,
+                    work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+                    minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    engraving=engraving.model_dump(), profile=profile.model_dump())
+
+    @server.strict_tool
+    def preview_capsule_plate_engrave_then_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        engraving_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+    ) -> dict[str, Any]:
+        """核对水平长圆木牌一条直刻线的净距；只读返回刻线、孔和外形的两组独立离线预览。"""
+        return call("preview_capsule_plate_engrave_then_profile", document_id=document_id,
+                    expected_revision=expected_revision, outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, engraving_entity_id=engraving_entity_id,
+                    work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+                    minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    engraving=engraving.model_dump(), profile=profile.model_dump())
+
+    @server.strict_tool
+    def preview_capsule_plate_multiline_then_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        engraving_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                        Field(min_length=2, max_length=4)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, minimum_between_marks_mm: PositiveFiniteFloat,
+        engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+    ) -> dict[str, Any]:
+        """核对 2 至 4 条独立直刻线彼此以及到孔、外壁的净距；只读返回两组离线预览。"""
+        return call("preview_capsule_plate_multiline_then_profile", document_id=document_id,
+                    expected_revision=expected_revision, outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, engraving_entity_ids=engraving_entity_ids,
+                    work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+                    minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    minimum_between_marks_mm=minimum_between_marks_mm,
+                    engraving=engraving.model_dump(), profile=profile.model_dump())
+
+    @server.strict_tool
+    def preview_capsule_plate_polyline_then_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        engraving_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+    ) -> dict[str, Any]:
+        """只读复核水平长圆木牌一条开放直段折线的净距，保留转角并预览后续孔和外形。"""
+        return call("preview_capsule_plate_polyline_then_profile", document_id=document_id,
+                    expected_revision=expected_revision, outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, engraving_entity_id=engraving_entity_id,
+                    work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+                    minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    engraving=engraving.model_dump(), profile=profile.model_dump())
+
+    @server.strict_tool
+    def preview_capsule_plate_semicircle_then_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        engraving_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+    ) -> dict[str, Any]:
+        """只读复核水平长圆木牌一条横弦真半圆的净距，保留弧心和扫角并预览后续孔和外形。"""
+        return call("preview_capsule_plate_semicircle_then_profile", document_id=document_id,
+                    expected_revision=expected_revision, outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, engraving_entity_id=engraving_entity_id,
+                    work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+                    minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    engraving=engraving.model_dump(), profile=profile.model_dump())
+
+    @server.strict_tool
+    def preview_capsule_plate_line_arc_then_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        line_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        arc_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, minimum_between_marks_mm: PositiveFiniteFloat,
+        engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+    ) -> dict[str, Any]:
+        """只读核对横直线与真半圆刻纹的各项净距；依次预览两条独立刻纹、孔与外形。"""
+        return call("preview_capsule_plate_line_arc_then_profile", document_id=document_id,
+                    expected_revision=expected_revision, outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, line_entity_id=line_entity_id, arc_entity_id=arc_entity_id,
+                    work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+                    minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    minimum_between_marks_mm=minimum_between_marks_mm,
+                    engraving=engraving.model_dump(), profile=profile.model_dump())
+
+    @server.strict_tool
+    def preview_capsule_plate_by_role_layers(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        role_layers: CapsuleRoleLayersInput,
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, minimum_between_marks_mm: PositiveFiniteFloat,
+        engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+    ) -> dict[str, Any]:
+        """按当前图纸四个指定图层只读识别外框、双孔和两条刻纹，使用同一离线预览。"""
+        return call("preview_capsule_plate_by_role_layers", document_id=document_id,
+                    expected_revision=expected_revision, role_layers=role_layers.model_dump(),
+                    work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+                    minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    minimum_between_marks_mm=minimum_between_marks_mm,
+                    engraving=engraving.model_dump(), profile=profile.model_dump())
+
+    @server.strict_tool
+    def preview_capsule_plate_batch_by_role_layers(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        jobs: Annotated[list[CapsuleLayerBatchJobInput], Field(min_length=CAPSULE_BATCH_COUNT,
+                                                              max_length=CAPSULE_BATCH_COUNT)],
+    ) -> dict[str, Any]:
+        """用同一图纸中的八个不同图层只读预览两块独立木牌，两件都通过才返回，不生成跨件空移。"""
+        return call("preview_capsule_plate_batch_by_role_layers", document_id=document_id,
+                    expected_revision=expected_revision, jobs=[job.model_dump() for job in jobs])
+
+    @server.strict_tool
+    def save_paired_plaque_setup(
+        output_path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        jobs: Annotated[list[CapsuleLayerBatchJobInput], Field(min_length=CAPSULE_BATCH_COUNT,
+                                                              max_length=CAPSULE_BATCH_COUNT)],
+    ) -> dict[str, Any]:
+        """显式另存两件的离线配方，不覆盖，不写图纸或工序，返回文件 SHA-256。"""
+        return call("save_paired_plaque_setup", output_path=output_path, document_id=document_id,
+                    expected_revision=expected_revision, jobs=[job.model_dump() for job in jobs])
+
+    @server.strict_tool
+    def inspect_saved_paired_plaque_setup(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
+        expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按可信摘要只读配方，核对同一 CAD 的两件原始几何，再复算各自的离线预览。"""
+        return call("inspect_saved_paired_plaque_setup", path=path, expected_sha256=expected_sha256,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def save_paired_plaque_check(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
+        expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        output_path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
+    ) -> dict[str, Any]:
+        """复核双木牌配方并另存全部层深、数量与工件 XY 范围的离线清单，不覆盖、不含设备指令。"""
+        return call("save_paired_plaque_check", path=path, expected_sha256=expected_sha256,
+                    document_id=document_id, expected_revision=expected_revision, output_path=output_path)
+
+    @server.strict_tool
+    def verify_saved_paired_plaque_check(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
+        expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        recipe_path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
+        expected_recipe_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按两份可信摘要及当前 CAD 复核双木牌每层离线清单。只读，不评估实机。"""
+        return call("verify_saved_paired_plaque_check", path=path, expected_sha256=expected_sha256,
+                    recipe_path=recipe_path, expected_recipe_sha256=expected_recipe_sha256,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def render_paired_plaque_setup_review(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
+        expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        selections: Annotated[list[PairedPlaqueReviewSelection], Field(min_length=CAPSULE_BATCH_COUNT,
+                                                                      max_length=CAPSULE_BATCH_COUNT)],
+    ) -> dict[str, Any]:
+        """校验双木牌配方与原 CAD，再按各工件名和深度索引返回一张同尺度四格 SVG。不写文件。"""
+        return call("render_paired_plaque_setup_review", path=path, expected_sha256=expected_sha256,
+                    document_id=document_id, expected_revision=expected_revision,
+                    selections=[selection.model_dump() for selection in selections])
+
+    @server.strict_tool
+    def render_capsule_plate_layer_review(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        role_layers: CapsuleRoleLayersInput,
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, minimum_between_marks_mm: PositiveFiniteFloat,
+        engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+        engraving_level_index: NonNegativeInt, profile_level_index: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按图层选取木牌，返回同尺度双阶段的静态离线 SVG 审图；两个深度索引均从 0 起。不写文件。"""
+        return call("render_capsule_plate_layer_review", document_id=document_id, expected_revision=expected_revision,
+                    role_layers=role_layers.model_dump(), work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm,
+                    safety_z_mm=safety_z_mm, minimum_wall_mm=minimum_wall_mm,
+                    minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    minimum_between_marks_mm=minimum_between_marks_mm,
+                    engraving=engraving.model_dump(), profile=profile.model_dump(),
+                    engraving_level_index=engraving_level_index, profile_level_index=profile_level_index)
+
+    @server.strict_tool
+    def verify_capsule_plate_layer_handoff(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        role_layers: CapsuleRoleLayersInput,
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, minimum_between_marks_mm: PositiveFiniteFloat,
+        engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+        engraving_report: CapsuleAuditFileInput, profile_report: CapsuleAuditFileInput,
+    ) -> dict[str, Any]:
+        """只读核验两份 v1 归档与当前四角色图层、两个加工阶段的全部层深及顺序。"""
+        return call("verify_capsule_plate_layer_handoff", document_id=document_id,
+                    expected_revision=expected_revision, role_layers=role_layers.model_dump(),
+                    work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+                    minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    minimum_between_marks_mm=minimum_between_marks_mm, engraving=engraving.model_dump(),
+                    profile=profile.model_dump(), engraving_report=engraving_report.model_dump(),
+                    profile_report=profile_report.model_dump())
+
+    @server.strict_tool
+    def verify_capsule_semicircle_handoff(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        engraving_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+        engraving_report: CapsuleAuditFileInput, profile_report: CapsuleAuditFileInput,
+    ) -> dict[str, Any]:
+        """只读核对两份 v1 刻纹和轮廓审核是否与当前工程的两阶段预览完全对应。"""
+        return call("verify_capsule_semicircle_handoff", document_id=document_id,
+                    expected_revision=expected_revision, outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, engraving_entity_id=engraving_entity_id,
+                    work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+                    minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    engraving=engraving.model_dump(), profile=profile.model_dump(),
+                    engraving_report=engraving_report.model_dump(), profile_report=profile_report.model_dump())
+
+    @server.strict_tool
+    def resize_capsule_mounting_outline(
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        width_mm: PositiveFiniteFloat, height_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        preview: StrictBool = True,
+    ) -> dict[str, Any]:
+        """保留左下定位及两孔，预览水平长圆外形的新宽高；壁厚不足时不落图。"""
+        return call("resize_capsule_mounting_outline", outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, width_mm=width_mm, height_mm=height_mm,
+                    minimum_wall_mm=minimum_wall_mm, document_id=document_id,
+                    expected_revision=expected_revision, preview=preview)
+
+    @server.strict_tool
+    def move_capsule_mounting_holes(
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        target_centers_mm: Annotated[list[TracePixelPoint], Field(min_length=2, max_length=2)],
+        minimum_wall_mm: PositiveFiniteFloat, document_id: Annotated[StrictStr, Field(min_length=1)],
+        expected_revision: NonNegativeInt, preview: StrictBool = True,
+    ) -> dict[str, Any]:
+        """预览两个圆孔的绝对目标坐标；净壁厚足够且明确关闭预览才整笔移动。"""
+        return call("move_capsule_mounting_holes", outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, target_centers_mm=target_centers_mm,
+                    minimum_wall_mm=minimum_wall_mm, document_id=document_id,
+                    expected_revision=expected_revision, preview=preview)
 
     @server.tool(structured_output=True)
     def create_polyline(vertices_mm: list[list[float]], document_id: str,
@@ -225,27 +1088,49 @@ def make_server(workspace: Path) -> MCPServer:
         return call("inspect_contours", entity_ids=entity_ids, document_id=document_id, tolerance_mm=tolerance_mm)
 
     @server.strict_tool
-    def cam_inspect(
-        entity_ids: list[str], document_id: str, expected_revision: NonNegativeInt,
-        mode: Literal["on_line", "closed_profile", "pocket_raster", "round_pocket", "drill_points"] = "closed_profile",
-    ) -> dict[str, Any]:
-        """只读预检刀路选区。闭环区分孔与外框，口袋识别矩形与圆岛或单个圆形外框，钻孔列出圆心和直径。"""
+    def cam_inspect(entity_ids: list[str], document_id: str, expected_revision: NonNegativeInt,
+                    mode: CamMode = "closed_profile") -> dict[str, Any]:
+        """只读预检刀路选区；闭环区分孔与外框，矩形口袋识别外框及明确选中的圆岛，钻孔列出圆心和直径。"""
         return call("cam_inspect", entity_ids=entity_ids, document_id=document_id,
                     expected_revision=expected_revision, mode=mode)
 
     @server.strict_tool
     def cam_preview(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
                     expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """只读生成离线分层预览，显示刀心轨迹或钻孔投影。"""
+        """生成离线刀心与分层预览。闭环可指定走向和起点；不写工程、不生成控制器程序。"""
         return call("cam_preview", entity_ids=entity_ids, document_id=document_id,
-                    expected_revision=expected_revision, spec=spec.model_dump(exclude_none=True))
+                    expected_revision=expected_revision, spec=spec.model_dump(exclude_none=True, exclude_unset=True))
+
+    @server.strict_tool
+    def cam_audit(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
+                  expected_revision: NonNegativeInt, plan_hash: str,
+                  level_index: NonNegativeInt, path_index: NonNegativeInt,
+                  offset: NonNegativeInt = 0,
+                  limit: Annotated[StrictInt, Field(ge=1, le=MAX_AUDIT_PAGE)] = 32) -> dict[str, Any]:
+        """只读分页核查一层一条刀路，含矩形单/双圆岛、无岛矩形和圆形，或等刀径钻孔；索引从 0 起。"""
+        return call("cam_audit", entity_ids=entity_ids, spec=spec.model_dump(exclude_none=True, exclude_unset=True),
+                    document_id=document_id, expected_revision=expected_revision, plan_hash=plan_hash,
+                    level_index=level_index, path_index=path_index, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def cam_export_audit_json(output_path: str, entity_ids: list[str], spec: CamPreviewInput,
+                              document_id: str, expected_revision: NonNegativeInt, plan_hash: str) -> dict[str, Any]:
+        """将线上、闭环、U/L 单凹口、矩形单/双圆岛、无岛矩形/圆形或等刀径钻孔归档为离线 .cam-audit.json；不含机床指令。"""
+        return call("cam_export_audit_json", output_path=output_path, entity_ids=entity_ids,
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), document_id=document_id,
+                    expected_revision=expected_revision, plan_hash=plan_hash)
+
+    @server.strict_tool
+    def cam_verify_audit_json(path: str, expected_sha256: str | None = None) -> dict[str, Any]:
+        """只读核查项目内离线报告，不加载原工程；可比对可信 SHA-256，不判断上机安全。"""
+        return call("cam_verify_audit_json", path=path, expected_sha256=expected_sha256)
 
     @server.strict_tool
     def cam_commit(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
                    expected_revision: NonNegativeInt, plan_hash: str, request_id: str) -> dict[str, Any]:
         """保存与当前预览哈希匹配的离线工序，支持请求重试和撤销。"""
         return call("cam_commit", entity_ids=entity_ids, document_id=document_id, expected_revision=expected_revision,
-                    spec=spec.model_dump(exclude_none=True), plan_hash=plan_hash, request_id=request_id)
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), plan_hash=plan_hash, request_id=request_id)
 
     @server.strict_tool
     def cam_get(document_id: str, operation_id: str) -> dict[str, Any]:
@@ -258,10 +1143,273 @@ def make_server(workspace: Path) -> MCPServer:
         return call("cam_list", document_id=document_id)
 
     @server.strict_tool
+    def check_part_measurements(
+        document_id: StrictStr, expected_revision: NonNegativeInt, units: Literal["mm"],
+        checks: Annotated[list[PartMeasurementInput], Field(max_length=MAX_MEASUREMENT_CHECKS)],
+    ) -> dict[str, Any]:
+        """只读将图纸矩形宽高、圆径或圆心距与手填实测毫米值比较；留空标未量测，不证明实物合格。"""
+        return call("check_part_measurements", document_id=document_id, expected_revision=expected_revision,
+                    units=units, checks=[row.model_dump() for row in checks])
+
+    @server.strict_tool
+    def inspect_line_engraving_depth_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)],
+        expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """只读查看单条直线的变深几何剖面，按源起终点及用户锚点插值，不生成刀路指令。"""
+        return call("inspect_line_engraving_depth_profile", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors], sample_fractions=sample_fractions)
+
+    @server.strict_tool
+    def inspect_polyline_engraving_depth_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)],
+        expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """只读查看开放直段多段线的变深几何剖面，保留所有原始转角。"""
+        return call("inspect_polyline_engraving_depth_profile", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors], sample_fractions=sample_fractions)
+
+    @server.strict_tool
+    def inspect_arc_engraving_depth_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)],
+        expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """只读按独立圆弧的真实弧长计算深度与工件坐标，保留各分段的圆弧参数。"""
+        return call("inspect_arc_engraving_depth_profile", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors], sample_fractions=sample_fractions)
+
+    @server.strict_tool
+    def inspect_mixed_trace_engraving_depth_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)],
+        expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """只读沿单条开放直线—真圆弧—直线的累计长度查询深度；保留两个接头，不出机床指令。"""
+        return call("inspect_mixed_trace_engraving_depth_profile", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors], sample_fractions=sample_fractions)
+
+    @server.strict_tool
+    def inspect_extended_mixed_trace_depth_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """只读按累计真弧长度检查一条开放四段线稿；保留三个原始接头，不改图、不出机床程序。"""
+        return call("inspect_extended_mixed_trace_depth_profile", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors], sample_fractions=sample_fractions)
+
+    @server.strict_tool
+    def inspect_two_arc_trace_depth_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """只读按真实累计长度查询圆弧—直线—圆弧线稿，保留两处真弧和接头，不输出设备程序。"""
+        return call("inspect_two_arc_trace_depth_profile", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors], sample_fractions=sample_fractions)
+
+    @server.strict_tool
+    def render_mixed_trace_engraving_depth_review(
+        document_id: Annotated[StrictStr, Field(min_length=1)],
+        expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """返回只读内存 SVG：平面真弧与按累计长度绘制的深度线，不写文件、不出机床指令。"""
+        return call("render_mixed_trace_engraving_depth_review", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors], sample_fractions=sample_fractions)
+
+    @server.strict_tool
+    def inspect_mixed_trace_v_groove_width(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        cone: IdealVGrooveConeInput,
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """只读计算已验证直弧剖面的理想锥体理论槽宽；不推断实际切削或输出上机指令。"""
+        return call("inspect_mixed_trace_v_groove_width", document_id=document_id, expected_revision=expected_revision,
+                    entity_id=entity_id, work_origin_mm=work_origin_mm, anchors=[row.model_dump() for row in anchors],
+                    cone=cone.model_dump(), sample_fractions=sample_fractions)
+
+    @server.strict_tool
+    def inspect_mixed_trace_v_groove_target_width(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        width_anchors: Annotated[list[TargetVGrooveWidthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        cone: IdealVGrooveConeInput,
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """只读按理想截面目标槽宽求设计深度，并正算核对；不保存、不推断实际切削。"""
+        return call("inspect_mixed_trace_v_groove_target_width", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    width_anchors=[row.model_dump() for row in width_anchors], cone=cone.model_dump(),
+                    sample_fractions=sample_fractions)
+
+    @server.strict_tool
+    def check_mixed_trace_v_groove_width_targets(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        cone: IdealVGrooveConeInput,
+        checks: Annotated[list[VGrooveWidthCheckInput], Field(min_length=1, max_length=MAX_WIDTH_CHECKS)],
+    ) -> dict[str, Any]:
+        """对现有深度剖面逐点核对理想槽宽与尺寸允差；不更改设计、不验收实切。"""
+        return call("check_mixed_trace_v_groove_width_targets", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors], cone=cone.model_dump(),
+                    checks=[row.model_dump() for row in checks])
+
+    @server.strict_tool
+    def check_mixed_trace_v_groove_width_span(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+        cone: IdealVGrooveConeInput, span: VGrooveWidthSpanInput,
+    ) -> dict[str, Any]:
+        """用端点和区间内锚点核对整段理想槽宽与目标允差；不改设计、不验证实物。"""
+        return call("check_mixed_trace_v_groove_width_span", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors], cone=cone.model_dump(), span=span.model_dump())
+
+    @server.strict_tool
+    def check_mixed_trace_v_groove_width_batch(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        cone: IdealVGrooveConeInput,
+        cases: Annotated[list[VGrooveWidthCaseInput], Field(min_length=1, max_length=MAX_WIDTH_BATCH_CASES)],
+    ) -> dict[str, Any]:
+        """按顺序核对同一工程多条独立线稿的理想槽宽。输入无效则整批拒绝，不改图、不输出设备程序。"""
+        return call("check_mixed_trace_v_groove_width_batch", document_id=document_id,
+                    expected_revision=expected_revision, work_origin_mm=work_origin_mm, cone=cone.model_dump(),
+                    cases=[row.model_dump() for row in cases])
+
+    @server.strict_tool
+    def save_mixed_trace_v_groove_width_plan(
+        output_path: Annotated[StrictStr, Field(min_length=1, max_length=120)],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        cone: IdealVGrooveConeInput,
+        cases: Annotated[list[VGrooveWidthCaseInput], Field(min_length=1, max_length=MAX_WIDTH_BATCH_CASES)],
+    ) -> dict[str, Any]:
+        """明确另存绑定当前多条线稿的槽宽验收标准；不覆盖、不改工程、不输出设备程序。"""
+        return call("save_mixed_trace_v_groove_width_plan", output_path=output_path, document_id=document_id,
+                    expected_revision=expected_revision, work_origin_mm=work_origin_mm, cone=cone.model_dump(),
+                    cases=[row.model_dump() for row in cases])
+
+    @server.strict_tool
+    def inspect_saved_mixed_trace_v_groove_width_plan(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=120)],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")] | None = None,
+    ) -> dict[str, Any]:
+        """逐条验证方案绑定的稳定 ID 与原始几何，再整批重算当前工程的理论槽宽。"""
+        return call("inspect_saved_mixed_trace_v_groove_width_plan", path=path, document_id=document_id,
+                    expected_revision=expected_revision, expected_sha256=expected_sha256)
+
+    @server.strict_tool
+    def save_mixed_trace_depth_recipe(
+        output_path: Annotated[StrictStr, Field(min_length=1, max_length=120)],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        anchors: Annotated[list[LineDepthAnchorInput], Field(min_length=2, max_length=MAX_DEPTH_ANCHORS)],
+    ) -> dict[str, Any]:
+        """明确另存一份绑定当前图形的离线深度配方，不覆盖、不修改工程、不输出机床文件。"""
+        return call("save_mixed_trace_depth_recipe", output_path=output_path, document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, work_origin_mm=work_origin_mm,
+                    anchors=[row.model_dump() for row in anchors])
+
+    @server.strict_tool
+    def inspect_saved_mixed_trace_depth_recipe(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=120)],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")] | None = None,
+        sample_fractions: Annotated[list[DepthFraction], Field(max_length=MAX_DEPTH_SAMPLES)] | None = None,
+    ) -> dict[str, Any]:
+        """只读对照当前图形的稳定 ID 和确切几何，匹配后按配方重新核对离线深度。"""
+        return call("inspect_saved_mixed_trace_depth_recipe", path=path, document_id=document_id,
+                    expected_revision=expected_revision, expected_sha256=expected_sha256,
+                    sample_fractions=sample_fractions)
+
+    @server.strict_tool
+    def save_part_measurement_report(
+        output_path: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt, units: Literal["mm"],
+        checks: Annotated[list[PartMeasurementInput], Field(min_length=1, max_length=MAX_MEASUREMENT_CHECKS)],
+    ) -> dict[str, Any]:
+        """将当前图纸与手填数值的二维复核另存为新的 .part-measurements.json，不修改工程、不出机床程序。"""
+        return call("save_part_measurement_report", output_path=output_path, document_id=document_id,
+                    expected_revision=expected_revision, units=units, checks=[row.model_dump() for row in checks])
+
+    @server.strict_tool
+    def verify_part_measurement_report(
+        path: StrictStr,
+        expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")] | None = None,
+    ) -> dict[str, Any]:
+        """不打开原图，只读复算量测记录及可选可信 SHA-256；不证明实物已量测或合格。"""
+        return call("verify_part_measurement_report", path=path, expected_sha256=expected_sha256)
+
+    @server.strict_tool
+    def cam_check_setup(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读对照第一道已存工序的原点、毛坯和虚拟安全高度；标记过期，不重算或验证上机安全。"""
+        return call("cam_check_setup", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def cam_reorder(operation_ids: list[str], document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """以完整 ID 顺序重排已保存的离线工序，不改变刀路几何。"""
         return call("cam_reorder", operation_ids=operation_ids, document_id=document_id,
                     expected_revision=expected_revision)
+
+    @server.strict_tool
+    def cam_delete(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """删除一条已保存的离线预览工序；可撤销，不删除图形或文件。"""
+        return call("cam_delete", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def cam_refresh_preview(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """用现存引用几何及已存参数重算离线预览，不写工程。"""
+        return call("cam_refresh_preview", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def cam_refresh_commit(operation_id: str, document_id: str, expected_revision: NonNegativeInt,
+                           refresh_hash: str) -> dict[str, Any]:
+        """确认重算预览并原位更新所选工序；不改变工序 ID 或参数，可撤销。"""
+        return call("cam_refresh_commit", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision, refresh_hash=refresh_hash)
 
     @server.strict_tool
     def join_contours(entity_ids: list[str], document_id: str, expected_revision: StrictInt,
@@ -381,11 +1529,24 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def create_text_outlines(text: str, font_family: str, height_mm: StrictFloat, baseline_mm: Position,
                              document_id: str, expected_revision: StrictInt, layer: str = "0",
-                             preview: StrictBool = False) -> dict[str, Any]:
-        """把本机字体的单行文字转换为闭合轮廓，字高以毫米计。"""
+                             preview: StrictBool = False, alignment: Literal["left", "center", "right"] = "left",
+                             letter_spacing_mm: StrictFloat = 0) -> dict[str, Any]:
+        """把本机字体单行文字转换为闭合轮廓，可指定基线锚点及毫米附加字距。"""
         return call("create_text_outlines", text=text, font_family=font_family, height_mm=height_mm,
                     baseline_mm=baseline_mm, layer=layer, preview=preview,
+                    alignment=alignment, letter_spacing_mm=letter_spacing_mm,
                     document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def create_arc_text_outlines(text: str, font_family: str, height_mm: StrictFloat, arc_entity_id: str,
+                                 document_id: str, expected_revision: StrictInt, layer: str = "0",
+                                 preview: StrictBool = False, alignment: Literal["left", "center", "right"] = "left",
+                                 letter_spacing_mm: StrictFloat = 0, reverse: StrictBool = False) -> dict[str, Any]:
+        """沿指定单圆弧布置单行闭合字形轮廓，预览不写入，保留原圆弧。"""
+        return call("create_arc_text_outlines", text=text, font_family=font_family, height_mm=height_mm,
+                    arc_entity_id=arc_entity_id, document_id=document_id, expected_revision=expected_revision,
+                    layer=layer, preview=preview, alignment=alignment, letter_spacing_mm=letter_spacing_mm,
+                    reverse=reverse)
 
     @server.tool(structured_output=True)
     def move_entities(entity_ids: list[str], delta_mm: list[float],

@@ -1,17 +1,19 @@
 """Shape local font glyphs into closed outlines in workpiece coordinates."""
 
 from collections.abc import Iterator
+from math import cos, degrees, radians, sin
 from unicodedata import category
 
 from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QPainterPath, QTextLayout, QTextOption
 
 from .curve_sampling import flatten_bezier
-from .geometry import Point, Polyline, Vertex, number, point, positive_radius, validate_extents
+from .geometry import Arc, Point, Polyline, Vertex, arc_span, number, point, positive_radius, validate_extents
 
 
 _FONT_PIXELS = 1024
 _CHORD_ERROR_MM = 0.005
 _MAX_VERTICES = 250_000
+_MAX_SPACING_PIXELS = 16_384
 
 
 def _path_contours(path: QPainterPath, scale: float, remaining: int) -> Iterator[list[Point]]:
@@ -50,14 +52,23 @@ def _path_contours(path: QPainterPath, scale: float, remaining: int) -> Iterator
         yield points
 
 
-def text_contours(text: str, font_family: str, height_mm: float, baseline_mm: Point) -> tuple[Polyline, ...]:
-    """Use height_mm as the font's nominal em size and baseline_mm as the pen origin."""
+def text_contours(text: str, font_family: str, height_mm: float, baseline_mm: Point, *,
+                  alignment: str = "left", letter_spacing_mm: float = 0,
+                  arc: Arc | None = None, reverse: bool = False) -> tuple[Polyline, ...]:
+    """Shape a line; optionally place each glyph rigidly on a circular baseline."""
     if (not isinstance(text, str) or not text.strip()
             or any(category(character) in {"Cc", "Cs", "Zl", "Zp"} for character in text)):
         raise ValueError("请输入一行文字。")
     if not isinstance(font_family, str) or not font_family.strip():
         raise ValueError("请选择本机字体。")
-    scale = positive_radius(height_mm) / _FONT_PIXELS
+    if alignment not in ("left", "center", "right"):
+        raise ValueError("文字对齐必须是左对齐、居中或右对齐。")
+    spacing = number(letter_spacing_mm)
+    height = positive_radius(height_mm)
+    scale = height / _FONT_PIXELS
+    if scale == 0 or not 0 <= spacing <= 16 * height:
+        raise ValueError("附加字距必须非负，且不超过字高的 16 倍。")
+    spacing_pixels = min(spacing / scale, _MAX_SPACING_PIXELS)
     baseline_x, baseline_y = point(baseline_mm)
     if not isinstance(QGuiApplication.instance(), QGuiApplication):
         raise ValueError("文字轮廓需要在图形应用中生成。")
@@ -69,6 +80,8 @@ def text_contours(text: str, font_family: str, height_mm: float, baseline_mm: Po
     font.setPixelSize(_FONT_PIXELS)
     font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
     font.setStyleStrategy(QFont.StyleStrategy.NoFontMerging | QFont.StyleStrategy.PreferOutline)
+    if spacing:
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, spacing_pixels)
 
     layout = QTextLayout(text, font)
     options = QTextOption()
@@ -79,6 +92,19 @@ def text_contours(text: str, font_family: str, height_mm: float, baseline_mm: Po
     line.setLineWidth(1e9)
     layout.endLayout()
     baseline = line.y() + line.ascent()
+    span = None if arc is None else arc_span(arc)
+    align_fraction = {"left": 0, "center": 0.5, "right": 1}[alignment]
+    if span is not None:
+        if not 0 < span.sweep < 360:
+            raise ValueError("沿弧布字需要非整圆且有长度的圆弧。")
+        length = number(positive_radius(span.radius) * radians(span.sweep))
+        advance = number(line.horizontalAdvance() * scale)
+        if advance > length:
+            raise ValueError("文字排版宽度超过圆弧长度。")
+        arc_offset = (length - advance) * align_fraction
+    elif align_fraction:
+        advance = number(line.horizontalAdvance() * scale)
+        baseline_x = number(baseline_x - advance * align_fraction)
     original_characters = {}
     offset = 0
     for character in text:
@@ -101,13 +127,28 @@ def text_contours(text: str, font_family: str, height_mm: float, baseline_mm: Po
                 raise ValueError(f"字体「{family}」缺少字形轮廓 U+{ord(character):04X}。")
             if empty_outline:
                 continue
-            x = number(baseline_x + position.x() * scale)
-            y = number(baseline_y - (position.y() - baseline) * scale)
+            along = number(position.x() * scale)
+            rise = number(-(position.y() - baseline) * scale)
+            cx, cy = 1.0, 0.0
+            if span is None:
+                x, y = number(baseline_x + along), number(baseline_y + rise)
+            else:
+                distance = arc_offset + along
+                if not -1e-9 <= distance <= length + 1e-9:
+                    raise ValueError("字形基点落在圆弧范围以外。")
+                turn = degrees(max(0.0, min(length, distance)) / span.radius)
+                direction = -1 if reverse else 1
+                start = span.start + (span.sweep if reverse else 0)
+                angle = start + direction * turn
+                x, y = span.at(angle)
+                tangent = radians(angle + direction * 90)
+                cx, cy = cos(tangent), sin(tangent)
+                x, y = x - cy * rise, y + cx * rise
             for contour in _path_contours(path, scale, remaining):
                 remaining -= len(contour)
                 vertices = []
                 for dx, dy in contour:
-                    vertex = Vertex(number(x + dx), number(y + dy))
+                    vertex = Vertex(number(x + cx * dx - cy * dy), number(y + cy * dx + cx * dy))
                     if not vertices or vertex != vertices[-1]:
                         vertices.append(vertex)
                 if len(vertices) > 1 and vertices[0] == vertices[-1]:

@@ -6,20 +6,32 @@ from pathlib import Path
 from uuid import uuid4
 import sys
 
-from PySide6.QtCore import QPoint, QSignalBlocker, QTimer, Qt
+from PySide6.QtCore import QPoint, QSignalBlocker, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QFrame,
-    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
+from . import storage
+from .cam import POCKET_MODES
 from .canvas import Canvas
+from .rounded_board_panel import (
+    DOCK_NAME as ROUNDED_BOARD_DOCK, ENGRAVE_DOCK_NAME as ROUNDED_BOARD_ENGRAVE_DOCK,
+    ENGRAVE_MENU_TITLE as ROUNDED_BOARD_ENGRAVE_TITLE, MENU_TITLE as ROUNDED_BOARD_TITLE,
+    open_rounded_board_preview,
+)
+from .capsule_preview_panel import LAYER_MENU_TITLE, MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
 from .commands import Commands
 from .document import WorkbenchError
 from .editor_tools import EditorTools
 from .geometry import Line, geometry_from_dict, translate
+from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open_paired_plaque_author
+from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, open_paired_plaque_check
+from .paired_plaque_panel import MENU_TITLE as PAIRED_PLAQUE_REVIEW_TITLE, open_paired_plaque_review
 from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count
+from .relief_panel import open_relief_batch, open_relief_crop, open_relief_preview
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .trace_panel import TracePanel
 from .trace_session import TraceSession
@@ -38,6 +50,48 @@ def rule() -> QFrame:
     line.setFixedHeight(1)
     return line
 
+
+def _dxf_preflight_text(data: dict) -> str:
+    units = data["units"]
+    lines = ["可按当前设置导入。" if data["ready_to_import"] else "当前设置不能导入。",
+             f"DXF {data['dxf_version']} · 模型空间 {data['modelspace_count']} 个对象",
+             f"可导入 {data['accepted_count']}，不支持 {data['rejected_count']}，"
+             f"单位待确认、未核对几何 {data['unchecked_count']}"]
+    if units["error"]:
+        lines.append(f"{units['error']['code']}：{units['error']['message']}")
+    else:
+        origin = "文件标注" if units["source"] == "header" else "手动指定"
+        lines.append(f"单位来源：{origin}；1 图纸单位 = {units['scale_to_mm']:g} mm")
+    if "translated_blocks" in data:
+        block_info = data["translated_blocks"]
+        lines.append(f"已核对的展开结果：{data['output_entity_count']} 个图形"
+                     f"（其中 {block_info['count']} 个源图块引用展开为 {block_info['entity_count']} 个图形）")
+        for item in block_info["examples"]:
+            x, y = item["insert_mm"]
+            angle = f" · 旋转 {item['rotation_deg']}°" if "rotation_deg" in item else ""
+            factor = str(item["scale_factor"]).removesuffix(".0") if "scale_factor" in item else None
+            scaling = f" · 倍率 ×{factor}" if factor is not None else ""
+            lines.append(f"#{item['modelspace_index']} {item['block_name']} · {item['layer']}"
+                         f" · 插入 ({x:g}, {y:g}) mm{angle}{scaling}")
+        if block_info["unlisted_count"]:
+            lines.append(f"另有 {block_info['unlisted_count']} 个图块引用未逐条列出。")
+    lines.append("\n实体类型")
+    lines.extend(f"{row['type']}：{row['count']}" for row in data["types"])
+    lines.append("\n图层")
+    for row in data["layers"]:
+        flags = "、".join(label for flag, label in (
+            ("off", "隐藏"), ("frozen", "冻结"), ("locked", "锁定")) if row[flag])
+        lines.append(f"{row['name']}：{row['count']}" + (f"（{flags}）" if flags else ""))
+    if data["unlisted_layer_entities"] or data["unlisted_type_entities"]:
+        lines.append(f"清单截断：另有 {data['unlisted_layer_entities']} 个对象的图层、"
+                     f"{data['unlisted_type_entities']} 个对象的类型未列出。")
+    if data["issues"]:
+        lines.append("\n不能导入的示例")
+        lines.extend(f"#{row['modelspace_index']} {row['type']} · {row['layer']}：{row['message']}"
+                     for row in data["issues"])
+    if data["unlisted_issue_count"]:
+        lines.append(f"另有 {data['unlisted_issue_count']} 个问题未逐条列出。")
+    return "\n".join(lines)
 
 class CommandTab(QToolButton):
     """Toolbar tool group with deliberate hover and standard keyboard/click access."""
@@ -79,7 +133,54 @@ class CommandTab(QToolButton):
             self.menu().popup(self.mapToGlobal(QPoint(0, self.height())))
 
 
+def _jdp_preflight_text(data: dict) -> str:
+    lines = [
+        "当前版本可完整导入此二维图纸。" if data["importable"] else "当前版本不能完整导入；不会跳过对象。",
+        f"JDP {data['jdp_version']} · 单位 {data['units']}（毫米）",
+        f"顶层对象 {data['object_count']} · 可读 {data['readable_count']} · 阻塞 {data['blocked_count']}",
+        f"图层 {data['layer_count']}（文件声明 {data['declared_layer_count']} 个图层槽）",
+    ]
+    lines.extend(f"{row['name']}：对象 {row['object_count']}，可读 {row['readable_count']}，阻塞 {row['blocked_count']}"
+                 for row in data["layers"])
+    if data["omitted_layer_count"]:
+        lines.append(f"另有 {data['omitted_layer_count']} 个图层未列出。")
+
+    def type_key(row):
+        return row["category"], row["object_type"], row.get("segment_type")
+
+    def issue_type(row):
+        child = row.get("segment_type")
+        return f"对象类型 {row['object_type']}" + (f" / 子段类型 {child}" if child is not None else "")
+
+    def context(row):
+        return (f"图层 {row['layer']}" if row["category"] == "blocked_object"
+                else f"文件自报数量 {row['declared_count']}")
+
+    if data["issue_count"]:
+        lines.append(f"\n诊断共 {data['issue_count']} 条（不等于阻塞的顶层对象数）")
+    first_by_type = {type_key(row): row for row in data["issue_type_first_examples"]}
+    for category, heading in (("blocked_object", "阻塞的二维对象"), ("declared_extra_objects", "尾部声明（非图元、未回读）")):
+        counts = [row for row in data["issue_type_counts"] if row["category"] == category]
+        issues = [row for row in data["issues"] if row["category"] == category]
+        if not counts and not issues:
+            continue
+        lines.append(f"\n{heading}")
+        for row in counts:
+            first = first_by_type[type_key(row)]
+            lines.append(f"{issue_type(row)}：{row['issue_count']} 条诊断 · 首个位置（扫描顺序）"
+                         f" · {context(first)} · 偏移 {first['offset']} 字节")
+        for row in issues:
+            lines.append(f"{context(row)} · {issue_type(row)} · 字节偏移 {row['offset']}：{row['message']}")
+    if data["omitted_issue_count"]:
+        lines.append(f"另有 {data['omitted_issue_count']} 条诊断未逐条列出。")
+    if data["unlisted_type_issue_count"]:
+        lines.append(f"另有 {data['unlisted_type_issue_count']} 条诊断未按类型列出。")
+    return "\n".join(lines)
+
+
 class WorkbenchWindow(QMainWindow):
+    _document_refreshed = Signal()
+
     def __init__(self, workspace: Path):
         super().__init__()
         self.workspace = workspace.resolve()
@@ -90,6 +191,9 @@ class WorkbenchWindow(QMainWindow):
         self._rendered_id = None
         self._inspector_preference = None
         self._operation_form = None
+        self._paired_plaque_dialog = None
+        self._paired_plaque_author = None
+        self._paired_plaque_check_dialog = None
         self._pick_guard = None
         self.editor = EditorTools(self)
         self.trace = TraceSession(self.commands, self)
@@ -141,14 +245,32 @@ class WorkbenchWindow(QMainWindow):
         )
         cam_menu = self.menuBar().addMenu("加工")
         self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
+        self._action(cam_menu, ROUNDED_BOARD_TITLE, lambda: open_rounded_board_preview(self))
+        self._action(cam_menu, ROUNDED_BOARD_ENGRAVE_TITLE,
+                     lambda: open_rounded_board_preview(self, with_engraving=True))
+        self._action(cam_menu, CAPSULE_PREVIEW_TITLE, lambda: open_capsule_preview(self))
+        self._action(cam_menu, LAYER_MENU_TITLE, lambda: open_capsule_preview(self, by_layer=True))
+        self._action(cam_menu, PAIRED_PLAQUE_AUTHOR_TITLE, lambda: open_paired_plaque_author(self))
+        self._action(cam_menu, PAIRED_PLAQUE_REVIEW_TITLE, lambda: open_paired_plaque_review(self))
+        self._action(cam_menu, PAIRED_PLAQUE_CHECK_TITLE, lambda: open_paired_plaque_check(self))
+        self._action(cam_menu, "灰度浮雕高度预览…", lambda: open_relief_preview(self))
+        self._action(cam_menu, "灰度浮雕剖面…", lambda: open_relief_preview(self, section=True))
+        self._action(cam_menu, "灰度浮雕导出 OBJ…", lambda: open_relief_preview(self, export=True))
+        self._action(cam_menu, "灰度浮雕网格量测…", lambda: open_relief_preview(self, measure=True))
+        self._action(cam_menu, "灰度浮雕等高线…", lambda: open_relief_preview(self, level=True))
+        self._action(cam_menu, "灰度浮雕多高度等高线…", lambda: open_relief_batch(self))
+        self._action(cam_menu, "灰度浮雕裁剪 PNG…", lambda: open_relief_crop(self))
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
+        self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)
         open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open")
         save = self._action(file_menu, "保存", self.save, "Ctrl+S", icon="save")
         self._action(file_menu, "另存为", self.save_as, "Ctrl+Shift+S")
         file_menu.addSeparator()
         import_dxf = self._action(file_menu, "导入 DXF", self.import_dxf, "Ctrl+I", icon="import")
+        self._action(file_menu, "预检 DXF…", self.preflight_dxf)
         self._action(file_menu, "导入 JDP 5.21", self.import_jdp)
+        self._action(file_menu, "预检 JDP 5.21…", self.preflight_jdp)
         export_dxf = self._action(file_menu, "导出 DXF", self.export, "Ctrl+E", icon="export")
         self._action(file_menu, "按图层导出 DXF", lambda: self.export_layers())
         self._action(file_menu, "导入图片描线…", self.open_trace_image)
@@ -172,7 +294,8 @@ class WorkbenchWindow(QMainWindow):
         )
         drawing = [
             self._action(draw_menu, title, callback)
-            for title, callback in (("直线", self.add_line), ("圆", self.add_circle), ("矩形", self.add_rectangle))
+            for title, callback in (("直线", self.add_line), ("圆", self.add_circle), ("矩形", self.add_rectangle),
+                                    ("圆角矩形", self.add_rounded_rectangle))
         ]
         drawing.extend(self.editor.setup_menus(edit_menu, self.transform_menu, draw_menu, view_menu))
         fit = self._action(view_menu, "适合窗口", self.canvas.fit_all, "F")
@@ -325,6 +448,8 @@ class WorkbenchWindow(QMainWindow):
             self._cam_invalidate()
             if self._cam_dock.isVisible():
                 self._cam_status.setText("工程已变化，请重新计算预览。")
+        if selection_refresh := getattr(self, "_cam_selection_refresh", None):
+            selection_refresh()
         self.entity_label.setText(f"{state['entity_count']} 个对象")
         names = {"LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线"}
         summary = "  ·  ".join(f"{count} {names[kind]}" for kind, count in state["entity_counts"].items())
@@ -365,6 +490,7 @@ class WorkbenchWindow(QMainWindow):
         self.trace.refresh_document()
         if new_document:
             self.trace_panel.refresh()
+        self._document_refreshed.emit()
 
     def _cancel_pick_or_clear(self):
         if not self.canvas.cancel_pick():
@@ -417,6 +543,140 @@ class WorkbenchWindow(QMainWindow):
         if filename:
             self.load_dxf(filename, guard)
 
+    def preflight_dxf(self):
+        filename, _ = QFileDialog.getOpenFileName(self, "预检 DXF", str(self.workspace), "DXF (*.dxf)")
+        if not filename:
+            return
+        widgets = self._command_form("DXF 导入预检")
+        if widgets is None:
+            return
+        dialog, layout, form = widgets
+        source = Path(filename)
+        dialog.resize(590, 560)
+        name = QLabel(source.name)
+        name.setTextFormat(Qt.TextFormat.PlainText)
+        form.addRow("文件", name)
+        unit = QComboBox(objectName="dxfPreflightUnit")
+        for text, value in (("自动识别", None), ("毫米 (mm)", "mm"), ("厘米 (cm)", "cm"),
+                            ("米 (m)", "m"), ("英寸 (in)", "in"), ("英尺 (ft)", "ft")):
+            unit.addItem(text, value)
+        form.addRow("来源单位", unit)
+        state = QCheckBox("保留隐藏、冻结和锁定状态", objectName="dxfPreflightPreserve")
+        state.setChecked(True)
+        form.addRow("图层", state)
+        blocks = QCheckBox("展开内部二维图块（默认仅平移）", objectName="dxfPreflightBlocks")
+        turns = QCheckBox("允许图块旋转 90°、180°、270°", objectName="dxfPreflightQuarterTurns")
+        scaling = QCheckBox("接受文件中的正等比缩放", objectName="dxfPreflightUniformScale")
+        scaling.setToolTip("仅使用 DXF 里已写入的倍率，不修改源文件，不接受镜像或非等比缩放。")
+        extensions = (turns, scaling)
+        form.addRow("图块", blocks)
+        for extension in extensions:
+            extension.setEnabled(False)
+            form.addRow("", extension)
+        report = QPlainTextEdit(objectName="dxfPreflightReport")
+        report.setReadOnly(True)
+        layout.addWidget(report)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
+        inspect_button = buttons.addButton("重新预检", QDialogButtonBox.ButtonRole.ActionRole)
+        inspect_button.setObjectName("dxfPreflightInspect")
+        confirm = buttons.addButton("按本次预检设置导入", QDialogButtonBox.ButtonRole.ActionRole)
+        confirm.setObjectName("dxfPreflightImport")
+        confirm.setAutoDefault(False)
+        confirm.setEnabled(False)
+        layout.addWidget(buttons)
+        approval = None
+
+        def settings():
+            return dict(source_unit=unit.currentData(), preserve_layer_state=state.isChecked(),
+                        flatten_translated_blocks=blocks.isChecked(), allow_quarter_turn_blocks=turns.isChecked(),
+                        allow_uniform_scale_blocks=scaling.isChecked())
+
+        def reset(message=None):
+            nonlocal approval
+            approval = None
+            confirm.setEnabled(False)
+            if message:
+                report.setPlainText(message)
+
+        def inspect():
+            nonlocal approval
+            reset()
+            opts = settings()
+            guard = self.commands.guard()
+            try:
+                digest = storage.dxf_source_sha256(source)
+                data = self.commands.preflight_dxf(source, **opts)
+                storage.require_dxf_source(source, digest)
+            except WorkbenchError as error:
+                reset(f"{error.code}：{error}")
+                return
+            report.setPlainText(_dxf_preflight_text(data))
+            if data["ready_to_import"]:
+                approval = (opts, guard, digest)
+                confirm.setEnabled(True)
+
+        def options_changed():
+            reset("预检选项已改，请重新预检。")
+
+        def blocks_changed(checked):
+            for extension in extensions:
+                extension.setEnabled(checked)
+                if not checked:
+                    with QSignalBlocker(extension):
+                        extension.setChecked(False)
+            options_changed()
+
+        def document_changed():
+            if approval is not None and self.commands.guard() != approval[1]:
+                reset("当前工程已变化，请重新预检。")
+
+        def apply():
+            ready = approval
+            if ready is None:
+                return
+            opts, guard, digest = ready
+            if settings() != opts:
+                options_changed()
+                return
+            if self.commands.guard() != guard:
+                document_changed()
+                return
+            try:
+                storage.require_dxf_source(source, digest)
+                if not self._permit_replace():
+                    return
+                # The save prompt can dispatch events (including MCP), so recheck after it.
+                if approval is not ready or self._operation_form is not dialog:
+                    return
+                if settings() != opts:
+                    options_changed()
+                    return
+                if self.commands.guard() != guard:
+                    document_changed()
+                    return
+                reset()
+                self.commands.import_dxf(source, **guard, **opts, _previewed_source_sha256=digest)
+            except WorkbenchError as error:
+                reset(f"{error.code}：{error}")
+                return
+            self.status.setText(f"已导入 {source.name}")
+            dialog.accept()
+
+        unit.currentIndexChanged.connect(options_changed)
+        state.toggled.connect(options_changed)
+        blocks.toggled.connect(blocks_changed)
+        for extension in extensions:
+            extension.toggled.connect(options_changed)
+        buttons.rejected.connect(dialog.reject)
+        inspect_button.clicked.connect(inspect)
+        confirm.clicked.connect(apply)
+        self._document_refreshed.connect(document_changed)
+        dialog.finished.connect(lambda _: self._document_refreshed.disconnect(document_changed))
+        inspect()
+        dialog.open()
+
     def load_dxf(self, filename: Path | str, guard: dict, source_unit: str | None = None):
         try:
             try:
@@ -434,6 +694,36 @@ class WorkbenchWindow(QMainWindow):
             self.status.setText(f"已导入 {Path(filename).name}")
         except WorkbenchError as error:
             self.show_error(error)
+
+    def preflight_jdp(self):
+        filename, _ = QFileDialog.getOpenFileName(self, "预检 JDP 5.21", str(self.workspace), "JDP (*.jdp)")
+        if not filename:
+            return
+        source = Path(filename)
+        try:
+            text = _jdp_preflight_text(self.commands.preflight_jdp(source))
+        except WorkbenchError as error:
+            text = f"预检未完成，未导入。\n{error.code}：{error}"
+
+        # A read-only report must not cancel a pending canvas pick or clear its preview.
+        dialog = QDialog(self, objectName="jdpPreflightDialog")
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dialog.setWindowTitle("JDP 5.21 导入预检")
+        dialog.resize(660, 500)
+        layout = QVBoxLayout(dialog)
+        name = QLabel(source.name, objectName="jdpPreflightFile")
+        name.setTextFormat(Qt.TextFormat.PlainText)
+        name.setWordWrap(True)
+        layout.addWidget(name)
+        report = QPlainTextEdit(objectName="jdpPreflightReport")
+        report.setReadOnly(True)
+        report.setPlainText(text)
+        layout.addWidget(report)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.open()
 
     def import_jdp(self):
         if not self._permit_replace():
@@ -593,13 +883,14 @@ class WorkbenchWindow(QMainWindow):
             except WorkbenchError as error:
                 self.show_error(error)
 
-    def _make_cam_panel(self):
+    def _make_cam_panel(self, *, scroll_settings=False):
         old = getattr(self, "_cam_dock", None)
         if old is not None:
             old.hide()
             self.removeDockWidget(old)
             old.deleteLater()
         self._cam_stamp = None
+        self._cam_selection_refresh = None
         self.canvas.set_cam_preview()
         dock = self._cam_dock = QDockWidget("加工 · 离线刀路预览", self)
         dock.setObjectName("camPreviewDock")
@@ -607,7 +898,18 @@ class WorkbenchWindow(QMainWindow):
         panel = QWidget(dock)
         layout = QVBoxLayout(panel)
         form = QFormLayout()
-        layout.addLayout(form)
+        if scroll_settings:
+            settings = QWidget()
+            settings.setLayout(form)
+            scroll = QScrollArea(panel)
+            scroll.setObjectName("camSettingsScroll")
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setWidget(settings)
+            layout.addWidget(scroll, 1)
+        else:
+            layout.addLayout(form)
         depth = QComboBox()
         depth.setAccessibleName("刀路深度")
         self._cam_status = label("绿实线：刀心；紫虚线：安全平面空移。不是碰撞验证。")
@@ -628,7 +930,7 @@ class WorkbenchWindow(QMainWindow):
         dock.visibilityChanged.connect(clear_on_hide)
         return dock, layout, form, depth
 
-    def _render_cam_level(self, result, depth: QComboBox):
+    def _render_cam_level(self, result, depth: QComboBox, *, level_index=0):
         guard = self.commands.guard()
         self._cam_stamp = (guard["document_id"], guard["expected_revision"])
 
@@ -652,15 +954,16 @@ class WorkbenchWindow(QMainWindow):
         with QSignalBlocker(depth):
             depth.clear()
             depth.addItems([f"{level['z_mm']:g} mm" for level in result["levels"]])
+            depth.setCurrentIndex(level_index)
         # Only one preview callback may own the same layer picker.
         old = getattr(depth, "_cam_show_level", None)
         if old is not None:
             depth.currentIndexChanged.disconnect(old)
         depth._cam_show_level = show_level
         depth.currentIndexChanged.connect(show_level)
-        show_level(0)
-        solid = "钻孔投影" if result["parameters"]["mode"] == "drill_points" else "刀心"
-        self._cam_status.setText(f"{len(result['levels'])} 层 · 绿实线{solid}，紫虚线空移。仅离线预览。")
+        show_level(level_index)
+        if result["parameters"]["mode"] == "drill_points":
+            self._cam_status.setText(f"{len(result['levels'])} 层 · 绿实线钻孔投影，紫虚线空移。仅离线预览。")
 
     def open_cam_preview(self):
         doc = self.commands.document
@@ -672,6 +975,7 @@ class WorkbenchWindow(QMainWindow):
         dock, layout, form, depth = self._make_cam_panel()
         guard = self.commands.guard()
         mode = QComboBox()
+        mode.setAccessibleName("刀路方式")
         for title, value in (
             ("闭环：外边外补偿、孔内补偿", ("closed_profile", "auto")),
             ("闭环：全部向内补偿", ("closed_profile", "inside")),
@@ -680,10 +984,24 @@ class WorkbenchWindow(QMainWindow):
             ("线上：单线 / 曲线", ("on_line", "none")),
             ("口袋：矩形外框（可选圆岛）", ("pocket_raster", "none")),
             ("圆形口袋：无岛", ("round_pocket", "none")),
+            ("圆环口袋：同心圆", ("annular_pocket", "none")),
+            ("圆形口袋：偏心圆岛", ("eccentric_pocket", "none")),
+            ("凸多边形口袋：无岛", ("convex_pocket", "none")),
+            ("口袋：单矩形凹口（无岛）", ("notched_pocket", "none")),
+            ("口袋：L 形角缺口（无岛）", ("corner_pocket", "none")),
             ("钻孔：等直径圆心", ("drill_points", "none")),
         ):
             mode.addItem(title, value)
         form.addRow("方式", mode)
+        direction = QComboBox()
+        direction.setAccessibleName("闭环刀路走向")
+        for label, key in (("沿用原走向", "preserve"), ("顺时针", "clockwise"), ("逆时针", "counterclockwise")):
+            direction.addItem(label, key)
+        form.addRow("走向（仅闭环）", direction)
+        start_hint = QLineEdit()
+        start_hint.setAccessibleName("闭环起点参考 X,Y (mm)")
+        start_hint.setPlaceholderText("工件坐标；留空沿用原起点")
+        form.addRow("起点参考 X,Y (mm)", start_hint)
         fields = {}
         for key, title, initial in (
                 ("tool_diameter_mm", "刀径 (mm)", 4),
@@ -712,6 +1030,7 @@ class WorkbenchWindow(QMainWindow):
             pending.clear()
             commit_button.setEnabled(False)
             clear_preview()
+            self._cam_status.setText("请计算离线预览。")
 
         self._cam_invalidate = invalidate
 
@@ -725,14 +1044,25 @@ class WorkbenchWindow(QMainWindow):
                 spec = {key: ([float(v) for v in f.text().replace("，", ",").split(",")]
                               if key in ("work_origin_mm", "stock_bounds_mm") else float(f.text()))
                         for key, f in fields.items()
-                        if key != "stepover_mm" or mode.currentData()[0] in ("pocket_raster", "round_pocket")}
+                        if key != "stepover_mm" or mode.currentData()[0] in POCKET_MODES}
                 spec["mode"], spec["compensation"] = mode.currentData()
+                if spec["mode"] == "closed_profile":
+                    spec["direction"] = direction.currentData()
+                    if start_hint.text().strip():
+                        spec["start_near_mm"] = [float(v) for v in start_hint.text().replace("，", ",").split(",")]
                 result = self.commands.cam_preview(ids, spec, **current)
             except (ValueError, OverflowError, WorkbenchError) as error:
                 self._cam_status.setText(str(error))
                 return
             pending.update(spec=spec, result=result, guard=current)
             self._render_cam_level(result, depth)
+            solid = "钻孔投影" if spec["mode"] == "drill_points" else "刀心"
+            travel_order = f" · {direction.currentText()}" if spec["mode"] == "closed_profile" else ""
+            if "start_near_mm" in spec:
+                start = next(m["from_mm"] for m in result["levels"][0]["paths"][0]["motions"]
+                             if m["kind"] == "approach")
+                travel_order += f" · 首条起点 ({start[0]:.6g}, {start[1]:.6g}) mm"
+            self._cam_status.setText(f"{len(result['levels'])} 层{travel_order} · 绿实线{solid}，紫虚线空移。仅离线预览。")
             commit_button.setEnabled(True)
 
         def commit():
@@ -756,9 +1086,14 @@ class WorkbenchWindow(QMainWindow):
         for field in fields.values():
             field.textChanged.connect(invalidate)
         def mode_changed():
-            fields["stepover_mm"].setEnabled(mode.currentData()[0] in ("pocket_raster", "round_pocket"))
+            closed_profile = mode.currentData()[0] == "closed_profile"
+            direction.setEnabled(closed_profile)
+            start_hint.setEnabled(closed_profile)
+            fields["stepover_mm"].setEnabled(mode.currentData()[0] in POCKET_MODES)
             invalidate()
 
+        direction.currentIndexChanged.connect(invalidate)
+        start_hint.textChanged.connect(invalidate)
         mode.currentIndexChanged.connect(mode_changed)
         mode_changed()
         dock.show()
@@ -784,10 +1119,92 @@ class WorkbenchWindow(QMainWindow):
         layout.addWidget(self._cam_status)
         layout.addStretch(1)
         if row["stale"]:
-            self._cam_status.setText("引用几何已经变化或被删除；请重新生成。")
+            self._add_cam_refresh_controls(row["operation_id"], doc.id, layout, depth)
         else:
             self._render_cam_level(row["preview"], depth)
+            direction = row["parameters"].get("direction")
+            if direction is not None:
+                label = "顺时针" if direction == "clockwise" else "逆时针"
+                self._cam_status.setText(f"{label} · 仅离线预览。")
         dock.show()
+
+    def _add_cam_refresh_controls(self, operation_id, document_id, layout, depth):
+        status = self._cam_status
+        status.setText("引用几何已变化或被删除。可使用原参数重算，预览不会修改工程。")
+        calculate = QPushButton("重算预览")
+        apply = QPushButton("确认更新原工序")
+        layout.insertWidget(1, calculate)
+        layout.insertWidget(2, apply)
+        apply.setEnabled(False)
+        pending = None
+
+        def clear():
+            nonlocal pending
+            pending = None
+            apply.setEnabled(False)
+            depth.clear()
+            self._cam_stamp = None
+            self.canvas.set_cam_preview()
+
+        def preview():
+            nonlocal pending
+            clear()
+            guard = self.commands.guard()
+            if guard["document_id"] != document_id:
+                status.setText("当前工程已切换，请重新打开保存的工序。")
+                return
+            try:
+                result = self.commands.cam_refresh_preview(operation_id, **guard)
+            except WorkbenchError as error:
+                status.setText(str(error))
+                return
+            self._render_cam_level(result["preview"], depth)
+            pending = (guard, result)
+            apply.setEnabled(result["stale"])
+            status.setText("预览已重算，确认后才会更新原工序。" if result["stale"] else "工序已是最新。")
+
+        def commit():
+            if pending is None:
+                return
+            guard, result = pending
+            try:
+                self.commands.cam_refresh_commit(operation_id, **guard, refresh_hash=result["refresh_hash"])
+            except WorkbenchError as error:
+                clear()
+                status.setText(str(error))
+                return
+            clear()
+            self._render_cam_level(result["preview"], depth)
+            status.setText("原工序已更新，可撤销；请保存工程。")
+
+        calculate.clicked.connect(preview)
+        apply.clicked.connect(commit)
+
+    def delete_saved_cam_operation(self):
+        guard = self.commands.guard()
+        entries = self.commands.cam_list(guard["document_id"])["operations"]
+        if not entries:
+            self.status.setText("当前工程没有保存的加工工序。")
+            return
+        choices = {f"{i}. {row['parameters']['mode']} · {row['operation_id'][:8]}"
+                   + (" · 已过期" if row["stale"] else ""): row["operation_id"]
+                   for i, row in enumerate(entries, 1)}
+        choice, selected = QInputDialog.getItem(self, "删除加工工序", "选择工序", list(choices), editable=False)
+        if not selected:
+            return
+        response = QMessageBox.question(
+            self, "删除加工工序", f"删除工序「{choice}」？只删除预览工序，不改变图纸。此操作可撤销。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if response != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.commands.cam_delete(choices[choice], **guard)
+        except WorkbenchError as error:
+            self.show_error(error)
+            return
+        self.status.setText("已删除一条加工工序，可撤销。")
 
     def open_cam_reorder(self):
         guard = self.commands.guard()
@@ -1026,6 +1443,12 @@ class WorkbenchWindow(QMainWindow):
         self.parameters("绘制矩形", [("左下角 X", 0), ("左下角 Y", 0), ("宽度", 20), ("高度", 10)], draw,
                         pick_pairs={0: "左下角"})
 
+    def add_rounded_rectangle(self):
+        self.parameters("绘制圆角矩形", [("左下角 X", 0), ("左下角 Y", 0), ("宽度", 40), ("高度", 20), ("圆角半径", 4)],
+                        lambda values, guard, **options: self.commands.create_rounded_rectangle(
+                            values[:2], *values[2:], layer=self.active_layer(), **guard, **options),
+                        pick_pairs={0: "左下角"}, preview=True)
+
     def move(self):
         selection = list(self.commands.document.selection)
         self.parameters("移动选区", [("X 位移", 0), ("Y 位移", 0)],
@@ -1175,6 +1598,15 @@ class WorkbenchWindow(QMainWindow):
         if self._permit_replace():
             if self._operation_form is not None:
                 self._operation_form.reject()
+            if self._paired_plaque_dialog is not None:
+                self._paired_plaque_dialog.reject()
+            if self._paired_plaque_author is not None:
+                self._paired_plaque_author.reject()
+            if self._paired_plaque_check_dialog is not None:
+                self._paired_plaque_check_dialog.reject()
+            if (dock := getattr(self, "_cam_dock", None)) is not None and dock.objectName() in (
+                    ROUNDED_BOARD_DOCK, ROUNDED_BOARD_ENGRAVE_DOCK):
+                self._cam_invalidate()
             self.trace.close()
             event.accept()
         else:

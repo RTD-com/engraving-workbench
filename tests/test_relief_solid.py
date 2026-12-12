@@ -1,0 +1,132 @@
+"""Verify that the optional bottom turns the heightfield into a closed OBJ."""
+
+import asyncio
+from collections import defaultdict
+from math import fsum
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from engraving.commands import Commands
+from engraving.document import WorkbenchError
+from test_relief import png
+from test_relief_obj import read_mesh, SCALE
+
+
+def cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+class ReliefSolidTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.input = self.root / "plane.png"
+        self.output = self.root / "closed.obj"
+        self.input.write_bytes(png(((20, 30, 40), (10, 20, 30), (0, 10, 20))))
+
+    def test_closed_topology_bounds_outward_normals_and_volume(self):
+        c = Commands()
+        for flat in (False, True):
+            with self.subTest(flat=flat):
+                if flat:
+                    self.input.write_bytes(png(((5, 5, 5),) * 3))
+                r = c.relief_export_obj(self.input, self.output, **SCALE, base_z_mm=-2)
+                self.assertEqual((r["surface"], r["vertex_count"], r["triangle_count"]), ("closed", 18, 32))
+                vertices, faces = read_mesh(self.output)
+                self.assertEqual(len(set(vertices)), 18)
+                self.assertEqual([(min(axis), max(axis)) for axis in zip(*vertices)],
+                                 [(0, 40), (0, 20), (-2, 5 if flat else 40)])
+                self.assertEqual(len(faces), 32)
+                edges = defaultdict(list)
+                tetrahedra = []
+                for ids in faces:
+                    self.assertEqual(len(set(ids)), 3)
+                    self.assertTrue(all(1 <= i <= 18 for i in ids))
+                    a, b, c3 = [vertices[i - 1] for i in ids]
+                    u, v = ([x - y for x, y in zip(vector, a, strict=True)] for vector in (b, c3))
+                    nx, ny, nz = cross(u, v)
+                    self.assertNotEqual((nx, ny, nz), (0, 0, 0))
+                    if all(z == -2 for _, _, z in (a, b, c3)):
+                        self.assertLess(nz, 0)
+                    elif all(z > -2 for _, _, z in (a, b, c3)):
+                        self.assertGreater(nz, 0)
+                    else:
+                        self.assertEqual(nz, 0)
+                        self.assertGreater(nx * (a[0] - 20) + ny * (a[1] - 10), 0)
+                    tetrahedra.append(sum(x * y for x, y in zip(a, cross(b, c3), strict=True)) / 6)
+                    for start, end in zip(ids, (*ids[1:], ids[0]), strict=True):
+                        edges[tuple(sorted((start, end)))].append((start, end))
+                self.assertTrue(all(len(dirs) == 2 and dirs[0] == dirs[1][::-1] for dirs in edges.values()))
+                self.assertEqual(len(vertices) - len(edges) + len(faces), 2)
+                self.assertAlmostEqual(fsum(tetrahedra), 40 * 20 * (7 if flat else 22))
+                self.output.unlink()
+
+    def test_invalid_base_destination_and_open_compatibility(self):
+        c = Commands()
+        args = {"path": self.input.name, "output_path": self.output.name, **SCALE}
+        for z in (0.0, 2.0, -0.0000005, -1000001.0, float("nan"), True, "-2"):
+            with self.subTest(base=z):
+                with self.assertRaises(WorkbenchError) as error:
+                    c.call_local("relief_export_obj", args | {"base_z_mm": z}, self.root)
+                self.assertEqual(error.exception.code, "INVALID_RELIEF_BASE")
+        with self.assertRaises(WorkbenchError) as error:
+            c.call_local("relief_export_obj", args | {"base_z_mm": -2, "output_path": "../outside.obj"}, self.root)
+        self.assertEqual(error.exception.code, "PATH_OUTSIDE_WORKSPACE")
+        self.assertEqual(list(self.root.iterdir()), [self.input])
+        result = c.call_local("relief_export_obj", args, self.root)
+        self.assertEqual((result["surface"], result["vertex_count"], result["triangle_count"]), ("open", 9, 8))
+        original = self.output.read_bytes()
+        with self.assertRaises(WorkbenchError) as error:
+            c.call_local("relief_export_obj", args | {"base_z_mm": -2}, self.root)
+        self.assertEqual(error.exception.code, "RELIEF_OBJ_EXISTS")
+        self.assertEqual(self.output.read_bytes(), original)
+        # The actual lowest sample, not the user-entered black-level mapping, bounds the base.
+        self.input.write_bytes(png(((10, 10), (10, 10))))
+        self.output.unlink()
+        self.assertEqual(c.call_local("relief_export_obj", args | {"base_z_mm": 9.0}, self.root)["surface"], "closed")
+
+    def test_desktop_and_mcp_closed_export_match_and_preserve_drawing(self):
+        from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QLineEdit, QPushButton
+        from engraving.desktop import WorkbenchWindow
+        from engraving.mcp_bridge import make_server
+
+        app = QApplication.instance() or QApplication([])
+        window = WorkbenchWindow(self.root)
+        try:
+            c = window.commands
+            c.create_line((0, 0), (1, 1), **c.guard())
+            before = (c.guard(), c.document.drawing)
+
+            async def request():
+                with patch("engraving.mcp_bridge.request_tool", side_effect=lambda ws, tool, args:
+                           {"ok": True, "result": c.call_local(tool, args, ws)}):
+                    response = await make_server(self.root).call_tool("relief_export_obj", {
+                        "path": self.input.name, "output_path": self.output.name, "base_z_mm": -2.0, **SCALE})
+                    return response.structured_content["result"]
+
+            self.assertEqual(asyncio.run(request())["surface"], "closed")
+            target = self.root / "desktop.obj"
+            with patch.object(QFileDialog, "getOpenFileName", return_value=(str(self.input), "PNG")):
+                next(a for a in window.actions() if a.text().startswith("灰度浮雕导出 OBJ")).trigger()
+            dialog = window._operation_form
+            field = dialog.findChild(QLineEdit, "base_z_mm")
+            for name, value in SCALE.items():
+                dialog.findChild(QLineEdit, name).setText(str(value))
+            button = next(w for w in dialog.findChildren(QPushButton) if w.text() == "导出 OBJ")
+            with patch.object(QFileDialog, "getSaveFileName", return_value=(str(target), "OBJ")):
+                field.setText("0")
+                button.click()
+                self.assertFalse(target.exists())
+                self.assertIn("实际最低", dialog.findChild(QLabel, "reliefHeightSummary").text())
+                field.setText("-2")
+                button.click()
+                self.assertIn("封闭网格", dialog.findChild(QLabel, "reliefHeightSummary").text())
+            self.assertEqual(target.read_bytes(), self.output.read_bytes())
+            self.assertEqual((c.guard(), c.document.drawing), before)
+        finally:
+            window.hide()
+            window.deleteLater()
+            app.processEvents()

@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+import json
 import os
 from pathlib import Path
 import shutil
@@ -81,7 +82,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_cam_preview_and_commit_over_desktop_stdio(self):
         async def exercise():
-            async with self.desktop_bridge() as (client, _, initial):
+            async with self.desktop_bridge() as (client, workspace, initial):
                 guard = {"document_id": initial["document_id"], "expected_revision": initial["revision"]}
                 entity = await self.bridge_ok(client, "create_circle", center_mm=[5.0, 5.0],
                                               radius_mm=2.0, **guard)
@@ -92,6 +93,17 @@ class BridgeTests(unittest.TestCase):
                 prior = await self.bridge_ok(client, "get_document")
                 preview = await self.bridge_ok(client, "cam_preview", entity_ids=ids, spec=spec, **guard)
                 self.assertEqual(preview["levels"][0]["paths"][0]["centerline"]["radius"], 3.0)
+                output = "bridge.cam-audit.json"
+                archive = await self.bridge_ok(client, "cam_export_audit_json", output_path=output,
+                                               entity_ids=ids, spec=spec, plan_hash=preview["plan_hash"], **guard)
+                data = json.loads((workspace / output).read_bytes())
+                self.assertEqual((data["scope"], data["plan_hash"]), ("offline_preview_only", preview["plan_hash"]))
+                self.assertEqual(data["row_count"], archive["row_count"])
+                self.assertAlmostEqual(data["levels"][0]["paths"][0]["rows"][1]["radius_mm"], 3)
+                verified = await self.bridge_ok(client, "cam_verify_audit_json", path=output,
+                                                expected_sha256=archive["sha256"])
+                self.assertEqual(verified["row_count"], archive["row_count"])
+                self.assertIs(verified["sha256_matches"], True)
                 self.assertEqual(await self.bridge_ok(client, "get_document"), prior)
                 commit = await self.bridge_ok(client, "cam_commit", entity_ids=ids, spec=spec,
                                              plan_hash=preview["plan_hash"], request_id="bridge-cam", **guard)
@@ -99,6 +111,866 @@ class BridgeTests(unittest.TestCase):
                                             operation_id=commit["operation_id"])
                 self.assertFalse(saved["stale"])
                 self.assertEqual(saved["preview"]["levels"], preview["levels"])
+
+        asyncio.run(exercise())
+
+    def test_drill_audit_through_desktop_stdio(self):
+        from functools import partial
+        from test_drill_audit import exercise_drill_audit
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, initial):
+                await exercise_drill_audit(self, partial(self.bridge_ok, client), workspace, initial)
+
+        asyncio.run(exercise())
+
+    def test_drill_audit_report_through_desktop_stdio(self):
+        from test_drill import SPEC
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, initial):
+                guard = {"document_id": initial["document_id"], "expected_revision": initial["revision"]}
+                hole = await self.bridge_ok(client, "create_circle", center_mm=[20, 15], radius_mm=2, **guard)
+                args = guard | {"expected_revision": hole["revision"], "entity_ids": [hole["entity_id"]],
+                                "spec": SPEC}
+                preview = await self.bridge_ok(client, "cam_preview", **args)
+                bound = args | {"plan_hash": preview["plan_hash"]}
+                path = "single-hole.cam-audit.json"
+                receipt = await self.bridge_ok(client, "cam_export_audit_json", output_path=path, **bound)
+                verified = await self.bridge_ok(client, "cam_verify_audit_json", path=path,
+                                                expected_sha256=receipt["sha256"])
+                self.assertEqual((verified["mode"], verified["row_count"], verified["sha256_matches"]),
+                                 ("drill_points", 6, True))
+                page = await self.bridge_ok(client, "cam_audit", **bound, level_index=2, path_index=0)
+                saved = json.loads((workspace / path).read_bytes())
+                self.assertEqual(saved["levels"][2]["paths"][0]["rows"], page["rows"])
+
+        asyncio.run(exercise())
+
+    def test_rectangle_audit_through_desktop_stdio(self):
+        from functools import partial
+        from test_rectangle_audit import exercise_rectangle_audit
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, initial):
+                await exercise_rectangle_audit(self, partial(self.bridge_ok, client), workspace, initial)
+
+        asyncio.run(exercise())
+
+    def test_rectangle_archive_through_desktop_stdio(self):
+        from functools import partial
+        from test_rectangle_audit_report import exercise_rectangle_archive
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, initial):
+                await exercise_rectangle_archive(self, partial(self.bridge_ok, client), workspace, initial)
+
+        asyncio.run(exercise())
+
+    def test_round_pocket_audit_through_desktop_stdio(self):
+        from functools import partial
+        from test_round_pocket_audit import exercise_round_pocket_audit
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, initial):
+                await exercise_round_pocket_audit(self, partial(self.bridge_ok, client), workspace, initial)
+
+        asyncio.run(exercise())
+
+    def test_round_archive_through_desktop_stdio(self):
+        from functools import partial
+        from test_round_pocket_audit_report import exercise_round_archive
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, initial):
+                await exercise_round_archive(self, partial(self.bridge_ok, client), workspace, initial)
+
+        asyncio.run(exercise())
+
+    def test_mixed_wood_sample_through_desktop_stdio(self):
+        from functools import partial
+        from test_mixed_wood_sample_roundtrip import exercise_mixed_wood_sample
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_mixed_wood_sample(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_circle_island_audit_through_desktop_stdio(self):
+        from functools import partial
+        from test_circle_island_audit import exercise_circle_island_audit
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_circle_island_audit(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_two_circle_islands_audit_through_desktop_stdio(self):
+        from functools import partial
+        from test_two_circle_islands_audit import exercise_two_circle_islands
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_two_circle_islands(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_two_circle_islands_archive_through_desktop_stdio(self):
+        from functools import partial
+        from test_two_circle_islands_audit_report import exercise_two_island_archive
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_two_island_archive(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_circle_island_archive_through_desktop_stdio(self):
+        from functools import partial
+        from test_circle_island_audit_report import exercise_circle_island_archive
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_circle_island_archive(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_cam_setup_preflight_through_desktop_stdio(self):
+        from functools import partial
+        from test_cam_setup import exercise_setup
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_setup(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_part_measurements_through_desktop_stdio(self):
+        from functools import partial
+        from test_part_measurements import exercise_measurements
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_measurements(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_part_measurement_report_through_desktop_stdio(self):
+        from functools import partial
+        from test_part_measurement_report import exercise_measurement_report
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_measurement_report(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_part_measurement_verify_through_desktop_stdio(self):
+        from functools import partial
+        from test_part_measurement_verify import exercise_measurement_verify
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_measurement_verify(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_jdp_layer_blockers_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_layer_blockers import exercise_layer_blockers
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_layer_blockers(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_jdp_dxf_primitive_comparison_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_dxf_compare import exercise_primitive_comparison
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_primitive_comparison(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_jdp_dxf_arc_comparison_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_dxf_arc_compare import exercise_arc_comparison
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_arc_comparison(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_jdp_dxf_rounded_rectangle_comparison_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_dxf_rectangle import exercise_rounded_rectangle_comparison
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_rounded_rectangle_comparison(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_jdp_dxf_open_line_arc_chain_comparison_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_dxf_open_chain import exercise_open_chain
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_open_chain(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_jdp_rounded_reference_evidence_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_rounded_evidence import exercise_evidence
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_evidence(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_jdp_rounded_toolpath_binding_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_rounded_toolpath import exercise_round_binding
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_round_binding(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_on_line_arc_readback_through_desktop_stdio(self):
+        from functools import partial
+        from test_on_line_arc_readback import exercise_on_line_arc_readback
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_on_line_arc_readback(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_mixed_depth_recipe_through_desktop_stdio(self):
+        from functools import partial
+        from test_mixed_depth_recipe import exercise_mixed_depth_recipe
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_mixed_depth_recipe(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_mixed_depth_review_through_desktop_stdio(self):
+        from functools import partial
+        from test_mixed_depth_review import exercise_mixed_depth_review
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_mixed_depth_review(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_mixed_v_groove_width_through_desktop_stdio(self):
+        from functools import partial
+        from test_mixed_v_groove_width import exercise_mixed_v_groove_width
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_mixed_v_groove_width(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_mixed_v_groove_target_width_through_desktop_stdio(self):
+        from functools import partial
+        from test_mixed_v_groove_target_width import exercise_mixed_v_groove_target_width
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_mixed_v_groove_target_width(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_mixed_v_groove_width_check_through_desktop_stdio(self):
+        from functools import partial
+        from test_mixed_v_groove_width_check import exercise_mixed_v_groove_width_check
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_mixed_v_groove_width_check(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_mixed_v_groove_width_span_through_desktop_stdio(self):
+        from functools import partial
+        from test_mixed_v_groove_width_span import exercise_mixed_v_groove_width_span
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_mixed_v_groove_width_span(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_mixed_v_groove_width_batch_through_desktop_stdio(self):
+        from functools import partial
+        from test_mixed_v_groove_width_batch import exercise_mixed_v_groove_width_batch
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_mixed_v_groove_width_batch(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_mixed_v_width_review_plan_through_desktop_stdio(self):
+        from functools import partial
+        from test_mixed_v_width_review_plan import exercise_mixed_v_width_review_plan
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_mixed_v_width_review_plan(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_jdp_dxf_extended_chain_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_dxf_extended_chain import exercise_jdp_dxf_extended_chain
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_jdp_dxf_extended_chain(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_extended_trace_handoff_through_desktop_stdio(self):
+        from functools import partial
+        from test_extended_trace_handoff import exercise_extended_trace_handoff
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_extended_trace_handoff(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_extended_trace_depth_schedule_through_desktop_stdio(self):
+        from functools import partial
+        from test_extended_trace_depth_schedule import exercise_extended_trace_depth_schedule
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_extended_trace_depth_schedule(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_extended_trace_audit_through_desktop_stdio(self):
+        from functools import partial
+        from test_extended_trace_audit import exercise_extended_trace_audit
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_extended_trace_audit(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_jdp_dxf_two_arc_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_dxf_two_arc_chain import exercise_jdp_dxf_two_arc
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_jdp_dxf_two_arc(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_polyline_preview_through_desktop_stdio(self):
+        from test_capsule_polyline_preview import exercise_capsule_polyline_preview
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_polyline_preview(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_semicircle_preview_through_desktop_stdio(self):
+        from test_capsule_semicircle_preview import exercise_capsule_semicircle_preview
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_semicircle_preview(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_line_arc_preview_through_desktop_stdio(self):
+        from test_capsule_line_arc_preview import exercise_capsule_line_arc_preview
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_line_arc_preview(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_layer_workflow_through_desktop_stdio(self):
+        from test_capsule_layer_workflow import exercise_capsule_layer_workflow
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_layer_workflow(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_layer_batch_through_desktop_stdio(self):
+        from test_capsule_layer_batch import exercise_capsule_layer_batch
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_layer_batch(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_rounded_board_preview_through_desktop_stdio(self):
+        from test_rounded_board_preview import exercise_rounded_board_preview
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_rounded_board_preview(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_rounded_board_engraving_through_desktop_stdio(self):
+        from test_rounded_board_engrave import exercise_rounded_board_engraving
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_rounded_board_engraving(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_paired_plaque_verify_through_desktop_stdio(self):
+        from test_paired_plaque_verify import exercise_paired_plaque_verify
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_paired_plaque_verify(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_paired_plaque_check_through_desktop_stdio(self):
+        from test_paired_plaque_check import exercise_paired_plaque_check
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_paired_plaque_check(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_paired_plaque_review_through_desktop_stdio(self):
+        from test_paired_plaque_review import exercise_paired_plaque_review
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_paired_plaque_review(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_paired_plaque_setup_through_desktop_stdio(self):
+        from test_paired_plaque_setup import exercise_paired_plaque_setup
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_paired_plaque_setup(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_layer_review_through_desktop_stdio(self):
+        from test_capsule_layer_review import exercise_capsule_layer_review
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_layer_review(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_layer_handoff_through_desktop_stdio(self):
+        from test_capsule_layer_handoff import exercise_capsule_layer_handoff
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_layer_handoff(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_semicircle_handoff_through_desktop_stdio(self):
+        from test_capsule_semicircle_handoff import exercise_capsule_semicircle_handoff
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_semicircle_handoff(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_multiline_preview_through_desktop_stdio(self):
+        from test_capsule_multiline_preview import exercise_capsule_multiline_preview
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_multiline_preview(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_job_preview_through_desktop_stdio(self):
+        from test_capsule_job_preview import exercise_capsule_job_preview
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_job_preview(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_resize_through_desktop_stdio(self):
+        from test_capsule_resize import exercise_capsule_resize
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_resize(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_plate_audit_through_desktop_stdio(self):
+        from functools import partial
+        from test_capsule_plate_audit import exercise_capsule_plate_audit
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_capsule_plate_audit(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_hole_move_through_desktop_stdio(self):
+        from test_capsule_hole_move import exercise_capsule_hole_move
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_hole_move(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_clearance_through_desktop_stdio(self):
+        from test_capsule_clearance import exercise_capsule_clearance
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_clearance(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_mounting_plate_through_desktop_stdio(self):
+        from test_capsule_mounting_plate import exercise_capsule_mounting_plate
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_mounting_plate(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_capsule_outline_through_desktop_stdio(self):
+        from test_capsule_outline import exercise_capsule_outline
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                async def request(method, **args):
+                    reply = await client.call_tool(method, args)
+                    self.assertIsNotNone(reply.structured_content, reply)
+                    return reply.structured_content
+                await exercise_capsule_outline(self, request, workspace)
+
+        asyncio.run(exercise())
+
+    def test_two_arc_trace_handoff_through_desktop_stdio(self):
+        from functools import partial
+        from test_two_arc_trace_handoff import exercise_two_arc_trace_handoff
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_two_arc_trace_handoff(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_two_arc_trace_audit_through_desktop_stdio(self):
+        from functools import partial
+        from test_two_arc_trace_audit import exercise_two_arc_trace_audit
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_two_arc_trace_audit(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_two_arc_trace_depth_through_desktop_stdio(self):
+        from functools import partial
+        from test_two_arc_trace_depth import exercise_two_arc_trace_depth
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_two_arc_trace_depth(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_extended_mixed_trace_depth_through_desktop_stdio(self):
+        from functools import partial
+        from test_extended_mixed_trace_depth import exercise_extended_mixed_depth
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_extended_mixed_depth(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_mixed_trace_depth_profile_through_desktop_stdio(self):
+        from functools import partial
+        from test_mixed_trace_depth_profile import exercise_mixed_trace_depth
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_mixed_trace_depth(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_arc_depth_profile_through_desktop_stdio(self):
+        from functools import partial
+        from test_arc_depth_profile import exercise_arc_depth
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_arc_depth(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_polyline_depth_profile_through_desktop_stdio(self):
+        from functools import partial
+        from test_polyline_depth_profile import exercise_polyline_depth
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_polyline_depth(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_line_depth_profile_through_desktop_stdio(self):
+        from functools import partial
+        from test_line_depth_profile import exercise_line_depth
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_line_depth(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_open_source_audit_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_open_audit import exercise_open_source_binding
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_open_source_binding(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_jdp_open_cam_roundtrip_through_two_desktops(self):
+        from functools import partial
+        from test_jdp_open_cam_roundtrip import exercise_open_cam_roundtrip
+
+        async def exercise():
+            async with self.desktop_bridge() as (jdp, ws_a, _):
+                async with self.desktop_bridge() as (dxf, ws_b, _):
+                    await exercise_open_cam_roundtrip(self, partial(self.bridge_reply, jdp), ws_a,
+                                                      partial(self.bridge_reply, dxf), ws_b)
+
+        asyncio.run(exercise())
+
+    def test_jdp_rounded_cam_roundtrip_through_two_desktops(self):
+        from functools import partial
+        from test_jdp_rounded_cam_roundtrip import exercise_roundtrip
+
+        async def exercise():
+            async with self.desktop_bridge() as (jdp, workspace_a, _):
+                async with self.desktop_bridge() as (dxf, workspace_b, _):
+                    await exercise_roundtrip(self, partial(self.bridge_reply, jdp), workspace_a,
+                                             partial(self.bridge_reply, dxf), workspace_b)
+
+        asyncio.run(exercise())
+
+    def test_layered_plate_through_desktop_stdio(self):
+        from functools import partial
+        from test_ai_2d_roundtrip import exercise_plate
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_plate(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_curved_panel_through_desktop_stdio(self):
+        from functools import partial
+        from test_curved_part_roundtrip import exercise_curved_panel
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_curved_panel(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_oval_panel_through_desktop_stdio(self):
+        from functools import partial
+        from test_oval_part_roundtrip import exercise_oval
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_oval(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_block_plate_through_desktop_stdio(self):
+        from functools import partial
+        from test_block_plate_roundtrip import exercise_block_plate
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_block_plate(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_rotated_block_plate_through_desktop_stdio(self):
+        from functools import partial
+        from test_rotated_block_plate import exercise_rotated_block_plate
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_rotated_block_plate(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_mixed_scale_plate_through_desktop_stdio(self):
+        from functools import partial
+        from test_rotated_block_plate import exercise_rotated_block_plate
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_rotated_block_plate(self, partial(self.bridge_reply, client), workspace, scaled=True)
+
+        asyncio.run(exercise())
+
+    def test_jdp_plate_roundtrip_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_plate_roundtrip import exercise_jdp_plate
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_jdp_plate(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_notched_pocket_roundtrip_through_desktop_stdio(self):
+        from functools import partial
+        from test_notched_pocket_roundtrip import exercise_notched_roundtrip
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_notched_roundtrip(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
+    def test_corner_pocket_roundtrip_through_desktop_stdio(self):
+        from functools import partial
+        from test_corner_pocket_roundtrip import exercise_corner_roundtrip
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_corner_roundtrip(self, partial(self.bridge_reply, client), workspace)
 
         asyncio.run(exercise())
 

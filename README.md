@@ -1,5 +1,9 @@
 # 二维精雕工作台 · Engraving Workbench
 
+**当前分工**　云端只按[开发任务清单](docs/cloud-development.md)逐项实现并推送分支，从 S01 开始。所有验证、原版对照、仿真、合并和发布均由本地负责。私有样件及其派生数据不得进入公开仓库。
+
+[S01 开发样件适配](docs/s01-dev-fixtures.md)按清单分离源码之外的设计、只读参考和输出；不设私库也能生成三种自建样件。
+
 **产品目标**是做一款可独立安装和使用的 Windows 精雕软件。以北京精雕 JDPaint 5.21 为首个对照版本，逐项对齐功能、操作习惯和结果。用户既能在桌面直接操作，也能让 AI 在同一工程中完成任务，逐步预览、确认和撤销。[产品目标与验收方法](docs/product-goal.md)
 
 **当前主线**支持二维绘图与编辑、图片描线、部分 JDP 5.21 二维图形只读迁移、R12 DXF 互通和离线二维加工预览。桌面和 Codex 的本地 MCP 共享工程、选区和撤销历史。原版等价性需逐项实测，当前预览不输出机床程序。
@@ -17,7 +21,7 @@ py -3.12 -m venv .venv
 & .\start.ps1 -Workspace .
 ```
 
-安装 Wheel 后可用 `engraving-workbench --workspace .` 启动。源码启动脚本也可接收 `-Drawing` 和 `-SourceUnit mm` 来打开 DXF 或已支持的 JDP。工作区决定 Codex 本地文件命令的范围。
+安装 Wheel 后可用 `engraving-workbench --workspace .` 启动。源码启动脚本也可接收 `-Drawing` 和 `-SourceUnit mm` 来打开 DXF 或已支持的 JDP。工作区决定 Codex 本地文件命令的范围。 对同一工作区的路径别名按实际目录判断；解析后指向工作区外的文件或导出目录仍会被拒绝。
 
 使用滚轮缩放、中键拖动平移、左键点选或框选。`F` 适合窗口，`Ctrl+A` 全选，`Esc` 清空选区。右侧显示全图或选区的精确毫米外框。直线、圆和矩形采用参数表单。
 
@@ -27,6 +31,7 @@ py -3.12 -m venv .venv
 
 ## 绘制、修图与排版
 
+- 「绘制 → 圆角矩形」输入左下角、宽高和统一圆角半径，可先预览再提交。生成一条闭合多段线，含四条直线和四段精确 90° 圆弧；半径必须小于短边的一半。MCP 用 `create_rounded_rectangle`，尺寸以毫米计。
 - 「绘制」中的连续多段线和闭合轮廓在画布逐点输入，按 `Enter` 一次提交，按 `Esc` 取消。三点圆弧、正多边形和文字转轮廓也可从画布拾取参数。底栏默认捕捉端点、中点和圆心，勾选「交点」加入交点候选。
 - 「绘制 → 约束直线」提供角度、角平分、圆弧公切线、圆弧直线垂线，以及按距离、过点、切圆弧的三种平行线。先选择模式并拾取参照，再预览并选择结果。多段线可拾取一个直段或弧段作为参照。
 - 「绘制 → 逐段多义线」从起点逐段添加直线、圆弧或样条。填写参数后可预览当前段，再点「添加本段」。可以撤回一段重画，最后选择开放或闭合并一次提交。平滑连接使用前段末端切向，自动连接用于接续已有开放多义线的重合端点。
@@ -37,6 +42,34 @@ py -3.12 -m venv .venv
 - 「变换」支持整体对齐、水平及垂直等净距分布、按净间隙或步距排列的矩形阵列，以及环形阵列。阵列数量包含原件。矩形步距允许负数，环形总角度允许两种方向。每次阵列最多新增 10,000 个对象。
 
 「预览」显示计划结果，按「确定」后才提交编辑。偏移和布尔默认保留原件。文字使用本机字体生成单行中英文闭合轮廓，字高按字体的标称字号换算为毫米。
+
+内部 MCP 的 [长圆轮廓](docs/capsule-outline.md)能直接画横向或纵向木牌；短边决定两端真半圆，预览后可按当前版本提交。
+[带两孔的长圆木牌](docs/capsule-mounting-plate.md)可在一次编辑中画出外轮廓和双安装孔，分别核对孔到外边和孔间的净距。
+[改图后复核孔壁厚](docs/capsule-hole-clearance.md)可直接检查已有长圆和两个圆孔，不重画、不自动移孔。
+[先核对再移孔](docs/capsule-hole-move.md)默认只预览两孔的绝对目标，壁厚不足时保留原图，合格后可整笔应用。
+[复核保存的木牌离线刀路](docs/capsule-plate-offline-audit.md)逐层检查当前水平长圆、两个孔、独立刀径和深度；移孔后旧报告不能当作当前刀路。
+[孔位不动改外形](docs/capsule-resize.md)只改水平长圆的宽高，固定左下定位，净壁不够时不落图。
+[木牌的刻线和轮廓整件预览](docs/capsule-job-preview.md)先查刻线净距，按先刻线、再孔和外形的顺序返回两个离线预览，不写入工序。
+[多条独立刻线](docs/capsule-multiline-preview.md)可一次核对 2–4 条刻线彼此及到孔、外壁的净距，通过才返回同一块木牌的两组预览。
+[一笔连贯折线刻纹](docs/capsule-polyline-preview.md)保留转角，逐段检查到孔和外壁的净距，并拦截回折和非相邻段相交。
+[真半圆刻纹](docs/capsule-semicircle-preview.md)保留原圆弧，检查端点之外的弧顶、弧底和到孔的最近点。
+[两阶段离线交付核对](docs/capsule-semicircle-handoff.md)检查已存刻纹和轮廓是否对应同一打开工程与修订；不会改工程或旧报告。
+「加工 → 真半圆木牌整件预览…」可在桌面[分阶段和深度查看](docs/capsule-desktop-preview.md)，改图或参数后不保留旧刀路。
+[同板横直线与真半圆](docs/capsule-line-arc-preview.md)通过内部命令同时核对两条刻纹与孔、外壁及彼此的净距。
+[按图层预览 DXF 木牌](docs/capsule-role-layers.md)在导入后按指定的四个角色识别图元，不用逐个点选。桌面也可从「加工 → 按图层预览木牌…」[指定图层、分阶段审图](docs/capsule-layer-panel.md)。
+[同图双木牌独立预览](docs/capsule-layer-batch.md)可显式指定八个角色图层和两套工作坐标，两个都合格才返回，各自预览。
+[双木牌保存与重开复核](docs/paired-plaque-setup.md)可另存离线设置，用可信摘要和原始图形重新计算，不另存图纸或工序。
+[双木牌四格离线审图](docs/paired-plaque-review.md)可从已核验配方返回一张同尺度 SVG，保留两件各自的工件坐标与阶段深度。
+[桌面双木牌配方审图](docs/paired-plaque-desktop.md)位于「加工」菜单，可核验已有配方并在桌面查看四格，不写工序。
+[桌面新建双木牌配方](docs/paired-plaque-author.md)可给两件分别设置角色及工艺，预检后显式另存配方并取得摘要。
+[双木牌全层离线清单](docs/paired-plaque-check.md)按可信配方核对两件、另存每一层的深度、刀心 XY 范围与路径数量；不是机器可执行文件。
+[复核已归档双木牌清单](docs/paired-plaque-verify.md)用两份原可信摘要按打开的 CAD 逐层复算，定位工件、阶段和不一致的字段；只读。
+[真圆角双孔木板](docs/rounded-board-preview.md)从指定的三个图元核对两孔的真实弧壁、再做先孔后外形的离线分层预览。 桌面可从「加工 → 真圆角双孔木板预览…」[核对净壁与切换深度](docs/rounded-board-desktop.md)，不用调用 MCP。
+
+[双孔板加直刻线](docs/rounded-board-engrave.md)通过内部命令检查整条刻线与真圆角和两孔的净距，分别预览浅刻、孔与外框，不写工程。 桌面也可从「加工 → 真圆角双孔木板刻线预览…」[切换两个阶段和各层深度](docs/rounded-board-engrave-desktop.md)。
+[桌面复核交接清单](docs/paired-plaque-check-desktop.md)位于「加工」菜单；选两份文件并填各自原可信摘要，可直接查看通过的层数或差错位置。
+[木牌两阶段离线审图 SVG](docs/capsule-layer-review.md)由内部命令返回，两阶段可各选一层，并排共用同一工件坐标与比例。桌面可在按图层预览面板[另存这张 SVG](docs/capsule-review-save.md)。
+[配对核验分层木牌的刀路归档](docs/capsule-layer-handoff.md)可对照当前四图层，一次核对独立的刻纹与双孔外框报告的全部深度。
 
 ## 图片逆向描线
 
@@ -72,19 +105,98 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 - `get_image_trace` 按作业 ID 查询。`offset` 和 `limit` 同时用于候选路径和提示的页。状态为 `loaded` 时底图已可显示，可调整选区或参数。状态为 `review` 时可核对分层与提示。
 - `apply_image_trace` 使用当前文档版本、候选的 `review_revision` 及已确认的路径角色。确认后查到 `applied`，用返回图层名传给 `export_dxf(layer_names=...)`。MCP 和桌面使用同一个作业。
 
-## 离线二维加工预览
+### 单行文字排版
 
-桌面「加工」面板、MCP 和 CLI 共用离线二维加工预览，支持分层轮廓、轴对齐矩形口袋、无岛圆形口袋和等直径圆心钻孔。矩形口袋可以仅选外框，也可以加选最多 8 个圆岛。桌面与 MCP 可保存预览工序，编辑引用几何后工序会标为过期。输出限于工序和离线预览数据。 [AI 二维加工预览](docs/ai-cam-preview.md)
+「绘制 → 文字转轮廓」支持输入毫米附加字距，在基线锚点左对齐、居中或右对齐。字高是字体标称高度，对齐按字体的排版宽度而非字形外框；字距默认 0，仍使用字体原有间距。附加字距为非负且不超过字高 16 倍。预览不写工程，确认后生成可撤销、可保存的闭合轮廓，不保留可编辑文字。MCP `create_text_outlines` 使用 `alignment`（`left`/`center`/`right`）、`letter_spacing_mm` 和原有 `baseline_mm`；仍需本机安装指定字体。
 
-MCP 的 `cam_inspect` 可只读预检矩形口袋选区，先返回外框，再按 ID 返回圆岛。
+选中一条开放圆弧，从「绘制 → 沿圆弧布字」按起点、居中或终点排版；可反向。每个字沿局部切线放置，不拉伸、不镜像。排版总宽不能超过弧长，但不会裁掉字形外伸。MCP `create_arc_text_outlines` 用圆弧的 `arc_entity_id`，无需 `baseline_mm`，可传 `reverse`。预览不写，确认只生成轮廓，原弧保留；不支持整圆或任意曲线。
 
-圆形口袋只选一个圆。在「加工 → 二维刀路预览」中选择「圆形口袋：无岛」，设置刀径和步距后计算。MCP 和 CLI 使用 `round_pocket` 模式与 `stepover_mm` 参数。
+## 二维加工预览（开发中）
 
-保存两道以上工序后，可在「加工 → 调整工序顺序」中上移或下移工序，点「确定」后保存工程。MCP 可用 `cam_list` 读取列表和版本，再用 `cam_reorder` 提交全部工序的完整 ID。排序支持撤销和重做，保留各工序的刀路与过期状态。
+主分支已独立验收基础二维轮廓、矩形无岛及多圆岛口袋、等直径圆心钻孔、工序显式排序和无岛圆形口袋，并补充 Windows 桌面回归。仅选轴对齐矩形外框即可预览逐行换向的扫描线；圆岛按需加选。草稿开发分支还包括下列离线功能；验收结果不等于设备通过。
+
+支持桌面「加工」面板和 MCP 的离线二维刀心预览、分层及工序持久化；闭合轮廓可沿用原走向或指定顺、逆时针，也可按工件坐标选最近的既有刀路节点作为起点，包含无岛、同心圆岛及单个偏心圆岛的圆形口袋，已存工序可在原几何变动后显式重算。工序排序显示原序号与可悬停的完整 ID，工程变化后须重开排序窗。无岛圆形口袋在工件和图纸坐标中核对每行步距与刀具余量。详见 [AI 二维加工预览](docs/ai-cam-preview.md)。MCP `cam_audit` 可逐段核对闭环、线上、U/L 单凹口、无岛矩形与[无岛圆形口袋](docs/ai-cam-preview.md#无岛圆形逐段核查070)的刀路线段和屏幕预览动作，并报告理想圆刀相对毛坯四边的余量。[矩形单圆岛](docs/ai-cam-preview.md#矩形单圆岛逐段核查074)另报每段理想刀具余量，[可独立回读归档](docs/ai-cam-preview.md#矩形单圆岛离线审核文件075)。[矩形双圆岛](docs/ai-cam-preview.md#矩形双圆岛逐段核查076)也能逐段复核两岛余量并[另存为可独立复核的报告](docs/ai-cam-preview.md#矩形双圆岛离线审核文件077)；闭环及线上保留真圆弧。[等刀径孔可逐孔核查](docs/ai-cam-preview.md#逐孔核查066)，[支持钻孔离线报告](docs/ai-cam-preview.md#钻孔离线审核文件067)。不生成 NC/ENG，也不控制机床。AI 可用 `list_entities` 按工程版本和图层分页发现导入后的对象 ID，不需要先在画布上选中。[U 形单凹口](docs/ai-cam-preview.md#单矩形凹口的正交口袋060)与 [L 形角缺口](docs/ai-cam-preview.md#l-形角缺口袋063)可在桌面加工面板、MCP 或 CLI 分别预览。[L 形 DXF 验收](docs/corner-pocket-acceptance.md)涵盖逐段核查、工程重开及 R12 原图回读。
+
+MCP `cam_export_audit_json` 可把同一份固定深度预览（含等刀径钻孔、无岛矩形和无岛圆形口袋）的完整核查保存为 [离线审核 JSON](docs/ai-cam-preview.md#保存离线审核报告)，不改工程，不输出机床指令。收到报告后，可用 `cam_verify_audit_json` 独立核查，不需要原工程。
+
+[开放描线源图审核](docs/jdp-open-source-audit.md)可用 MCP `verify_open_chain_source_audit` 把既有离线审核逐层对上 JDP 和毫米 R12 原图；需提供三份文件的可信 SHA-256。只限单条开放直线—真圆弧—直线，不验证设备。
+
+[单线变深剖面](docs/line-engraving-depth-profile.md)通过 MCP `inspect_line_engraving_depth_profile` 在一条直线上按指定比例检查几何深度，不保存工序、不输出机床程序。
+
+[开放折线变深剖面](docs/polyline-engraving-depth-profile.md)通过 MCP `inspect_polyline_engraving_depth_profile` 按累计长度查看深浅，保留每个源顶点；限无弧开放多段线。
+
+[开放真圆弧变深剖面](docs/arc-engraving-depth-profile.md)通过 MCP `inspect_arc_engraving_depth_profile` 按真实弧长查询深度，每段保留弧心、半径与扫角。
+[直弧混合变深剖面](docs/mixed-trace-engraving-depth-profile.md)通过 MCP 按直线和真实弧长核对单条开放图形的深度，保留两个原始接头。
+[四段真弧线稿复核](docs/extended-mixed-trace-depth.md)另支持附加一段直线并保留第三个接头，正反均按真实累计长度计算。
+[双真弧线稿复核](docs/two-arc-trace-depth.md)新增两条分离圆弧带中间直段的离线几何检查，不把两弧简化为直线。
+[四段离线报告对照](docs/extended-trace-offline-audit.md)逐层核对当前同一线稿与已存审核，能识别只在末层出现的尾段偏移。
+[四段报告逐层深度核对](docs/extended-trace-depth-schedule-audit.md)以独立给定的终深和单层上限核对每层，不把同一终深和层数误当作同一方案。
+[四段 JDP 与 R12 对照](docs/jdp-dxf-four-segment-comparison.md)只读核对两份来源的段序、真弧和原接缝，支持整链反向。
+[双真弧 JDP 与 R12 对照](docs/jdp-dxf-two-arc-comparison.md)核对两个源弧和中间直段，只在整链方向唯一通过时报告匹配。
+
+[双真弧离线刀路核对](docs/two-arc-trace-offline-audit.md)逐层检查原形、方向及独立给定的层深；不更改当前工程。
+
+[双真弧原图与审核串验](docs/two-arc-trace-source-handoff.md)把独立 JDP、R12、当前线稿和已有审核对到一起，防止各自合格但拿错工程。
+[原图到审核的贯通核对](docs/extended-trace-source-handoff.md)把两份来源、当前四段线稿和已存离线审核对到一起，防止两边各自合格却拿错工程。
+[直弧混合深度审图](docs/mixed-depth-review-svg.md)可把同一线稿的平面真弧和累计深度放在一张静态 SVG 中，仅供离线核对。
+[离线深度配方](docs/mixed-depth-recipe.md)可另存直弧线稿的工件原点和深度锚点；重开相同工程，核对原图形后再复算。
+[理想 V 槽理论宽度](docs/mixed-v-groove-width.md)可顺同一条直弧线稿复核深度与截面宽度，不推断实际切削。
+[按目标槽宽反算深度](docs/mixed-v-groove-target-width.md)可先指定设计宽度，再用同一模型正算对照，不修改图纸。
+[核对设计槽宽](docs/mixed-v-groove-width-check.md)能报告在哪些位置偏宽、偏窄或落在数值边界，不修改现有深度设计。
+[整段槽宽验收](docs/mixed-v-groove-width-span.md)能定位两端之间的宽峰或窄点，不必事先猜检查位置。
+[多线稿槽宽验收](docs/mixed-v-groove-width-batch.md)在同一工程一次核对最多 8 条独立线稿，保留逐条结果，不改图纸。
+[另存槽宽验收方案](docs/mixed-v-width-review-plan.md)后，重开项目可按原标准复核；线稿几何有改动会明确拦下。
+
+[三工序木雕样板](docs/mixed-wood-sample-acceptance.md)用同一幅 DXF 验证圆袋、钻孔、外轮廓的离线审核和保存重开。移动图纸中的孔，只让对应的钻孔工序过期。 MCP `cam_check_setup` 可按当前工程与版本[预检多工序设置](docs/mixed-wood-sample-acceptance.md#多工序设置预检073)：原点、毛坯、虚拟安全高度不一致或工序过期会阻止通过；刀径不同只提示，不重算刀路、不修改工程。
+
+MCP `check_part_measurements` 可[复核二维图纸尺寸与手填实测值](docs/part-measurement-acceptance.md)：矩形宽高、指定圆孔直径和两圆心距离，按当前工程版本逐项对照明确的毫米公差。未量测不算通过；不改图、不生成机床程序。 可用 `save_part_measurement_report` [另存版本化量测记录](docs/part-measurement-acceptance.md#量测记录文件079)，不覆盖文件，也不把手填数值当成实物合格证明。 空工作区可用 `verify_part_measurement_report` [独立核对记录](docs/part-measurement-acceptance.md#独立回读量测记录080)的误差、判定和可选可信 SHA-256。
+
+### 灰度浮雕高度预览
+
+在「加工 → 灰度浮雕高度预览」打开 8 位不透明灰度 PNG（每边 2–128 像素，文件最多 1 MiB），设定毫米宽、高、黑色 Z 和白色 Z，查看俯视高度图及四角读数。黑到白线性映射 Z，不自动旋转、不重采样，不接受 RGB、透明、16 位或不完整图片。它只用于预览，不把数据写进工程、不输出网格或刀路。MCP `relief_preview` 在项目目录内读取图片，返回毫米采样坐标和逐行 `z_mm`；第一行是上侧 Y=高度，最后一行是下侧 Y=0，X 从左到右递增，两端都落在工件边界。
+
+「加工 → 灰度浮雕剖面」对同样的 PNG 输入两组工件毫米坐标，按起点至终点取 2–512 个等距采样（含两端），显示距离–Z 曲线和读数。MCP `relief_section` 返回 `samples` 中的 `distance_mm`、`xy_mm` 和 `z_mm`；网格间用双线性插值，端点越界或重合时拒绝，不外推、不修改工程。显示的高度范围是本次取样范围，不是曲线的连续极值。
+
+「加工 → 灰度浮雕导出 OBJ」用同一高度图输出三角网格，默认不加底、不封边、不生成刀路。每个像素对应一个顶点，每格两面，按左上到右下剖分；从 +Z 看面为逆时针。OBJ 数字按毫米写入（查看器可能不识别单位注释），网格内按三角面线性变化，不等同于双线性剖面。MCP `relief_export_obj` 另需 `output_path`，输入输出都须在工作区内。请填写新的 .obj 文件名，输出目录须支持同目录硬链接（例如 NTFS）；不覆盖、不改工程。
+
+导出时可选填「底面 Z (mm)」，或通过 MCP 提供 `base_z_mm`。底面 Z 必须在 ±1,000,000 mm 内，且至少比实际最低采样点低 0.000001 mm；工作台用平底和垂直侧壁封闭网格，不修改上表面。留空或省略保持开放。
+
+「加工 → 灰度浮雕网格量测」和 MCP `relief_measure` 共用 OBJ 的三角剖分，不导出、不写工程。报告边界、实际顶部高度范围和上表面积（不含侧壁及底面）。提供有效 `base_z_mm` 时，按每个三角面到平底的线性厚度积分，得到模型体积；未设底面时体积为 `null`，不是 0。
+
+「加工 → 灰度浮雕裁剪 PNG」和 MCP `relief_crop_png` 按左上零基像素 `left_px`、`top_px` 及 `width_px`、`height_px` 生成新的灰度 PNG。每边至少 2 像素，原样保留像素，不缩放、不覆盖。MCP 的 `path` 和 `output_path` 必须在工作区，目标目录须支持硬链接。PNG 不保存毫米定位或 Z 映射；若需保留原步距，新工件尺寸 =（新点数 − 1）× 原步距，读取时沿用原黑白 Z。
+
+「加工 → 灰度浮雕等高线」和 MCP `relief_level_preview` 用给定 `level_z_mm` 与 OBJ 同一三角网格求交。返回毫米 XY 线段、不拼接、不生成图元或刀路。共面三角形只显示区域外边界，不绘制内部边或填充，单点接触不输出。无交线返回空结果；单层超过 4096 段返回错误，请先裁剪，不截断。
+
+在等高线窗口勾选「拼接线段，标出分岔」，或使用 MCP `relief_level_paths`，只沿完全相同的共享端点拼接，分岔处停住，不把邻近点自动吸合。返回每条路径的 `points_mm` 和 `closed`；闭环的首尾点相同，并在 `junctions` 列出分岔的毫米坐标和度数。桌面用橙点标记分岔。不改变原线段命令，也不把路径写入工程。
+
+在同一等高线窗口点「导出二维 DXF」，或调用 MCP `relief_export_level_dxf`（另传 `output_path`），可把无分岔的单层路径输出到新的 R12 DXF 的 `RELIEF_LEVEL_XY` 图层，保留开闭状态和原 XY 数值。文件为二维，选定的 Z 仅随 MCP 结果返回；R12 接收端需明确按毫米导入。空结果或有分岔不导出，不覆盖、不修改工程。
+
+「加工 → 灰度浮雕多高度等高线」可用逗号分隔输入高度，在下拉框逐层查看。MCP `relief_level_batch` 的 `levels_z_mm` 是 1–12 个互不重复的毫米高度，按输入顺序返回，包括无等高线的层。所有层最多 4096 段，超限整次拒绝，不返回截断结果。原图只读取一次，不写文件或工程。
+
+同一窗口的「导出分层二维 DXF」或 MCP `relief_export_batch_dxf`（相同参数外加 `output_path`），将非空高度投影到一个新的 R12 DXF，每个输入位置对应一个短图层名，例如 `RELIEF_Z_01`。结果的 `levels` 按输入顺序列出从 1 起的 `level_index`、精确 `level_z_mm` 和图层名；空层为 `null`，文件中不建空层。原 Z 不写进二维文件，需保留返回的映射；接收端按毫米导入。所有层均空或任一层有分岔则不生成文件，不覆盖、不改变当前工程。
+
+MCP 的 `cam_inspect` 可只读预检矩形口袋的选区，先返回外框，再按 ID 返回明确选中的圆岛。
 
 ## 文件互通
 
 - `.cad.json` 读取 v1、v2 和 v3；含加工预览工序的工程保存为 v3，其余保存为 v2，保留对象 ID。可在「文件 → 导入 JDP 5.21」或用 `import_jdp` 只读迁移已验证的 `0x5021` 二维工程。遇到其他版本或未覆盖的对象时，可先在原版导出 R12 DXF。
+- 「文件 → 预检 JDP 5.21」和 MCP `preflight_jdp` 可只读核查 `0x5021` 文件：分层报告可读图元、阻塞的记录和文件偏移，并把加工等尾部声明单列。即使前 20 条都是同一种问题，仍能定位每个已统计类型的第一处。不会更改工程或部分导入。参见 [JDP 导入预检](docs/jdp-preflight.md)与[合成样件往返验收](docs/jdp-plate-acceptance.md)。导入后可直接保存离线工序并重开，不需要先另存一次图纸；旧稿如误报过期，可核对后显式重算。 JDP 未知曲线的[独立对照样件与观察规约](docs/jdp-curve-reference.md)用于后续原版核对；[只读 DXF 核对器](docs/jdp-curve-reference.md#用只读核对器检查交换-dxf059)可检查这三种对照轮廓的单位、闭合和尺寸，不代表新增兼容。
+- MCP `inspect_jdp_layer_blockers` 可[按确切图层分页定位阻塞对象](docs/jdp-preflight.md#指定图层阻塞定位081)，返回原层序号、父记录字节范围及首个问题；不读未知几何、不导入或生成刀路。
+- MCP `compare_jdp_dxf_primitive` 可[核对 JDP 与 R12 DXF 的一条直线或一个圆](docs/jdp-dxf-primitive-compare.md)，按明确毫米公差检查端点或圆周偏差，不写图纸和刀路。
+- MCP `compare_jdp_dxf_arc` 可[对照 JDP 与 R12 DXF 的独立圆弧](docs/jdp-dxf-arc-compare.md)，区分跨零短弧与共端点的长弧，报告保守毫米上界，不改图纸。
+- MCP `compare_jdp_dxf_rounded_rectangle` 可[对照 JDP 与 R12 DXF 的圆角矩形闭环](docs/jdp-dxf-rounded-rectangle.md)，分四边四角比较原始几何，不按宽高近似或修改工程。
+- [双源圆角木件验收](docs/jdp-rounded-cam-roundtrip.md)从 JDP 和 R12 分别导入，复核顺时针外补偿、三个深度、逐段审核和保存重开。
+- MCP `inspect_rounded_reference_evidence` 按[只读证据清单](docs/jdp-rounded-reference-evidence.md)核对 100×60 R5 样件的双源 SHA-256 与原始几何；不认证来源，不代表实际设备验收。
+- MCP `verify_rounded_reference_toolpath` 可[核对既有的圆角样件离线刀路审核文件](docs/jdp-rounded-toolpath-binding.md)是否属于这两份图纸；按三个深度逐段复算，两份图均须匹配，不重新生成刀路。
+- MCP `compare_jdp_dxf_open_line_arc_chain` 可[只读对照两份开放描线](docs/jdp-dxf-open-chain.md)的直线、真圆弧、直线，允许整链反向，报告首次超差段。
+- [双源沿线验收](docs/jdp-open-cam-roundtrip.md)逐层核对 JDP 或 R12 描线的三段离线刀心、虚拟空移与保存重开，不是设备程序。
+- [沿线审核真弧复核](docs/on-line-arc-readback.md)独立复算半径、带符号扫角和跨层一致性，通过不等于与源图相符。
+- 「文件 → 预检 DXF」和 MCP `preflight_dxf` 在不换工程、不写文件的情况下核对普通 DXF。报告文件单位来源或需显式选择的单位、模型空间类型/图层计数以及不支持的对象；问题示例最多 20 条，类型和图层各限 32 组，其余单列总数。没有有效单位时，尚未做完整的几何检查。选择与正式导入相同的 `source_unit`、`preserve_layer_state`；预检不跳过问题对象，也不自动导入。桌面可在同窗口选择[图块展开、直角旋转和文件里的等比倍率](docs/dxf-translated-blocks.md#桌面确认导入050)，重新预检通过后才可点击「按本次预检设置导入」。
+- MCP 预检与导入可显式传入 [`spline_tolerance_mm`（毫米）](docs/dxf-spline.md)，把支持的开放或闭合二维三次样条转换为保留原图层的折线。开放样条支持部分多跨度曲线；闭合仅接受首尾精确同点的单跨度。默认仍拒绝样条；可先核对预检的近似对象与顶点计数。
+- MCP 也可独立传入 [`ellipse_tolerance_mm`（毫米）](docs/dxf-ellipse.md)，预检及导入标准的二维完整 DXF 椭圆为闭合折线；保留图层和色号，不自动封闭椭圆弧。
+- DXF 椭圆弧另用 [`ellipse_arc_tolerance_mm`](docs/dxf-ellipse.md#开放椭圆弧) 显式导入；如今只支持非绕回的二维弧段，保留原端点和开放状态。
+- MCP 可用 [`flatten_translated_blocks: true`](docs/dxf-translated-blocks.md) 预检及展开只平移的内部二维图块；再给 `allow_quarter_turn_blocks: true` 才允许精确的 90°、180°、270° 旋转；另设 `allow_uniform_scale_blocks: true` 可按文件里严格一致的正 XY 倍率展开。两个选项互不替代。不支持的引用阻止整图。参见[混合倍率四孔板离线验收](docs/rotated-block-plate-acceptance.md#混合倍率四孔板053)。
+- [曲边工件离线验收样件](docs/curved-part-acceptance.md)演示从 DXF 曲线导入、闭合外框到核对补偿和回读工程；不产生上机程序。
 - DXF 支持二维直线、圆、圆弧和带凸度的二维多段线。工作台的 R12 导出使用毫米、GBK 和 Windows CRLF。原版导入时选择毫米，关闭自动连接断点，放于原始位置。
 - 桌面导入保留 DXF 图层状态。Codex 调用 `import_dxf` 时传 `preserve_layer_state: true` 可保留隐藏、冻结和锁定。JDPaint 5.21 会把 DXF 冻结层保存为隐藏层，图层名、颜色和几何仍可读回。
 - Codex 文件命令限项目内路径。保存副本和导出需要新的文件名。每个项目同时连接一个工作台窗口。

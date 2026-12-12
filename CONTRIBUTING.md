@@ -18,7 +18,7 @@ git switch -c feat/my-change upstream/main
 
 ## 提交与合并
 
-1. 运行 [README](README.md#测试与版本维护) 中的 Windows 测试，更新与改动相关的说明。
+1. 按[主线回归门槛](docs/acceptance-regression-gates.md)为新功能列出适用的用例和不适用的理由，运行 [README](README.md#测试与版本维护) 中的 Windows 测试，更新与改动相关的说明。
 2. 提交并推送开发分支，然后创建目标为 `RTD-com/engraving-workbench:main` 的 Pull Request。
 3. 按模板写明改动、验证方式和对现有行为的影响。合并前核对 `Windows regression` 已通过，有同伴参与时请对方审阅。
 4. 合并后只运行 Windows 回归；准备发布时，再从 Actions 手动运行 `main` 的 `Windows tests and release`。手动运行通过测试后，才根据提交类型更新版本并发布 Release。使用压缩合并时，PR 标题可用作合并提交的说明。`feat:` 提升次版本，`fix:`、`docs:` 等提升修订版本，带 `!` 或 `BREAKING CHANGE` 的变更提升主版本。

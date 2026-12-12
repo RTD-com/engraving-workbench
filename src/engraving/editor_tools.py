@@ -32,6 +32,7 @@ class EditorTools:
         self.window._action(draw, "连续闭合轮廓", lambda: self.draw_polyline(True))
         self.window._action(draw, "正多边形", self.add_polygon)
         self.window._action(draw, "文字转轮廓", self.add_text)
+        self.window._action(draw, "沿圆弧布字", self.add_arc_text)
         contours = edit.addMenu("轮廓")
         for title, callback in (
             ("拼接", self.join), ("闭合", self.close), ("断口检查", self.inspect), ("编辑节点", self.edit_node),
@@ -504,12 +505,41 @@ class EditorTools:
             font.setAccessibleName("本机字体")
             form.addRow("本机字体", font)
             height = self._line(form, "字高 (mm)", 10)
-            origin = self._point(dialog, form, guard, "基线起点")
+            spacing = self._line(form, "附加字距 (mm)", 0)
+            alignment = self._choice(form, "基线对齐", [("左对齐", "left"), ("居中", "center"), ("右对齐", "right")])
+            origin = self._point(dialog, form, guard, "基线锚点")
             return lambda preview: self.commands.create_text_outlines(
                 content.text(), font.currentFont().family(), float(height.text()), origin(),
+                alignment=alignment.currentData(), letter_spacing_mm=float(spacing.text()),
                 layer=self.window.active_layer(), preview=preview, **guard
             )
         self._show("文字转轮廓", configure, preview=True)
+
+    def add_arc_text(self):
+        selected = self._selection()
+        if not selected:
+            return
+        guide_id = selected[0]
+        if self.commands.get_entity(self.commands.document.id, guide_id)["type"] != "ARC":
+            self.window.status.setText("请选择一条圆弧作为文字基线。")
+            return
+
+        def configure(_dialog, form, guard):
+            content = self._line(form, "单行文字")
+            font = QFontComboBox()
+            font.setAccessibleName("本机字体")
+            form.addRow("本机字体", font)
+            height = self._line(form, "字高 (mm)", 10)
+            spacing = self._line(form, "附加字距 (mm)", 0)
+            alignment = self._choice(form, "圆弧对齐", [("沿起点", "left"), ("居中", "center"), ("沿终点", "right")])
+            reverse = QCheckBox("反向沿弧布字")
+            form.addRow(reverse)
+            return lambda preview: self.commands.create_arc_text_outlines(
+                content.text(), font.currentFont().family(), float(height.text()), guide_id,
+                alignment=alignment.currentData(), letter_spacing_mm=float(spacing.text()),
+                reverse=reverse.isChecked(), layer=self.window.active_layer(), preview=preview, **guard
+            )
+        self._show("沿圆弧布字", configure, preview=True, fit_preview=True)
 
     def polar(self):
         selected = self._selection()

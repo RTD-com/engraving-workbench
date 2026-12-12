@@ -4,8 +4,9 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
 import json
+from itertools import islice
 from math import cos, dist, fsum, radians, sin
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Callable
 from uuid import uuid4
 
@@ -17,7 +18,8 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, constructions, contours, drawing_curves, regions, storage
+from . import arc_constructions, cam, cam_audit, constructions, contours, drawing_curves, part_measurements, regions, storage
+from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -27,19 +29,54 @@ from .segments import EPSILON, arc_through, is_closed, segments_of
 if TYPE_CHECKING:
     from .trace_session import TraceSession
 
+ENTITY_PAGE_LIMIT = 100
+MAX_SAVED_CAM_OPERATIONS = 100
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
-FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace"}
+DUAL_FILE_TOOLS = {
+    "compare_jdp_dxf_primitive", "compare_jdp_dxf_arc", "compare_jdp_dxf_rounded_rectangle",
+    "compare_jdp_dxf_open_line_arc_chain",
+}
+FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
+# Preserve these literal workspace-relative names for their own file checks.
+RAW_WORKSPACE_FILE_TOOLS = {
+    "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
+    "verify_extended_trace_offline_audit", "compare_jdp_dxf_extended_open_chain",
+    "verify_extended_trace_offline_depth_schedule",
+    "verify_extended_trace_source_handoff", "verify_two_arc_trace_source_handoff",
+    "compare_jdp_dxf_two_arc_open_chain", "verify_two_arc_trace_offline_audit",
+    "verify_capsule_plate_offline_audit", "verify_capsule_semicircle_handoff", "verify_capsule_plate_layer_handoff",
+    "save_paired_plaque_setup", "inspect_saved_paired_plaque_setup", "render_paired_plaque_setup_review",
+    "save_paired_plaque_check", "verify_saved_paired_plaque_check",
+}
+FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
-    "get_document", "get_selection", "get_entity", "measure_bounds",
-    "create_line", "create_circle", "create_polyline", "move_entities", "undo", "redo",
+    "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
+    "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
+    "save_part_measurement_report", "inspect_line_engraving_depth_profile",
+    "inspect_polyline_engraving_depth_profile", "inspect_arc_engraving_depth_profile",
+    "inspect_mixed_trace_engraving_depth_profile", "inspect_extended_mixed_trace_depth_profile",
+    "inspect_two_arc_trace_depth_profile",
+    "render_mixed_trace_engraving_depth_review",
+    "save_mixed_trace_depth_recipe", "inspect_saved_mixed_trace_depth_recipe",
+    "inspect_mixed_trace_v_groove_width", "inspect_mixed_trace_v_groove_target_width",
+    "check_mixed_trace_v_groove_width_targets", "check_mixed_trace_v_groove_width_span",
+    "check_mixed_trace_v_groove_width_batch",
+    "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "create_capsule_outline", "create_capsule_mounting_plate", "check_capsule_mounting_clearance", "move_capsule_mounting_holes",
+    "preview_rounded_board_holes_then_profile", "preview_rounded_board_engrave_then_profile",
+    "resize_capsule_mounting_outline", "preview_capsule_plate_engrave_then_profile",
+    "preview_capsule_plate_multiline_then_profile", "preview_capsule_plate_polyline_then_profile",
+    "preview_capsule_plate_semicircle_then_profile", "preview_capsule_plate_line_arc_then_profile",
+    "preview_capsule_plate_by_role_layers", "preview_capsule_plate_batch_by_role_layers",
+    "render_capsule_plate_layer_review", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "offset_contours", "boolean_contours", "list_layers", "create_layer", "update_layer", "delete_layer",
-    "set_entity_style", "measure_geometry", "create_text_outlines", "array_polar", "distribute_entities",
-    "check_layout_frame", "cam_inspect", "cam_preview", "cam_commit", "cam_get", "cam_list", "cam_reorder",
+    "set_entity_style", "measure_geometry", "create_text_outlines", "create_arc_text_outlines", "array_polar", "distribute_entities",
+    "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_export_audit_json", "cam_commit", "cam_get", "cam_list", "cam_check_setup", "cam_reorder", "cam_delete",
+    "cam_refresh_preview", "cam_refresh_commit",
 } | TRACE_TOOLS
 
 
@@ -56,6 +93,109 @@ class Commands:
     def _changed(self) -> None:
         if self.on_change is not None:
             self.on_change()
+
+    def relief_preview(self, path: Path | str, width_mm, height_mm, z_min_mm, z_max_mm) -> dict:
+        from .relief import heightfield
+
+        return heightfield(Path(path), width_mm, height_mm, z_min_mm, z_max_mm)
+
+    def relief_section(self, path: Path | str, width_mm, height_mm, z_min_mm, z_max_mm,
+                       start_mm, end_mm, sample_count: int = 51) -> dict:
+        from .relief import line_section
+
+        field = self.relief_preview(path, width_mm, height_mm, z_min_mm, z_max_mm)
+        return line_section(field, start_mm, end_mm, sample_count)
+
+    def relief_export_obj(self, path: Path | str, output_path: Path | str,
+                          width_mm, height_mm, z_min_mm, z_max_mm, *, base_z_mm=None) -> dict:
+        from .relief import export_surface_obj
+
+        field = self.relief_preview(path, width_mm, height_mm, z_min_mm, z_max_mm)
+        return export_surface_obj(field, Path(output_path), base_z_mm=base_z_mm)
+
+    def relief_measure(self, path: Path | str, width_mm, height_mm, z_min_mm, z_max_mm,
+                       *, base_z_mm=None) -> dict:
+        from .relief import measure_surface
+
+        field = self.relief_preview(path, width_mm, height_mm, z_min_mm, z_max_mm)
+        return measure_surface(field, base_z_mm=base_z_mm)
+
+    def relief_crop_png(self, path: Path | str, output_path: Path | str,
+                        left_px: int, top_px: int, width_px: int, height_px: int) -> dict:
+        from .relief import crop_gray_png
+
+        return crop_gray_png(Path(path), Path(output_path), left_px=left_px, top_px=top_px,
+                             width_px=width_px, height_px=height_px)
+
+    def relief_level_preview(self, path: Path | str, width_mm, height_mm, z_min_mm, z_max_mm, level_z_mm) -> dict:
+        from .relief import level_segments
+
+        field = self.relief_preview(path, width_mm, height_mm, z_min_mm, z_max_mm)
+        return level_segments(field, level_z_mm)
+
+    def relief_level_paths(self, path: Path | str, width_mm, height_mm, z_min_mm, z_max_mm, level_z_mm) -> dict:
+        from .relief import stitch_level_segments
+
+        result = self.relief_level_preview(path, width_mm, height_mm, z_min_mm, z_max_mm, level_z_mm)
+        return stitch_level_segments(result)
+
+    def relief_export_level_dxf(self, path: Path | str, output_path: Path | str,
+                                width_mm, height_mm, z_min_mm, z_max_mm, level_z_mm) -> dict:
+        result = self.relief_level_paths(path, width_mm, height_mm, z_min_mm, z_max_mm, level_z_mm)
+        if result["junctions"]:
+            raise WorkbenchError("RELIEF_LEVEL_BRANCHES", "该高度有分岔；不导出。请预览分岔或选择其他高度。")
+        if not result["paths"]:
+            raise WorkbenchError("RELIEF_LEVEL_EMPTY", "该高度没有可导出的等高线。")
+        layer = "RELIEF_LEVEL_XY"
+        entities = []
+        for i, item in enumerate(result["paths"]):
+            closed = item["closed"]
+            points = item["points_mm"][:-1] if closed else item["points_mm"]
+            entities.append(Entity(f"level-{i}", make_polyline(points, closed), layer))
+        drawing = Drawing((Layer("0"), Layer(layer)), tuple(entities))
+        # Resolve only the parent; the storage writer rejects an occupied leaf.
+        requested = Path(output_path)
+        destination = requested.parent.resolve() / requested.name
+        size = storage.export_dxf(drawing, destination)
+        return {"path": str(destination), "format": "dxf-r12", "units": "mm", "projection": "xy",
+                "level_z_mm": result["level_z_mm"], "layer": layer, "path_count": len(entities),
+                "closed_count": sum(item["closed"] for item in result["paths"]), "bytes_written": size}
+
+    def relief_level_batch(self, path: Path | str, width_mm, height_mm, z_min_mm, z_max_mm, levels_z_mm) -> dict:
+        from .relief import level_batch
+
+        field = self.relief_preview(path, width_mm, height_mm, z_min_mm, z_max_mm)
+        return level_batch(field, levels_z_mm)
+
+    def relief_export_batch_dxf(self, path: Path | str, output_path: Path | str,
+                                width_mm, height_mm, z_min_mm, z_max_mm, levels_z_mm) -> dict:
+        result = self.relief_level_batch(path, width_mm, height_mm, z_min_mm, z_max_mm, levels_z_mm)
+        layers = [Layer("0")]
+        entities = []
+        mapping = []
+        for index, row in enumerate(result["levels"], start=1):
+            z = row["level_z_mm"]
+            if row["junctions"]:
+                raise WorkbenchError("RELIEF_LEVEL_BRANCHES", f"第 {index} 层（Z = {z!r} mm）有分岔；不导出任何层。")
+            paths = row["paths"]
+            layer = f"RELIEF_Z_{index:02d}" if paths else None
+            mapping.append({"level_index": index, "level_z_mm": z, "layer": layer,
+                            "path_count": len(paths), "closed_count": sum(item["closed"] for item in paths)})
+            if layer is None:
+                continue
+            layers.append(Layer(layer))
+            for i, item in enumerate(paths):
+                closed = item["closed"]
+                points = item["points_mm"][:-1] if closed else item["points_mm"]
+                entities.append(Entity(f"level-{index}-{i}", make_polyline(points, closed), layer))
+        if not entities:
+            raise WorkbenchError("RELIEF_LEVEL_EMPTY", "所有高度均无可导出的等高线。")
+        requested = Path(output_path)
+        destination = requested.parent.resolve() / requested.name
+        size = storage.export_dxf(Drawing(tuple(layers), tuple(entities)), destination)
+        return {"path": str(destination), "format": "dxf-r12", "units": "mm", "projection": "xy",
+                "levels": mapping, "level_count": len(mapping), "exported_layer_count": len(layers) - 1,
+                "path_count": len(entities), "bytes_written": size}
 
     def get_document(self) -> dict:
         doc = self.document
@@ -88,13 +228,44 @@ class Commands:
         if self._write_guard(document_id, expected_revision).dirty:
             raise WorkbenchError("UNSAVED_CHANGES", "先保存当前编辑，再打开其他图纸。")
 
+    def preflight_dxf(self, path: Path | str, source_unit: str | None = None, *,
+                      preserve_layer_state: bool = False, spline_tolerance_mm: float | None = None,
+                      ellipse_tolerance_mm: float | None = None,
+                      ellipse_arc_tolerance_mm: float | None = None,
+                      flatten_translated_blocks: bool = False,
+                      allow_quarter_turn_blocks: bool = False,
+                      allow_uniform_scale_blocks: bool = False) -> dict:
+        if type(preserve_layer_state) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "保留图层状态需要布尔值。")
+        return storage.preflight_dxf(Path(path), source_unit, preserve_layer_state=preserve_layer_state,
+                                     spline_tolerance_mm=spline_tolerance_mm, ellipse_tolerance_mm=ellipse_tolerance_mm,
+                                     ellipse_arc_tolerance_mm=ellipse_arc_tolerance_mm,
+                                     flatten_translated_blocks=flatten_translated_blocks,
+                                     allow_quarter_turn_blocks=allow_quarter_turn_blocks,
+                                     allow_uniform_scale_blocks=allow_uniform_scale_blocks)
+
     def import_dxf(self, path: Path | str, *, document_id: str, expected_revision: int,
-                   source_unit: str | None = None, preserve_layer_state: bool = False) -> dict:
+                   source_unit: str | None = None, preserve_layer_state: bool = False,
+                   spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None,
+                   ellipse_arc_tolerance_mm: float | None = None,
+                   flatten_translated_blocks: bool = False,
+                   allow_quarter_turn_blocks: bool = False,
+                   allow_uniform_scale_blocks: bool = False,
+                   _previewed_source_sha256: str | None = None) -> dict:
         self._replace_guard(document_id, expected_revision)
         if type(preserve_layer_state) is not bool:
             raise WorkbenchError("INVALID_ARGUMENT", "保留图层状态需要布尔值。")
         source = Path(path).resolve()
-        drawing = storage.read_dxf(source, source_unit, preserve_layer_state=preserve_layer_state)
+        if _previewed_source_sha256 is not None:
+            storage.require_dxf_source(source, _previewed_source_sha256)
+        drawing = storage.read_dxf(source, source_unit, preserve_layer_state=preserve_layer_state,
+                                   spline_tolerance_mm=spline_tolerance_mm, ellipse_tolerance_mm=ellipse_tolerance_mm,
+                                   ellipse_arc_tolerance_mm=ellipse_arc_tolerance_mm,
+                                   flatten_translated_blocks=flatten_translated_blocks,
+                                   allow_quarter_turn_blocks=allow_quarter_turn_blocks,
+                                   allow_uniform_scale_blocks=allow_uniform_scale_blocks)
+        if _previewed_source_sha256 is not None:
+            storage.require_dxf_source(source, _previewed_source_sha256)
         self.document = Document(drawing, source_path=source)
         self._changed()
         return self.get_document()
@@ -106,6 +277,199 @@ class Commands:
         self.document = Document(drawing, source_path=source, project_path=source)
         self._changed()
         return self.get_document()
+
+    def preflight_jdp(self, path: Path | str, source_unit: str | None = None) -> dict:
+        from .jdp import preflight_jdp
+
+        return preflight_jdp(Path(path), source_unit)
+
+    def inspect_jdp_layer_blockers(self, path: Path | str, layer: str, *, offset: int = 0,
+                                   limit: int = JDP_BLOCKER_DEFAULT_PAGE) -> dict:
+        from .jdp import inspect_jdp_layer_blockers
+
+        return inspect_jdp_layer_blockers(Path(path), layer, offset=offset, limit=limit)
+
+    def compare_jdp_dxf_primitive(self, jdp_path: Path | str, dxf_path: Path | str, *,
+                                  jdp_layer: str, dxf_layer: str, tolerance_mm: float,
+                                  dxf_source_unit: str | None = None) -> dict:
+        from .jdp_dxf_compare import compare_jdp_dxf_primitive
+
+        return compare_jdp_dxf_primitive(Path(jdp_path), Path(dxf_path), jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+                                        tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit)
+
+    def compare_jdp_dxf_arc(self, jdp_path: Path | str, dxf_path: Path | str, *,
+                            jdp_layer: str, dxf_layer: str, tolerance_mm: float,
+                            dxf_source_unit: str | None = None) -> dict:
+        from .jdp_dxf_compare import compare_jdp_dxf_arc
+
+        return compare_jdp_dxf_arc(Path(jdp_path), Path(dxf_path), jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+                                  tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit)
+
+    def compare_jdp_dxf_rounded_rectangle(self, jdp_path: Path | str, dxf_path: Path | str, *,
+                                          jdp_layer: str, dxf_layer: str, tolerance_mm: float,
+                                          dxf_source_unit: str | None = None) -> dict:
+        from .jdp_dxf_rectangle import compare_jdp_dxf_rounded_rectangle
+
+        return compare_jdp_dxf_rounded_rectangle(
+            Path(jdp_path), Path(dxf_path), jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+            tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit,
+        )
+
+    def compare_jdp_dxf_open_line_arc_chain(self, jdp_path: Path | str, dxf_path: Path | str, *,
+                                            jdp_layer: str, dxf_layer: str, tolerance_mm: float,
+                                            dxf_source_unit: str | None = None) -> dict:
+        from .jdp_dxf_open_chain import compare_jdp_dxf_open_line_arc_chain
+
+        return compare_jdp_dxf_open_line_arc_chain(
+            Path(jdp_path), Path(dxf_path), jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+            tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit,
+        )
+
+    def compare_jdp_dxf_extended_open_chain(
+        self, *, workspace: Path, jdp_path: str, dxf_path: str, jdp_layer: str, dxf_layer: str,
+        dxf_source_unit: str, expected_jdp_sha256: str, expected_dxf_sha256: str,
+    ) -> dict:
+        from .jdp_dxf_extended_chain import compare_jdp_dxf_extended_open_chain
+
+        return compare_jdp_dxf_extended_open_chain(
+            workspace, jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+            dxf_source_unit=dxf_source_unit, expected_jdp_sha256=expected_jdp_sha256,
+            expected_dxf_sha256=expected_dxf_sha256,
+        )
+
+    def compare_jdp_dxf_two_arc_open_chain(
+        self, *, workspace: Path, jdp_path: str, dxf_path: str, jdp_layer: str, dxf_layer: str,
+        dxf_source_unit: str, expected_jdp_sha256: str, expected_dxf_sha256: str,
+    ) -> dict:
+        from .jdp_dxf_two_arc_chain import compare_jdp_dxf_two_arc_open_chain
+
+        return compare_jdp_dxf_two_arc_open_chain(
+            workspace, jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+            dxf_source_unit=dxf_source_unit, expected_jdp_sha256=expected_jdp_sha256,
+            expected_dxf_sha256=expected_dxf_sha256,
+        )
+
+    def inspect_rounded_reference_evidence(self, path: str, *, workspace: Path) -> dict:
+        from .jdp_rounded_evidence import inspect_rounded_reference_evidence
+
+        return inspect_rounded_reference_evidence(workspace, path)
+
+    def verify_rounded_reference_toolpath(self, path: str, audit_path: str, expected_audit_sha256: str, *,
+                                          workspace: Path) -> dict:
+        from .jdp_rounded_toolpath import verify_rounded_reference_toolpath
+
+        return verify_rounded_reference_toolpath(workspace, path=path, audit_path=audit_path,
+                                                 expected_audit_sha256=expected_audit_sha256)
+
+    def verify_open_chain_source_audit(
+        self, jdp_path: str, dxf_path: str, audit_path: str, *, jdp_layer: str, dxf_layer: str,
+        expected_jdp_sha256: str, expected_dxf_sha256: str, expected_audit_sha256: str, workspace: Path,
+    ) -> dict:
+        from .jdp_open_audit import verify_open_chain_source_audit
+
+        return verify_open_chain_source_audit(
+            workspace, jdp_path=jdp_path, dxf_path=dxf_path, audit_path=audit_path,
+            jdp_layer=jdp_layer, dxf_layer=dxf_layer, expected_jdp_sha256=expected_jdp_sha256,
+            expected_dxf_sha256=expected_dxf_sha256, expected_audit_sha256=expected_audit_sha256,
+        )
+
+    def verify_extended_trace_offline_audit(
+        self, *, workspace: Path, document_id: str, expected_revision: int, entity_id: str,
+        audit_path: str, expected_audit_sha256: str, expected_work_origin_mm,
+    ) -> dict:
+        from .extended_trace_audit import verify_extended_trace_audit
+
+        if type(entity_id) is not str or not 1 <= len(entity_id) <= part_measurements.MAX_ENTITY_ID_LENGTH:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一个稳定的四段线稿对象 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        entity, = self._entities(doc, [entity_id])
+        result = verify_extended_trace_audit(
+            workspace, geometry=entity.geometry, entity_id=entity_id, audit_path=audit_path,
+            expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
+        )
+        self._write_guard(document_id, expected_revision)
+        return {"document_id": doc.id, "revision": doc.revision, **result}
+
+    def verify_extended_trace_offline_depth_schedule(
+        self, *, workspace: Path, document_id: str, expected_revision: int, entity_id: str,
+        audit_path: str, expected_audit_sha256: str, expected_work_origin_mm,
+        expected_final_depth_mm: float, expected_max_stepdown_mm: float,
+    ) -> dict:
+        from .extended_trace_depth_schedule import expected_depth_schedule, verify_depth_schedule
+
+        self._write_guard(document_id, expected_revision)
+        expected = expected_depth_schedule(expected_final_depth_mm, expected_max_stepdown_mm)
+        verified = self.verify_extended_trace_offline_audit(
+            workspace=workspace, document_id=document_id, expected_revision=expected_revision, entity_id=entity_id,
+            audit_path=audit_path, expected_audit_sha256=expected_audit_sha256,
+            expected_work_origin_mm=expected_work_origin_mm,
+        )
+        return verify_depth_schedule(verified, expected)
+
+    def verify_two_arc_trace_offline_audit(
+        self, *, workspace: Path, document_id: str, expected_revision: int, entity_id: str,
+        audit_path: str, expected_audit_sha256: str, expected_work_origin_mm,
+        expected_final_depth_mm: float, expected_max_stepdown_mm: float,
+    ) -> dict:
+        from .two_arc_trace_audit import verify_two_arc_trace_audit
+
+        if type(entity_id) is not str or not 1 <= len(entity_id) <= part_measurements.MAX_ENTITY_ID_LENGTH:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一个开放双真弧线稿的稳定对象 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        entity, = self._entities(doc, [entity_id])
+        result = verify_two_arc_trace_audit(
+            workspace, geometry=entity.geometry, entity_id=entity_id, audit_path=audit_path,
+            expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
+            expected_final_depth_mm=expected_final_depth_mm, expected_max_stepdown_mm=expected_max_stepdown_mm,
+        )
+        self._write_guard(document_id, expected_revision)
+        return {"document_id": doc.id, "revision": doc.revision, **result}
+
+    def verify_extended_trace_source_handoff(
+        self, *, workspace: Path, document_id: str, expected_revision: int, entity_id: str,
+        jdp_path: str, dxf_path: str, jdp_layer: str, dxf_layer: str, dxf_source_unit: str,
+        expected_jdp_sha256: str, expected_dxf_sha256: str, audit_path: str, expected_audit_sha256: str,
+        expected_work_origin_mm, expected_final_depth_mm: float, expected_max_stepdown_mm: float,
+    ) -> dict:
+        from .extended_trace_handoff import verify_extended_trace_handoff
+
+        if type(entity_id) is not str or not 1 <= len(entity_id) <= part_measurements.MAX_ENTITY_ID_LENGTH:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一个稳定的四段线稿对象 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        entity, = self._entities(doc, [entity_id])
+        result = verify_extended_trace_handoff(
+            workspace, geometry=entity.geometry, entity_id=entity_id,
+            jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+            dxf_source_unit=dxf_source_unit, expected_jdp_sha256=expected_jdp_sha256,
+            expected_dxf_sha256=expected_dxf_sha256, audit_path=audit_path, expected_audit_sha256=expected_audit_sha256,
+            expected_work_origin_mm=expected_work_origin_mm, expected_final_depth_mm=expected_final_depth_mm,
+            expected_max_stepdown_mm=expected_max_stepdown_mm,
+        )
+        self._write_guard(document_id, expected_revision)
+        return {"document_id": doc.id, "revision": doc.revision, **result}
+
+    def verify_two_arc_trace_source_handoff(
+        self, *, workspace: Path, document_id: str, expected_revision: int, entity_id: str,
+        jdp_path: str, dxf_path: str, jdp_layer: str, dxf_layer: str, dxf_source_unit: str,
+        expected_jdp_sha256: str, expected_dxf_sha256: str, audit_path: str, expected_audit_sha256: str,
+        expected_work_origin_mm, expected_final_depth_mm: float, expected_max_stepdown_mm: float,
+    ) -> dict:
+        from .two_arc_trace_handoff import verify_two_arc_trace_handoff
+
+        if type(entity_id) is not str or not 1 <= len(entity_id) <= part_measurements.MAX_ENTITY_ID_LENGTH:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一个稳定的双真弧线稿对象 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        entity, = self._entities(doc, [entity_id])
+        result = verify_two_arc_trace_handoff(
+            workspace, geometry=entity.geometry, entity_id=entity_id,
+            jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+            dxf_source_unit=dxf_source_unit, expected_jdp_sha256=expected_jdp_sha256,
+            expected_dxf_sha256=expected_dxf_sha256, audit_path=audit_path, expected_audit_sha256=expected_audit_sha256,
+            expected_work_origin_mm=expected_work_origin_mm, expected_final_depth_mm=expected_final_depth_mm,
+            expected_max_stepdown_mm=expected_max_stepdown_mm,
+        )
+        self._write_guard(document_id, expected_revision)
+        return {"document_id": doc.id, "revision": doc.revision, **result}
 
     def import_jdp(self, path: Path | str, *, document_id: str, expected_revision: int,
                    source_unit: str | None = None) -> dict:
@@ -142,6 +506,27 @@ class Commands:
         return {"document_id": doc.id, "revision": doc.revision,
                 "count": len(entities), "entities": entities}
 
+    def list_entities(self, document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50,
+                      layer: str | None = None) -> dict:
+        """Bounded inventory in drawing order, independent of the desktop selection."""
+        doc = self._write_guard(document_id, expected_revision)
+        if (type(offset) is not int or offset < 0 or type(limit) is not int
+                or not 1 <= limit <= ENTITY_PAGE_LIMIT):
+            raise WorkbenchError("INVALID_ARGUMENT", f"分页起点为非负整数，每页 1 至 {ENTITY_PAGE_LIMIT} 个。")
+        if layer is not None and (not isinstance(layer, str) or not layer.strip()):
+            raise WorkbenchError("INVALID_ARGUMENT", "图层名称必须为非空文字。")
+        drawing = doc.drawing
+        key = self._find_layer(doc, layer).name.casefold() if layer is not None else None
+        pool = (entity for entity in drawing.entities if key is None or entity.layer.casefold() == key)
+        # Limit islice arguments even if the caller supplies an arbitrarily large offset.
+        start = min(offset, len(drawing.entities))
+        page = list(islice(pool, start, start + limit + 1))
+        more = len(page) > limit
+        return {"document_id": doc.id, "revision": doc.revision, "offset": offset,
+                "next_offset": offset + limit if more else None,
+                "entities": [{"id": entity.id, "type": geometry_type(entity.geometry), "layer": entity.layer}
+                             for entity in page[:limit]]}
+
     def get_entity(self, document_id: str, entity_id: str) -> dict:
         doc = self._check(document_id)
         return self._entities(doc, [entity_id])[0].as_dict()
@@ -160,6 +545,284 @@ class Commands:
         bounds = combined_bounds(item.geometry for item in entities)
         return {"document_id": doc.id, "revision": doc.revision, "units": "mm",
                 "count": len(entities), "bounds": bounds.as_dict() if bounds is not None else None}
+
+    def check_part_measurements(self, *, document_id: str, expected_revision: int,
+                                units: str, checks: list[dict]) -> dict:
+        if not isinstance(document_id, str) or not document_id:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要当前工程 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        report = part_measurements.compare(doc.drawing.entities, units, checks)
+        return {"document_id": doc.id, "revision": doc.revision, **report}
+
+    def inspect_line_engraving_depth_profile(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, anchors: list[dict], sample_fractions: list[float] | None = None,
+    ) -> dict:
+        from .line_depth_profile import inspect_line
+
+        if not isinstance(entity_id, str) or not entity_id or len(entity_id) > part_measurements.MAX_ENTITY_ID_LENGTH:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一条直线的稳定对象 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        entity, = self._entities(doc, [entity_id])
+        result = inspect_line(entity.geometry, work_origin_mm=work_origin_mm, anchors=anchors,
+                              sample_fractions=sample_fractions)
+        return {"document_id": doc.id, "revision": doc.revision, "entity_id": entity.id, **result}
+
+    def inspect_polyline_engraving_depth_profile(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, anchors: list[dict], sample_fractions: list[float] | None = None,
+    ) -> dict:
+        from .polyline_depth_profile import inspect_polyline
+
+        if not isinstance(entity_id, str) or not entity_id or len(entity_id) > part_measurements.MAX_ENTITY_ID_LENGTH:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一条开放多段线的稳定对象 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        entity, = self._entities(doc, [entity_id])
+        result = inspect_polyline(entity.geometry, work_origin_mm=work_origin_mm, anchors=anchors,
+                                  sample_fractions=sample_fractions)
+        return {"document_id": doc.id, "revision": doc.revision, "entity_id": entity.id, **result}
+
+    def inspect_arc_engraving_depth_profile(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, anchors: list[dict], sample_fractions: list[float] | None = None,
+    ) -> dict:
+        from .arc_depth_profile import inspect_arc
+
+        if not isinstance(entity_id, str) or not entity_id or len(entity_id) > part_measurements.MAX_ENTITY_ID_LENGTH:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一条开放圆弧的稳定对象 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        entity, = self._entities(doc, [entity_id])
+        result = inspect_arc(entity.geometry, work_origin_mm=work_origin_mm, anchors=anchors,
+                             sample_fractions=sample_fractions)
+        return {"document_id": doc.id, "revision": doc.revision, "entity_id": entity.id, **result}
+
+    def inspect_mixed_trace_engraving_depth_profile(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, anchors: list[dict], sample_fractions: list[float] | None = None,
+    ) -> dict:
+        from .mixed_trace_depth_profile import inspect_mixed_trace
+
+        if not isinstance(entity_id, str) or not entity_id or len(entity_id) > part_measurements.MAX_ENTITY_ID_LENGTH:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一条开放直弧混合多段线的稳定对象 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        entity, = self._entities(doc, [entity_id])
+        result = inspect_mixed_trace(
+            entity.geometry, work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions,
+        )
+        return {"document_id": doc.id, "revision": doc.revision, "entity_id": entity.id, **result}
+
+    def inspect_extended_mixed_trace_depth_profile(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, anchors: list[dict], sample_fractions: list[float] | None = None,
+    ) -> dict:
+        from .extended_mixed_trace_depth import inspect_extended_mixed_trace
+
+        if not isinstance(entity_id, str) or not entity_id or len(entity_id) > part_measurements.MAX_ENTITY_ID_LENGTH:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一条开放四段直弧线稿的稳定对象 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        entity, = self._entities(doc, [entity_id])
+        result = inspect_extended_mixed_trace(
+            entity.geometry, work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions,
+        )
+        return {"document_id": doc.id, "revision": doc.revision, "entity_id": entity.id, **result}
+
+    def inspect_two_arc_trace_depth_profile(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, anchors: list[dict], sample_fractions: list[float] | None = None,
+    ) -> dict:
+        from .two_arc_trace_depth import inspect_two_arc_trace
+
+        if type(entity_id) is not str or not 1 <= len(entity_id) <= part_measurements.MAX_ENTITY_ID_LENGTH:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一条开放双圆弧线稿的稳定对象 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        entity, = self._entities(doc, [entity_id])
+        result = inspect_two_arc_trace(
+            entity.geometry, work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions,
+        )
+        return {"document_id": doc.id, "revision": doc.revision, "entity_id": entity.id, **result}
+
+    def render_mixed_trace_engraving_depth_review(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, anchors: list[dict], sample_fractions: list[float] | None = None,
+    ) -> dict:
+        from .mixed_depth_review import render_review
+
+        report = self.inspect_mixed_trace_engraving_depth_profile(
+            document_id=document_id, expected_revision=expected_revision, entity_id=entity_id,
+            work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions,
+        )
+        return render_review(report)
+
+    def inspect_mixed_trace_v_groove_width(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, anchors: list[dict], cone: dict, sample_fractions: list[float] | None = None,
+    ) -> dict:
+        from .mixed_v_groove_width import inspect_widths
+
+        report = self.inspect_mixed_trace_engraving_depth_profile(
+            document_id=document_id, expected_revision=expected_revision, entity_id=entity_id,
+            work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions,
+        )
+        return inspect_widths(report, cone)
+
+    def inspect_mixed_trace_v_groove_target_width(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, width_anchors: list[dict], cone: dict,
+        sample_fractions: list[float] | None = None,
+    ) -> dict:
+        from .mixed_v_groove_target_width import depth_candidates, verify_width_roundtrip
+
+        candidates, targets = depth_candidates(width_anchors, cone)
+        forward = self.inspect_mixed_trace_v_groove_width(
+            document_id=document_id, expected_revision=expected_revision, entity_id=entity_id,
+            work_origin_mm=work_origin_mm, anchors=candidates, cone=cone, sample_fractions=sample_fractions,
+        )
+        return verify_width_roundtrip(forward, candidates, targets)
+
+    def check_mixed_trace_v_groove_width_targets(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, anchors: list[dict], cone: dict, checks: list[dict],
+    ) -> dict:
+        from .mixed_v_groove_width_check import check_widths, width_targets
+
+        targets = width_targets(checks, cone)
+        forward = self.inspect_mixed_trace_v_groove_width(
+            document_id=document_id, expected_revision=expected_revision, entity_id=entity_id,
+            work_origin_mm=work_origin_mm, anchors=anchors, cone=cone,
+            sample_fractions=[row["fraction"] for row in targets],
+        )
+        return check_widths(forward, targets)
+
+    def check_mixed_trace_v_groove_width_span(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, anchors: list[dict], cone: dict, span: dict,
+    ) -> dict:
+        from .mixed_v_groove_width_span import check_span, width_span
+
+        request = width_span(span, cone)
+        forward = self.inspect_mixed_trace_v_groove_width(
+            document_id=document_id, expected_revision=expected_revision, entity_id=entity_id,
+            work_origin_mm=work_origin_mm, anchors=anchors, cone=cone,
+            sample_fractions=[request["start_fraction"], request["end_fraction"]],
+        )
+        return check_span(forward, request)
+
+    def check_mixed_trace_v_groove_width_batch(
+        self, *, document_id: str, expected_revision: int, work_origin_mm, cone: dict, cases: list[dict],
+    ) -> dict:
+        from .mixed_v_groove_width_batch import check_batch, width_cases
+
+        doc = self._write_guard(document_id, expected_revision)
+        validated = width_cases(cases, work_origin_mm, cone)
+
+        def evaluate(case: dict) -> dict:
+            return self.check_mixed_trace_v_groove_width_span(
+                document_id=doc.id, expected_revision=expected_revision, work_origin_mm=work_origin_mm,
+                cone=cone, **case,
+            )
+
+        return check_batch(validated, evaluate)
+
+    def save_mixed_trace_v_groove_width_plan(
+        self, *, workspace: Path, output_path: str, document_id: str, expected_revision: int,
+        work_origin_mm, cone: dict, cases: list[dict],
+    ) -> dict:
+        from .mixed_v_width_review_plan import bind_geometry, write_plan
+
+        report = self.check_mixed_trace_v_groove_width_batch(
+            document_id=document_id, expected_revision=expected_revision, work_origin_mm=work_origin_mm,
+            cone=cone, cases=cases,
+        )
+        doc = self._write_guard(document_id, expected_revision)
+        bindings = bind_geometry(cases, lambda eid: self._entities(doc, [eid])[0].geometry)
+        return write_plan(workspace.resolve(), output_path, report, cases, bindings)
+
+    def inspect_saved_mixed_trace_v_groove_width_plan(
+        self, *, workspace: Path, path: str, document_id: str, expected_revision: int,
+        expected_sha256: str | None = None,
+    ) -> dict:
+        from .mixed_v_width_review_plan import SCOPE, VERSION, bind_geometry, finish_read, read_plan
+
+        doc = self._write_guard(document_id, expected_revision)
+        workspace = workspace.resolve()
+        plan, digest, snapshot = read_plan(workspace, path, expected_sha256)
+        bindings = bind_geometry(plan["cases"], lambda eid: self._entities(doc, [eid])[0].geometry)
+        cases = [{key: row[key] for key in ("entity_id", "anchors", "span")} for row in plan["cases"]]
+        report = self.check_mixed_trace_v_groove_width_batch(
+            document_id=document_id, expected_revision=expected_revision,
+            work_origin_mm=plan["work_origin_mm"], cone=plan["cone"], cases=cases,
+        )
+        finish_read(workspace, snapshot)
+        self._write_guard(document_id, expected_revision)
+        return {"scope": SCOPE, "schema_version": VERSION, "units": "mm", "document_id": doc.id,
+                "revision": doc.revision, "plan_sha256": digest,
+                "expected_sha256_matched": True if expected_sha256 is not None else None,
+                "source_matches": True, "machine_acceptance": "not_assessed", "batch": report,
+                "source_bindings": [{"entity_id": case["entity_id"], "geometry_sha256": sha}
+                                    for case, sha in zip(cases, bindings, strict=True)]}
+
+    def save_mixed_trace_depth_recipe(
+        self, *, workspace: Path, output_path: str, document_id: str, expected_revision: int,
+        entity_id: str, work_origin_mm, anchors: list[dict],
+    ) -> dict:
+        from .mixed_depth_recipe import write_recipe
+
+        report = self.inspect_mixed_trace_engraving_depth_profile(
+            document_id=document_id, expected_revision=expected_revision, entity_id=entity_id,
+            work_origin_mm=work_origin_mm, anchors=anchors,
+        )
+        entity, = self._entities(self.document, [entity_id])
+        return write_recipe(workspace.resolve(), output_path, report, entity.geometry)
+
+    def inspect_saved_mixed_trace_depth_recipe(
+        self, *, workspace: Path, path: str, document_id: str, expected_revision: int,
+        expected_sha256: str | None = None, sample_fractions: list[float] | None = None,
+    ) -> dict:
+        from .mixed_depth_recipe import SCOPE, VERSION, finish_read, geometry_sha256, read_recipe
+
+        doc = self._write_guard(document_id, expected_revision)
+        workspace = workspace.resolve()
+        recipe, digest, snapshot = read_recipe(workspace, path, expected_sha256)
+        entity_id = recipe["entity_id"]
+        try:
+            entity, = self._entities(doc, [entity_id])
+        except WorkbenchError as error:
+            if error.code != "UNKNOWN_ENTITY":
+                raise
+            raise WorkbenchError("DEPTH_RECIPE_SOURCE_MISMATCH", "当前工程没有配方绑定的图形 ID。") from error
+        if geometry_sha256(entity.geometry) != recipe["geometry_sha256"]:
+            raise WorkbenchError("DEPTH_RECIPE_SOURCE_MISMATCH", "绑定图形的坐标、方向或凸度已改变，未重新应用。")
+        report = self.inspect_mixed_trace_engraving_depth_profile(
+            document_id=document_id, expected_revision=expected_revision, entity_id=entity_id,
+            work_origin_mm=recipe["work_origin_mm"], anchors=recipe["anchors"], sample_fractions=sample_fractions,
+        )
+        finish_read(workspace, snapshot)
+        return {"scope": SCOPE, "schema_version": VERSION, "units": "mm", "document_id": doc.id,
+                "revision": doc.revision, "entity_id": entity_id, "geometry_sha256": recipe["geometry_sha256"],
+                "recipe_sha256": digest, "expected_sha256_matched": True if expected_sha256 is not None else None,
+                "source_matches": True, "profile": report, "machine_acceptance": "not_assessed"}
+
+    def save_part_measurement_report(self, output_path: Path | str, *, document_id: str, expected_revision: int,
+                                     units: str, checks: list[dict]) -> dict:
+        current = self.check_part_measurements(document_id=document_id, expected_revision=expected_revision,
+                                               units=units, checks=checks)
+        if not current["checks"]:
+            raise WorkbenchError("EMPTY_MEASUREMENT_REPORT", "没有检查项，未写入量测记录。")
+        ids = sorted({key for row in current["checks"] for key in row["entity_ids"]})
+        selected = self._entities(self.document, ids)
+        binding = cam.geometry_fingerprint(selected)
+        report = {"format": "engraving-workbench-part-measurements", "schema_version": 1,
+                  "measurement_source": "manual_input_only", "geometry_sha256": binding, **current}
+        written = storage.write_part_measurement_report(report, Path(output_path))
+        return {**written, "schema_version": report["schema_version"], "scope": report["scope"],
+                "document_id": current["document_id"], "revision": current["revision"],
+                "geometry_sha256": binding, "check_count": current["check_count"],
+                "all_passed": current["all_passed"]}
+
+    def verify_part_measurement_report(self, path: Path | str, expected_sha256: str | None = None) -> dict:
+        from .part_measurement_verify import verify_part_measurement_report
+
+        return verify_part_measurement_report(Path(path), expected_sha256)
 
     def snap_point(self, document_id: str, point_mm, tolerance_mm, kinds=None) -> dict:
         doc = self._check(document_id)
@@ -278,6 +941,672 @@ class Commands:
     def create_circle(self, center_mm, radius_mm, *, document_id: str, expected_revision: int, layer: str = "0") -> dict:
         return self._create(lambda: Circle(point(center_mm), positive_radius(radius_mm)),
                             document_id, expected_revision, layer)
+
+    def create_rounded_rectangle(self, lower_left_mm, width_mm, height_mm, radius_mm, *,
+                                 document_id: str, expected_revision: int, layer: str = "0",
+                                 preview: bool = False) -> dict:
+        return self._create(lambda: constructions.rounded_rectangle(lower_left_mm, width_mm, height_mm, radius_mm),
+                            document_id, expected_revision, layer, preview=preview)
+
+    def create_capsule_outline(self, lower_left_mm, width_mm, height_mm, *, document_id: str,
+                               expected_revision: int, layer: str = "0", preview: bool = False) -> dict:
+        return self._create(lambda: constructions.capsule_outline(lower_left_mm, width_mm, height_mm),
+                            document_id, expected_revision, layer, preview=preview)
+
+    def create_capsule_mounting_plate(
+        self, lower_left_mm, width_mm, height_mm, hole_diameter_mm, minimum_wall_mm, *,
+        document_id: str, expected_revision: int, outline_layer: str = "0", hole_layer: str = "0",
+        preview: bool = False,
+    ) -> dict:
+        from .capsule_mounting_plate import mounting_plate
+
+        doc = self._write_guard(document_id, expected_revision)
+        outer = self._target_layer(doc, outline_layer)
+        holes = self._target_layer(doc, hole_layer)
+        if type(preview) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "预览选项需要布尔值。")
+        try:
+            result = mounting_plate(lower_left_mm, width_mm, height_mm, hole_diameter_mm, minimum_wall_mm)
+            geometries = (result.outline, *result.holes)
+            for geometry in geometries:
+                validate_extents(geometry)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+        targets = (outer.name, holes.name, holes.name)
+        details = result.wall_check()
+        if preview:
+            return {**self.get_document(), "wall_check": details, "preview": [
+                {"type": geometry_type(geometry), "layer": layer, "role": role, **geometry_dict(geometry)}
+                for geometry, layer, role in zip(geometries, targets, ("outline", "hole", "hole"), strict=True)
+            ]}
+        added = tuple(Entity(uuid4().hex, geometry, layer)
+                      for geometry, layer in zip(geometries, targets, strict=True))
+        ids = tuple(e.id for e in added)
+        doc.edit(replace(doc.drawing, entities=doc.drawing.entities + added))
+        doc.selection = ids
+        self._changed()
+        return {"document_id": doc.id, "revision": doc.revision, "entity_ids": list(ids),
+                "outline_id": ids[0], "hole_ids": list(ids[1:]), "wall_check": details}
+
+    def _capsule_mounting_entities(
+        self, doc: Document, outline_entity_id: str, hole_entity_ids: list[str],
+    ) -> tuple[Entity, Entity, Entity]:
+        if type(hole_entity_ids) is not list or len(hole_entity_ids) != 2:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要两个明确的圆孔图元 ID。")
+        ids = [outline_entity_id, *hole_entity_ids]
+        if any(type(e) is not str or not 1 <= len(e) <= part_measurements.MAX_ENTITY_ID_LENGTH for e in ids):
+            raise WorkbenchError("INVALID_ARGUMENT", "需要三个有效的图元 ID。")
+        if len(set(ids)) != 3:
+            raise WorkbenchError("INVALID_ARGUMENT", "外轮廓与两个孔须是三个不同图元。")
+        outline, a, b = self._entities(doc, ids)
+        return outline, a, b
+
+    def check_capsule_mounting_clearance(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], minimum_wall_mm: float,
+    ) -> dict:
+        from .capsule_clearance import check_clearances
+
+        doc = self._write_guard(document_id, expected_revision)
+        outline, a, b = self._capsule_mounting_entities(doc, outline_entity_id, hole_entity_ids)
+        result = check_clearances(outline.geometry, (a.geometry, b.geometry), minimum_wall_mm)
+        self._write_guard(document_id, expected_revision)
+        return {**result, "document_id": doc.id, "revision": doc.revision, "outline_entity_id": outline.id,
+                "holes": [{"entity_id": entity.id, **row} for entity,row in zip((a,b), result["holes"], strict=True)]}
+
+    def verify_capsule_plate_offline_audit(
+        self, *, workspace: Path, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], audit_path: str, expected_audit_sha256: str, expected_work_origin_mm,
+        expected_tool_diameter_mm: float, expected_final_depth_mm: float, expected_max_stepdown_mm: float,
+    ) -> dict:
+        from .capsule_plate_audit import verify_capsule_plate_audit
+
+        doc = self._write_guard(document_id, expected_revision)
+        outline, a, b = self._capsule_mounting_entities(doc, outline_entity_id, hole_entity_ids)
+        result = verify_capsule_plate_audit(
+            workspace, outline=outline.geometry, holes=(a.geometry, b.geometry),
+            outline_id=outline.id, hole_ids=(a.id, b.id), audit_path=audit_path,
+            expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
+            expected_tool_diameter_mm=expected_tool_diameter_mm, expected_final_depth_mm=expected_final_depth_mm,
+            expected_max_stepdown_mm=expected_max_stepdown_mm,
+        )
+        self._write_guard(document_id, expected_revision)
+        return {"document_id": doc.id, "revision": doc.revision, **result}
+
+    def move_capsule_mounting_holes(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], target_centers_mm, minimum_wall_mm: float, preview: bool = True,
+    ) -> dict:
+        from .capsule_clearance import check_clearances
+
+        doc = self._write_guard(document_id, expected_revision)
+        outline, a, b = self._capsule_mounting_entities(doc, outline_entity_id, hole_entity_ids)
+        self._require_editable(doc, [a, b])
+        if type(preview) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "预览选项需要布尔值。")
+        if type(target_centers_mm) is not list or len(target_centers_mm) != 2:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要按圆孔顺序提供两个绝对目标坐标。")
+        try:
+            centers = tuple(point(center) for center in target_centers_mm)
+        except (ValueError, TypeError, OverflowError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+
+        # Existing inputs must be valid shapes, but their present placement
+        # may be unsafe for the design. It is the target, not the start, that
+        # must meet the caller's minimum wall in order to write.
+        current = check_clearances(outline.geometry, (a.geometry, b.geometry), minimum_wall_mm)
+        goals = (Circle(centers[0], a.geometry.radius), Circle(centers[1], b.geometry.radius))
+        edits = {e.id: replace(e, geometry=g) for e,g in zip((a,b), goals, strict=True) if e.geometry != g}
+        proof = check_clearances(outline.geometry, goals, minimum_wall_mm) if edits else current
+        doc = self._write_guard(document_id, expected_revision)
+        if not proof["fits"]:
+            status = "insufficient_wall"
+        elif not edits:
+            status = "unchanged"
+        elif preview:
+            status = "preview_only"
+        else:
+            doc.edit(replace(doc.drawing, entities=tuple(edits.get(e.id, e) for e in doc.drawing.entities)))
+            self._changed()
+            status = "applied"
+        applied = status == "applied"
+        return {
+            **proof, "document_id": doc.id, "revision": doc.revision, "outline_entity_id": outline.id,
+            "preview": preview, "status": status, "applied": applied,
+            "moved_entity_ids": list(edits) if applied else [],
+            "holes": [
+                {"entity_id": entity.id, "original_center_mm": list(entity.geometry.center),
+                 "target_center_mm": list(goal.center), **row}
+                for entity,goal,row in zip((a,b), goals, proof["holes"], strict=True)
+            ],
+        }
+
+    def resize_capsule_mounting_outline(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], width_mm: float, height_mm: float, minimum_wall_mm: float,
+        preview: bool = True,
+    ) -> dict:
+        from .capsule_resize import resized_capsule
+        from .capsule_clearance import check_clearances
+
+        doc = self._write_guard(document_id, expected_revision)
+        outline, a, b = self._capsule_mounting_entities(doc, outline_entity_id, hole_entity_ids)
+        self._require_editable(doc, [outline])
+        if type(preview) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "预览选项需要布尔值。")
+        target, before_box, target_box = resized_capsule(outline.geometry, width_mm, height_mm)
+        proof = check_clearances(target, (a.geometry, b.geometry), minimum_wall_mm)
+        doc = self._write_guard(document_id, expected_revision)
+        if not proof["fits"]:
+            status = "insufficient_wall"
+        elif target == outline.geometry:
+            status = "unchanged"
+        elif preview:
+            status = "preview_only"
+        else:
+            # Keep the two hole entities completely unchanged and leave the
+            # saved operation intact; its source fingerprint becomes stale.
+            edited = replace(outline, geometry=target)
+            doc.edit(replace(doc.drawing, entities=tuple(edited if e.id == outline.id else e
+                                                          for e in doc.drawing.entities)))
+            self._changed()
+            status = "applied"
+        return {
+            **proof, "document_id": doc.id, "revision": doc.revision, "outline_entity_id": outline.id,
+            "preview": preview, "status": status, "applied": status == "applied",
+            "before_bounds_mm": before_box.as_dict(), "target_bounds_mm": target_box.as_dict(),
+            "target_outline": {"type": "POLYLINE", **geometry_dict(target)},
+            "holes": [{"entity_id": e.id, "center_mm": list(e.geometry.center), "radius_mm": e.geometry.radius, **row}
+                      for e,row in zip((a,b), proof["holes"], strict=True)],
+        }
+
+    def preview_rounded_board_holes_then_profile(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], minimum_wall_mm: float, work_origin_mm, stock_bounds_mm,
+        safety_z_mm: float, profile: dict,
+    ) -> dict:
+        from .rounded_board_preview import clearance, profile_parameters
+
+        doc = self._write_guard(document_id, expected_revision)
+        if type(hole_entity_ids) is not list or len(hole_entity_ids) != 2:
+            raise WorkbenchError("INVALID_ARGUMENT", "必须明确提供两个孔的 ID。")
+        ids = [outline_entity_id, *hole_entity_ids]
+        if (any(type(v) is not str or not 1 <= len(v) <= part_measurements.MAX_ENTITY_ID_LENGTH for v in ids)
+                or len(set(ids)) != 3):
+            raise WorkbenchError("INVALID_ARGUMENT", "外轮廓和两个孔必须是三个不同的有效 ID。")
+        outline, a, b = self._entities(doc, ids)
+        visible = {layer.name.casefold() for layer in doc.drawing.layers if layer.visible}
+        for item in (outline, a, b):
+            if item.layer.casefold() not in visible:
+                raise WorkbenchError("ROUNDED_BOARD_HIDDEN", "外轮廓和两个孔必须在可见层。")
+        spec = profile_parameters(profile=profile, work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm,
+                                  safety_z_mm=safety_z_mm)
+        proof = clearance(outline.geometry, (a.geometry,b.geometry), minimum_wall_mm=minimum_wall_mm, spec=spec)
+        preview = self.cam_preview(ids, spec, document_id, expected_revision)
+        self._write_guard(document_id, expected_revision)
+        return {"document_id":doc.id, "revision":doc.revision, "units":"mm",
+                "scope":"offline_rounded_board_holes_profile_preview_only", "machine_acceptance":"not_assessed",
+                "outline_entity_id":outline.id, "hole_entity_ids":[a.id,b.id],
+                "clearance":proof, "preview":preview}
+
+    def preview_rounded_board_engrave_then_profile(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], engraving_entity_id: str, work_origin_mm, stock_bounds_mm,
+        safety_z_mm: float, minimum_wall_mm: float, minimum_mark_clearance_mm: float,
+        engraving: dict, profile: dict,
+    ) -> dict:
+        from .capsule_job_preview import capsule_preview_parameters
+        from .rounded_board_preview import clearance, mark_clearance
+
+        doc = self._write_guard(document_id, expected_revision)
+        if type(hole_entity_ids) is not list or len(hole_entity_ids) != 2:
+            raise WorkbenchError("INVALID_ARGUMENT", "必须明确提供两个孔的 ID。")
+        ids = [outline_entity_id, *hole_entity_ids, engraving_entity_id]
+        if (any(type(v) is not str or not 1 <= len(v) <= part_measurements.MAX_ENTITY_ID_LENGTH for v in ids)
+                or len(set(ids)) != 4):
+            raise WorkbenchError("INVALID_ARGUMENT", "外轮廓、两个孔和刻线必须是四个不同的有效 ID。")
+        outline, a, b, mark = self._entities(doc, ids)
+        visible = {layer.name.casefold() for layer in doc.drawing.layers if layer.visible}
+        for label, entity in (("外轮廓", outline), ("第 1 孔", a), ("第 2 孔", b), ("刻线", mark)):
+            if entity.layer.casefold() not in visible:
+                raise WorkbenchError("ROUNDED_BOARD_HIDDEN", f"{label}必须在可见层。")
+        mark_spec, cut_spec = capsule_preview_parameters(
+            work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+            engraving=engraving, profile=profile,
+        )
+        holes = (a.geometry, b.geometry)
+        wall = clearance(outline.geometry, holes, minimum_wall_mm=minimum_wall_mm, spec=cut_spec)
+        distances = mark_clearance(outline.geometry, holes, mark.geometry,
+                                   minimum_mark_clearance_mm=minimum_mark_clearance_mm, spec=mark_spec)
+        engraving_preview = self.cam_preview([mark.id], mark_spec, document_id, expected_revision)
+        profile_preview = self.cam_preview(ids[:3], cut_spec, document_id, expected_revision)
+        self._write_guard(document_id, expected_revision)
+        return {
+            "document_id": doc.id, "revision": doc.revision, "units": "mm",
+            "scope": "offline_rounded_board_engraving_preview_only", "machine_acceptance": "not_assessed",
+            "outline_entity_id": outline.id, "hole_entity_ids": [a.id, b.id], "engraving_entity_id": mark.id,
+            "work_origin_mm": mark_spec["work_origin_mm"], "stock_bounds_mm": mark_spec["stock_bounds_mm"],
+            "mounting_wall_check": wall, "mark_clearance": distances,
+            "stage_order": ["engraving_line", "holes_and_outer_profile"],
+            "stages": [{"kind": "engraving_line", "preview": engraving_preview},
+                       {"kind": "holes_and_outer_profile", "preview": profile_preview}],
+        }
+
+    def preview_capsule_plate_engrave_then_profile(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], engraving_entity_id: str, work_origin_mm, stock_bounds_mm,
+        safety_z_mm: float, minimum_wall_mm: float, minimum_mark_clearance_mm: float,
+        engraving: dict, profile: dict,
+    ) -> dict:
+        from .capsule_job_preview import capsule_preview_parameters, plaque_clearance
+
+        doc = self._write_guard(document_id, expected_revision)
+        outline, a, b = self._capsule_mounting_entities(doc, outline_entity_id, hole_entity_ids)
+        if (type(engraving_entity_id) is not str or not 1 <= len(engraving_entity_id) <= part_measurements.MAX_ENTITY_ID_LENGTH
+                or engraving_entity_id in (outline.id, a.id, b.id)):
+            raise WorkbenchError("INVALID_ARGUMENT", "刻线须是第四个不同的图元 ID。")
+        mark, = self._entities(doc, [engraving_entity_id])
+        visible = {layer.name.casefold() for layer in doc.drawing.layers if layer.visible}
+        for label, entity in (("外轮廓", outline), ("孔 1", a), ("孔 2", b), ("刻线", mark)):
+            if entity.layer.casefold() not in visible:
+                raise WorkbenchError("CAPSULE_JOB_ENTITY_HIDDEN", f"{label}在隐藏图层，不能用于整件预览。")
+        mark_spec, cut_spec = capsule_preview_parameters(
+            work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+            engraving=engraving, profile=profile,
+        )
+        proof = plaque_clearance(
+            outline.geometry, (a.geometry, b.geometry), mark.geometry, work_origin_mm=mark_spec["work_origin_mm"],
+            mark_diameter_mm=mark_spec["tool_diameter_mm"], minimum_wall_mm=minimum_wall_mm,
+            minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+        )
+        for hole, row in zip((a, b), proof["hole_clearances"], strict=True):
+            row["entity_id"] = hole.id
+        first = self.cam_preview([mark.id], mark_spec, document_id, expected_revision)
+        second = self.cam_preview([outline.id, a.id, b.id], cut_spec, document_id, expected_revision)
+        self._write_guard(document_id, expected_revision)
+        return {
+            "document_id": doc.id, "revision": doc.revision, "units": "mm", "scope": "offline_plaque_preview_only",
+            "stage_order": ["engraving_line", "holes_and_outer_profile"], "clearance": proof,
+            "work_origin_mm": mark_spec["work_origin_mm"], "stock_bounds_mm": mark_spec["stock_bounds_mm"],
+            "stages": [{"kind": "engraving_line", "preview": first},
+                       {"kind": "holes_and_outer_profile", "preview": second}],
+            "machine_acceptance": "not_assessed",
+        }
+
+    def preview_capsule_plate_multiline_then_profile(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], engraving_entity_ids: list[str], work_origin_mm, stock_bounds_mm,
+        safety_z_mm: float, minimum_wall_mm: float, minimum_mark_clearance_mm: float,
+        minimum_between_marks_mm: float, engraving: dict, profile: dict,
+    ) -> dict:
+        from .capsule_job_preview import capsule_preview_parameters
+        from .capsule_multiline_preview import MAX_MARKS, MIN_MARKS, plaque_multiline_clearance
+
+        doc = self._write_guard(document_id, expected_revision)
+        outline, a, b = self._capsule_mounting_entities(doc, outline_entity_id, hole_entity_ids)
+        if (type(engraving_entity_ids) is not list or not MIN_MARKS <= len(engraving_entity_ids) <= MAX_MARKS
+                or any(type(e) is not str or not 1 <= len(e) <= part_measurements.MAX_ENTITY_ID_LENGTH
+                       for e in engraving_entity_ids)):
+            raise WorkbenchError("INVALID_ARGUMENT", "须按顺序提供 2 至 4 条刻线的有效图元 ID。")
+        plate_ids = [outline.id, a.id, b.id]
+        if len(set(plate_ids + engraving_entity_ids)) != len(plate_ids) + len(engraving_entity_ids):
+            raise WorkbenchError("INVALID_ARGUMENT", "外轮廓、两个孔及各条刻线的图元 ID 须各不相同。")
+        marks = self._entities(doc, engraving_entity_ids)
+        layers = {layer.name.casefold(): layer.visible for layer in doc.drawing.layers}
+        items = [("外轮廓", outline), ("孔 1", a), ("孔 2", b)]
+        items.extend((f"刻线 {i}", mark) for i,mark in enumerate(marks,1))
+        for label,entity in items:
+            if not layers[entity.layer.casefold()]:
+                raise WorkbenchError("CAPSULE_JOB_ENTITY_HIDDEN", f"{label}在隐藏图层，不能用于整件预览。")
+        mark_spec, cut_spec = capsule_preview_parameters(
+            work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+            engraving=engraving, profile=profile,
+        )
+        proof = plaque_multiline_clearance(
+            outline.geometry, (a.geometry, b.geometry), [(e.id,e.geometry) for e in marks], (a.id,b.id),
+            mark_diameter_mm=mark_spec["tool_diameter_mm"], work_origin_mm=mark_spec["work_origin_mm"],
+            minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+            minimum_between_marks_mm=minimum_between_marks_mm,
+        )
+        first = self.cam_preview(engraving_entity_ids, mark_spec, document_id, expected_revision)
+        second = self.cam_preview(plate_ids, cut_spec, document_id, expected_revision)
+        self._write_guard(document_id, expected_revision)
+        return {
+            "document_id": doc.id, "revision": doc.revision, "units": "mm",
+            "scope": "offline_multiline_plaque_preview_only", "machine_acceptance": "not_assessed",
+            "stage_order": ["engraving_lines", "holes_and_outer_profile"], "clearance": proof,
+            "work_origin_mm": mark_spec["work_origin_mm"], "stock_bounds_mm": mark_spec["stock_bounds_mm"],
+            "stages": [{"kind": "engraving_lines", "preview": first},
+                       {"kind": "holes_and_outer_profile", "preview": second}],
+        }
+
+    def preview_capsule_plate_polyline_then_profile(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], engraving_entity_id: str, work_origin_mm, stock_bounds_mm,
+        safety_z_mm: float, minimum_wall_mm: float, minimum_mark_clearance_mm: float,
+        engraving: dict, profile: dict,
+    ) -> dict:
+        from .capsule_job_preview import capsule_preview_parameters
+        from .capsule_polyline_preview import plaque_polyline_clearance
+
+        doc = self._write_guard(document_id, expected_revision)
+        outline, a, b = self._capsule_mounting_entities(doc, outline_entity_id, hole_entity_ids)
+        plate_ids = [outline.id, a.id, b.id]
+        if (type(engraving_entity_id) is not str or not 1 <= len(engraving_entity_id) <= part_measurements.MAX_ENTITY_ID_LENGTH
+                or engraving_entity_id in plate_ids):
+            raise WorkbenchError("INVALID_ARGUMENT", "连贯刻纹须是第四个不同图元的 ID。")
+        trace, = self._entities(doc, [engraving_entity_id])
+        layers = {layer.name.casefold(): layer.visible for layer in doc.drawing.layers}
+        for label, item in (("外轮廓", outline), ("孔 1", a), ("孔 2", b), ("刻纹", trace)):
+            if not layers[item.layer.casefold()]:
+                raise WorkbenchError("CAPSULE_JOB_ENTITY_HIDDEN", f"{label}在隐藏图层，不能用于整件预览。")
+        mark_spec, cut_spec = capsule_preview_parameters(
+            work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+            engraving=engraving, profile=profile,
+        )
+        proof = plaque_polyline_clearance(
+            outline.geometry, (a.geometry,b.geometry), trace.geometry, (a.id,b.id),
+            mark_diameter_mm=mark_spec["tool_diameter_mm"], work_origin_mm=mark_spec["work_origin_mm"],
+            minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+        )
+        first = self.cam_preview([trace.id], mark_spec, document_id, expected_revision)
+        second = self.cam_preview(plate_ids, cut_spec, document_id, expected_revision)
+        self._write_guard(document_id, expected_revision)
+        return {
+            "document_id": doc.id, "revision": doc.revision, "units": "mm",
+            "scope": "offline_polyline_plaque_preview_only", "machine_acceptance": "not_assessed",
+            "stage_order": ["engraving_polyline", "holes_and_outer_profile"], "clearance": proof,
+            "work_origin_mm": mark_spec["work_origin_mm"], "stock_bounds_mm": mark_spec["stock_bounds_mm"],
+            "stages": [{"kind": "engraving_polyline", "preview": first},
+                       {"kind": "holes_and_outer_profile", "preview": second}],
+        }
+
+    def preview_capsule_plate_semicircle_then_profile(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], engraving_entity_id: str, work_origin_mm, stock_bounds_mm,
+        safety_z_mm: float, minimum_wall_mm: float, minimum_mark_clearance_mm: float,
+        engraving: dict, profile: dict,
+    ) -> dict:
+        from .capsule_job_preview import capsule_preview_parameters
+        from .capsule_semicircle_preview import plaque_semicircle_clearance
+
+        doc = self._write_guard(document_id, expected_revision)
+        outline, a, b = self._capsule_mounting_entities(doc, outline_entity_id, hole_entity_ids)
+        plate_ids = [outline.id, a.id, b.id]
+        if (type(engraving_entity_id) is not str or not 1 <= len(engraving_entity_id) <= part_measurements.MAX_ENTITY_ID_LENGTH
+                or engraving_entity_id in plate_ids):
+            raise WorkbenchError("INVALID_ARGUMENT", "半圆刻纹须是第四个不同图元的 ID。")
+        trace, = self._entities(doc, [engraving_entity_id])
+        layers = {layer.name.casefold(): layer.visible for layer in doc.drawing.layers}
+        for label, item in (("外轮廓", outline), ("孔 1", a), ("孔 2", b), ("刻纹", trace)):
+            if not layers[item.layer.casefold()]:
+                raise WorkbenchError("CAPSULE_JOB_ENTITY_HIDDEN", f"{label}在隐藏图层，不能用于整件预览。")
+        mark_spec, cut_spec = capsule_preview_parameters(
+            work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+            engraving=engraving, profile=profile,
+        )
+        proof = plaque_semicircle_clearance(
+            outline.geometry, (a.geometry,b.geometry), trace.geometry, (a.id,b.id),
+            mark_diameter_mm=mark_spec["tool_diameter_mm"], work_origin_mm=mark_spec["work_origin_mm"],
+            minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+        )
+        first = self.cam_preview([trace.id], mark_spec, document_id, expected_revision)
+        second = self.cam_preview(plate_ids, cut_spec, document_id, expected_revision)
+        self._write_guard(document_id, expected_revision)
+        return {
+            "document_id": doc.id, "revision": doc.revision, "units": "mm",
+            "scope": "offline_semicircle_plaque_preview_only", "machine_acceptance": "not_assessed",
+            "stage_order": ["engraving_semicircle", "holes_and_outer_profile"], "clearance": proof,
+            "work_origin_mm": mark_spec["work_origin_mm"], "stock_bounds_mm": mark_spec["stock_bounds_mm"],
+            "stages": [{"kind": "engraving_semicircle", "preview": first},
+                       {"kind": "holes_and_outer_profile", "preview": second}],
+        }
+
+    def preview_capsule_plate_line_arc_then_profile(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], line_entity_id: str, arc_entity_id: str, work_origin_mm, stock_bounds_mm,
+        safety_z_mm: float, minimum_wall_mm: float, minimum_mark_clearance_mm: float,
+        minimum_between_marks_mm: float, engraving: dict, profile: dict,
+    ) -> dict:
+        from .capsule_job_preview import capsule_preview_parameters
+        from .capsule_line_arc_preview import plaque_line_arc_clearance
+
+        doc = self._write_guard(document_id, expected_revision)
+        outline, a, b = self._capsule_mounting_entities(doc, outline_entity_id, hole_entity_ids)
+        mark_ids = (line_entity_id, arc_entity_id)
+        if any(type(e) is not str or not 1 <= len(e) <= part_measurements.MAX_ENTITY_ID_LENGTH for e in mark_ids):
+            raise WorkbenchError("INVALID_ARGUMENT", "直线与半圆须提供各自有效的图元 ID。")
+        plate_ids = [outline.id, a.id, b.id]
+        if len(set((*plate_ids, *mark_ids))) != 5:
+            raise WorkbenchError("INVALID_ARGUMENT", "外轮廓、两个孔、直线和半圆的 ID 须各不相同。")
+        line, arc = self._entities(doc, mark_ids)
+        layers = {layer.name.casefold(): layer.visible for layer in doc.drawing.layers}
+        for label, item in (("外轮廓", outline), ("孔 1", a), ("孔 2", b), ("直刻线", line), ("半圆刻纹", arc)):
+            if not layers[item.layer.casefold()]:
+                raise WorkbenchError("CAPSULE_JOB_ENTITY_HIDDEN", f"{label}在隐藏图层，不能用于整件预览。")
+        mark_spec, cut_spec = capsule_preview_parameters(
+            work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+            engraving=engraving, profile=profile,
+        )
+        proof = plaque_line_arc_clearance(
+            outline.geometry, (a.geometry,b.geometry), line.geometry, arc.geometry, mark_ids, (a.id,b.id),
+            mark_diameter_mm=mark_spec["tool_diameter_mm"], work_origin_mm=mark_spec["work_origin_mm"],
+            minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+            minimum_between_marks_mm=minimum_between_marks_mm,
+        )
+        first = self.cam_preview(list(mark_ids), mark_spec, document_id, expected_revision)
+        second = self.cam_preview(plate_ids, cut_spec, document_id, expected_revision)
+        self._write_guard(document_id, expected_revision)
+        return {
+            "document_id": doc.id, "revision": doc.revision, "units": "mm",
+            "scope": "offline_line_arc_plaque_preview_only", "machine_acceptance": "not_assessed",
+            "stage_order": ["engraving_line_and_semicircle", "holes_and_outer_profile"], "clearance": proof,
+            "work_origin_mm": mark_spec["work_origin_mm"], "stock_bounds_mm": mark_spec["stock_bounds_mm"],
+            "stages": [{"kind": "engraving_line_and_semicircle", "preview": first},
+                       {"kind": "holes_and_outer_profile", "preview": second}],
+        }
+
+    def preview_capsule_plate_by_role_layers(
+        self, *, document_id: str, expected_revision: int, role_layers: dict, work_origin_mm, stock_bounds_mm,
+        safety_z_mm: float, minimum_wall_mm: float, minimum_mark_clearance_mm: float,
+        minimum_between_marks_mm: float, engraving: dict, profile: dict,
+    ) -> dict:
+        from .capsule_layer_workflow import resolve_capsule_roles
+
+        doc = self._write_guard(document_id, expected_revision)
+        ids, evidence = resolve_capsule_roles(doc.drawing, role_layers)
+        preview = self.preview_capsule_plate_line_arc_then_profile(
+            document_id=document_id, expected_revision=expected_revision, **ids, work_origin_mm=work_origin_mm,
+            stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm, minimum_wall_mm=minimum_wall_mm,
+            minimum_mark_clearance_mm=minimum_mark_clearance_mm, minimum_between_marks_mm=minimum_between_marks_mm,
+            engraving=engraving, profile=profile,
+        )
+        self._write_guard(document_id, expected_revision)
+        return {**preview, "role_resolution": "explicit_layers_of_current_drawing", "roles": evidence}
+
+    def preview_capsule_plate_batch_by_role_layers(
+        self, *, document_id: str, expected_revision: int, jobs: list[dict],
+    ) -> dict:
+        from .capsule_layer_batch import preview_capsule_layer_batch
+
+        doc = self._write_guard(document_id, expected_revision)
+
+        def preview(**params):
+            return self.preview_capsule_plate_by_role_layers(
+                document_id=document_id, expected_revision=expected_revision, **params,
+            )
+
+        results = preview_capsule_layer_batch(jobs, preview)
+        self._write_guard(document_id, expected_revision)
+        return {"scope": "offline_capsule_layer_batch_preview_only", "machine_acceptance": "not_assessed",
+                "document_id": doc.id, "revision": expected_revision, "units": "mm",
+                "cross_piece_transitions": "not_generated", "jobs": results}
+
+    def save_paired_plaque_setup(
+        self, *, workspace: Path, output_path: str, document_id: str, expected_revision: int, jobs: list[dict],
+    ) -> dict:
+        from . import paired_plaque_setup as setup
+
+        doc = self._write_guard(document_id, expected_revision)
+        workspace = workspace.resolve()
+        project = setup.project_locator(workspace, doc)
+
+        def check_live():
+            current = self._write_guard(document_id, expected_revision)
+            if current.dirty or setup.project_locator(workspace, current) != project:
+                raise WorkbenchError("PAIRED_SETUP_PROJECT_REQUIRED", "保存配方前须先保存同一份 CAD 工程。")
+
+        check_live()
+        normalized = setup.normalize_jobs(jobs)
+        self.preview_capsule_plate_batch_by_role_layers(document_id=document_id,
+                                                       expected_revision=expected_revision, jobs=normalized)
+        bindings = setup.source_bindings(doc.drawing, normalized)
+        receipt = setup.write_setup(workspace, output_path, project, normalized, bindings, check_live)
+        return {"scope": setup.SCOPE, "schema_version": setup.VERSION, "units": "mm",
+                "document_id": doc.id, "revision": expected_revision, "machine_acceptance": "not_assessed",
+                "job_count": len(normalized), **receipt}
+
+    def inspect_saved_paired_plaque_setup(
+        self, *, workspace: Path, path: str, expected_sha256: str, document_id: str, expected_revision: int,
+    ) -> dict:
+        return self._read_live_paired_setup(workspace=workspace, path=path, expected_sha256=expected_sha256,
+                                            document_id=document_id, expected_revision=expected_revision,
+                                            build=lambda verified: verified)
+
+    def _read_live_paired_setup(self, *, workspace: Path, path: str, expected_sha256: str, document_id: str,
+                                expected_revision: int, build: Callable[[dict], dict],
+                                publish: Callable[[dict, Callable[[], None]], dict] | None = None) -> dict:
+        from . import paired_plaque_setup as setup
+
+        doc = self._write_guard(document_id, expected_revision)
+        workspace = workspace.resolve()
+        recipe, digest, snapshot = setup.read_setup(workspace, path, expected_sha256)
+        project = recipe["project"]
+        if setup.project_locator(workspace, doc) != project:
+            raise WorkbenchError("PAIRED_SETUP_SOURCE_MISMATCH", "当前工程不是配方绑定的原生 CAD 工程。")
+        jobs = recipe["jobs"]
+        drawing = doc.drawing
+        setup.verify_bindings(drawing, jobs, recipe["bindings"])
+        preview = self.preview_capsule_plate_batch_by_role_layers(document_id=document_id,
+                                                                 expected_revision=expected_revision, jobs=jobs)
+        result = build({"scope": setup.SCOPE, "schema_version": setup.VERSION, "units": "mm",
+                        "recipe_sha256": digest, "source_matches": True, "machine_acceptance": "not_assessed",
+                        "preview": preview})
+
+        def check_live():
+            setup.finish_read(workspace, snapshot)
+            current = self._write_guard(document_id, expected_revision)
+            if setup.project_locator(workspace, current) != project or current.drawing is not drawing:
+                raise WorkbenchError("PAIRED_SETUP_SOURCE_MISMATCH", "复算期间工程或图形已变化，未返回结果。")
+
+        # Never publish before validation. A writer repeats this check against
+        # the original source after its temporary output is written and verified.
+        check_live()
+        return result if publish is None else publish(result, check_live)
+
+    def save_paired_plaque_check(
+        self, *, workspace: Path, path: str, expected_sha256: str, document_id: str, expected_revision: int,
+        output_path: str,
+    ) -> dict:
+        from .paired_plaque_check import SUFFIX, build_check, write_check
+        from .paired_plaque_setup import workspace_filename
+
+        workspace = workspace.resolve()
+        output = workspace_filename(workspace, output_path, suffix=SUFFIX)
+        return self._read_live_paired_setup(
+            workspace=workspace, path=path, expected_sha256=expected_sha256, document_id=document_id,
+            expected_revision=expected_revision, build=build_check,
+            publish=lambda report, check_live: write_check(output, report, check_live),
+        )
+
+    def verify_saved_paired_plaque_check(
+        self, *, workspace: Path, path: str, expected_sha256: str, recipe_path: str,
+        expected_recipe_sha256: str, document_id: str, expected_revision: int,
+    ) -> dict:
+        from .paired_plaque_verify import finish_check, read_check, verify_check
+
+        self._write_guard(document_id, expected_revision)
+        workspace = workspace.resolve()
+        report, digest, snapshot = read_check(workspace, path, expected_sha256)
+        result = self._read_live_paired_setup(
+            workspace=workspace, path=recipe_path, expected_sha256=expected_recipe_sha256,
+            document_id=document_id, expected_revision=expected_revision,
+            build=lambda verified: verify_check(report, digest, verified),
+        )
+        # The setup snapshot and project stamp were just checked. Recheck
+        # the archived summary too: a hash of its old bytes is not enough.
+        finish_check(workspace, snapshot)
+        self._write_guard(document_id, expected_revision)
+        return result
+
+    def render_paired_plaque_setup_review(
+        self, *, workspace: Path, path: str, expected_sha256: str, document_id: str, expected_revision: int,
+        selections: list[dict],
+    ) -> dict:
+        from .paired_plaque_review import render_paired_plaque_review, validate_selections
+
+        choices = validate_selections(selections)
+        return self._read_live_paired_setup(
+            workspace=workspace, path=path, expected_sha256=expected_sha256, document_id=document_id,
+            expected_revision=expected_revision, build=lambda verified: render_paired_plaque_review(verified, choices),
+        )
+
+    def render_capsule_plate_layer_review(
+        self, *, document_id: str, expected_revision: int, role_layers: dict, work_origin_mm, stock_bounds_mm,
+        safety_z_mm: float, minimum_wall_mm: float, minimum_mark_clearance_mm: float,
+        minimum_between_marks_mm: float, engraving: dict, profile: dict,
+        engraving_level_index: int, profile_level_index: int,
+    ) -> dict:
+        from .capsule_layer_review import render_capsule_layer_review, validate_indexes
+
+        validate_indexes(engraving_level_index, profile_level_index)
+        preview = self.preview_capsule_plate_by_role_layers(
+            document_id=document_id, expected_revision=expected_revision, role_layers=role_layers,
+            work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+            minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+            minimum_between_marks_mm=minimum_between_marks_mm, engraving=engraving, profile=profile,
+        )
+        review = render_capsule_layer_review(preview, engraving_level_index, profile_level_index)
+        self._write_guard(document_id, expected_revision)
+        return review
+
+    def verify_capsule_plate_layer_handoff(
+        self, *, workspace: Path, document_id: str, expected_revision: int, role_layers: dict,
+        work_origin_mm, stock_bounds_mm, safety_z_mm: float, minimum_wall_mm: float,
+        minimum_mark_clearance_mm: float, minimum_between_marks_mm: float, engraving: dict, profile: dict,
+        engraving_report: dict, profile_report: dict,
+    ) -> dict:
+        from .capsule_semicircle_handoff import verify_capsule_plate_layer_handoff
+
+        previews = self.preview_capsule_plate_by_role_layers(
+            document_id=document_id, expected_revision=expected_revision, role_layers=role_layers,
+            work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+            minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+            minimum_between_marks_mm=minimum_between_marks_mm, engraving=engraving, profile=profile,
+        )
+        result = verify_capsule_plate_layer_handoff(workspace, previews, engraving_report=engraving_report,
+                                                      profile_report=profile_report)
+        self._write_guard(document_id, expected_revision)
+        return {**result, "document_id": document_id, "revision": expected_revision}
+
+    def verify_capsule_semicircle_handoff(
+        self, *, workspace: Path, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], engraving_entity_id: str, work_origin_mm, stock_bounds_mm,
+        safety_z_mm: float, minimum_wall_mm: float, minimum_mark_clearance_mm: float,
+        engraving: dict, profile: dict, engraving_report: dict, profile_report: dict,
+    ) -> dict:
+        from .capsule_semicircle_handoff import verify_capsule_semicircle_handoff
+
+        previews = self.preview_capsule_plate_semicircle_then_profile(
+            document_id=document_id, expected_revision=expected_revision, outline_entity_id=outline_entity_id,
+            hole_entity_ids=hole_entity_ids, engraving_entity_id=engraving_entity_id, work_origin_mm=work_origin_mm,
+            stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm, minimum_wall_mm=minimum_wall_mm,
+            minimum_mark_clearance_mm=minimum_mark_clearance_mm, engraving=engraving, profile=profile,
+        )
+        result = verify_capsule_semicircle_handoff(workspace, previews, engraving_report=engraving_report,
+                                                    profile_report=profile_report)
+        self._write_guard(document_id, expected_revision)
+        return {"document_id": document_id, "revision": expected_revision, **result}
 
     def create_polyline(self, vertices_mm, closed: bool = False, *, document_id: str,
                         expected_revision: int, layer: str = "0", preview: bool = False) -> dict:
@@ -537,6 +1866,64 @@ class Commands:
         return {"document_id": doc.id, "revision": doc.revision, "entity_ids": list(entity_ids),
                 "plan_hash": plan_hash, **result}
 
+    def cam_audit(self, entity_ids: list[str], spec: dict, document_id: str, expected_revision: int,
+                  plan_hash: str, level_index: int, path_index: int, *, offset: int = 0, limit: int = 32) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        cam_audit.validate_options(plan_hash, level_index, path_index, offset, limit)
+        result = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash)
+        pair = self._two_islands_audit_evidence(result, doc, entity_ids)
+        if pair is not None:
+            return cam_audit.audit_page(result, level_index, path_index, offset, limit, two_islands=pair)
+        evidence = self._circle_island_audit_evidence(result, doc, entity_ids)
+        return cam_audit.audit_page(result, level_index, path_index, offset, limit, circle_island=evidence)
+
+    def _two_islands_audit_evidence(self, preview, doc, entity_ids):
+        if (preview["parameters"]["mode"] == cam_audit.PLAIN_RECTANGLE_MODE
+                and preview.get("verification") == cam_audit.TWO_ISLAND_VERIFICATION):
+            return cam_audit.two_island_evidence(preview, self._cam_entities(doc, entity_ids))
+        return None
+
+    def _circle_island_audit_evidence(self, preview, doc, entity_ids):
+        if (preview["parameters"]["mode"] == cam_audit.PLAIN_RECTANGLE_MODE
+                and preview.get("verification") == cam_audit.CIRCLE_ISLAND_VERIFICATION):
+            return cam_audit.circle_island_evidence(preview, self._cam_entities(doc, entity_ids))
+        return None
+
+    def _bound_audit_preview(self, entity_ids, spec, document_id, expected_revision, plan_hash) -> dict:
+        params = cam.parameters(spec)
+        if params["mode"] not in cam_audit.AUDIT_MODES:
+            raise WorkbenchError("AUDIT_UNSUPPORTED", "当前核查入口不支持此刀路模式。")
+        result = self.cam_preview(entity_ids, params, document_id, expected_revision)
+        if result["plan_hash"] != plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "预览对象或参数已变化，请重新获取预览哈希。")
+        return result
+
+    def cam_export_audit_json(self, output_path: Path | str, *, entity_ids: list[str], spec: dict,
+                              document_id: str, expected_revision: int, plan_hash: str) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        cam_audit.validate_plan_hash(plan_hash)
+        path = Path(output_path)
+        storage.validate_cam_audit_filename(path)
+        preview = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash)
+        evidence = self._circle_island_audit_evidence(preview, doc, entity_ids)
+        if evidence is not None:
+            report = cam_audit.audit_report(preview, circle_island=evidence)
+        elif (pair := self._two_islands_audit_evidence(preview, doc, entity_ids)) is not None:
+            report = cam_audit.audit_report(preview, two_islands=pair)
+        else:
+            report = cam_audit.audit_report(preview)
+        if report["mode"] in cam_audit.PREVALIDATED_REPORT_MODES:
+            from .cam_audit_verify import validate_report
+            validate_report(report)
+        written = storage.write_cam_audit_json(report, path)
+        return {**written, "scope": report["scope"], "row_count": report["row_count"],
+                "document_id": document_id, "revision": expected_revision, "plan_hash": plan_hash}
+
+    def cam_verify_audit_json(self, path: Path | str, expected_sha256: str | None = None) -> dict:
+        from .cam_audit_verify import verify_report
+
+        return verify_report(Path(path), expected_sha256)
+
     def cam_commit(self, entity_ids: list[str], spec: dict, document_id: str, expected_revision: int,
                    plan_hash: str, request_id: str) -> dict:
         doc = self._check(document_id)
@@ -551,7 +1938,7 @@ class Commands:
                         or existing.settings_json != settings):
                     raise WorkbenchError("REQUEST_CONFLICT", "请求 ID 已绑定其他预览。")
                 return {"operation_id": existing.id, "revision": doc.revision, "replayed": True}
-        if len(doc.drawing.cam_operations) >= 100:
+        if len(doc.drawing.cam_operations) >= MAX_SAVED_CAM_OPERATIONS:
             raise WorkbenchError("TOO_COMPLEX", "单工程最多保存 100 个预览工序。")
         result = self.cam_preview(entity_ids, spec, document_id, expected_revision)
         if result["plan_hash"] != plan_hash:
@@ -564,8 +1951,10 @@ class Commands:
         return {"operation_id": operation.id, "revision": doc.revision, "replayed": False}
 
     @staticmethod
-    def _cam_entry(doc, operation: CamOperation) -> tuple[dict, list[Entity]]:
-        index = {e.id: e for e in doc.drawing.entities}
+    def _cam_entry(doc: Document, operation: CamOperation, *,
+                   index: dict[str, Entity] | None = None) -> tuple[dict, list[Entity]]:
+        if index is None:
+            index = {e.id: e for e in doc.drawing.entities}
         entities = [index[e] for e in operation.entity_ids if e in index]
         stale = len(entities) != len(operation.entity_ids) or cam.geometry_fingerprint(entities) != operation.source_hash
         return {"operation_id": operation.id, "entity_ids": list(operation.entity_ids),
@@ -575,6 +1964,46 @@ class Commands:
         doc = self._check(document_id)
         return {"revision": doc.revision,
                 "operations": [self._cam_entry(doc, o)[0] for o in doc.drawing.cam_operations]}
+
+    def cam_check_setup(self, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        operations = doc.drawing.cam_operations
+        if len(operations) > MAX_SAVED_CAM_OPERATIONS:
+            raise WorkbenchError("TOO_COMPLEX", "无法完整核查超过 100 道预览工序。")
+        fields = (
+            ("work_origin_mm", "WORK_ORIGIN_MISMATCH"),
+            ("stock_bounds_mm", "STOCK_BOUNDS_MISMATCH"),
+            ("safety_z_mm", "VIRTUAL_SAFETY_Z_MISMATCH"),
+        )
+        index = {e.id: e for e in doc.drawing.entities} if operations else {}
+        entries = []
+        for operation in operations:
+            info, _ = self._cam_entry(doc, operation, index=index)
+            parameters = info["parameters"]
+            setup = {key: parameters[key] for key, _ in fields}
+            setup["tool_diameter_mm"] = parameters["tool_diameter_mm"]
+            # Compare the stored, normalized millimeter values, without merging
+            # coordinate frames, rounding settings, or recalculating any path.
+            reference = entries[0]["setup"] if entries else setup
+            mismatch_codes = [code for key, code in fields if setup[key] != reference[key]]
+            warning_codes = (["TOOL_DIAMETER_DIFFERS"]
+                             if setup["tool_diameter_mm"] != reference["tool_diameter_mm"] else [])
+            entries.append({"operation_id": operation.id, "mode": parameters["mode"],
+                            "setup": setup, "stale": info["stale"], "mismatch_codes": mismatch_codes,
+                            "warning_codes": warning_codes})
+
+        # Fixed order, independent of which operation first exhibits an issue.
+        blockers = []
+        if not entries:
+            blockers.append("NO_SAVED_OPERATIONS")
+        if any(row["stale"] for row in entries):
+            blockers.append("STALE_OPERATION")
+        blockers.extend(code for _, code in fields if any(code in row["mismatch_codes"] for row in entries))
+        warnings = ["TOOL_DIAMETER_DIFFERS"] if any(row["warning_codes"] for row in entries) else []
+        return {"scope": "offline_setup_check_only", "document_id": doc.id, "revision": doc.revision,
+                "reference_operation_id": operations[0].id if operations else None,
+                "operation_count": len(entries), "operations": entries, "ready_for_offline_review": not blockers,
+                "blocker_codes": blockers, "warning_codes": warnings}
 
     def cam_reorder(self, operation_ids: list[str], *, document_id: str, expected_revision: int) -> dict:
         doc = self._write_guard(document_id, expected_revision)
@@ -590,6 +2019,59 @@ class Commands:
             doc.edit(replace(doc.drawing, cam_operations=ordered))
             self._changed()
         return {"revision": doc.revision, "operation_ids": list(operation_ids), "changed": changed}
+
+    def cam_delete(self, operation_id: str, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        if not isinstance(operation_id, str) or not operation_id:
+            raise WorkbenchError("INVALID_ARGUMENT", "删除工序需要完整的工序 ID。")
+        previous = doc.drawing.cam_operations
+        remaining = tuple(operation for operation in previous if operation.id != operation_id)
+        if len(remaining) == len(previous):
+            raise WorkbenchError("UNKNOWN_OPERATION", "找不到加工预览工序。")
+        doc.edit(replace(doc.drawing, cam_operations=remaining))
+        self._changed()
+        return {"revision": doc.revision, "operation_id": operation_id, "deleted": True}
+
+    def _cam_refresh(self, operation_id: str, document_id: str, expected_revision: int):
+        doc = self._write_guard(document_id, expected_revision)
+        if not isinstance(operation_id, str) or not operation_id:
+            raise WorkbenchError("INVALID_ARGUMENT", "重算工序需要完整的工序 ID。")
+        operation = next((entry for entry in doc.drawing.cam_operations if entry.id == operation_id), None)
+        if operation is None:
+            raise WorkbenchError("UNKNOWN_OPERATION", "找不到加工预览工序。")
+        info, entities = self._cam_entry(doc, operation)
+        if len(entities) != len(operation.entity_ids):
+            raise WorkbenchError("MISSING_OPERATION_GEOMETRY", "原工序引用的对象已删除，不能以其他对象替代。")
+        preview = cam.preview(entities, info["parameters"])
+        source_hash = cam.geometry_fingerprint(entities)
+        refresh_hash = cam.canonical_digest({
+            "action": "refresh_saved_cam", "operation_id": operation.id,
+            "document_id": doc.id, "revision": doc.revision,
+            "source_hash": source_hash, "preview": preview,
+        })
+        return doc, operation, source_hash, {
+            **info, "document_id": doc.id, "revision": doc.revision,
+            "refresh_hash": refresh_hash, "preview": preview,
+        }
+
+    def cam_refresh_preview(self, operation_id: str, *, document_id: str, expected_revision: int) -> dict:
+        return self._cam_refresh(operation_id, document_id, expected_revision)[3]
+
+    def cam_refresh_commit(self, operation_id: str, *, document_id: str, expected_revision: int,
+                           refresh_hash: str) -> dict:
+        if not isinstance(refresh_hash, str) or len(refresh_hash) != 64:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要当前重算预览的哈希。")
+        doc, operation, source_hash, result = self._cam_refresh(operation_id, document_id, expected_revision)
+        if result["refresh_hash"] != refresh_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "工序或重算预览已变化，请重新计算。")
+        changed = operation.source_hash != source_hash
+        if changed:
+            # The original plan and request ID still identify its creation for replay.
+            refreshed = replace(operation, source_hash=source_hash)
+            operations = tuple(refreshed if item.id == operation.id else item for item in doc.drawing.cam_operations)
+            doc.edit(replace(doc.drawing, cam_operations=operations))
+            self._changed()
+        return {"operation_id": operation.id, "revision": doc.revision, "changed": changed}
 
     def cam_get(self, document_id: str, operation_id: str) -> dict:
         doc = self._check(document_id)
@@ -863,14 +2345,34 @@ class Commands:
         return self._calculate(check)
 
     def create_text_outlines(self, text: str, font_family: str, height_mm, baseline_mm, *, layer="0",
-                             preview=False, document_id: str, expected_revision: int) -> dict:
+                             alignment="left", letter_spacing_mm=0, preview=False,
+                             document_id: str, expected_revision: int) -> dict:
         from .glyphs import text_contours
 
         doc = self._write_guard(document_id, expected_revision)
         destination = self._target_layer(doc, layer)
-        shapes = self._calculate(lambda: text_contours(text, font_family, positive_radius(height_mm), point(baseline_mm)))
+        shapes = self._calculate(lambda: text_contours(text, font_family, height_mm, baseline_mm,
+                                                        alignment=alignment, letter_spacing_mm=letter_spacing_mm))
         template = Entity("", shapes[0], destination.name)
         return self._edit_paths(doc, [(template, shapes)], preview=preview, keep_original=True)
+
+    def create_arc_text_outlines(self, text: str, font_family: str, height_mm, arc_entity_id: str, *,
+                                 layer="0", alignment="left", letter_spacing_mm=0, reverse=False,
+                                 preview=False, document_id: str, expected_revision: int) -> dict:
+        from .glyphs import text_contours
+
+        doc = self._write_guard(document_id, expected_revision)
+        if type(reverse) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "反向布字选项需要布尔值。")
+        guide = self._entities(doc, [arc_entity_id])[0].geometry
+        if not isinstance(guide, Arc):
+            raise WorkbenchError("INVALID_TEXT_GUIDE", "请选择一条圆弧作为文字基线。")
+        destination = self._target_layer(doc, layer)
+        shapes = self._calculate(lambda: text_contours(text, font_family, height_mm, (0, 0), arc=guide,
+                                                        alignment=alignment, letter_spacing_mm=letter_spacing_mm,
+                                                        reverse=reverse))
+        return self._edit_paths(doc, [(Entity("", shapes[0], destination.name), shapes)],
+                                preview=preview, keep_original=True)
 
     def move_entities(self, entity_ids: list[str], delta_mm, *, document_id: str, expected_revision: int) -> dict:
         doc = self._write_guard(document_id, expected_revision)
@@ -1131,14 +2633,39 @@ class Commands:
             raise WorkbenchError("UNKNOWN_TOOL", "命令不在二维工作台的工具列表中。")
         try:
             params = arguments.copy()
+            if name in RAW_WORKSPACE_FILE_TOOLS | {"inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath",
+                        "verify_open_chain_source_audit", "save_mixed_trace_depth_recipe",
+                        "inspect_saved_mixed_trace_depth_recipe"}:
+                return getattr(self, name)(workspace=workspace, **params)
             if name in FILE_TOOLS:
-                supplied = params["path"]
+                # Compare paths in the same canonical form, including Windows directory aliases.
+                workspace = workspace.resolve()
+                fields = (("jdp_path", "dxf_path") if name in DUAL_FILE_TOOLS
+                          else ("path",))
+                for field in fields:
+                    supplied = params[field]
+                    if not isinstance(supplied, str) or not supplied.strip():
+                        raise WorkbenchError("INVALID_ARGUMENT", "文件路径必须为非空文字。")
+                    if name == "compare_jdp_dxf_open_line_arc_chain" and (
+                        Path(supplied).anchor or PureWindowsPath(supplied).anchor
+                    ):
+                        raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请使用当前工作区内的相对路径。")
+                    path = (workspace / supplied).resolve()
+                    if not path.is_relative_to(workspace):
+                        raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请选择当前项目中的路径。")
+                    params[field] = path
+            if name in {"relief_export_obj", "relief_crop_png", "relief_export_level_dxf",
+                        "relief_export_batch_dxf", "cam_export_audit_json", "save_part_measurement_report"}:
+                workspace = workspace.resolve()
+                supplied = params["output_path"]
                 if not isinstance(supplied, str) or not supplied.strip():
-                    raise WorkbenchError("INVALID_ARGUMENT", "文件路径必须为非空文字。")
-                path = (workspace / supplied).resolve()
-                if not path.is_relative_to(workspace):
-                    raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请选择当前项目中的路径。")
-                params["path"] = path
+                    raise WorkbenchError("INVALID_ARGUMENT", "导出路径必须为非空文字。")
+                destination = workspace / supplied
+                parent = destination.parent.resolve()
+                if not parent.is_relative_to(workspace):
+                    raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请选择当前项目中的导出路径。")
+                # Keep the last component unresolved: an existing link is not a new file.
+                params["output_path"] = parent / destination.name
             if name in TRACE_TOOLS:
                 if self.trace_session is None:
                     raise WorkbenchError("TRACE_UNAVAILABLE", "当前工作台没有图片描线会话。")

@@ -346,10 +346,10 @@ class DesktopTests(unittest.TestCase):
         draw_actions = window.menuBar().actions()[3].menu().actions()
         line = next(action for action in draw_actions if action.text() == "直线")
         self.assertIn(line, drawing.menu().actions())
-
         def enter(tab):
             pos = tab.rect().center()
-            # Offscreen Qt does not reliably deliver native cursor enter events.
+            # Offscreen Qt has no dependable native cursor or window activation.
+            # Model the hover flag Qt sets during dispatch; run the real event and timer.
             tab.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
             QApplication.sendEvent(tab, QEnterEvent(
                 QPointF(pos), QPointF(tab.mapTo(window, pos)), QPointF(tab.mapToGlobal(pos)),
@@ -361,13 +361,15 @@ class DesktopTests(unittest.TestCase):
 
         for tab in (drawing, view):
             with self.subTest(tab=tab.text()):
+                self.addCleanup(tab.menu().close)
                 self.assertFalse(tab.menu().isVisible())
+                enter(tab)
+                self.assertTrue(tab._hover.isActive())
+                leave(tab)
+                self.assertFalse(tab._hover.isActive())
+                self.assertFalse(tab.menu().isVisible())
+                enter(tab)
                 try:
-                    enter(tab)
-                    self.assertTrue(tab._hover.isActive())
-                    leave(tab)
-                    self.assertFalse(tab._hover.isActive())
-                    enter(tab)
                     deadline = monotonic() + 1.5
                     while not tab.menu().isVisible() and monotonic() < deadline:
                         QTest.qWait(10)
