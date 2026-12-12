@@ -380,13 +380,36 @@ class DesktopTests(unittest.TestCase):
                     tab.menu().close()
                     leave(tab)
 
-        # Keyboard access must not depend on hover; schedule Escape for Qt's menu loop.
+        # Qt can open this popup in a nested event loop or return immediately.
+        # Arm Escape only when it actually opens, and keep the timer owned by it.
         view.setFocus()
-        shown = []
-        view.menu().aboutToShow.connect(lambda: shown.append(True))
-        QTimer.singleShot(50, lambda: QTest.keyClick(view.menu(), Qt.Key.Key_Escape))
-        QTest.keyClick(view, Qt.Key.Key_Space)
-        self.assertTrue(shown)
+        menu = view.menu()
+        timer = QTimer(menu)
+        timer.setSingleShot(True)
+        shown, escaped = [], []
+
+        def send_escape():
+            escaped.append(menu.isVisible())
+            QTest.keyClick(menu, Qt.Key.Key_Escape)
+
+        def on_show():
+            shown.append(True)
+            timer.start(0)
+
+        timer.timeout.connect(send_escape)
+        menu.aboutToShow.connect(on_show)
+        try:
+            QTest.keyClick(view, Qt.Key.Key_Space)
+            deadline = monotonic() + 1.5
+            while not escaped and monotonic() < deadline:
+                QTest.qWait(10)
+            self.assertEqual(shown, [True])
+            self.assertEqual(escaped, [True])
+            self.assertFalse(menu.isVisible())
+        finally:
+            timer.stop()
+            menu.aboutToShow.disconnect(on_show)
+            menu.close()
 
     def test_canvas_and_commands_share_geometry_and_selection(self):
         window = WorkbenchWindow(ROOT)

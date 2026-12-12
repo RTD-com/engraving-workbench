@@ -110,7 +110,7 @@ class DrawingTools:
             if index is not None:
                 chosen["segment_index"] = index
             button.setText("已拾取" if index is None else f"已拾取第 {index + 1} 段")
-            self.window.canvas.set_preview()
+            self.window._clear_form_preview(dialog)
 
         def pick():
             visible = frozenset(self.window.canvas.items_by_id)
@@ -152,7 +152,6 @@ class DrawingTools:
             field.setAccessibleName(label)
             field.setTabChangesFocus(True)
             form.addRow(label, field)
-            field.textChanged.connect(self.window.canvas.set_preview)
             return lambda: [point_text(line) for line in field.toPlainText().splitlines() if line.strip()]
         field = QLineEdit(str(default), objectName=key)
         field.setAccessibleName(label)
@@ -204,32 +203,38 @@ class DrawingTools:
             read = self._mode_pages(dialog, form, guard, definitions)
             choices = QComboBox(objectName="constructionSolution")
             choices.setAccessibleName("候选")
+            choices.setProperty("refreshesPreview", True)
             choices.setEnabled(False)
             form.addRow("候选", choices)
             last_spec = None
+            last_epoch = None
             previews = []
 
             def show_choice(index):
-                if 0 <= index < len(previews):
+                if last_epoch == self.window._form_preview_epoch and 0 <= index < len(previews):
                     item = previews[index]
-                    self.window.canvas.set_preview([geometry_from_dict(item["type"], item)], fit=True)
+                    self.window._set_form_preview(dialog, [geometry_from_dict(item["type"], item)], fit=True)
 
             choices.activated.connect(show_choice)
 
             def apply(preview):
-                nonlocal last_spec, previews
+                nonlocal last_spec, last_epoch, previews
                 spec = read()
                 if preview:
+                    epoch = self.window._form_preview_epoch
                     result = command(spec, preview=True, layer=self.window.active_layer(), **guard)
+                    if not self.window._form_is_current(dialog) or epoch != self.window._form_preview_epoch:
+                        return result
                     previews = result["preview"]
-                    last_spec = spec
+                    last_spec, last_epoch = spec, epoch
                     with QSignalBlocker(choices):
                         choices.clear()
                         for index in range(len(previews)):
                             choices.addItem(f"候选 {index + 1}", index)
                     choices.setEnabled(len(previews) > 1)
                     return {**result, "preview": previews[:1]}
-                if spec == last_spec and choices.currentIndex() >= 0:
+                if (spec == last_spec and last_epoch == self.window._form_preview_epoch
+                        and choices.currentIndex() >= 0):
                     spec["solution"] = choices.currentData()
                 return command(spec, layer=self.window.active_layer(), **guard)
 
@@ -281,7 +286,8 @@ class DrawingTools:
 
             def show_state(result):
                 items = result["preview"] if result else []
-                self.window.canvas.set_preview([geometry_from_dict(item["type"], item) for item in items], fit=True)
+                self.window._set_form_preview(dialog, [geometry_from_dict(item["type"], item) for item in items],
+                                              fit=True)
                 text = f"已添加 {len(draft)} 段"
                 if items:
                     x, y, _ = items[0]["vertices"][-1]
@@ -294,6 +300,8 @@ class DrawingTools:
                 dialog.findChild(QPushButton, "origin_mm_pick").setEnabled(not draft)
 
             def update(append):
+                if not self.window._form_is_current(dialog):
+                    return
                 error_label = dialog.findChild(QLabel, "error")
                 try:
                     candidates = [*draft, read()] if append else draft[:-1]
@@ -306,11 +314,13 @@ class DrawingTools:
                 show_state(result)
 
             def preview_current():
+                if not self.window._form_is_current(dialog):
+                    return
                 error_label = dialog.findChild(QLabel, "error")
                 try:
                     result = validate([*draft, read()])
                     item, = result["preview"]
-                    self.window.canvas.set_preview([geometry_from_dict(item["type"], item)], fit=True)
+                    self.window._set_form_preview(dialog, [geometry_from_dict(item["type"], item)], fit=True)
                     error_label.setText("当前段尚待添加。")
                 except (ValueError, OverflowError, WorkbenchError) as error:
                     error_label.setText(str(error))
@@ -320,12 +330,12 @@ class DrawingTools:
             undo.clicked.connect(lambda: update(False))
             # A change to either connection option replays the draft without an edit.
             def refresh_draft(_):
-                if draft:
+                if draft and self.window._form_is_current(dialog):
                     try:
                         show_state(validate(draft))
                         dialog.findChild(QLabel, "error").clear()
                     except (ValueError, OverflowError, WorkbenchError) as error:
-                        self.window.canvas.set_preview()
+                        self.window._clear_form_preview(dialog)
                         dialog.findChild(QLabel, "error").setText(str(error))
 
             smooth.toggled.connect(refresh_draft)
@@ -341,7 +351,6 @@ class DrawingTools:
         field.setTabChangesFocus(True)
         field.setMaximumHeight(140)
         form.addRow("通过点", field)
-        field.textChanged.connect(self.window.canvas.set_preview)
         controls = QWidget()
         row = QHBoxLayout(controls)
         row.setContentsMargins(0, 0, 0, 0)

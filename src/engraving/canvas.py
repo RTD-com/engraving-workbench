@@ -112,6 +112,7 @@ class Canvas(QGraphicsView):
         self._drawing = None
         self._pan_from = None
         self._pick_callback = None
+        self._pressed_pick = None
         self._snap_query = None
         self._reference_ids = None
         self._reference_points = False
@@ -136,6 +137,7 @@ class Canvas(QGraphicsView):
     def begin_pick(self, callback, *, snap_query=None, reference_ids=None, reference_points=False,
                    reference_filter=None, accept=None):
         self._pick_callback = callback
+        self._pressed_pick = None
         self._snap_query = snap_query
         self._reference_ids = reference_ids
         self._reference_points = reference_points
@@ -157,6 +159,7 @@ class Canvas(QGraphicsView):
 
     def _reset_pick(self):
         self._pick_callback = None
+        self._pressed_pick = None
         self._snap_query = None
         self._reference_ids = None
         self._reference_points = False
@@ -175,6 +178,13 @@ class Canvas(QGraphicsView):
                 target = self._fit_bounds(bounds)
                 self.setSceneRect(self.sceneRect().united(target))
                 self.fitInView(target, Qt.AspectRatioMode.KeepAspectRatio)
+        self.viewport().update()
+
+    def clear_command_preview(self):
+        """Clear transient CAD overlays, not the frame, trace or selected items."""
+        self._preview = ()
+        self._marked = ()
+        self.clear_snap_marker()
         self.viewport().update()
 
     def set_cam_preview(self, paths=(), travel=()):
@@ -244,8 +254,7 @@ class Canvas(QGraphicsView):
 
     def render(self, drawing: Drawing, selection: tuple[str, ...], *, fit: bool):
         if drawing is not self._drawing:
-            self.set_preview()
-            self.mark_positions()
+            self.clear_command_preview()
             with QSignalBlocker(self.scene()):
                 self.scene().clear()
                 layers = {layer.name.casefold(): layer for layer in drawing.layers}
@@ -320,6 +329,7 @@ class Canvas(QGraphicsView):
 
     def mousePressEvent(self, event):
         if self.picking and event.button() == Qt.MouseButton.LeftButton:
+            self._pressed_pick = self._pick_callback
             event.accept()
             return
         if event.button() == Qt.MouseButton.MiddleButton:
@@ -348,19 +358,24 @@ class Canvas(QGraphicsView):
 
     def mouseReleaseEvent(self, event):
         if self.picking and event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            owner, self._pressed_pick = self._pressed_pick, None
+            # A release that started in an outgoing mode is not a click on the new picker.
+            if owner is not self._pick_callback:
+                return
             if self._reference_ids is None:
                 point = self._world_position(event.position())
                 hit = self._snap_at(point)
-                self._finish_pick(tuple(hit["point_mm"]) if hit is not None else point)
+                if owner is self._pick_callback:
+                    self._finish_pick(tuple(hit["point_mm"]) if hit is not None else point)
             else:
                 reference_id = self._reference_at(event.position())
-                if reference_id is not None:
+                if reference_id is not None and owner is self._pick_callback:
                     if self._reference_points:
                         where = self._world_position(event.position())
                         self._finish_pick((reference_id, where, SNAP_PIXELS / self.transform().m11()))
                     else:
                         self._finish_pick(reference_id)
-            event.accept()
             return
         if event.button() == Qt.MouseButton.MiddleButton:
             self._pan_from = None
