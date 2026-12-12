@@ -45,6 +45,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
     "verify_extended_trace_source_handoff", "verify_two_arc_trace_source_handoff",
     "compare_jdp_dxf_two_arc_open_chain", "verify_two_arc_trace_offline_audit",
     "verify_capsule_plate_offline_audit", "verify_capsule_semicircle_handoff", "verify_capsule_plate_layer_handoff",
+    "save_paired_plaque_setup", "inspect_saved_paired_plaque_setup",
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
@@ -1366,6 +1367,53 @@ class Commands:
         return {"scope": "offline_capsule_layer_batch_preview_only", "machine_acceptance": "not_assessed",
                 "document_id": doc.id, "revision": expected_revision, "units": "mm",
                 "cross_piece_transitions": "not_generated", "jobs": results}
+
+    def save_paired_plaque_setup(
+        self, *, workspace: Path, output_path: str, document_id: str, expected_revision: int, jobs: list[dict],
+    ) -> dict:
+        from . import paired_plaque_setup as setup
+
+        doc = self._write_guard(document_id, expected_revision)
+        workspace = workspace.resolve()
+        project = setup.project_locator(workspace, doc)
+
+        def check_live():
+            current = self._write_guard(document_id, expected_revision)
+            if current.dirty or setup.project_locator(workspace, current) != project:
+                raise WorkbenchError("PAIRED_SETUP_PROJECT_REQUIRED", "保存配方前须先保存同一份 CAD 工程。")
+
+        check_live()
+        normalized = setup.normalize_jobs(jobs)
+        self.preview_capsule_plate_batch_by_role_layers(document_id=document_id,
+                                                       expected_revision=expected_revision, jobs=normalized)
+        bindings = setup.source_bindings(doc.drawing, normalized)
+        receipt = setup.write_setup(workspace, output_path, project, normalized, bindings, check_live)
+        return {"scope": setup.SCOPE, "schema_version": setup.VERSION, "units": "mm",
+                "document_id": doc.id, "revision": expected_revision, "machine_acceptance": "not_assessed",
+                "job_count": len(normalized), **receipt}
+
+    def inspect_saved_paired_plaque_setup(
+        self, *, workspace: Path, path: str, expected_sha256: str, document_id: str, expected_revision: int,
+    ) -> dict:
+        from . import paired_plaque_setup as setup
+
+        doc = self._write_guard(document_id, expected_revision)
+        workspace = workspace.resolve()
+        recipe, digest, snapshot = setup.read_setup(workspace, path, expected_sha256)
+        project = recipe["project"]
+        if setup.project_locator(workspace, doc) != project:
+            raise WorkbenchError("PAIRED_SETUP_SOURCE_MISMATCH", "当前工程不是配方绑定的原生 CAD 工程。")
+        jobs = recipe["jobs"]
+        setup.verify_bindings(doc.drawing, jobs, recipe["bindings"])
+        preview = self.preview_capsule_plate_batch_by_role_layers(document_id=document_id,
+                                                                 expected_revision=expected_revision, jobs=jobs)
+        setup.finish_read(workspace, snapshot)
+        current = self._write_guard(document_id, expected_revision)
+        if setup.project_locator(workspace, current) != project:
+            raise WorkbenchError("PAIRED_SETUP_SOURCE_MISMATCH", "复算期间工程已另存，未返回结果。")
+        return {"scope": setup.SCOPE, "schema_version": setup.VERSION, "units": "mm",
+                "recipe_sha256": digest, "source_matches": True, "machine_acceptance": "not_assessed",
+                "preview": preview}
 
     def render_capsule_plate_layer_review(
         self, *, document_id: str, expected_revision: int, role_layers: dict, work_origin_mm, stock_bounds_mm,

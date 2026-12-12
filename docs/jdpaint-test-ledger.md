@@ -156,4 +156,6 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 131 | 同图双木牌独立离线预览 · 同批提交 `feat: preview two layered plaques independently`（前置 126、130） | `& $py -m unittest -v test_capsule_layer_batch.CapsuleLayerBatchTests`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_capsule_layer_batch_through_desktop_stdio test_bridge.BridgeTests.test_capsule_layer_handoff_through_desktop_stdio` | [八角色 R12](capsule-layer-batch.md)：两套手算工作坐标及层深，倒序不串件；坏第二件不返回半份。远原点不能掩盖略短于 1 mm 的净距；适用及不适用门槛详见复测页。 |
 
+| 132 | 保存双木牌离线配方并重开复核 · 同批提交 `feat: save and verify paired plaque setups`（前置 097、130、131） | `& $py -m unittest -v test_paired_plaque_setup test_capsule_layer_batch test_capsule_layer_handoff test_mixed_depth_recipe`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_paired_plaque_setup_through_desktop_stdio` | [同工程双木牌复算](paired-plaque-setup.md)：SHA-256、稳定 ID 与有向原图形；第二件刻线移 0.25 mm 或同外框反向仍拒绝全份，重开新 ID 用当前几何算出原坐标与每层 Z。不写图纸、不发布。 |
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。

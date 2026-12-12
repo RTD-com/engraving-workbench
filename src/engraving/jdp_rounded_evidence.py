@@ -138,14 +138,16 @@ class _Snapshot:
             raise WorkbenchError("REFERENCE_FILE_CHANGED", "预检期间文件或路径已变化，不返回结果。")
 
 
-def _snapshot(workspace: Path, path: Path, limit: int) -> _Snapshot:
+def _snapshot(workspace: Path, path: Path, limit: int, *, require_literal: bool = False) -> _Snapshot:
     def check(info: os.stat_result) -> None:
         if not S_ISREG(info.st_mode) or not 1 <= info.st_size <= limit:
             raise WorkbenchError("INVALID_FILE", f"证据须为非空普通文件，不超过 {limit // 1024} KiB。")
 
     try:
         resolved = _resolved(workspace, path)
-        visible = resolved.stat()
+        if require_literal and (path != resolved or path.is_symlink() or path.is_junction()):
+            raise WorkbenchError("INVALID_FILE", "只接受工作区内非链接的普通文件。")
+        visible = resolved.stat(follow_symlinks=not require_literal)
         check(visible)
         with open(resolved, "rb", opener=_open_readonly) as stream:
             before = os.fstat(stream.fileno())

@@ -16,6 +16,7 @@ from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_M
 from .jdp_dxf_compare import MAX_COMPARE_TOLERANCE_MM, MAX_DXF_COMPARE_LAYER, MIN_COMPARE_TOLERANCE_MM
 from .capsule_layer_batch import CAPSULE_BATCH_COUNT, CAPSULE_BATCH_LABEL_LIMIT
 from .capsule_layer_workflow import MAX_ROLE_LAYER_NAME
+from .paired_plaque_setup import MAX_NAME as MAX_PAIRED_SETUP_NAME
 from .jdp_rounded_evidence import MAX_PATH_CHARS as REFERENCE_MAX_PATH_CHARS
 from .line_depth_profile import MAX_DEPTH_ANCHORS, MAX_DEPTH_SAMPLES, MAX_GEOMETRY_MM
 from .segments import EPSILON
@@ -834,6 +835,27 @@ def make_server(workspace: Path) -> MCPServer:
         """用同一图纸中的八个不同图层只读预览两块独立木牌，两件都通过才返回，不生成跨件空移。"""
         return call("preview_capsule_plate_batch_by_role_layers", document_id=document_id,
                     expected_revision=expected_revision, jobs=[job.model_dump() for job in jobs])
+
+    @server.strict_tool
+    def save_paired_plaque_setup(
+        output_path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        jobs: Annotated[list[CapsuleLayerBatchJobInput], Field(min_length=CAPSULE_BATCH_COUNT,
+                                                              max_length=CAPSULE_BATCH_COUNT)],
+    ) -> dict[str, Any]:
+        """显式另存两件的离线配方，不覆盖，不写图纸或工序，返回文件 SHA-256。"""
+        return call("save_paired_plaque_setup", output_path=output_path, document_id=document_id,
+                    expected_revision=expected_revision, jobs=[job.model_dump() for job in jobs])
+
+    @server.strict_tool
+    def inspect_saved_paired_plaque_setup(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
+        expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按可信摘要只读配方，核对同一 CAD 的两件原始几何，再复算各自的离线预览。"""
+        return call("inspect_saved_paired_plaque_setup", path=path, expected_sha256=expected_sha256,
+                    document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
     def render_capsule_plate_layer_review(
