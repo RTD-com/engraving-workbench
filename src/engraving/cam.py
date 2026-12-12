@@ -3,6 +3,7 @@
 from decimal import Decimal, ROUND_CEILING
 from fractions import Fraction
 from hashlib import sha256
+from itertools import combinations
 from math import dist, hypot, inf
 import json
 
@@ -210,19 +211,63 @@ def _require_edges(identifier, geometry):
     raise WorkbenchError("DEGENERATE_GEOMETRY", message)
 
 
+def _has_duplicate_centers(centers) -> bool:
+    return any(hypot(x - px, y - py) <= EPSILON for (x, y), (px, py) in combinations(centers, 2))
+
+
 def _drill_targets(entities: list[Entity]) -> list[Entity]:
     if len(entities) > MAX_SEGMENTS:
         raise WorkbenchError("TOO_COMPLEX", f"钻孔预览最多接受 {MAX_SEGMENTS} 个圆。")
-    if not entities or any(not isinstance(e.geometry, Circle) for e in entities):
+    if not entities or any(not isinstance(entity.geometry, Circle) for entity in entities):
         raise WorkbenchError("DRILL_CIRCLE_REQUIRED", "钻孔预览只接受圆形目标。")
-    ordered = sorted(entities, key=lambda e: (*e.geometry.center, e.id))
-    centers = [e.geometry.center for e in ordered]
-    for i, (x, y) in enumerate(centers):
-        for j in range(i):
-            px, py = centers[j]
-            if hypot(x - px, y - py) <= EPSILON:
-                raise WorkbenchError("DRILL_DUPLICATE_CENTER", "钻孔目标不能共享圆心。")
+    ordered = sorted(entities, key=lambda entity: (*entity.geometry.center, entity.id))
+    if _has_duplicate_centers(entity.geometry.center for entity in ordered):
+        raise WorkbenchError("DRILL_DUPLICATE_CENTER", "钻孔目标不能共享圆心。")
     return ordered
+
+
+def _drill_footprint_bounds(footprint):
+    bb = bounds_of(footprint)
+    x, y = footprint.center
+    extents = (x - bb.min_x, y - bb.min_y, bb.max_x - x, bb.max_y - y)
+    if not all(distance > 0 and abs(distance - footprint.radius) <= EPSILON for distance in extents):
+        raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以表示完整的钻孔投影。")
+    return bb
+
+
+def _drill_paths(entities, spec):
+    diameter = spec["tool_diameter_mm"]
+    radius = diameter / 2
+    origin = tuple(spec["work_origin_mm"])
+    offset = tuple(-value for value in origin)
+    left, bottom, right, top = spec["stock_bounds_mm"]
+    coords = []
+    for entity in _drill_targets(entities):
+        target = entity.geometry
+        if abs(target.radius * 2 - diameter) > EPSILON:
+            raise WorkbenchError("DRILL_DIAMETER_MISMATCH", "目标圆直径必须等于本工序刀径。")
+        try:
+            footprint = translate(Circle(target.center, radius), offset)
+            drawing_footprint = translate(footprint, origin)
+        except (ValueError, OverflowError) as exc:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", f"对象 {entity.id} 的工件坐标超出可表示范围。") from exc
+        x, y = footprint.center
+        # Subtract the stock edges from the center before comparing with the radius.
+        # Rounding center ± radius first can hide overhang at large coordinates.
+        if min(x - left, y - bottom, right - x, top - y) + EPSILON < radius:
+            raise WorkbenchError("OUT_OF_BOUNDS", f"对象 {entity.id} 的钻孔投影超出毛坯检查范围。")
+        dx = drawing_footprint.center[0] - target.center[0]
+        dy = drawing_footprint.center[1] - target.center[1]
+        if hypot(dx, dy) > EPSILON:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", f"对象 {entity.id} 的圆心无法从工件坐标准确还原。")
+        bb = _drill_footprint_bounds(footprint)
+        if origin != (0, 0):
+            _drill_footprint_bounds(drawing_footprint)
+        details = {"entity_id": entity.id, "closed": True, "nesting_depth": None, "role": "drill_target"}
+        coords.append((details, footprint, "none", bb))
+    if _has_duplicate_centers(footprint.center for _, footprint, _, _ in coords):
+        raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标精度不足，钻孔圆心重合。")
+    return coords
 
 
 def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
@@ -293,17 +338,8 @@ def preview(entities: list[Entity], spec: dict) -> dict:
     mode = spec["mode"]
     verification = "cutter_center_xy_bounds_only"
     if mode == "drill_points":
-        diameter = spec["tool_diameter_mm"]
         verification = "analytic_2d_drill_footprint_bounds"
-        coords = []
-        for entity in _drill_targets(entities):
-            target = entity.geometry
-            if abs(target.radius * 2 - diameter) > EPSILON:
-                raise WorkbenchError("DRILL_DIAMETER_MISMATCH", "目标圆直径必须等于本工序刀径。")
-            footprint = translate(Circle(target.center, diameter / 2),
-                                  tuple(-v for v in spec["work_origin_mm"]))
-            coords.append(({"entity_id": entity.id, "closed": True, "nesting_depth": None,
-                            "role": "drill_target"}, footprint, "none", bounds_of(footprint)))
+        coords = _drill_paths(entities, spec)
     elif mode in ("notched_pocket", "corner_pocket"):
         identify = pocket.identify_notched if mode == "notched_pocket" else pocket.identify_corner
         border, outer, notch = identify(entities)
@@ -422,8 +458,8 @@ def preview(entities: list[Entity], spec: dict) -> dict:
     for row, geom, side, bb in coords:
         edges = () if mode == "drill_points" else _require_edges(row["entity_id"], geom)
         paths_with_edges.append((row, geom, side, bb, edges))
-        if (bb.min_x < left - EPSILON or bb.min_y < bottom - EPSILON
-                or bb.max_x > right + EPSILON or bb.max_y > top + EPSILON):
+        if mode != "drill_points" and (bb.min_x < left - EPSILON or bb.min_y < bottom - EPSILON
+                                      or bb.max_x > right + EPSILON or bb.max_y > top + EPSILON):
             raise WorkbenchError("OUT_OF_BOUNDS", f"对象 {row['entity_id']} 的刀心超出毛坯检查范围。")
 
     depth = Decimal(str(spec["depth_mm"]))

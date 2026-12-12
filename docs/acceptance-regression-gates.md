@@ -1,4 +1,4 @@
-# 主线 001–005 验收教训与后续回归
+# 主线 001–007 验收教训与后续回归
 
 记录的是合并提交相对其第一父提交的实际改动，不把最初开发功能、后来补的断言和 PR 描述中的人工复核混为一谈。新功能按下方门槛设计测试，同时保留旧用例。发现同类错误时修实现并加针对性回归，不降低精度或放宽成功条件让测试变绿。
 
@@ -9,6 +9,8 @@
 | [003 / PR #6](https://github.com/RTD-com/engraving-workbench/pull/6)，`488bbca` | 只选合法矩形外框时，无岛预检只返回外框，且只读。实测 13 条完整扫描线、端点余量、步距、换向和重开一致；区分刀具余量不足与工件坐标塌缩。已支持的单岛不回退。 | 可选项为零不是非法输入；明确测零/一/多个（适用时）和非法选择，对照错误类型、输出和副作用。 |
 | [004 / PR #7](https://github.com/RTD-com/engraving-workbench/pull/7)，`be994f8` | 本次实际只改 `tests/test_desktop.py`：两组工具菜单移入启动计时、提前移出立即停计时；再次移入能展开，Escape 可关、键盘入口不依赖悬停。不是本次新改 ROI。 | 事件驱动测试要有取消/离开、重新进入和替代入口；Qt 离屏事件不当作原生系统鼠标验收。 |
 | [005 / PR #8](https://github.com/RTD-com/engraving-workbench/pull/8)，`d95f99e` | Ø4 刀具拒绝 3.999999 mm 岛间隙，普通原点和远原点结果一致；最窄点刻意放在扫描行之间。另核双岛跨行拆三段、间隙/相切/越界、只在预览安全面空移和移动后旧工序失效。 | 边界测试包含刚合格、刚不合格和恰好边界；用两坐标系中更严格的结果，不靠恰好采中最近点。 |
+| [006 / PR #9](https://github.com/RTD-com/engraving-workbench/pull/9)，`7c6460b` | `test_inspection_reports_zero_one_and_multiple_islands`：外框优先、岛按 ID、只选岛拒绝，全程只读。 | 预检确保稳定身份与合法缺省，不把选区顺序当几何顺序。 |
+| [007 / PR #10](https://github.com/RTD-com/engraving-workbench/pull/10)，`b099eeb` | `test_work_origin_rounding_cannot_merge_targets_or_hide_projection_overhang`、`test_saved_drill_preview_labels_the_green_circles_as_projections`：远原点不能隐藏圆心合并、移位、投影吞边或失真；重开仍不能把投影当作切削轨迹。 | 先比较中心至毛坯边而非显示外框；复核工作图和图纸往返、不放宽几何容差，重开标签表意一致。 |
 
 ## 新功能测试门槛
 

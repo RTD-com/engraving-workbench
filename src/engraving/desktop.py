@@ -945,6 +945,8 @@ class WorkbenchWindow(QMainWindow):
         depth._cam_show_level = show_level
         depth.currentIndexChanged.connect(show_level)
         show_level(level_index)
+        if result["parameters"]["mode"] == "drill_points":
+            self._cam_status.setText(f"{len(result['levels'])} 层 · 绿实线钻孔投影，紫虚线空移。仅离线预览。")
 
     def open_cam_preview(self):
         doc = self.commands.document

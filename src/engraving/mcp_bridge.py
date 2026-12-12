@@ -987,7 +987,7 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def cam_inspect(entity_ids: list[str], document_id: str, expected_revision: NonNegativeInt,
                     mode: CamMode = "closed_profile") -> dict[str, Any]:
-        """只读预检刀路选区；闭环区分孔与外框，矩形口袋识别外框及明确选中的圆岛。"""
+        """只读预检刀路选区；闭环区分孔与外框，矩形口袋识别外框及明确选中的圆岛，钻孔列出圆心和直径。"""
         return call("cam_inspect", entity_ids=entity_ids, document_id=document_id,
                     expected_revision=expected_revision, mode=mode)
 

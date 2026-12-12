@@ -74,6 +74,65 @@ class DrillTests(unittest.TestCase):
                 self.assertEqual(exc.exception.code, code)
                 self.assertEqual(c.get_document(), snapshot)
 
+    def test_work_origin_rounding_cannot_merge_targets_or_hide_projection_overhang(self):
+        c = self.c
+        distant = 10**16
+        far_spec = {**SPEC, "work_origin_mm": [-distant, 0],
+                    "stock_bounds_mm": [distant - 10, 0, distant + 80, 40]}
+        wider = c.create_circle((20, 15), 2.5, **c.guard())["entity_id"]
+        small = c.create_circle((20, 15), 0.4, **c.guard())["entity_id"]
+        shifted = c.create_circle((20.5, 15), 2, **c.guard())["entity_id"]
+
+        # These distinct drawing centers round to one work center, even though each error is below EPSILON.
+        nearby = [c.create_circle((x, 15), 2, **c.guard())["entity_id"] for x in (20 - 7e-9, 20 + 7e-9)]
+        origin = 2**27
+        close_spec = {**SPEC, "work_origin_mm": [-origin, 0],
+                      "stock_bounds_mm": [origin - 10, 0, origin + 80, 40]}
+        # The radius protrudes 0.5 mm past the left wall although the rounded bounds touch it.
+        tight_stock = {**far_spec, "tool_diameter_mm": 5,
+                       "stock_bounds_mm": [distant + 18, 0, distant + 80, 40]}
+        before = c.get_document()
+        cases = (
+            ("merged work centers", nearby, close_spec, "DEGENERATE_GEOMETRY"),
+            ("shifted drawing center", [shifted], far_spec, "DEGENERATE_GEOMETRY"),
+            ("rounded stock overhang", [wider], tight_stock, "OUT_OF_BOUNDS"),
+            ("collapsed work projection", [small], {**far_spec, "tool_diameter_mm": 0.8}, "DEGENERATE_GEOMETRY"),
+            ("distorted work projection", [wider], {**far_spec, "tool_diameter_mm": 5}, "DEGENERATE_GEOMETRY"),
+        )
+        for case, ids, spec, code in cases:
+            with self.subTest(case=case):
+                with self.assertRaises(WorkbenchError) as error:
+                    c.cam_preview(ids, spec, **c.guard())
+                self.assertEqual(error.exception.code, code)
+                self.assertEqual(c.get_document(), before)
+
+    def test_saved_drill_preview_labels_the_green_circles_as_projections(self):
+        from PySide6.QtWidgets import QApplication
+        from engraving.desktop import WorkbenchWindow
+
+        c = self.c
+        preview = c.cam_preview(self.ids, SPEC, **c.guard())
+        saved = c.cam_commit(self.ids, SPEC, **c.guard(),
+                             plan_hash=preview["plan_hash"], request_id="drill-legend")
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "drill.cad.json"
+            c.save_project_as(project, **c.guard())
+            window = WorkbenchWindow(root)
+            try:
+                window.commands.open_project(project, **window.commands.guard())
+                window.show()
+                choice = f"1. {saved['operation_id'][:8]}"
+                with patch("engraving.desktop.QInputDialog.getItem", return_value=(choice, True)):
+                    window.open_saved_cam_preview()
+                self.assertEqual(len(window.canvas._cam_paths), 2)
+                self.assertIn("钻孔投影", window._cam_status.text())
+            finally:
+                window.hide()
+                window.deleteLater()
+                app.processEvents()
+
     def test_desktop_and_mcp_use_same_payload(self):
         from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QPushButton
         from engraving.desktop import WorkbenchWindow
