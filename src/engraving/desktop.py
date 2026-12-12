@@ -10,7 +10,7 @@ from PySide6.QtCore import QPoint, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import QAction, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QFrame,
-    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -142,6 +142,7 @@ class WorkbenchWindow(QMainWindow):
         cam_menu = self.menuBar().addMenu("加工")
         self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
+        self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
         open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open")
         save = self._action(file_menu, "保存", self.save, "Ctrl+S", icon="save")
         self._action(file_menu, "另存为", self.save_as, "Ctrl+Shift+S")
@@ -787,6 +788,60 @@ class WorkbenchWindow(QMainWindow):
             self._render_cam_level(row["preview"], depth)
         dock.show()
 
+    def open_cam_reorder(self):
+        guard = self.commands.guard()
+        entries = self.commands.cam_list(guard["document_id"])["operations"]
+        if len(entries) < 2:
+            self.status.setText("至少保存两道加工工序才能重排。")
+            return
+        widgets = self._command_form("调整工序顺序")
+        if widgets is None:
+            return
+        dialog, layout, form = widgets
+        dialog.setMinimumWidth(420)
+        operations = QListWidget(dialog)
+        operations.setAccessibleName("工序顺序")
+        modes = {"on_line": "线上", "closed_profile": "闭环", "pocket_raster": "口袋", "drill_points": "钻孔"}
+        for original, row in enumerate(entries, 1):
+            operation_id = row["operation_id"]
+            mode = row["parameters"]["mode"]
+            stale = " · 已过期" if row["stale"] else ""
+            item = QListWidgetItem(f"原第 {original} 道 · {modes.get(mode, mode)} · {operation_id[:8]}{stale}")
+            item.setToolTip(operation_id)
+            item.setData(Qt.ItemDataRole.UserRole, operation_id)
+            operations.addItem(item)
+        form.addRow("从上到下", operations)
+        buttons = QHBoxLayout()
+        up, down = QPushButton("上移"), QPushButton("下移")
+        buttons.addWidget(up)
+        buttons.addWidget(down)
+        layout.addLayout(buttons)
+
+        def update_buttons():
+            index = operations.currentRow()
+            up.setEnabled(index > 0)
+            down.setEnabled(0 <= index < operations.count() - 1)
+
+        def move(delta):
+            index = operations.currentRow()
+            if 0 <= index < operations.count() and 0 <= index + delta < operations.count():
+                item = operations.takeItem(index)
+                operations.insertItem(index + delta, item)
+                operations.setCurrentRow(index + delta)
+
+        operations.currentRowChanged.connect(update_buttons)
+        up.clicked.connect(lambda: move(-1))
+        down.clicked.connect(lambda: move(1))
+        operations.setCurrentRow(0)
+
+        def apply():
+            ids = [operations.item(i).data(Qt.ItemDataRole.UserRole) for i in range(operations.count())]
+            result = self.commands.cam_reorder(ids, **guard)
+            return {"notice": "已调整工序顺序，请保存工程。" if result["changed"] else "工序顺序未变化。"}
+
+        self._command_buttons(dialog, layout, apply, guard=guard)
+        dialog.open()
+
     def _command_form(self, title):
         if self._operation_form is not None:
             self.canvas.cancel_pick()
@@ -813,7 +868,7 @@ class WorkbenchWindow(QMainWindow):
         layout.addLayout(form)
         return dialog, layout, form
 
-    def _command_buttons(self, dialog, layout, operation, *, preview=None, fit_preview=False):
+    def _command_buttons(self, dialog, layout, operation, *, preview=None, fit_preview=False, guard=None):
         error_label = label("", "error")
         error_label.setWordWrap(True)
         layout.addWidget(error_label)
@@ -823,6 +878,9 @@ class WorkbenchWindow(QMainWindow):
         layout.addWidget(buttons)
 
         def execute():
+            if guard is not None and self.commands.guard() != guard:
+                self._invalidate_form(dialog)
+                return
             try:
                 result = operation()
             except (ValueError, OverflowError, WorkbenchError) as error:
