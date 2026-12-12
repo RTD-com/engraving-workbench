@@ -39,7 +39,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "offset_contours", "boolean_contours", "list_layers", "create_layer", "update_layer", "delete_layer",
     "set_entity_style", "measure_geometry", "create_text_outlines", "array_polar", "distribute_entities",
-    "check_layout_frame", "cam_inspect", "cam_preview", "cam_commit", "cam_get", "cam_list",
+    "check_layout_frame", "cam_inspect", "cam_preview", "cam_commit", "cam_get", "cam_list", "cam_reorder",
 } | TRACE_TOOLS
 
 
@@ -575,6 +575,21 @@ class Commands:
         doc = self._check(document_id)
         return {"revision": doc.revision,
                 "operations": [self._cam_entry(doc, o)[0] for o in doc.drawing.cam_operations]}
+
+    def cam_reorder(self, operation_ids: list[str], *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        previous = doc.drawing.cam_operations
+        by_id = {item.id: item for item in previous}
+        if (not isinstance(operation_ids, list) or len(operation_ids) != len(previous)
+                or any(not isinstance(identifier, str) for identifier in operation_ids)
+                or set(operation_ids) != by_id.keys()):
+            raise WorkbenchError("INVALID_OPERATION_ORDER", "排序必须包含当前工程的全部工序 ID，各恰好一次。")
+        ordered = tuple(by_id[identifier] for identifier in operation_ids)
+        changed = ordered != previous
+        if changed:
+            doc.edit(replace(doc.drawing, cam_operations=ordered))
+            self._changed()
+        return {"revision": doc.revision, "operation_ids": list(operation_ids), "changed": changed}
 
     def cam_get(self, document_id: str, operation_id: str) -> dict:
         doc = self._check(document_id)

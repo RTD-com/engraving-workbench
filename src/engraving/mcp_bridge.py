@@ -258,6 +258,12 @@ def make_server(workspace: Path) -> MCPServer:
         return call("cam_list", document_id=document_id)
 
     @server.strict_tool
+    def cam_reorder(operation_ids: list[str], document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """以完整 ID 顺序重排已保存的离线工序，不改变刀路几何。"""
+        return call("cam_reorder", operation_ids=operation_ids, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
     def join_contours(entity_ids: list[str], document_id: str, expected_revision: StrictInt,
                       tolerance_mm: StrictFloat = 0.01, preview: StrictBool = False) -> dict[str, Any]:
         """按毫米容差拼接开放轮廓。预览返回结果几何。"""

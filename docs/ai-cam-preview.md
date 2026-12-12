@@ -9,7 +9,7 @@
 3. 「计算预览」不改工程。分层选择器显示刀心实线与空移虚线。工程编辑使当前预览失效，需要重新计算后才能保存工序。保存工序后，再使用常规「保存」持久化。当引用实体删除或几何改变时，已存工序显示过期。
 4. 已存工序可用「加工 → 查看保存的工序」重新预览。保存的工序随撤销/重做；普通无工序工程继续使用 v2，有工序用 v3。老程序不能读含 v3 工序的文件；用 DXF 只移交几何，不能移交工序。
 
-MCP 提供 `cam_inspect`、`cam_preview`、`cam_commit`、`cam_list` 和 `cam_get`。先用 `get_document` 取得工程和版本，再传入明确的实体 ID。预览返回 `plan_hash`。保存使用同一参数、工程和版本，以及唯一的 `request_id`。重试同一个有效请求只保存一次。修改或重开工程后先重新读取状态。
+MCP 提供 `cam_inspect`、`cam_preview`、`cam_commit`、`cam_list`、`cam_get` 和 `cam_reorder`。先用 `get_document` 取得工程和版本，再传入明确的实体 ID。预览返回 `plan_hash`。保存使用同一参数、工程和版本，以及唯一的 `request_id`。重试同一个有效请求只保存一次。修改或重开工程后先重新读取状态。
 
 工件坐标转换使路径退化时，预览返回 `DEGENERATE_GEOMETRY`。其他错误也返回稳定代码，例如 `OPEN_CONTOUR`、`DUPLICATE_EDGE`、`SELF_INTERSECTION`、`AMBIGUOUS_NESTING`、`OFFSET_COLLAPSE`、`OUT_OF_BOUNDS` 和 `STALE_DOCUMENT`。未经补偿的整周圆弧沿用图纸的起点进行进退刀预览。
 
@@ -50,6 +50,14 @@ MCP 和 CLI 的预览使用 `"mode": "pocket_raster"`，并提供 `"stepover_mm"
 选取一个或多个圆，选择「钻孔：等直径圆心」。MCP 和 CLI 使用 `"mode": "drill_points"`。目标圆的直径须与工序刀径相等。`cam_inspect` 按 X、Y 顺序返回图纸坐标中的圆心和直径。
 
 预览按深度层列出工件坐标中的 `drill_xy_mm`、投影 `footprint` 以及竖直下钻和退刀。桌面绿圈表示钻孔投影，紫色虚线表示预览安全平面上的空移。非圆对象、重复圆心、直径不匹配或投影越出毛坯检查框时，预览返回错误。工件坐标舍入造成圆心重合、移位或投影尺寸失真时，返回 `DEGENERATE_GEOMETRY`。
+
+## 已保存工序排序
+
+至少保存两道工序后，打开「加工 → 调整工序顺序」。选中一行，点「上移」或「下移」。每行的原序号对应打开窗口时的位置，悬停可查看完整工序 ID。点「取消」或按 Esc 放弃调整。点「确定」后，列表从上到下就是新顺序。再保存工程，重开时会保留这个顺序。
+
+通过 MCP 调整时，先用 `get_document` 取得 `document_id`，再调用 `cam_list(document_id)`。按新顺序排列所有 `operation_id`，将完整列表作为 `operation_ids`，将列表返回的 `revision` 作为 `expected_revision`，调用 `cam_reorder(operation_ids, document_id, expected_revision)`。
+
+每个 ID 必须恰好出现一次。重复、遗漏或未知 ID 返回 `INVALID_OPERATION_ORDER`，工程或版本不符返回 `STALE_DOCUMENT`，均不写入。顺序相同返回 `changed: false`，不增加版本或撤销记录。实际调整只增加一次版本，可撤销和重做，单道工序的刀路与过期状态保持不变。
 
 ## 当前范围与后续
 
