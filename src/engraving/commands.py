@@ -46,6 +46,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
     "compare_jdp_dxf_two_arc_open_chain", "verify_two_arc_trace_offline_audit",
     "verify_capsule_plate_offline_audit", "verify_capsule_semicircle_handoff", "verify_capsule_plate_layer_handoff",
     "save_paired_plaque_setup", "inspect_saved_paired_plaque_setup", "render_paired_plaque_setup_review",
+    "save_paired_plaque_check",
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
@@ -1400,7 +1401,8 @@ class Commands:
                                             build=lambda verified: verified)
 
     def _read_live_paired_setup(self, *, workspace: Path, path: str, expected_sha256: str, document_id: str,
-                                expected_revision: int, build: Callable[[dict], dict]) -> dict:
+                                expected_revision: int, build: Callable[[dict], dict],
+                                publish: Callable[[dict, Callable[[], None]], dict] | None = None) -> dict:
         from . import paired_plaque_setup as setup
 
         doc = self._write_guard(document_id, expected_revision)
@@ -1410,19 +1412,39 @@ class Commands:
         if setup.project_locator(workspace, doc) != project:
             raise WorkbenchError("PAIRED_SETUP_SOURCE_MISMATCH", "当前工程不是配方绑定的原生 CAD 工程。")
         jobs = recipe["jobs"]
-        setup.verify_bindings(doc.drawing, jobs, recipe["bindings"])
+        drawing = doc.drawing
+        setup.verify_bindings(drawing, jobs, recipe["bindings"])
         preview = self.preview_capsule_plate_batch_by_role_layers(document_id=document_id,
                                                                  expected_revision=expected_revision, jobs=jobs)
         result = build({"scope": setup.SCOPE, "schema_version": setup.VERSION, "units": "mm",
                         "recipe_sha256": digest, "source_matches": True, "machine_acceptance": "not_assessed",
                         "preview": preview})
-        # Keep the original file and revision guards through both recompute and
-        # any SVG rendering. No verified work product escapes before these checks.
-        setup.finish_read(workspace, snapshot)
-        current = self._write_guard(document_id, expected_revision)
-        if setup.project_locator(workspace, current) != project:
-            raise WorkbenchError("PAIRED_SETUP_SOURCE_MISMATCH", "复算期间工程已另存，未返回结果。")
-        return result
+
+        def check_live():
+            setup.finish_read(workspace, snapshot)
+            current = self._write_guard(document_id, expected_revision)
+            if setup.project_locator(workspace, current) != project or current.drawing is not drawing:
+                raise WorkbenchError("PAIRED_SETUP_SOURCE_MISMATCH", "复算期间工程或图形已变化，未返回结果。")
+
+        # Never publish before validation. A writer repeats this check against
+        # the original source after its temporary output is written and verified.
+        check_live()
+        return result if publish is None else publish(result, check_live)
+
+    def save_paired_plaque_check(
+        self, *, workspace: Path, path: str, expected_sha256: str, document_id: str, expected_revision: int,
+        output_path: str,
+    ) -> dict:
+        from .paired_plaque_check import SUFFIX, build_check, write_check
+        from .paired_plaque_setup import workspace_filename
+
+        workspace = workspace.resolve()
+        output = workspace_filename(workspace, output_path, suffix=SUFFIX)
+        return self._read_live_paired_setup(
+            workspace=workspace, path=path, expected_sha256=expected_sha256, document_id=document_id,
+            expected_revision=expected_revision, build=build_check,
+            publish=lambda report, check_live: write_check(output, report, check_live),
+        )
 
     def render_paired_plaque_setup_review(
         self, *, workspace: Path, path: str, expected_sha256: str, document_id: str, expected_revision: int,

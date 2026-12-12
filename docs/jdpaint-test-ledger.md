@@ -164,4 +164,6 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 135 | 桌面新建、预检、另存双木牌配方 · 同批提交 `feat: author verified paired plaque setups on desktop`（前置 131、132、134） | `& $py -m unittest -v test_paired_plaque_author test_paired_plaque_panel test_paired_plaque_setup test_paired_plaque_review`；MCP 联测 `& $py -m unittest -v test_bridge.BridgeTests.test_paired_plaque_setup_through_desktop_stdio test_bridge.BridgeTests.test_paired_plaque_review_through_desktop_stdio` | [桌面配方闭环](paired-plaque-author.md)：独立双原点和分层读回；只生成明确选择的新配方，取消、弹窗竞态、错层、不足净距均不留半份。 |
 
+| 136 | 双木牌全部分层写入独立离线清单 · 同批提交 `feat: archive all paired plaque preview depths`（前置 131–135） | `& $py -m unittest -v test_paired_plaque_check test_paired_plaque_setup test_paired_plaque_review test_paired_plaque_author`；桌面联测 `& $py -m unittest -v test_bridge.BridgeTests.test_paired_plaque_check_through_desktop_stdio` | [全深度档案](paired-plaque-check.md)：独立 R12 两件不同原点，弧顶参与 XY 极值。B 终深相同首层变化可见；无工序、无设备指令。配方/图形/工程路径在落盘中变动，以及已有目标、错摘要、越界链接均不得产出。 |
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。

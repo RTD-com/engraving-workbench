@@ -866,6 +866,17 @@ def make_server(workspace: Path) -> MCPServer:
                     document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def save_paired_plaque_check(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
+        expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        output_path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
+    ) -> dict[str, Any]:
+        """复核双木牌配方并另存全部层深、数量与工件 XY 范围的离线清单，不覆盖、不含设备指令。"""
+        return call("save_paired_plaque_check", path=path, expected_sha256=expected_sha256,
+                    document_id=document_id, expected_revision=expected_revision, output_path=output_path)
+
+    @server.strict_tool
     def render_paired_plaque_setup_review(
         path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
         expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
