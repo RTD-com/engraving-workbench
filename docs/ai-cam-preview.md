@@ -1,6 +1,6 @@
 # AI 二维加工预览
 
-这是一条独立实现的离线预览链，不是 JDPaint 控制程序，不做碰撞、刀具/夹具、材料去除或实机安全验证。没有 NC/ENG 导出或机床控制。横向检查框只验证**刀心包围盒**，不代表刀具扫掠体没有超界。
+这是一条独立实现的离线预览链，不是 JDPaint 控制程序，不做碰撞、刀具/夹具、材料去除或实机安全验证。没有 NC/ENG 导出或机床控制。轮廓与口袋的横向检查框核对**刀心包围盒**。圆心钻孔的横向检查框核对**圆形投影**。
 
 ## 桌面与 MCP
 
@@ -44,6 +44,12 @@ MCP 的 `cam_inspect` 可用 `"mode": "pocket_raster"` 对矩形外框和最多 
 MCP 和 CLI 的预览使用 `"mode": "pocket_raster"`，并提供 `"stepover_mm"`。预览核对理想平面模型中切削段的几何余量。无岛预览标注 `analytic_2d_rectangular_clearance`。单圆岛预览标注 `analytic_2d_circle_island_clearance`，扫描段包含 `island_entity_id`。多圆岛预览标注 `analytic_2d_multiple_circle_island_clearance`，扫描段包含按 ID 排序的 `island_entity_ids`。
 
 预览在图纸坐标和工件坐标中检查圆岛间距，并核对实际生成的刀心段及桌面画布的叠图。刀心段因坐标舍入而失去外框或圆岛余量，或扫描行超出最大步距时，返回 `DEGENERATE_GEOMETRY`。可以调整工件原点，再重新计算。
+
+## 等直径圆心钻孔（仅离线）
+
+选取一个或多个圆，选择「钻孔：等直径圆心」。MCP 和 CLI 使用 `"mode": "drill_points"`。目标圆的直径须与工序刀径相等。`cam_inspect` 按 X、Y 顺序返回图纸坐标中的圆心和直径。
+
+预览按深度层列出工件坐标中的 `drill_xy_mm`、投影 `footprint` 以及竖直下钻和退刀。桌面绿圈表示钻孔投影，紫色虚线表示预览安全平面上的空移。非圆对象、重复圆心、直径不匹配或投影越出毛坯检查框时，预览返回错误。工件坐标舍入造成圆心重合、移位或投影尺寸失真时，返回 `DEGENERATE_GEOMETRY`。
 
 ## 当前范围与后续
 
