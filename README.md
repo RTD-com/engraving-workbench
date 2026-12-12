@@ -54,6 +54,7 @@ py -3.12 -m venv .venv
 [同图双木牌独立预览](docs/capsule-layer-batch.md)可显式指定八个角色图层和两套工作坐标，两个都合格才返回，各自预览。
 [双木牌保存与重开复核](docs/paired-plaque-setup.md)可另存离线设置，用可信摘要和原始图形重新计算，不另存图纸或工序。
 [双木牌四格离线审图](docs/paired-plaque-review.md)可从已核验配方返回一张同尺度 SVG，保留两件各自的工件坐标与阶段深度。
+[桌面双木牌配方审图](docs/paired-plaque-desktop.md)位于「加工」菜单，可核验已有配方并在桌面查看四格，不写工序。
 [木牌两阶段离线审图 SVG](docs/capsule-layer-review.md)由内部命令返回，两阶段可各选一层，并排共用同一工件坐标与比例。桌面可在按图层预览面板[另存这张 SVG](docs/capsule-review-save.md)。
 [配对核验分层木牌的刀路归档](docs/capsule-layer-handoff.md)可对照当前四图层，一次核对独立的刻纹与双孔外框报告的全部深度。
 

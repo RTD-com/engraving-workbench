@@ -160,4 +160,6 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 133 | 双木牌配方的四格同尺度离线审图 · 同批提交 `feat: render verified paired plaque review`（前置 128、131、132） | `& $py -m unittest -v test_paired_plaque_review test_paired_plaque_setup test_capsule_layer_review test_capsule_layer_batch`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_paired_plaque_review_through_desktop_stdio` | [四格真值](paired-plaque-review.md)：四格 5.76 SVG 单位/mm、A −0.5/−2 与 B −0.25/−2.25，真弧及圆孔；读时变更、错深度、坏第二件拒绝整张。不写文件。 |
 
+| 134 | 桌面双木牌配方四格审图 · 同批提交 `feat: view verified paired plaque sheets on desktop`（前置 132、133） | `& $py -m unittest -v test_paired_plaque_panel test_paired_plaque_review test_paired_plaque_setup`；MCP 联测 `& $py -m unittest -v test_bridge.BridgeTests.test_paired_plaque_review_through_desktop_stdio` | [桌面 R12 样例](paired-plaque-desktop.md)：真实菜单，明确可信摘要与四项深度，宽窄窗均能看同尺度四格；取消保留、配方或工程变化清除，坏第二件不出半张。 |
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。
