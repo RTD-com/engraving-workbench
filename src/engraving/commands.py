@@ -62,7 +62,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "check_mixed_trace_v_groove_width_targets", "check_mixed_trace_v_groove_width_span",
     "check_mixed_trace_v_groove_width_batch",
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "create_capsule_outline", "create_capsule_mounting_plate", "check_capsule_mounting_clearance", "move_capsule_mounting_holes",
-    "preview_rounded_board_holes_then_profile",
+    "preview_rounded_board_holes_then_profile", "preview_rounded_board_engrave_then_profile",
     "resize_capsule_mounting_outline", "preview_capsule_plate_engrave_then_profile",
     "preview_capsule_plate_multiline_then_profile", "preview_capsule_plate_polyline_then_profile",
     "preview_capsule_plate_semicircle_then_profile", "preview_capsule_plate_line_arc_then_profile",
@@ -1148,6 +1148,49 @@ class Commands:
                 "scope":"offline_rounded_board_holes_profile_preview_only", "machine_acceptance":"not_assessed",
                 "outline_entity_id":outline.id, "hole_entity_ids":[a.id,b.id],
                 "clearance":proof, "preview":preview}
+
+    def preview_rounded_board_engrave_then_profile(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], engraving_entity_id: str, work_origin_mm, stock_bounds_mm,
+        safety_z_mm: float, minimum_wall_mm: float, minimum_mark_clearance_mm: float,
+        engraving: dict, profile: dict,
+    ) -> dict:
+        from .capsule_job_preview import capsule_preview_parameters
+        from .rounded_board_preview import clearance, mark_clearance
+
+        doc = self._write_guard(document_id, expected_revision)
+        if type(hole_entity_ids) is not list or len(hole_entity_ids) != 2:
+            raise WorkbenchError("INVALID_ARGUMENT", "必须明确提供两个孔的 ID。")
+        ids = [outline_entity_id, *hole_entity_ids, engraving_entity_id]
+        if (any(type(v) is not str or not 1 <= len(v) <= part_measurements.MAX_ENTITY_ID_LENGTH for v in ids)
+                or len(set(ids)) != 4):
+            raise WorkbenchError("INVALID_ARGUMENT", "外轮廓、两个孔和刻线必须是四个不同的有效 ID。")
+        outline, a, b, mark = self._entities(doc, ids)
+        visible = {layer.name.casefold() for layer in doc.drawing.layers if layer.visible}
+        for label, entity in (("外轮廓", outline), ("第 1 孔", a), ("第 2 孔", b), ("刻线", mark)):
+            if entity.layer.casefold() not in visible:
+                raise WorkbenchError("ROUNDED_BOARD_HIDDEN", f"{label}必须在可见层。")
+        mark_spec, cut_spec = capsule_preview_parameters(
+            work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+            engraving=engraving, profile=profile,
+        )
+        holes = (a.geometry, b.geometry)
+        wall = clearance(outline.geometry, holes, minimum_wall_mm=minimum_wall_mm, spec=cut_spec)
+        distances = mark_clearance(outline.geometry, holes, mark.geometry,
+                                   minimum_mark_clearance_mm=minimum_mark_clearance_mm, spec=mark_spec)
+        engraving_preview = self.cam_preview([mark.id], mark_spec, document_id, expected_revision)
+        profile_preview = self.cam_preview(ids[:3], cut_spec, document_id, expected_revision)
+        self._write_guard(document_id, expected_revision)
+        return {
+            "document_id": doc.id, "revision": doc.revision, "units": "mm",
+            "scope": "offline_rounded_board_engraving_preview_only", "machine_acceptance": "not_assessed",
+            "outline_entity_id": outline.id, "hole_entity_ids": [a.id, b.id], "engraving_entity_id": mark.id,
+            "work_origin_mm": mark_spec["work_origin_mm"], "stock_bounds_mm": mark_spec["stock_bounds_mm"],
+            "mounting_wall_check": wall, "mark_clearance": distances,
+            "stage_order": ["engraving_line", "holes_and_outer_profile"],
+            "stages": [{"kind": "engraving_line", "preview": engraving_preview},
+                       {"kind": "holes_and_outer_profile", "preview": profile_preview}],
+        }
 
     def preview_capsule_plate_engrave_then_profile(
         self, *, document_id: str, expected_revision: int, outline_entity_id: str,

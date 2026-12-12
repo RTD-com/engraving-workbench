@@ -174,4 +174,14 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 140 | 桌面加工菜单真圆角双孔木板离线预览 · 同批提交 `feat: show rounded board previews on desktop`（前置 139、124，验收 001–009） | `& $py -m unittest -v test_rounded_board_panel test_rounded_board_preview test_capsule_preview_panel test_desktop`；保留联测 `& $py -m unittest -v test_bridge.BridgeTests.test_rounded_board_preview_through_desktop_stdio` | [桌面真圆角预览](rounded-board-desktop.md)：明确选区，真弧与 R1 两孔、三层及图纸/工件净壁；宽窄窗、最小化、改回、坏第二孔、关闭或重开均按规则处理，无文件写入。 |
 
+| 141 | 真圆角双孔板与一条直刻线的分阶段预览 · 同批提交 `feat: preview straight engraving on rounded boards`（前置 139、140、119；验收 001–009） | `& $py -m unittest -v test_rounded_board_engrave test_rounded_board_preview test_rounded_board_panel test_cam_order test_round_pocket`；真实桌面联测 `& $py -m unittest -v test_bridge.BridgeTests.test_rounded_board_engraving_through_desktop_stdio` | [毫米 R12 与独立真值](rounded-board-engrave.md)：100×60 R10，最近处在刻线中间，3 mm 等值通过、2.75 mm 拒绝，真圆角/远原点不误认；两阶段独立、孔先于外形。无图纸、工序或设备输出。 |
+
+141 对照已有验收门槛：
+
+- 001、007：`test_bounding_box_is_not_a_rounded_corner_and_endpoints_cannot_lose_bits` 检查真实圆角、工件原点丢位；`test_true_board_two_independent_stages_through_strict_mcp` 独立核对弧半径、扫角与每层深度，过期不起算。
+- 002、005、009：`test_finite_segment_and_far_origin_compare_exact_margin` 在图纸与工件坐标比较有限线段的中间及端点；两端显得足够而中间不足仍整单拒绝。保留 `test_chords_must_remain_inside_in_work_and_drawing_coordinates`、`test_stock_limits_use_radius_even_when_bounds_round_to_the_wall`。本项没有口袋步距或扫描行。
+- 003、006、008：`test_strict_mcp_only_accepts_literal_four_role_request` 检查缺少、错误类型或多余的角色字段；`test_true_board_two_independent_stages_through_strict_mcp` 核对完整 ID、重复、孔反序、隐藏层、版本失效、第二阶段失败不留结果及重开不改文件。没有可选岛或工序排序写入。
+- 004：本项不新增界面或异步交互。保留 `test_top_command_tabs_open_on_hover_and_share_original_actions`，以及 140 的 `test_reentrant_parameter_or_selection_change_cannot_show_stale_success`。
+- 证据：云端定向、全量与 Windows 的真实桌面 IPC/stdio 分开记录于草稿 PR；合成预览不作为原版对照或实切验收。
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。

@@ -6,9 +6,10 @@ from math import isfinite
 
 from . import cam
 from .capsule_clearance import ExactXY, _root_bounds
+from .capsule_job_preview import _squared_distance_to_segment
 from .capsule_mounting_plate import _lower_bound_mm
 from .document import WorkbenchError
-from .geometry import Circle, Polyline, number, point
+from .geometry import Circle, Line, Polyline, number, point
 
 _LIMIT = 1_000_000
 _MIN_FEATURE = Fraction("0.000001")
@@ -156,3 +157,66 @@ def clearance(outline: Polyline, holes: tuple[Circle, Circle], *, minimum_wall_m
         raise WorkbenchError("OUT_OF_BOUNDS", "真圆角外形补偿后的刀心范围超出毛坯检查框。")
     return {"minimum_wall_mm":float(needed),"corner_radius_mm":float(core.radius),
             "drawing_coordinates":drawing_wall,"work_coordinates":work_wall}
+
+
+def _prove_mark(core: _RoundedCore, pair: tuple, ends: tuple[ExactXY, ExactXY],
+                radius: Fraction, needed: Fraction, coordinate: str) -> dict:
+    # Eroding a convex board by the disk (cutter radius + clearance) is
+    # convex. Both endpoints in that set prove the entire finite mark fits.
+    walls = []
+    for i, p in enumerate(ends, 1):
+        ok, margin, region = _edge_wall(core, p, radius, needed)
+        lower = _lower_bound_mm(margin)
+        if not ok:
+            raise WorkbenchError("ROUNDED_BOARD_MARK_CLEARANCE_INSUFFICIENT",
+                                 f"{coordinate}刻线第 {i} 端到外壁的净距不足（{region}，下界 {lower} mm）。")
+        walls.append({"nearest_region": region, "clearance_lower_bound_mm": lower})
+
+    gaps = []
+    for i, (center, hole_radius) in enumerate(pair, 1):
+        square = _squared_distance_to_segment(center, *ends)
+        threshold = radius + hole_radius + needed
+        low, _ = _root_bounds(square)
+        lower = _lower_bound_mm(low - radius - hole_radius)
+        if square < threshold**2:
+            raise WorkbenchError("ROUNDED_BOARD_MARK_CLEARANCE_INSUFFICIENT",
+                                 f"{coordinate}刻线到第 {i} 孔的净距不足（下界 {lower} mm）。")
+        gaps.append({"clearance_lower_bound_mm": lower})
+    return {"outer_clearance_lower_bound_mm": min(row["clearance_lower_bound_mm"] for row in walls),
+            "endpoint_walls": walls, "holes": gaps}
+
+
+def mark_clearance(outline: Polyline, holes: tuple[Circle, Circle], trace: Line, *,
+                   minimum_mark_clearance_mm: float, spec: dict) -> dict:
+    """Check a single straight mark against the same true board in both frames."""
+    try:
+        needed = Fraction(number(minimum_mark_clearance_mm))
+        if not 0 < needed <= _LIMIT:
+            raise ValueError
+    except (ValueError, TypeError, OverflowError) as error:
+        raise WorkbenchError("INVALID_ARGUMENT", "最小刻线净距须为有效正值。") from error
+    code = "ROUNDED_BOARD_MARK_LINE_REQUIRED"
+    if not isinstance(trace, Line):
+        raise WorkbenchError(code, "刻线须为单独的直线图元。")
+    try:
+        ends = tuple(tuple(map(Fraction, point(p))) for p in (trace.start, trace.end))
+    except (ValueError, TypeError, OverflowError) as error:
+        raise WorkbenchError(code, "刻线端点须为有效的二维坐标。") from error
+    if (max(abs(v) for row in ends for v in row) > _LIMIT
+            or sum((a-b)**2 for a,b in zip(*ends, strict=True)) <= _MIN_FEATURE**2):
+        raise WorkbenchError(code, "刻线太短或图纸坐标超出范围。")
+    xy, bulges = _outline_data(outline)
+    core = _core(xy, bulges, code="ROUNDED_BOARD_OUTLINE_REQUIRED")
+    pair = tuple(_hole_data(hole, i) for i, hole in enumerate(holes, 1))
+    radius = Fraction(spec["tool_diameter_mm"]) / 2
+    drawing = _prove_mark(core, pair, ends, radius, needed, "图纸坐标：")
+    origin = spec["work_origin_mm"]
+    adjusted = _core(tuple(_to_work(p, origin) for p in xy), bulges, code="DEGENERATE_GEOMETRY")
+    adjusted_pair = tuple((_to_work(center, origin), r) for center, r in pair)
+    try:
+        adjusted_ends = tuple(_to_work(p, origin) for p in ends)
+    except WorkbenchError as error:
+        raise WorkbenchError(error.code, "工件坐标不能无损保留刻线的两个端点。") from error
+    work = _prove_mark(adjusted, adjusted_pair, adjusted_ends, radius, needed, "工件坐标：")
+    return {"minimum_mark_clearance_mm": float(needed), "drawing_coordinates": drawing,
+            "work_coordinates": work}
