@@ -37,7 +37,7 @@ DUAL_FILE_TOOLS = {
     "compare_jdp_dxf_primitive", "compare_jdp_dxf_arc", "compare_jdp_dxf_rounded_rectangle",
     "compare_jdp_dxf_open_line_arc_chain",
 }
-FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
+FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "inspect_jdp_curve_record", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
@@ -291,6 +291,11 @@ class Commands:
         from .jdp import inspect_jdp_layer_blockers
 
         return inspect_jdp_layer_blockers(Path(path), layer, offset=offset, limit=limit)
+
+    def inspect_jdp_curve_record(self, path: Path | str, layer: str, object_index: int) -> dict:
+        from .jdp import inspect_jdp_curve_record
+
+        return inspect_jdp_curve_record(Path(path), layer, object_index)
 
     def compare_jdp_dxf_primitive(self, jdp_path: Path | str, dxf_path: Path | str, *,
                                   jdp_layer: str, dxf_layer: str, tolerance_mm: float,
