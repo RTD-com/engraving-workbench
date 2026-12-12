@@ -186,4 +186,13 @@ $py = '.\.venv\Scripts\python.exe'
 - 004：本项不新增界面或异步交互。保留 `test_top_command_tabs_open_on_hover_and_share_original_actions`，以及 140 的 `test_reentrant_parameter_or_selection_change_cannot_show_stale_success`。
 - 证据：云端定向、全量与 Windows 的真实桌面 IPC/stdio 分开记录于草稿 PR；合成预览不作为原版对照或实切验收。
 
+| 142 | 桌面真圆角双孔木板刻线预览 · 同批提交 `feat: show rounded board engraving stages on desktop`（前置 139–141；验收 001–009） | `& $py -m unittest -v test_rounded_board_engrave_panel test_rounded_board_panel test_rounded_board_engrave test_capsule_preview_panel`；保留 `& $py -m unittest -v test_bridge.BridgeTests.test_rounded_board_engraving_through_desktop_stdio` | [桌面四图元预览](rounded-board-engrave-desktop.md)：复用 141 核心；独立毫米 R12、两组分别记层深，验证实际画布有四个真弧且不跨阶段连线。中段 2.75 mm 指出第 2 孔并清结果；改图、参数、隐藏、重开均失效，不写文件。 |
+
+142 对照已有验收门槛：
+
+- 001、004：`test_rounded_mark_menu_switches_and_retains_independent_depths_at_two_sizes` 核对真弧、宽窄窗、层深、最小化与恢复；`test_rounded_mark_reentrance_and_wrong_stage_order_cannot_resurrect_old_result` 核对计算中改变又改回、合成反向板与斜线、错阶段不渲染。保留现有悬停离开、取消和键盘测试。
+- 002、005、007、009：`test_rounded_mark_rejects_unsafe_midspan_and_drops_preview_on_edits_hide_or_reopen` 检查有限段中部不足、图纸/工件坐标、无旧叠图。141 的 `test_finite_segment_and_far_origin_compare_exact_margin`、`test_bounding_box_is_not_a_rounded_corner_and_endpoints_cannot_lose_bits` 独立校验边界与远原点；本项不新增扫描行或圆形口袋算法。
+- 003、006、008：`test_rounded_mark_rejects_unsafe_midspan_and_drops_preview_on_edits_hide_or_reopen` 检查少选、多选、错角色、隐藏、开关面板、重开与不写入；`test_rounded_mark_menu_switches_and_retains_independent_depths_at_two_sizes` 核对完整 ID、孔顺序与同选区重排。本项无可选岛或工序写入。
+- 证据：待分别记录云端定向、全量与 GitHub Windows 同树回归。141 MCP 命令未更改；无原版实测、设备回读或实切。同步 #13 时发现的旧双木牌测试问题在 138 补充回归中独立修正。
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。
