@@ -62,6 +62,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "check_mixed_trace_v_groove_width_targets", "check_mixed_trace_v_groove_width_span",
     "check_mixed_trace_v_groove_width_batch",
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "create_capsule_outline", "create_capsule_mounting_plate", "check_capsule_mounting_clearance", "move_capsule_mounting_holes",
+    "preview_rounded_board_holes_then_profile",
     "resize_capsule_mounting_outline", "preview_capsule_plate_engrave_then_profile",
     "preview_capsule_plate_multiline_then_profile", "preview_capsule_plate_polyline_then_profile",
     "preview_capsule_plate_semicircle_then_profile", "preview_capsule_plate_line_arc_then_profile",
@@ -1118,6 +1119,35 @@ class Commands:
             "holes": [{"entity_id": e.id, "center_mm": list(e.geometry.center), "radius_mm": e.geometry.radius, **row}
                       for e,row in zip((a,b), proof["holes"], strict=True)],
         }
+
+    def preview_rounded_board_holes_then_profile(
+        self, *, document_id: str, expected_revision: int, outline_entity_id: str,
+        hole_entity_ids: list[str], minimum_wall_mm: float, work_origin_mm, stock_bounds_mm,
+        safety_z_mm: float, profile: dict,
+    ) -> dict:
+        from .rounded_board_preview import clearance, profile_parameters
+
+        doc = self._write_guard(document_id, expected_revision)
+        if type(hole_entity_ids) is not list or len(hole_entity_ids) != 2:
+            raise WorkbenchError("INVALID_ARGUMENT", "必须明确提供两个孔的 ID。")
+        ids = [outline_entity_id, *hole_entity_ids]
+        if (any(type(v) is not str or not 1 <= len(v) <= part_measurements.MAX_ENTITY_ID_LENGTH for v in ids)
+                or len(set(ids)) != 3):
+            raise WorkbenchError("INVALID_ARGUMENT", "外轮廓和两个孔必须是三个不同的有效 ID。")
+        outline, a, b = self._entities(doc, ids)
+        visible = {layer.name.casefold() for layer in doc.drawing.layers if layer.visible}
+        for item in (outline, a, b):
+            if item.layer.casefold() not in visible:
+                raise WorkbenchError("ROUNDED_BOARD_HIDDEN", "外轮廓和两个孔必须在可见层。")
+        spec = profile_parameters(profile=profile, work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm,
+                                  safety_z_mm=safety_z_mm)
+        proof = clearance(outline.geometry, (a.geometry,b.geometry), minimum_wall_mm=minimum_wall_mm, spec=spec)
+        preview = self.cam_preview(ids, spec, document_id, expected_revision)
+        self._write_guard(document_id, expected_revision)
+        return {"document_id":doc.id, "revision":doc.revision, "units":"mm",
+                "scope":"offline_rounded_board_holes_profile_preview_only", "machine_acceptance":"not_assessed",
+                "outline_entity_id":outline.id, "hole_entity_ids":[a.id,b.id],
+                "clearance":proof, "preview":preview}
 
     def preview_capsule_plate_engrave_then_profile(
         self, *, document_id: str, expected_revision: int, outline_entity_id: str,

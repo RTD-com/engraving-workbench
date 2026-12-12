@@ -170,4 +170,6 @@ $py = '.\.venv\Scripts\python.exe'
 
 | 138 | 桌面加工菜单复核双木牌交接清单 · 同批提交 `feat: review archived plaque checks on desktop`（前置 134、136、137） | `& $py -m unittest -v test_paired_plaque_check_panel test_paired_plaque_verify test_paired_plaque_panel`；保留真实桌面 MCP `& $py -m unittest -v test_bridge.BridgeTests.test_paired_plaque_verify_through_desktop_stdio` | [桌面双摘要复核](paired-plaque-check-desktop.md)：两摘要都手输才可通过；真实菜单宽窄窗口、四个阶段层数、第二件同末深错首层的错误定位，取消/只选图元保留，输入/原图/双文件变更均失效，不写文件。 |
 
+| 139 | 真圆角双孔矩形木板净壁与离线预览 · 同批提交 `feat: preview rounded boards with two holes`（前置 085、115、119，主线验收 001–009） | `& $py -m unittest -v test_rounded_board_preview test_cam_order test_round_pocket`；联测 `& $py -m unittest -v test_bridge.BridgeTests.test_rounded_board_preview_through_desktop_stdio` | [独立 R12 真圆角样件](rounded-board-preview.md)：100×60 R10、两 Ø4 孔；真实弧壁 3 mm 等值，角处 x=6.75 拒绝、7.25 通过。Ø2 真弧补偿、跨层孔优先、失真、毛坯和原件不写。 |
+
 每个新增项写明：前置编号、最小复现样件与参数、自动化命令、人工验收动作（如适用）、一个失败用例、预期输出和验证状态。开发自测、Windows、原版对照标记分开。不要把虚拟刀路的测试结果用于真实设备。
