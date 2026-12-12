@@ -3,12 +3,14 @@
 from decimal import Decimal, ROUND_CEILING
 from hashlib import sha256
 import json
-from math import inf
+from itertools import combinations
+from math import hypot, inf
 
 from . import pocket
 from .document import Entity, WorkbenchError
 from .geometry import (
-    Arc, Polyline, arc_span, bounds_of, geometry_dict, geometry_type, number, point, translate, validate_extents,
+    Arc, Circle, Polyline, arc_span, bounds_of, geometry_dict, geometry_type, number, point, translate,
+    validate_extents,
 )
 from .regions import (
     _bounds, _overlapping_pairs, _ring, offset_contour,
@@ -53,8 +55,8 @@ def parameters(spec: dict) -> dict:
     if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm"}:
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数缺失或包含未知字段。")
     mode = spec["mode"]
-    if mode not in ("on_line", "closed_profile", "pocket_raster"):
-        raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓和矩形口袋。")
+    if mode not in ("on_line", "closed_profile", "pocket_raster", "drill_points"):
+        raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓、矩形口袋和圆心钻孔。")
     compensation = spec.get("compensation", "auto" if mode == "closed_profile" else "none")
     if compensation not in ("auto", "inside", "outside", "none") or (mode != "closed_profile" and compensation != "none"):
         raise WorkbenchError("INVALID_ARGUMENT", "只有闭环轮廓支持显式补偿；口袋自动保留外框和岛。")
@@ -137,13 +139,34 @@ def _require_edges(identifier, geometry):
     raise WorkbenchError("DEGENERATE_GEOMETRY", message)
 
 
+def _has_duplicate_centers(centers) -> bool:
+    return any(hypot(x - px, y - py) <= EPSILON for (x, y), (px, py) in combinations(centers, 2))
+
+
+def _drill_targets(entities: list[Entity]) -> list[Entity]:
+    if len(entities) > MAX_SEGMENTS:
+        raise WorkbenchError("TOO_COMPLEX", f"钻孔预览最多接受 {MAX_SEGMENTS} 个圆。")
+    if not entities or any(not isinstance(entity.geometry, Circle) for entity in entities):
+        raise WorkbenchError("DRILL_CIRCLE_REQUIRED", "钻孔预览只接受圆形目标。")
+    ordered = sorted(entities, key=lambda entity: (*entity.geometry.center, entity.id))
+    if _has_duplicate_centers(entity.geometry.center for entity in ordered):
+        raise WorkbenchError("DRILL_DUPLICATE_CENTER", "钻孔目标不能共享圆心。")
+    return ordered
+
+
 def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
-    if mode not in ("on_line", "closed_profile", "pocket_raster"):
+    if mode not in ("on_line", "closed_profile", "pocket_raster", "drill_points"):
         raise WorkbenchError("INVALID_ARGUMENT", "未知刀路模式。")
     if not entities or len({e.id for e in entities}) != len(entities):
         raise WorkbenchError("INVALID_ARGUMENT", "请选择非空且不重复的对象。")
     if len(entities) > MAX_SEGMENTS or sum(_segment_count(e.geometry) for e in entities) > MAX_SEGMENTS:
         raise WorkbenchError("TOO_COMPLEX", f"一次预览最多支持 {MAX_SEGMENTS} 个几何段。")
+    if mode == "drill_points":
+        return {"units": "mm", "contours": [
+            {"entity_id": entity.id, "closed": True, "nesting_depth": None, "role": "drill_target",
+             "center_mm": list(entity.geometry.center), "diameter_mm": entity.geometry.radius * 2}
+            for entity in _drill_targets(entities)
+        ]}
     if mode == "pocket_raster":
         border, islands = pocket.identify(entities)
         contours = [
@@ -183,6 +206,50 @@ def _cutter_bounds(identifier, geometry, stock_bounds):
             or bb.max_x > right + EPSILON or bb.max_y > top + EPSILON):
         raise WorkbenchError("OUT_OF_BOUNDS", f"对象 {identifier} 的刀心超出毛坯检查范围。")
     return bb
+
+
+def _drill_footprint_bounds(footprint):
+    bb = bounds_of(footprint)
+    x, y = footprint.center
+    extents = (x - bb.min_x, y - bb.min_y, bb.max_x - x, bb.max_y - y)
+    if not all(distance > 0 and abs(distance - footprint.radius) <= EPSILON for distance in extents):
+        raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以表示完整的钻孔投影。")
+    return bb
+
+
+def _drill_paths(entities, spec):
+    diameter = spec["tool_diameter_mm"]
+    radius = diameter / 2
+    origin = tuple(spec["work_origin_mm"])
+    offset = tuple(-value for value in origin)
+    left, bottom, right, top = spec["stock_bounds_mm"]
+    coords = []
+    for entity in _drill_targets(entities):
+        target = entity.geometry
+        if abs(target.radius * 2 - diameter) > EPSILON:
+            raise WorkbenchError("DRILL_DIAMETER_MISMATCH", "目标圆直径必须等于本工序刀径。")
+        try:
+            footprint = translate(Circle(target.center, radius), offset)
+            drawing_footprint = translate(footprint, origin)
+        except (ValueError, OverflowError) as exc:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", f"对象 {entity.id} 的工件坐标超出可表示范围。") from exc
+        x, y = footprint.center
+        # Subtract the stock edges from the center before comparing with the radius.
+        # Rounding center ± radius first can hide overhang at large coordinates.
+        if min(x - left, y - bottom, right - x, top - y) + EPSILON < radius:
+            raise WorkbenchError("OUT_OF_BOUNDS", f"对象 {entity.id} 的钻孔投影超出毛坯检查范围。")
+        dx = drawing_footprint.center[0] - target.center[0]
+        dy = drawing_footprint.center[1] - target.center[1]
+        if hypot(dx, dy) > EPSILON:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", f"对象 {entity.id} 的圆心无法从工件坐标准确还原。")
+        bb = _drill_footprint_bounds(footprint)
+        if origin != (0, 0):
+            _drill_footprint_bounds(drawing_footprint)
+        details = {"entity_id": entity.id, "closed": True, "nesting_depth": None, "role": "drill_target"}
+        coords.append((details, footprint, "none", bb, ()))
+    if _has_duplicate_centers(footprint.center for _, footprint, _, _, _ in coords):
+        raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标精度不足，钻孔圆心重合。")
+    return coords
 
 
 def _contour_paths(entities, spec):
@@ -225,8 +292,12 @@ def _contour_paths(entities, spec):
 def preview(entities: list[Entity], spec: dict) -> dict:
     spec = parameters(spec)
     mode = spec["mode"]
+    drilling = mode == "drill_points"
     verification = "cutter_center_xy_bounds_only"
-    if mode == "pocket_raster":
+    if drilling:
+        verification = "analytic_2d_drill_footprint_bounds"
+        coords = _drill_paths(entities, spec)
+    elif mode == "pocket_raster":
         border, islands, lines = pocket.raster_lines(
             entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]),
         )
@@ -264,21 +335,26 @@ def preview(entities: list[Entity], spec: dict) -> dict:
         z = -float(min(depth, step * index))
         paths = []
         for row, geom, side, bb, edges in coords:
-            start = edges[0].start
-            if row["closed"] and isinstance(geom, Arc):
-                # A full-turn ARC retains its own start angle when exported in the preview.
-                span = arc_span(geom)
-                start = span.at(span.start)
-            end = start if row["closed"] else edges[-1].end
+            if drilling:
+                start = end = geom.center
+                draw_fields = {"drill_xy_mm": list(start), "footprint": serialized_shape(geom)}
+            else:
+                start = edges[0].start
+                if row["closed"] and isinstance(geom, Arc):
+                    # A full-turn ARC retains its own start angle when exported in the preview.
+                    span = arc_span(geom)
+                    start = span.at(span.start)
+                end = start if row["closed"] else edges[-1].end
+                draw_fields = {"centerline": serialized_shape(geom)}
             motions = []
             if last_xy is not None and last_xy != start:
                 motions.append({"kind": "travel", "from_mm": [*last_xy, safe_z], "to_mm": [*start, safe_z]})
-            motions.extend((
-                {"kind": "approach", "from_mm": [*start, safe_z], "to_mm": [*start, z]},
-                {"kind": "cut", "z_mm": z},
-                {"kind": "retract", "from_mm": [*end, z], "to_mm": [*end, safe_z]},
-            ))
-            paths.append({**row, "side": side, "centerline": serialized_shape(geom),
+            motions.append({"kind": "drill" if drilling else "approach",
+                            "from_mm": [*start, safe_z], "to_mm": [*start, z]})
+            if not drilling:
+                motions.append({"kind": "cut", "z_mm": z})
+            motions.append({"kind": "retract", "from_mm": [*end, z], "to_mm": [*end, safe_z]})
+            paths.append({**row, "side": side, **draw_fields,
                           "bounds_mm": bb.as_dict(), "motions": motions})
             last_xy = end
         levels.append({"z_mm": z, "paths": paths})

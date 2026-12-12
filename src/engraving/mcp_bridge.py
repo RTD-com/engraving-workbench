@@ -51,7 +51,7 @@ class TraceSettingsInput(BaseModel):
 class CamPreviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    mode: Literal["on_line", "closed_profile", "pocket_raster"]
+    mode: Literal["on_line", "closed_profile", "pocket_raster", "drill_points"]
     compensation: Literal["auto", "inside", "outside", "none"] | None = None
     stepover_mm: Annotated[StrictFloat, Field(gt=0)] | None = None
     tool_diameter_mm: Annotated[StrictFloat, Field(gt=0)]
@@ -225,16 +225,18 @@ def make_server(workspace: Path) -> MCPServer:
         return call("inspect_contours", entity_ids=entity_ids, document_id=document_id, tolerance_mm=tolerance_mm)
 
     @server.strict_tool
-    def cam_inspect(entity_ids: list[str], document_id: str, expected_revision: NonNegativeInt,
-                    mode: Literal["on_line", "closed_profile", "pocket_raster"] = "closed_profile") -> dict[str, Any]:
-        """只读预检刀路选区。闭环区分孔与外框，口袋识别矩形及选中的圆岛。"""
+    def cam_inspect(
+        entity_ids: list[str], document_id: str, expected_revision: NonNegativeInt,
+        mode: Literal["on_line", "closed_profile", "pocket_raster", "drill_points"] = "closed_profile",
+    ) -> dict[str, Any]:
+        """只读预检刀路选区。闭环区分孔与外框，口袋识别矩形与圆岛，钻孔列出圆心和直径。"""
         return call("cam_inspect", entity_ids=entity_ids, document_id=document_id,
                     expected_revision=expected_revision, mode=mode)
 
     @server.strict_tool
     def cam_preview(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
                     expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """生成离线刀心与分层预览。不写工程、不生成控制器程序。"""
+        """只读生成离线分层预览，显示刀心轨迹或钻孔投影。"""
         return call("cam_preview", entity_ids=entity_ids, document_id=document_id,
                     expected_revision=expected_revision, spec=spec.model_dump(exclude_none=True))
 
