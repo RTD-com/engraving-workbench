@@ -11,7 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 from PySide6.QtCore import QCoreApplication
 
 from .cam_audit import MAX_AUDIT_PAGE
-from .commands import ENTITY_PAGE_LIMIT
+from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
+from .geometry import MAX_EDIT_VERTICES
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
 from .jdp_dxf_compare import MAX_COMPARE_TOLERANCE_MM, MAX_DXF_COMPARE_LAYER, MIN_COMPARE_TOLERANCE_MM
 from .capsule_layer_batch import CAPSULE_BATCH_COUNT, CAPSULE_BATCH_LABEL_LIMIT
@@ -42,6 +43,48 @@ type CamMode = Literal["on_line", "closed_profile", "pocket_raster", "round_pock
 type DepthFraction = Annotated[StrictFloat, Field(ge=0, le=1, allow_inf_nan=False)]
 type DepthCoordinate = Annotated[StrictFloat, Field(ge=-MAX_GEOMETRY_MM, le=MAX_GEOMETRY_MM,
                                                    allow_inf_nan=False)]
+
+
+type DraftingId = Annotated[StrictStr, Field(min_length=1, max_length=128)]
+type GroupName = Annotated[StrictStr, Field(min_length=1, max_length=160)]
+type GroupPageLimit = Annotated[StrictInt, Field(ge=1, le=ENTITY_PAGE_LIMIT)]
+type FiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
+type DraftingXY = Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)]
+type PolylineVertexInput = Annotated[list[FiniteFloat], Field(min_length=2, max_length=3)]
+
+
+class LineEditInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["LINE"]
+    start: DraftingXY
+    end: DraftingXY
+
+
+class CircleEditInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["CIRCLE"]
+    center: DraftingXY
+    radius: PositiveFiniteFloat
+
+
+class ArcEditInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["ARC"]
+    center: DraftingXY
+    radius: PositiveFiniteFloat
+    start_angle: FiniteFloat
+    end_angle: FiniteFloat
+
+
+class PolylineEditInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["POLYLINE"]
+    vertices: Annotated[list[PolylineVertexInput], Field(min_length=2, max_length=MAX_EDIT_VERTICES)]
+    closed: StrictBool
+
+
+type SameTypeGeometryInput = Annotated[LineEditInput | CircleEditInput | ArcEditInput | PolylineEditInput,
+                                       Field(discriminator="type")]
 
 
 class LineDepthAnchorInput(BaseModel):
@@ -605,6 +648,59 @@ def make_server(workspace: Path) -> MCPServer:
     def get_entity(document_id: str, entity_id: str) -> dict[str, Any]:
         """读取单个对象的图层、ACI 色号、闭合状态或二维几何参数。"""
         return call("get_entity", document_id=document_id, entity_id=entity_id)
+
+    @server.strict_tool
+    def edit_entity_geometry(entity_id: DraftingId, geometry: SameTypeGeometryInput, document_id: str,
+                             expected_revision: NonNegativeInt, preview: StrictBool = True) -> dict[str, Any]:
+        """按毫米原位改同类型的二维几何，保持对象 ID、样式和所属组。圆弧用度，逆时针。
+        geometry 只接受 type 和该类型的完整几何字段；默认只预览，明确传 preview=false 才提交。
+        """
+        return call("edit_entity_geometry", entity_id=entity_id, geometry=geometry.model_dump(),
+                    document_id=document_id, expected_revision=expected_revision, preview=preview)
+
+    @server.strict_tool
+    def list_drawing_groups(document_id: str, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+                            limit: GroupPageLimit = 50) -> dict[str, Any]:
+        """只读分页查看当前工程各组的稳定 ID、名称、父组和直接成员数。"""
+        return call("list_drawing_groups", document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
+    def get_drawing_group(group_id: DraftingId, document_id: str, expected_revision: NonNegativeInt,
+                          offset: NonNegativeInt = 0, limit: GroupPageLimit = 50) -> dict[str, Any]:
+        """只读按稳定组 ID 分页查询直接成员；子组用 list_drawing_groups 查 parent_id。"""
+        return call("get_drawing_group", group_id=group_id, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def create_drawing_group(name: GroupName, entity_ids: Annotated[list[DraftingId],
+                             Field(min_length=1, max_length=GROUP_MEMBER_LIMIT)],
+                             document_id: str, expected_revision: NonNegativeInt,
+                             parent_id: DraftingId | None = None) -> dict[str, Any]:
+        """创建具名分组，可指定已存在的父组。只接受未归组、可编辑的显式对象 ID，不改几何。"""
+        return call("create_drawing_group", name=name, entity_ids=entity_ids, parent_id=parent_id,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def rename_drawing_group(group_id: DraftingId, name: GroupName, document_id: str,
+                             expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """按稳定组 ID 改名，不改变成员、几何或父子关系。"""
+        return call("rename_drawing_group", group_id=group_id, name=name, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def select_drawing_group(group_id: DraftingId, document_id: str,
+                             expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """显式把组和所有子组内的可见对象选入桌面选区；不改图纸或历史。"""
+        return call("select_drawing_group", group_id=group_id, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def ungroup_drawing_group(group_id: DraftingId, document_id: str,
+                              expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """解散指定分组。保留全部实体、释放其直接成员、把子组接到原父组。可撤销。"""
+        return call("ungroup_drawing_group", group_id=group_id, document_id=document_id,
+                    expected_revision=expected_revision)
 
     @server.tool(structured_output=True)
     def measure_bounds(document_id: str, entity_ids: list[str] | None = None) -> dict[str, Any]:

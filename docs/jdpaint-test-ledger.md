@@ -203,3 +203,4 @@ $py = '.\.venv\Scripts\python.exe'
 |---|---|---|
 | S03 | [原生工程分组、坐标及来源](s03-project-metadata.md)；桌面打开/另存与 `open_project` / `save_project_as` 共用。沿用 v1–v3，v4 明确保存新增元数据，不重复套用历史变换。 | `& $py -m unittest discover -s tests -p test_project_metadata.py -v`。用公开合成样件复核旧工程、真实单位转换、来源/分组成员、既有过期工序、编辑撤销、原件与失败检查；新版本工程兼容性、Windows 及真实样件留本地确认。 |
 | S04 | [桌面命令切换与预览](s04-desktop-command-state.md)；复用主菜单、顶部工具、快捷键、属性栏、捕捉和框选。换命令清临时状态，但不写图纸和已保存的工序。 | `& $py -m unittest discover -s tests -p test_desktop_command_state.py -v`；覆盖旧回调重入、选区回到原状或改顺序、拾取 Esc、持久选区、框选和既有工序。Windows 原生操作与原版行为留本地复验。 |
+| S05 | [建图、数值编辑和分组](s05-drafting-and-groups.md)；复用已有创建、镜像、阵列与历史；补同类型原位数值编辑、分组/选组/改名/解散，桌面和内部共用。 | `& $py -m unittest discover -s tests -p test_s05_drafting.py -v`；从空白建异层图，精度、组树、原生重开、撤销、过期请求和异常不写入；Windows 操作与本地 MCP 连通留本地。 |
