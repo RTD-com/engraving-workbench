@@ -167,14 +167,44 @@ class JdpRoundedToolpathTests(unittest.TestCase):
 
     def test_complementary_arc_valid_as_archive_is_not_expected_toolpath(self):
         original, _ = self.fixture()
-        path = original["levels"][0]["paths"][0]
-        arc = next(row for row in path["rows"] if row["geometry"] == "arc")
-        self.assertAlmostEqual(arc["sweep_deg"], -90)
-        arc["sweep_deg"] += 360.0
-        path["cut_length_mm"] += pi * arc["radius_mm"]
-        self.assertEqual(validate_report(original)["row_count"], 30)
-        with self.assertRaisesRegex(WorkbenchError, r"levels\[0\].*扫角"):
-            self.verify(self.save_report(original))
+        before = self.cmd.get_document()
+
+        def replace_with_complement(level):
+            path = level["paths"][0]
+            arc = next(row for row in path["rows"] if row["geometry"] == "arc")
+            self.assertAlmostEqual(arc["sweep_deg"], -90)
+            # Same circle and endpoints, but the complementary 270-degree sweep.
+            arc["sweep_deg"] += 360.0
+            path["cut_length_mm"] += pi * arc["radius_mm"]
+
+        one_layer = deepcopy(original)
+        replace_with_complement(one_layer["levels"][0])
+        one_sha = self.save_report(one_layer)
+        one_raw = (self.workspace / AUDIT).read_bytes()
+        generic = self.dispatch(self.workspace, "cam_verify_audit_json",
+                                {"path": AUDIT, "expected_sha256": one_sha})
+        self.assertFalse(generic["ok"], generic)
+        self.assertEqual(generic["error"]["code"], "INVALID_AUDIT_REPORT")
+        self.assertRegex(generic["error"]["message"], r"levels\[1\].*第一层不一致")
+        with self.assertRaises(WorkbenchError) as rejected:
+            self.verify(one_sha)
+        self.assertEqual(rejected.exception.code, "INVALID_AUDIT_REPORT")
+        self.assertEqual((self.workspace / AUDIT).read_bytes(), one_raw)
+
+        # A structurally consistent archive still need not match either source.
+        for level in original["levels"]:
+            replace_with_complement(level)
+        consistent_sha = self.save_report(original)
+        consistent_raw = (self.workspace / AUDIT).read_bytes()
+        verified = self.cmd.call_local("cam_verify_audit_json",
+                                       {"path": AUDIT, "expected_sha256": consistent_sha}, self.workspace)
+        self.assertEqual(verified["row_count"], 30)
+        self.assertTrue(verified["sha256_matches"])
+        with self.assertRaisesRegex(WorkbenchError, r"levels\[0\].*扫角") as rejected:
+            self.verify(consistent_sha)
+        self.assertEqual(rejected.exception.code, "REFERENCE_TOOLPATH_MISMATCH")
+        self.assertEqual((self.workspace / AUDIT).read_bytes(), consistent_raw)
+        self.assertEqual(self.cmd.get_document(), before)
 
     def test_no_missing_depth_wrong_depth_or_changed_virtual_z(self):
         original, _ = self.fixture()

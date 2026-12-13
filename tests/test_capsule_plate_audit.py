@@ -71,8 +71,8 @@ async def exercise_capsule_plate_audit(test, request, root):
         test.assertTrue(reply["ok"],reply)
         return reply["result"]
 
-    async def reject(code,args,*notes):
-        reply = await request(TOOL,**args)
+    async def reject(code,args,*notes,tool=TOOL):
+        reply = await request(tool,**args)
         test.assertFalse(reply["ok"],reply)
         test.assertEqual(reply["error"]["code"],code,reply)
         test.assertNotIn("result",reply)
@@ -125,19 +125,44 @@ async def exercise_capsule_plate_audit(test, request, root):
     await reject(Z_ERROR,different,"第 1 层","-0.9")
     test.assertEqual((await ok(TOOL,**(different | {"expected_max_stepdown_mm":.9})))["depths_mm"],[-.9,-1.8,-2.5])
 
-    # Flip only the final layer's right outer arc, keeping its endpoints
-    # and length. Base v1 read-back accepts it; the source binding must not.
+    def reverse_right_semicircle(level):
+        outer = level["paths"][2]
+        arc = next(row for row in outer["rows"] if row["geometry"]=="arc")
+        test.assertAlmostEqual(arc["sweep_deg"],180)
+        arc["sweep_deg"] *= -1  # Same endpoints and length, opposite half-circle.
+        # The new right edge is at X=50 instead of 62. With cutter R2,
+        # the reported swept right edge is at 52; other bounds stay unchanged.
+        stock = outer["stock_sweep"]
+        stock["swept_bounds_mm"][2] = 52
+        stock["edge_margins_mm"]["right"] = stock["stock_bounds_mm"][2] - 52
+
+    def alternate_archive(stem, altered):
+        name = stem+SUFFIX
+        payload = json.dumps(altered,ensure_ascii=False).encode()
+        (root/name).write_bytes(payload)
+        return name,payload,sha256(payload).hexdigest()
+
+    # A single altered layer violates the fixed-depth archive contract.
     altered = json.loads(raw)
-    last = altered["levels"][2]["paths"][2]
-    arc = next(row for row in last["rows"] if row["geometry"]=="arc")
-    arc["sweep_deg"] *= -1
-    changed_arc_name = "final-layer-complement"+SUFFIX
-    raw_arc = json.dumps(altered,ensure_ascii=False).encode()
-    (root/changed_arc_name).write_bytes(raw_arc)
-    arc_digest = sha256(raw_arc).hexdigest()
-    await ok("cam_verify_audit_json",path=changed_arc_name,expected_sha256=arc_digest)
+    reverse_right_semicircle(altered["levels"][2])
+    final_arc_name,raw_final_arc,final_digest = alternate_archive("final-layer-complement",altered)
+    await reject("INVALID_AUDIT_REPORT",{"path":final_arc_name,"expected_sha256":final_digest},
+                 "levels[2].paths[2]","第一层不一致",tool="cam_verify_audit_json")
+    await reject("INVALID_AUDIT_REPORT",args | {"audit_path":final_arc_name,
+                                                "expected_audit_sha256":final_digest},
+                 "levels[2].paths[2]","第一层不一致")
+
+    # Apply the same alternate geometry at every depth: general readback
+    # can accept it, but only the source binding knows it is the wrong arc.
+    altered = json.loads(raw)
+    for level in altered["levels"]:
+        reverse_right_semicircle(level)
+    changed_arc_name,raw_arc,arc_digest = alternate_archive("each-layer-complement",altered)
+    accepted = await ok("cam_verify_audit_json",path=changed_arc_name,expected_sha256=arc_digest)
+    test.assertTrue(accepted["sha256_matches"])
+    test.assertEqual(accepted["row_count"],altered["row_count"])
     await reject(XY_ERROR,args | {"audit_path":changed_arc_name,"expected_audit_sha256":arc_digest},
-                 "第 3 层外轮廓第 2 段","扫角")
+                 "第 1 层外轮廓第 2 段","扫角")
     test.assertEqual(await state(),baseline)
 
     moved = await ok("move_capsule_mounting_holes",outline_entity_id=ids[0],hole_entity_ids=ids[1:],
@@ -151,7 +176,7 @@ async def exercise_capsule_plate_audit(test, request, root):
     test.assertEqual(await state(),after_move)
     test.assertEqual((root/PROJECT).read_bytes(),saved)
     test.assertEqual({p.name for p in root.iterdir()},initial | {
-        PROJECT,args["audit_path"],different["audit_path"],changed_arc_name,fresh["audit_path"],
+        PROJECT,args["audit_path"],different["audit_path"],final_arc_name,changed_arc_name,fresh["audit_path"],
     })
 
     undone = await ok("undo",**guard(after_move[0]))
@@ -162,7 +187,7 @@ async def exercise_capsule_plate_audit(test, request, root):
     await reject(XY_ERROR,fresh | guard(reopened),"孔 1")
     test.assertEqual(await state(),before_check)
     for name, data in ((PROJECT,saved),(args["audit_path"],raw),(different["audit_path"],raw_b),
-                       (changed_arc_name,raw_arc),(fresh["audit_path"],raw_after)):
+                       (final_arc_name,raw_final_arc),(changed_arc_name,raw_arc),(fresh["audit_path"],raw_after)):
         test.assertEqual((root/name).read_bytes(),data)
 
 
