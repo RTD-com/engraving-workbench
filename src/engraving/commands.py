@@ -3,6 +3,7 @@
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
+from hashlib import sha256
 import json
 from itertools import islice
 from math import cos, dist, fsum, radians, sin
@@ -20,7 +21,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, regions, storage
+from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, regions, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
@@ -89,6 +90,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_export_audit_json", "cam_commit", "cam_get", "cam_list", "cam_check_setup", "cam_reorder", "cam_delete",
     "cam_refresh_preview", "cam_refresh_commit",
     "get_machining_setup", "preview_machining_setup", "commit_machining_setup",
+    "inspect_toolpath_model", "read_toolpath_model_steps",
 } | TRACE_TOOLS
 
 
@@ -2364,6 +2366,68 @@ class Commands:
             self._changed()
         return {**self.get_machining_setup(operation_id, **self.guard()), "changed": changed}
 
+
+    def _offline_toolpath_model(self, operation_ids: list[str], document_id: str, expected_revision: int):
+        doc = self._write_guard(document_id, expected_revision)
+        if (type(operation_ids) is not list or not 1 <= len(operation_ids) <= toolpath_model.MAX_OPERATIONS
+                or any(type(key) is not str or not key for key in operation_ids)
+                or len(set(operation_ids)) != len(operation_ids)):
+            raise WorkbenchError("INVALID_ARGUMENT", "请明确给出不重复的完整工序 ID。")
+        wanted = set(operation_ids)
+        ordered = [item for item in doc.drawing.cam_operations if item.id in wanted]
+        if len(ordered) != len(wanted):
+            raise WorkbenchError("UNKNOWN_OPERATION", "有工序 ID 不存在，不返回部分路径。")
+        index = {item.id: item for item in doc.drawing.entities}
+        entries = []
+        for op in ordered:
+            info, entities = self._cam_entry(doc, op, index=index)
+            if info["stale"]:
+                raise WorkbenchError("STALE_OPERATION", f"工序 {op.id} 已过期；不能使用保存的旧结果。")
+            if op.machining_setup_json is None:
+                raise WorkbenchError("TOOLPATH_SETUP_REQUIRED", f"工序 {op.id} 尚未声明 S13 刀具与工件坐标。")
+            setup = json.loads(op.machining_setup_json)
+            machining_setup.check_geometry(setup, entities)
+            entries.append((op, entities, setup, info["parameters"]))
+
+        records = ((op.id, op.entity_ids, setup, cam.preview(entities, params))
+                   for op, entities, setup, params in entries)
+        model = toolpath_preview.from_previews(records)
+        content = model.to_json()
+        encoded = content.encode("utf-8")
+        if len(encoded) > toolpath_model.MAX_JSON_BYTES:
+            raise WorkbenchError("TOOLPATH_LIMIT", "统一模型超过 16 MiB，请减少工序。")
+        request = {"document_id": doc.id, "revision": doc.revision, "model_hash": sha256(encoded).hexdigest(),
+                   "scope": toolpath_model.SCOPE, "units": "mm", "schema_version": toolpath_model.VERSION}
+        return model, request
+
+    def inspect_toolpath_model(self, operation_ids: list[str], document_id: str, expected_revision: int) -> dict:
+        model, context = self._offline_toolpath_model(operation_ids, document_id, expected_revision)
+        operations = []
+        for op in model.operations:
+            counts = Counter(step.motion if isinstance(step, toolpath_model.Motion) else step.event
+                             for step in op.steps)
+            arcs = sum(isinstance(step, toolpath_model.Motion) and step.arc is not None for step in op.steps)
+            operations.append({"operation_id": op.operation_id, "tool": op.tool.as_dict(),
+                               "frame": op.frame.as_dict(), "source": op.source.as_dict(),
+                               "step_count": len(op.steps), "arc_count": arcs, "action_counts": dict(counts)})
+        return {**context, "operation_count": len(operations), "operations": operations}
+
+    def read_toolpath_model_steps(self, operation_ids: list[str], operation_id: str, model_hash: str,
+                                  document_id: str, expected_revision: int, *, offset=0, limit=50) -> dict:
+        if (type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100
+                or type(model_hash) is not str or len(model_hash) != 64
+                or any(c not in "0123456789abcdef" for c in model_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "请给出有效模型摘要和页范围。")
+        model, context = self._offline_toolpath_model(operation_ids, document_id, expected_revision)
+        if context["model_hash"] != model_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "模型或工序选区已变化，请先重新读取摘要。")
+        op = next((row for row in model.operations if row.operation_id == operation_id), None)
+        if op is None:
+            raise WorkbenchError("UNKNOWN_OPERATION", "该工序不在所选模型中。")
+        end = offset + limit
+        return {**context, "operation_id": op.operation_id, "offset": offset, "step_count": len(op.steps),
+                "next_offset": end if end < len(op.steps) else None,
+                "steps": [{"index": i, **row.as_dict()} for i, row in enumerate(op.steps[offset:end], offset)]}
 
     def cam_check_setup(self, *, document_id: str, expected_revision: int) -> dict:
         doc = self._write_guard(document_id, expected_revision)

@@ -35,6 +35,7 @@ from .paired_plaque_panel import MENU_TITLE as PAIRED_PLAQUE_REVIEW_TITLE, open_
 from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count
 from .relief_panel import open_relief_batch, open_relief_crop, open_relief_preview
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
+from .toolpath_panel import MENU_TITLE as TOOLPATH_TITLE, open_toolpath_panel
 from .trace_panel import TracePanel
 from .trace_session import TraceSession
 
@@ -293,6 +294,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, HEIGHT_VIEW_TITLE, lambda: open_grid_view(self))
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
         self._action(cam_menu, MACHINING_SETUP_TITLE, lambda: open_machining_setup(self))
+        self._action(cam_menu, TOOLPATH_TITLE, lambda: open_toolpath_panel(self))
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
         self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)
         open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open")

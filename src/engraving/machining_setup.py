@@ -37,6 +37,26 @@ def _box(value):
     return bounds
 
 
+def normalize_tool(tool):
+    """Normalize a declared tool with no inferred default profile."""
+    if type(tool) is not dict or tool.get("kind") not in TOOL_KINDS:
+        raise ValueError("需明确选择平底、球头或 V 形刀。")
+    kind = tool["kind"]
+    tool_fields = {"tool_id", "kind", "diameter_mm"}
+    if kind == "v_bit":
+        tool_fields |= {"included_angle_deg", "tip_diameter_mm"}
+    _fields(tool, tool_fields)
+    diameter = positive_radius(tool["diameter_mm"])
+    tool_data = {"tool_id": _identifier(tool["tool_id"]), "kind": kind, "diameter_mm": diameter}
+    if kind == "v_bit":
+        angle = number(tool["included_angle_deg"])
+        tip = number(tool["tip_diameter_mm"])
+        if not 0 < angle < 180 or not 0 <= tip < diameter:
+            raise ValueError("V 形刀夹角需在 0° 与 180° 之间，尖端直径须非负且小于标称直径。")
+        tool_data.update(included_angle_deg=angle, tip_diameter_mm=tip)
+    return tool_data
+
+
 def normalize(spec, parameters):
     """Validate declared values against the unchanged normalized operation settings."""
     _fields(spec, ("units", "stock", "tool", "frame", "sources"))
@@ -49,23 +69,9 @@ def normalize(spec, parameters):
         raise ValueError("毛坯工件边界与原工序不一致；请另建符合新设置的工序。")
     stock = {"stock_id": _identifier(stock["stock_id"]), "bounds_work_mm": bounds,
              "thickness_mm": positive_radius(stock["thickness_mm"])}
-    if type(tool) is not dict or tool.get("kind") not in TOOL_KINDS:
-        raise ValueError("需明确选择平底、球头或 V 形刀。")
-    kind = tool["kind"]
-    tool_fields = {"tool_id", "kind", "diameter_mm"}
-    if kind == "v_bit":
-        tool_fields |= {"included_angle_deg", "tip_diameter_mm"}
-    _fields(tool, tool_fields)
-    diameter = positive_radius(tool["diameter_mm"])
-    if diameter != parameters["tool_diameter_mm"]:
+    tool_data = normalize_tool(tool)
+    if tool_data["diameter_mm"] != parameters["tool_diameter_mm"]:
         raise ValueError("刀具标称直径与原工序不一致；请另建符合新设置的工序。")
-    tool_data = {"tool_id": _identifier(tool["tool_id"]), "kind": kind, "diameter_mm": diameter}
-    if kind == "v_bit":
-        angle = number(tool["included_angle_deg"])
-        tip = number(tool["tip_diameter_mm"])
-        if not 0 < angle < 180 or not 0 <= tip < diameter:
-            raise ValueError("V 形刀夹角需在 0° 与 180° 之间，尖端直径须非负且小于标称直径。")
-        tool_data.update(included_angle_deg=angle, tip_diameter_mm=tip)
     _fields(frame, ("frame_id", "origin_drawing_xy_mm", "xy_axes", "z_zero"))
     origin = list(point(frame["origin_drawing_xy_mm"]))
     if origin != parameters["work_origin_mm"]:
