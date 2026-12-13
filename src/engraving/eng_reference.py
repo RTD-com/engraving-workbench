@@ -15,7 +15,7 @@ import sys
 from typing import BinaryIO, TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .eng_mode1 import EngMode1Record
+    from .eng_motion import EngMotionRecord
 
 from .document import WorkbenchError
 
@@ -177,7 +177,7 @@ class EngMotionBlock:
     block_count: int
     tool: EngTool
     previous_tool_index: int | None
-    records: tuple["EngMode1Record", ...]
+    records: tuple["EngMotionRecord", ...]
     snapshot_id: str
 
     def report(self, *, offset=0, limit=ENG_PAGE):
@@ -361,24 +361,27 @@ def read_eng_envelope(path: Path | str) -> EngEnvelope:
     return _with_eng_file(path, lambda _stream, envelope: envelope)
 
 
-def _mode1_payload(stream, block, *, retained=False):
-    if block.coding_mode != 1:
+def _motion_payload(stream, block, *, retained=False):
+    from .eng_motion import motion_coding
+
+    try:
+        motion_coding(block)  # Never open a payload with unsupported header parameters.
+    except WorkbenchError as error:
         if retained:
-            raise _snapshot_changed()
-        raise _unsupported(block.offset + 64,
-                           f"块 {block.index} 的编码模式 {block.coding_mode} 仍缺可验证的解码规则。")
+            raise _snapshot_changed() from error
+        raise
     return _take(stream, block.data_offset, block.encoded_byte_count, block.end_offset)
 
 
 def _whole_motion_report(stream, envelope):
-    from .eng_mode1 import decode_mode1_block
+    from .eng_motion import decode_motion_block
 
     verified = 0
     for block in envelope.blocks:
-        payload = _mode1_payload(stream, block)
+        payload = _motion_payload(stream, block)
         if verified + block.encoded_command_count > _MOTION_BLOCK_LIMIT:
             raise _error("ENG_LIMIT", block.offset + 54, "整份 ENG 的只读动作检查超过记录数量上限。")
-        verified += len(decode_mode1_block(block, payload))
+        verified += len(decode_motion_block(block, payload))
     return verified
 
 
@@ -407,7 +410,7 @@ def inspect_eng_reference(path: Path | str, *, offset=0, limit=ENG_PAGE, require
 
 def read_eng_motion_block(path: Path | str, block_index: int, *, snapshot_id: str | None = None) -> EngMotionBlock:
     """Read one supported block without connecting it to another block or toolpath."""
-    from .eng_mode1 import decode_mode1_block
+    from .eng_motion import decode_motion_block
 
     if type(block_index) is not int or not 0 <= block_index < ENG_MAX_BLOCKS:
         raise WorkbenchError("INVALID_ARGUMENT", "ENG 块索引必须为有效的零基整数。")
@@ -426,7 +429,7 @@ def read_eng_motion_block(path: Path | str, block_index: int, *, snapshot_id: st
                 raise _snapshot_changed()
             raise WorkbenchError("INVALID_ARGUMENT", "ENG 文件没有该块索引。")
         block = envelope.blocks[block_index]
-        payload = _mode1_payload(stream, block, retained=motion_id is not None)
+        payload = _motion_payload(stream, block, retained=motion_id is not None)
         digest = sha256(f"{_MOTION_SNAPSHOT_VERSION}:{envelope.snapshot_id}:{block_index}:".encode("ascii"))
         digest.update(payload)
         current = f"{_MOTION_SNAPSHOT_VERSION}:{digest.hexdigest()}"
@@ -434,7 +437,7 @@ def read_eng_motion_block(path: Path | str, block_index: int, *, snapshot_id: st
             raise _snapshot_changed()
         previous = envelope.blocks[block_index - 1].tool_index if block_index else None
         return EngMotionBlock(block, len(envelope.blocks), envelope.tools[block.tool_index],
-                              previous, decode_mode1_block(block, payload), current)
+                              previous, decode_motion_block(block, payload), current)
 
     return _with_eng_file(path, inspect, structure_id=structure_id, retained=snapshot_id is not None)
 

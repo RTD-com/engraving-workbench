@@ -111,11 +111,17 @@ class EngMode1Tests(unittest.TestCase):
                 self.rejects(bad, encoded, "INVALID_ENG", DATA_AT + 10, "非有限")
         self.rejects(replace(block, float_plus28_raw=nan), payload, "INVALID_ENG", HEADER_AT + 28)
 
+    def test_xyz_record_requires_all_three_coordinates_in_mode1_entry(self):
+        rows = decode_mode1_block(*packet(record(0x07, 6.125, -4.25, -0.625)))
+        self.assertEqual(rows[0].xyz_mm, (6.125, -4.25, 0.625))
+        block, payload = packet(record(0x01, 2), record(0x07, 4))
+        self.rejects(block, payload, "INVALID_ENG", DATA_AT + 5, "块边界")
+
     def test_unknown_modes_and_opcodes_stop_at_exact_storage_offset(self):
         for mode in (3, 5, 6):
             block, payload = packet(record(0x01, 2), mode=mode)
             self.rejects(block, payload, "UNSUPPORTED_ENG_ENCODING", HEADER_AT + 64)
-        for opcode in (0x02, 0x03, 0x06, 0x07, 0xB0):
+        for opcode in (0x02, 0x03, 0x06, 0xB0):
             block, payload = packet(record(0x01, 2), record(opcode, 4))
             self.rejects(block, payload, "UNSUPPORTED_ENG_ENCODING", DATA_AT + 5, f"0x{opcode:02X}")
 
