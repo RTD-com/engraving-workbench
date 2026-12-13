@@ -681,6 +681,7 @@ class WorkbenchWindow(QMainWindow):
             ("口袋：矩形外框（可选圆岛）", ("pocket_raster", "none")),
             ("圆形口袋：无岛", ("round_pocket", "none")),
             ("圆环口袋：同心圆", ("annular_pocket", "none")),
+            ("凸多边形口袋：无岛", ("convex_pocket", "none")),
             ("钻孔：等直径圆心", ("drill_points", "none")),
         ):
             mode.addItem(title, value)
@@ -726,7 +727,7 @@ class WorkbenchWindow(QMainWindow):
                 spec = {key: ([float(v) for v in f.text().replace("，", ",").split(",")]
                               if key in ("work_origin_mm", "stock_bounds_mm") else float(f.text()))
                         for key, f in fields.items()
-                        if key != "stepover_mm" or mode.currentData()[0] in ("pocket_raster", "round_pocket", "annular_pocket")}
+                        if key != "stepover_mm" or mode.currentData()[0] in ("pocket_raster", "round_pocket", "annular_pocket", "convex_pocket")}
                 spec["mode"], spec["compensation"] = mode.currentData()
                 result = self.commands.cam_preview(ids, spec, **current)
             except (ValueError, OverflowError, WorkbenchError) as error:
@@ -757,7 +758,7 @@ class WorkbenchWindow(QMainWindow):
         for field in fields.values():
             field.textChanged.connect(invalidate)
         def mode_changed():
-            fields["stepover_mm"].setEnabled(mode.currentData()[0] in ("pocket_raster", "round_pocket", "annular_pocket"))
+            fields["stepover_mm"].setEnabled(mode.currentData()[0] in ("pocket_raster", "round_pocket", "annular_pocket", "convex_pocket"))
             invalidate()
 
         mode.currentIndexChanged.connect(mode_changed)
@@ -804,7 +805,7 @@ class WorkbenchWindow(QMainWindow):
         operations = QListWidget(dialog)
         operations.setAccessibleName("工序顺序")
         modes = {"on_line": "线上", "closed_profile": "闭环", "pocket_raster": "口袋",
-                 "round_pocket": "圆形口袋", "annular_pocket": "圆环口袋", "drill_points": "钻孔"}
+                 "round_pocket": "圆形口袋", "annular_pocket": "圆环口袋", "convex_pocket": "凸多边形口袋", "drill_points": "钻孔"}
         for original, row in enumerate(entries, 1):
             operation_id = row["operation_id"]
             mode = row["parameters"]["mode"]
