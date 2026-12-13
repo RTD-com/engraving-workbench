@@ -1788,16 +1788,19 @@ class Commands:
         self._write_guard(document_id, expected_revision)
         workspace = workspace.resolve()
         report, digest, snapshot = read_check(workspace, path, expected_sha256)
-        result = self._read_live_paired_setup(
+
+        def finish(result, check_live):
+            # The recipe can change or Save As can rebind the same revision
+            # while we check the archive. Recheck the full source guard.
+            finish_check(workspace, snapshot)
+            check_live()
+            return result
+
+        return self._read_live_paired_setup(
             workspace=workspace, path=recipe_path, expected_sha256=expected_recipe_sha256,
             document_id=document_id, expected_revision=expected_revision,
-            build=lambda verified: verify_check(report, digest, verified),
+            build=lambda verified: verify_check(report, digest, verified), publish=finish,
         )
-        # The setup snapshot and project stamp were just checked. Recheck
-        # the archived summary too: a hash of its old bytes is not enough.
-        finish_check(workspace, snapshot)
-        self._write_guard(document_id, expected_revision)
-        return result
 
     def render_paired_plaque_setup_review(
         self, *, workspace: Path, path: str, expected_sha256: str, document_id: str, expected_revision: int,

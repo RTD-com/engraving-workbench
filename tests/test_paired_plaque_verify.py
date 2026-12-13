@@ -259,6 +259,32 @@ class PairedPlaqueVerifyTests(unittest.TestCase):
                 for f, raw in originals.items():
                     self.assertEqual(f.read_bytes(), raw)
 
+    def test_final_archive_check_cannot_hide_save_as_or_recipe_change(self):
+        for change, code in (("save as", "PAIRED_SETUP_SOURCE_MISMATCH"),
+                             ("recipe", "PAIRED_SETUP_FILE_CHANGED")):
+            with self.subTest(change=change), TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                cmd, args = self.prepare(root)
+                expected = {p: p.read_bytes() for p in root.iterdir()}
+                finish = verify.finish_check
+                guard = cmd.guard()
+
+                def mutate(workspace, snapshot):
+                    finish(workspace, snapshot)
+                    if change == "save as":
+                        new = root / "new.cad.json"
+                        cmd.save_project_as(new, **guard)
+                        expected[new] = new.read_bytes()
+                    else:
+                        expected[root / RECIPE] += b" "
+                        (root / RECIPE).write_bytes(expected[root / RECIPE])
+
+                with patch.object(verify, "finish_check", side_effect=mutate), self.assertRaises(WorkbenchError) as err:
+                    cmd.verify_saved_paired_plaque_check(**args)
+                self.assertEqual(err.exception.code, code)
+                self.assertEqual(cmd.guard(), guard)  # Neither change advances the revision.
+                self.assertEqual({p: p.read_bytes() for p in root.iterdir()}, expected)
+
     def test_strict_input_requires_two_trusted_digests_and_forbids_outputs(self):
         async def attempt():
             server = make_server(Path("."))
