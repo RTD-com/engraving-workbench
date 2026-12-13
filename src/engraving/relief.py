@@ -47,9 +47,13 @@ def _gray_rows(path: Path) -> tuple[int, int, bytes]:
     while cursor + 12 <= len(data):
         size = int.from_bytes(data[cursor:cursor + 4], "big")
         kind = data[cursor + 4:cursor + 8]
+        payload_start = cursor + 4
         cursor += size + 12
         if cursor > len(data) or (kind == b"IEND" and cursor != len(data)):
             raise WorkbenchError("RELIEF_FORMAT", "PNG 块长度有误。")
+        # Qt can ignore a damaged ancillary chunk and still decode the image.
+        if crc32(data[payload_start:cursor - 4]) != int.from_bytes(data[cursor - 4:cursor], "big"):
+            raise WorkbenchError("RELIEF_FORMAT", "PNG 数据块校验失败。")
         if kind == b"tRNS":
             raise WorkbenchError("RELIEF_FORMAT", "浮雕预览不接受透明灰度。")
     if cursor != len(data):

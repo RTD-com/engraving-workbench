@@ -25,6 +25,8 @@
 
 | [016 / PR #20](https://github.com/RTD-com/engraving-workbench/pull/20) | 直排与沿弧测试共用系统字体后备入口。原弧、内孔、正反和起中末对齐均作独立校验，取消、版本过期和非法弧不能写入。 | 信息改变的位置与方向必须单独核对；完整保留原始参考、含孔方向和确认前后状态。 |
 
+| [017 / PR #21](https://github.com/RTD-com/engraving-workbench/pull/21)，`abacc51` | `test_rejects_transparency_depth_malformed_limits_and_escapes` 拒绝损坏附加块校验值，源图与工程不变；`test_mcp_and_desktop_height_preview_match_and_never_edit_project` 使用解析后的工作区路径，比较三列两行的读数与方向。 | 共享灰度 PNG 解码先核每块校验值，Qt 可容忍不代表允许读取；路径别名必须用同一规范形比较。原生 Windows 证据以本地 PR 为准。 |
+
 ## 新功能测试门槛
 
 每个新增编号写明下面各项的**测试名称或不适用的理由**，先跑本批定向测试及相关旧回归，再跑全量。仅只读 MCP 功能不必为了检查框补桌面入口，但已有桌面和 MCP 流程都不能退化。

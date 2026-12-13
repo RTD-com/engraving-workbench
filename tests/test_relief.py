@@ -54,9 +54,13 @@ class ReliefTests(unittest.TestCase):
         c = Commands()
         before = (c.guard(), c.document.drawing)
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             source = root / "input.png"
-            cases = [(png(transparent=True), "RELIEF_FORMAT"),
+            comment = bytearray(chunk(b"tEXt", b"key\x00value"))
+            comment[-1] ^= 1
+            bad_crc = png()[:33] + comment + png()[33:]
+            cases = [(bad_crc, "RELIEF_FORMAT"),
+                     (png(transparent=True), "RELIEF_FORMAT"),
                      (png(bits=16), "RELIEF_FORMAT"),
                      (png(color_type=2), "RELIEF_FORMAT"),
                      (png()[:-12], "RELIEF_FORMAT"),
@@ -87,7 +91,7 @@ class ReliefTests(unittest.TestCase):
 
         app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             source = root / "sample.png"
             source.write_bytes(png())
             window = WorkbenchWindow(root)
