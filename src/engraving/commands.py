@@ -41,7 +41,7 @@ DUAL_FILE_TOOLS = {
 }
 FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "inspect_jdp_curve_record", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_relief_grid",
-               "inspect_jdp_reference_path", "import_jdp_height_grid"}
+               "inspect_jdp_reference_path", "import_jdp_height_grid", "import_gray_height_grid"}
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
@@ -57,7 +57,7 @@ FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
-    "list_height_grids", "get_height_grid",
+    "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
@@ -354,10 +354,69 @@ class Commands:
                 type(offset) is not int or not 0 <= offset <= JDP_PAGE_INDEX or
                 type(limit) is not int or not 1 <= limit <= JDP_PAGE_LIMIT):
             raise WorkbenchError("INVALID_ARGUMENT", "需要有效高度网格 ID 和 1 至 512 点的分页参数。")
+        grid = self._height_grid(doc, grid_id)
+        return {"document_id": doc.id, "revision": doc.revision, "units": "mm", **grid.page(offset, limit)}
+
+    @staticmethod
+    def _height_grid(doc, grid_id):
         grid = next((item for item in doc.drawing.height_grids if item.id == grid_id), None)
         if grid is None:
             raise WorkbenchError("OBJECT_NOT_FOUND", "找不到这一高度网格。")
-        return {"document_id": doc.id, "revision": doc.revision, "units": "mm", **grid.page(offset, limit)}
+        return grid
+
+    def import_gray_height_grid(self, path: Path | str, width_mm, height_mm, z_min_mm, z_max_mm, origin_xy_mm,
+                                *, document_id: str, expected_revision: int,
+                                name: str | None = None, z_datum_mm=None) -> dict:
+        from .height_design import from_gray
+
+        doc = self._write_guard(document_id, expected_revision)
+        current = doc.drawing.height_grids
+        if len(current) >= MAX_HEIGHT_GRIDS:
+            raise WorkbenchError("HEIGHT_GRID_LIMIT", "工程高度网格数量已满。")
+        resolved_name = f"灰度浮雕 {len(current) + 1}" if name is None else name
+        grid = self._calculate(lambda: from_gray(path, origin_xy_mm, width_mm, height_mm, z_min_mm, z_max_mm,
+                                                  name=resolved_name, z_datum_mm=z_datum_mm))
+        self._write_guard(document_id, expected_revision)
+        doc.edit(replace(doc.drawing, height_grids=(*current, grid)))
+        self._changed()
+        return {**self.get_document(), "height_grid": grid.summary()}
+
+    def edit_height_grid(self, grid_id: str, region, operation: str, *, document_id: str, expected_revision: int,
+                         amount_mm=None, strength=None, mask_path: Path | str | None = None,
+                         preview=True, plan_hash: str | None = None) -> dict:
+        from .height_design import edit_candidate, plan_digest
+
+        doc = self._write_guard(document_id, expected_revision)
+        if (type(preview) is not bool or (preview and plan_hash is not None)
+                or (not preview and (type(plan_hash) is not str or len(plan_hash) != 64))):
+            raise WorkbenchError("INVALID_ARGUMENT", "提交浮雕编辑前须有同一编辑的预览计划。")
+        grid = self._height_grid(doc, grid_id)
+        next_grid, data, signature = self._calculate(
+            lambda: edit_candidate(grid, region, operation, amount_mm, strength, mask_path))
+        self._write_guard(document_id, expected_revision)
+        digest = plan_digest(doc.id, expected_revision, grid.id, signature)
+        if not preview and plan_hash != digest:
+            raise WorkbenchError("PREVIEW_MISMATCH", "浮雕参数或掩膜已改变，请重新预览。")
+        if not preview and next_grid is not grid:
+            grids = tuple(next_grid if item.id == grid_id else item for item in doc.drawing.height_grids)
+            doc.edit(replace(doc.drawing, height_grids=grids))
+            self._changed()
+        return {"document_id": doc.id, "revision": doc.revision, "scope": "design_height_edit",
+                "preview": preview, "plan_hash": digest, **data}
+
+    def height_grid_section(self, grid_id: str, document_id: str, start_mm, end_mm, sample_count=51) -> dict:
+        from .height_design import grid_section
+
+        doc = self._check(document_id)
+        grid = self._height_grid(doc, grid_id)
+        return self._calculate(lambda: grid_section(grid, start_mm, end_mm, sample_count))
+
+    def view_height_grid(self, grid_id: str, document_id: str, yaw_deg=-35, pitch_deg=35, max_side=32) -> dict:
+        from .height_design import wireframe
+
+        doc = self._check(document_id)
+        grid = self._height_grid(doc, grid_id)
+        return self._calculate(lambda: wireframe(grid, yaw_deg, pitch_deg, max_side))
 
     def compare_jdp_dxf_primitive(self, jdp_path: Path | str, dxf_path: Path | str, *,
                                   jdp_layer: str, dxf_layer: str, tolerance_mm: float,
@@ -2841,6 +2900,15 @@ class Commands:
                     if not path.is_relative_to(workspace):
                         raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请选择当前项目中的路径。")
                     params[field] = path
+            if name == "edit_height_grid" and params.get("mask_path") is not None:
+                supplied = params["mask_path"]
+                if not isinstance(supplied, str) or not supplied.strip():
+                    raise WorkbenchError("INVALID_ARGUMENT", "掩膜文件路径须为非空文字。")
+                root = workspace.resolve()
+                mask = (root / supplied).resolve()
+                if not mask.is_relative_to(root):
+                    raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "掩膜须在当前项目内。")
+                params["mask_path"] = mask
             if name in {"relief_export_obj", "relief_crop_png", "relief_export_level_dxf",
                         "relief_export_batch_dxf", "cam_export_audit_json", "save_part_measurement_report"}:
                 workspace = workspace.resolve()

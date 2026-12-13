@@ -391,6 +391,42 @@ def make_server(workspace: Path) -> MCPServer:
         return call("get_height_grid", document_id=document_id, grid_id=grid_id, offset=offset, limit=limit)
 
     @server.strict_tool
+    def import_gray_height_grid(path: StrictStr, width_mm: FiniteFloat, height_mm: FiniteFloat,
+                                z_min_mm: FiniteFloat, z_max_mm: FiniteFloat, origin_xy_mm: DraftingXY,
+                                document_id: StrictStr, expected_revision: NonNegativeInt,
+                                name: StrictStr | None = None, z_datum_mm: FiniteFloat | None = None) -> dict[str, Any]:
+        """用工作区灰度 PNG 及明确尺寸和尺度生成原生设计网格，不做加工。"""
+        return call("import_gray_height_grid", path=path, width_mm=width_mm, height_mm=height_mm,
+                    z_min_mm=z_min_mm, z_max_mm=z_max_mm, origin_xy_mm=origin_xy_mm, name=name,
+                    z_datum_mm=z_datum_mm, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def edit_height_grid(grid_id: DraftingId, region: Annotated[list[NonNegativeInt], Field(min_length=4, max_length=4)],
+                         operation: Literal["add", "smooth"], document_id: StrictStr, expected_revision: NonNegativeInt,
+                         amount_mm: FiniteFloat | None = None, strength: FiniteFloat | None = None,
+                         mask_path: StrictStr | None = None, preview: StrictBool = True,
+                         plan_hash: StrictStr | None = None) -> dict[str, Any]:
+        """预览或确认选区内的高度增减/平滑；可使用同尺寸灰度掩膜。"""
+        return call("edit_height_grid", grid_id=grid_id, region=region, operation=operation,
+                    document_id=document_id, expected_revision=expected_revision, amount_mm=amount_mm,
+                    strength=strength, mask_path=mask_path, preview=preview, plan_hash=plan_hash)
+
+    @server.strict_tool
+    def height_grid_section(grid_id: DraftingId, document_id: StrictStr, start_mm: DraftingXY,
+                            end_mm: DraftingXY, sample_count: Annotated[StrictInt, Field(ge=2, le=512)] = 51) -> dict[str, Any]:
+        """只读在明确 XY 毫米坐标之间取浮雕剖面。"""
+        return call("height_grid_section", grid_id=grid_id, document_id=document_id,
+                    start_mm=start_mm, end_mm=end_mm, sample_count=sample_count)
+
+    @server.strict_tool
+    def view_height_grid(grid_id: DraftingId, document_id: StrictStr, yaw_deg: FiniteFloat = -35,
+                         pitch_deg: FiniteFloat = 35,
+                         max_side: Annotated[StrictInt, Field(ge=2, le=64)] = 32) -> dict[str, Any]:
+        """获取可旋转线框的只读正交投影，不写工程。"""
+        return call("view_height_grid", grid_id=grid_id, document_id=document_id, yaw_deg=yaw_deg,
+                    pitch_deg=pitch_deg, max_side=max_side)
+
+    @server.strict_tool
     def compare_jdp_dxf_primitive(
         jdp_path: StrictStr, dxf_path: StrictStr,
         jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
