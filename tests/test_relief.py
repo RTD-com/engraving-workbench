@@ -54,7 +54,7 @@ class ReliefTests(unittest.TestCase):
         c = Commands()
         before = (c.guard(), c.document.drawing)
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             source = root / "input.png"
             comment = bytearray(chunk(b"tEXt", b"key\x00value"))
             comment[-1] ^= 1
@@ -91,7 +91,7 @@ class ReliefTests(unittest.TestCase):
 
         app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             source = root / "sample.png"
             source.write_bytes(png())
             window = WorkbenchWindow(root)
