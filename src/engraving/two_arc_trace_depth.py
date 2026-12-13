@@ -53,7 +53,7 @@ def _prove_topology(points: list[Point], bulges: list[float]) -> None:
             raise WorkbenchError(_ERROR, f"第 {i} 个接头的中间直段未明确背离所属圆盘，可能相切或穿入。")
 
 
-def _checked_two_arc_trace(geometry: Polyline):
+def _checked_two_arc_trace(geometry: Polyline, *, work_origin_mm: Point = (0, 0)):
     if not isinstance(geometry, Polyline) or geometry.closed or len(geometry.vertices) != 4:
         raise WorkbenchError("UNSUPPORTED_DEPTH_PROFILE_GEOMETRY", "需要恰四个顶点的开放真弧—直线—真弧。")
     points = [_xy(v.xy, f"源顶点 {i}") for i, v in enumerate(geometry.vertices)]
@@ -70,12 +70,23 @@ def _checked_two_arc_trace(geometry: Polyline):
     _validate_arc_segment(first, points[:2], error_code=_ERROR)
     _validate_arc_segment(second, points[2:], error_code=_ERROR)
     _prove_topology(points, bulges)
+    # The bridge and support disks must still be separated after the
+    # same floating-point translation used in the depth view and audit.
+    ox, oy = _xy(work_origin_mm, "工件原点")
+    if ox or oy:
+        work = [(x-ox, y-oy) for x, y in points]
+        if any(dist(a, b) < MIN_SPACING_MM for a, b in combinations(work, 2)):
+            raise WorkbenchError(_ERROR, "工件坐标：点重复或过近。")
+        try:
+            _prove_topology(work, bulges)
+        except WorkbenchError as error:
+            raise WorkbenchError(_ERROR, f"工件坐标：{error}") from error
     return points, bulges, pieces
 
 
 def inspect_two_arc_trace(geometry: Polyline, *, work_origin_mm: Point, anchors: list[dict],
                           sample_fractions: list[float] | None = None) -> dict:
-    points, bulges, pieces = _checked_two_arc_trace(geometry)
+    points, bulges, pieces = _checked_two_arc_trace(geometry, work_origin_mm=work_origin_mm)
     return _inspect_checked_chain(
         points, pieces, scope=_SCOPE, work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions,
         source_arcs={"source_arc_bulges": [{"source_segment_index": i, "bulge": bulges[i]} for i in (0, 2)],

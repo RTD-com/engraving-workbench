@@ -149,6 +149,19 @@ async def exercise_two_arc_trace_depth(test,request,root):
 
 
 class TwoArcTraceDepthTests(unittest.TestCase):
+    def test_work_rounding_cannot_shrink_bridge_below_gap(self):
+        gap = 1.0000001e-6
+        points = ((-5, 0), (5, 0), (5+gap, 0), (15+gap, 0))
+        self.assertGreater((5+gap) - 5, 1e-6)
+        self.assertLess((100000 + (5+gap)) - 100005, 1e-6)
+        for reverse in (False, True):
+            trace = shape(points=points, reverse=reverse)
+            inspect_two_arc_trace(trace, work_origin_mm=[0, 0], anchors=DEPTHS)
+            with self.subTest(reverse=reverse):
+                with self.assertRaisesRegex(WorkbenchError, "工件坐标") as err:
+                    inspect_two_arc_trace(trace, work_origin_mm=[-100000, -100000], anchors=DEPTHS)
+                self.assertEqual(err.exception.code, ERROR)
+
     def test_both_true_arcs_and_source_joins_through_strict_mcp(self):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()

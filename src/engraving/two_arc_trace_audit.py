@@ -19,7 +19,9 @@ def _verify_two_arc_trace_audit_evidence(
         expected_final_depth_mm, expected_max_stepdown_mm, invalid_code="INVALID_TWO_ARC_AUDIT_DEPTH_SCHEDULE",
     )
     verified, snapshot = _verify_trace_audit_evidence(
-        workspace, checked_source=lambda: _checked_two_arc_trace(geometry)[2], entity_id=entity_id,
+        workspace,
+        checked_source=lambda: _checked_two_arc_trace(geometry, work_origin_mm=expected_work_origin_mm)[2],
+        entity_id=entity_id,
         audit_path=audit_path, expected_audit_sha256=expected_audit_sha256,
         expected_work_origin_mm=expected_work_origin_mm, scope=_SCOPE, trace_name="双真弧线稿",
         cut_count_label="三个", mismatch_code="TWO_ARC_TRACE_AUDIT_SOURCE_MISMATCH",

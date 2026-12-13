@@ -18,7 +18,7 @@ from engraving.local_ipc import error_reply
 from engraving.mcp_bridge import make_server
 from test_ai_2d_roundtrip import guard
 from test_extended_trace_audit import SUFFIX, audit_args, report_bytes
-from test_two_arc_trace_depth import LENGTH, ORIGIN, PROJECT, SOURCE, write_traces
+from test_two_arc_trace_depth import LENGTH, ORIGIN, PROJECT, SOURCE, shape, write_traces
 
 
 TOOL = "verify_two_arc_trace_offline_audit"
@@ -161,6 +161,36 @@ async def exercise_two_arc_trace_audit(test, request, root):
 
 
 class TwoArcTraceAuditTests(unittest.TestCase):
+    def test_audit_rejects_lost_work_bridge_clearance(self):
+        with TemporaryDirectory() as folder:
+            root, commands = Path(folder).resolve(), Commands()
+
+            def call(method, **args):
+                return commands.call_local(method, args, root)
+
+            offset = 100000
+            origin = [-offset, -offset]
+            gap = 1.0000001e-6
+            trace = shape(points=((-5, 0), (5, 0), (5+gap, 0), (15+gap, 0)))
+            vertices = [[v.x, v.y, v.bulge] for v in trace.vertices]
+            eid = call("create_polyline", vertices_mm=vertices, closed=False,
+                       **guard(call("get_document")))["entity_id"]
+            doc = call("get_document")
+            spec = SPEC | dict(work_origin_mm=origin,
+                               stock_bounds_mm=[offset-30, offset-30, offset+30, offset+30])
+            fields = dict(entity_ids=[eid], spec=spec, **guard(doc))
+            preview = call("cam_preview", **fields)
+            name = "translated"+SUFFIX
+            call("cam_export_audit_json", output_path=name, plan_hash=preview["plan_hash"], **fields)
+            before = (root/name).read_bytes()
+            request = audit_args(doc, eid, name, sha256(before).hexdigest())
+            request["expected_work_origin_mm"] = origin
+            with self.assertRaisesRegex(WorkbenchError, "工件坐标") as err:
+                call(TOOL, **request, expected_final_depth_mm=2.5, expected_max_stepdown_mm=1)
+            self.assertEqual(err.exception.code, "INVALID_DEPTH_PROFILE_TWO_ARC_TRACE")
+            self.assertEqual(call("get_document"), doc)
+            self.assertEqual((root/name).read_bytes(), before)
+
     def test_same_endpoints_and_final_depth_cannot_replace_signed_arcs_or_layers(self):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()
