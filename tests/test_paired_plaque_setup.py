@@ -168,6 +168,36 @@ class PairedPlaqueSetupTests(unittest.TestCase):
         cmd.save_project_as(root / PROJECT, **cmd.guard())
         return cmd
 
+    def test_missing_project_never_leaves_an_orphan_recipe(self):
+        for moved_when in ("before save", "after preview"):
+            with self.subTest(moved_when=moved_when), TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                cmd = self.prepared(root)
+                source, moved = root / PROJECT, root / "moved.cad.json"
+                original = source.read_bytes()
+                before = cmd.get_document()
+                save = dict(workspace=root, output_path=RECIPE, jobs=setup_jobs(), **cmd.guard())
+                preview = cmd.preview_capsule_plate_batch_by_role_layers
+
+                def move_after_preview(**kwargs):
+                    result = preview(**kwargs)
+                    if moved_when == "after preview":
+                        source.rename(moved)
+                    return result
+
+                if moved_when == "before save":
+                    source.rename(moved)
+                with patch.object(cmd, "preview_capsule_plate_batch_by_role_layers", side_effect=move_after_preview):
+                    with self.assertRaises(WorkbenchError) as caught:
+                        cmd.save_paired_plaque_setup(**save)
+                self.assertEqual(caught.exception.code, "PAIRED_SETUP_PROJECT_REQUIRED")
+                self.assertEqual(set(root.iterdir()), {root / DXF, moved})
+                self.assertEqual(moved.read_bytes(), original)
+                self.assertEqual(cmd.get_document(), before)
+                moved.rename(source)
+                cmd.save_paired_plaque_setup(**save)
+                self.assertTrue((root / RECIPE).is_file())
+
     def test_rejects_changed_bytes_structure_role_binding_and_nonliteral_paths(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

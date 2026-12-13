@@ -77,8 +77,13 @@ def project_locator(workspace: Path, doc: Document) -> str:
     path = doc.project_path
     if path is not None and path.is_relative_to(workspace):
         name = path.relative_to(workspace).as_posix()
-        if _project_ok(name):
-            return name
+        # Saving elsewhere or moving the file outside the app need not
+        # advance the document revision. Recheck the literal saved location.
+        try:
+            if _project_ok(name) and path.resolve(strict=True) == path and path.is_file():
+                return name
+        except (OSError, RuntimeError):
+            pass
     raise WorkbenchError("PAIRED_SETUP_PROJECT_REQUIRED", "请先在工作区保存并打开原生 CAD 工程。")
 
 
