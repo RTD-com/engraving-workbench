@@ -189,6 +189,10 @@ class CapsuleLineArcPreviewTests(unittest.TestCase):
         with self.assertRaises(WorkbenchError) as error:
             _pair_gap(just_below,upper,diameter,threshold,"")
         self.assertEqual(error.exception.code,GAP)
+        self.assertIn("小于要求的 1 mm", str(error.exception))
+        reported = str(error.exception).split("下界 ")[1].split(" mm")[0]
+        self.assertLessEqual(Fraction(reported), Fraction(rounded_y) - 9)
+        self.assertGreater(Fraction(reported), Fraction("0.99999999"))
         self.assertEqual(_pair_gap(exact,lower,diameter,threshold,"")["nearest_arc_region"],"chord_endpoints")
         self.assertEqual(_pair_gap(Line((36,0),(44,0)),lower,diameter,threshold,"")["nearest_arc_region"],"arc_extreme")
 

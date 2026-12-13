@@ -47,6 +47,22 @@ class CapsulePreviewPanelTests(unittest.TestCase):
         depth = next(x for x in dock.findChildren(QComboBox) if x.accessibleName() == "刀路深度")
         return dock, run, stage, depth
 
+    def test_semicircle_panel_does_not_round_clearance_up_to_seven(self):
+        with TemporaryDirectory() as folder:
+            window, *_ = self._fixture(Path(folder).resolve())
+            dock, run, stage, _ = self._open(window)
+            dock.findChild(QLineEdit, "engraving_tool_diameter_mm").setText("2.0000002")
+            run.click()
+            self.assertTrue(stage.isEnabled(), window._cam_status.text())
+            # 8 mm from the arc to the board edge, less the cutter radius.
+            label = window._cam_status.text().split("刻纹到外壁 ≥ ")[1].split(" mm")[0]
+            self.assertLessEqual(float(label), 8 - 2.0000002 / 2)
+            self.assertGreater(float(label), 6.9999998)
+            dock.findChild(QLineEdit, "minimum_mark_clearance_mm").setText("7")
+            run.click()
+            self.assertFalse(stage.isEnabled())
+            self.assertFalse(window.canvas._cam_paths)
+
     def test_capsule_semicircle_panel_switches_stages_and_invalidates_preview(self):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()

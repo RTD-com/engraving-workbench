@@ -6,6 +6,7 @@ from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import QComboBox, QFileDialog, QFormLayout, QLabel, QLineEdit, QPushButton
 
 from . import storage
+from .cam_display import lower_bound_text
 from .document import WorkbenchError
 from .geometry import Arc, Circle, Polyline
 
@@ -220,10 +221,10 @@ def open_capsule_preview(window, *, by_layer=False):
         proof = pending["clearance"]
         limit = "outer_clearance_lower_bound_mm"
         outer = min(proof["line"][limit], proof["semicircle"][limit]) if by_layer else proof[limit]
-        clearance = f"刻纹到外壁 ≥ {outer:.6g} mm。"
+        clearance = f"刻纹到外壁 ≥ {lower_bound_text(outer)} mm。"
         if by_layer:
             gap = proof["between_marks"]["clearance_lower_bound_mm"]
-            clearance += f"\n两条刻纹净距 ≥ {gap:.6g} mm。"
+            clearance += f"\n两条刻纹净距 ≥ {lower_bound_text(gap)} mm。"
         status.setText(f"{stages[index]} · {len(result['levels'])} 层\n{clearance}\n"
                        "绿：刀心；紫虚线：空移。仅离线。")
 

@@ -2,6 +2,7 @@
 
 from fractions import Fraction
 
+from .cam_display import lower_bound_text
 from .capsule_job_preview import _require_resolvable, plaque_clearance
 from .capsule_mounting_plate import _lower_bound_mm
 from .capsule_semicircle_preview import _semicircle, plaque_semicircle_clearance
@@ -47,7 +48,8 @@ def _pair_gap(line: Line, arc: Arc, cutter_width: Fraction, required: Fraction, 
     if clearance < required:
         region = ("弧顶" if side > 0 else "弧底") if nearest == "arc_extreme" else "弧端"
         raise WorkbenchError(_CLEARANCE, f"{label}直刻线到半圆{region}的刻纹净距下界 "
-                             f"{lower:.9g} mm，小于要求的 {float(required):g} mm。")
+                             f"{lower_bound_text(lower)} mm，小于要求的 "
+                             f"{str(float(required)).removesuffix('.0')} mm。")
     return {"nearest_arc_region": nearest, "clearance_lower_bound_mm": lower}
 
 

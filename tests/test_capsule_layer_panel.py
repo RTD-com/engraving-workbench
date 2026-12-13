@@ -125,6 +125,27 @@ class CapsuleLayerPanelTests(unittest.TestCase):
             self.assertEqual({p.name for p in root.iterdir()}, entries)
             self.assertEqual({name: (root / name).read_bytes() for name in before}, before)
 
+    def test_layer_panel_does_not_overstate_mark_or_wall_lower_bound(self):
+        with TemporaryDirectory() as folder:
+            window, dock, boxes, run, stage, depth = self._fixture(Path(folder).resolve())
+            for key, layer in LAYERS.items():
+                self._pick(boxes, key, layer)
+            dock.findChild(QLineEdit, "engraving_tool_diameter_mm").setText("2.0000002")
+            dock.findChild(QLineEdit, "minimum_mark_clearance_mm").setText("3.9")
+            between = dock.findChild(QLineEdit, "minimum_between_marks_mm")
+            between.setText("0.99")
+            run.click()
+            self.assertTrue(stage.isEnabled(), window._cam_status.text())
+            # Y=10 mark: 5 mm from outer edge, 3 mm from the arc crown.
+            for title, limit in (("刻纹到外壁", 5 - 2.0000002 / 2), ("两条刻纹净距", 3 - 2.0000002)):
+                label = window._cam_status.text().split(title + " ≥ ")[1].split(" mm")[0]
+                self.assertLessEqual(float(label), limit)
+                self.assertGreater(float(label), limit - 1e-8)
+            between.setText("1")
+            run.click()
+            self._assert_empty(window, stage, depth)
+            self.assertIn("净距", window._cam_status.text())
+
     def test_capsule_layer_panel_clears_stale_choices_and_overlays(self):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()
