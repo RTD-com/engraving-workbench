@@ -16,7 +16,7 @@ from engraving.geometry import make_polyline
 from engraving.local_ipc import error_reply
 from engraving.mcp_bridge import make_server
 from test_ai_2d_roundtrip import guard
-from test_capsule_job_preview import arguments
+from test_capsule_job_preview import OFFSET_MM, check_work_gap, arguments
 from test_capsule_mounting_plate import BASE, SPEC
 from test_capsule_outline import assert_geometry
 
@@ -142,6 +142,13 @@ async def exercise_capsule_polyline_preview(test, request, root):
 
 
 class CapsulePolylinePreviewTests(unittest.TestCase):
+    def test_last_segment_hole_gap_must_survive_work_translation(self):
+        points = [[43, 6], [40, 5], [30+OFFSET_MM, 5]]
+        proof = check_work_gap(self, TOOL, [points], "minimum_mark_clearance_mm", 5,
+                               "CAPSULE_MARK_CLEARANCE_INSUFFICIENT")
+        last = proof["segments"][-1]
+        self.assertEqual(last["hole_clearances"][0]["clearance_lower_bound_mm"], 5)
+
     def test_continuous_fold_retains_original_vertex_and_path_on_reopen(self):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()

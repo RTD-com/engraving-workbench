@@ -52,7 +52,7 @@ def plaque_polyline_clearance(
     origin = _xy(work_origin_mm,"共用工件原点")
     points,work = _open_segments(trace,origin)
     evidence = []
-    wall = None
+    wall = work_wall = None
     for i,(a,b) in enumerate(pairwise(points),1):
         try:
             proof = plaque_clearance(
@@ -62,6 +62,7 @@ def plaque_polyline_clearance(
         except WorkbenchError as error:
             raise WorkbenchError(error.code, f"刻纹第 {i} 段：{error}") from error
         wall = proof["mounting_wall_check"]
+        work_wall = proof["work_mounting_wall_check"]
         evidence.append({
             "segment_index": i, "outer_clearance_lower_bound_mm": proof["outer_clearance_lower_bound_mm"],
             "hole_clearances": [{"entity_id": h, **r} for h,r in zip(hole_ids,proof["hole_clearances"],strict=True)],
@@ -70,5 +71,5 @@ def plaque_polyline_clearance(
         "scope": "planar_design_only", "units": "mm", "minimum_mark_clearance_mm": minimum_mark_clearance_mm,
         "mounting_wall_check": wall, "segments": evidence, "source_order": "stored_vertices",
         "drawing_vertices_mm": [list(p) for p in points], "work_vertices_mm": [list(p) for p in work],
-        "comparison": "exact_stored_coordinates_and_finite_segments",
+        "work_mounting_wall_check": work_wall, "comparison": "exact_stored_coordinates_and_finite_segments",
     }

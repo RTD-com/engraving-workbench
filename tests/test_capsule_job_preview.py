@@ -13,7 +13,7 @@ from engraving.capsule_job_preview import plaque_clearance
 from engraving.capsule_mounting_plate import mounting_plate
 from engraving.commands import Commands
 from engraving.document import WorkbenchError
-from engraving.geometry import Line
+from engraving.geometry import Circle, Line
 from engraving.local_ipc import error_reply
 from engraving.mcp_bridge import make_server
 from test_ai_2d_roundtrip import guard
@@ -155,7 +155,82 @@ async def exercise_capsule_job_preview(test, request, root):
     test.assertEqual({p.name for p in root.iterdir()},initial_entries | {PROJECT})
 
 
+# This offset is exact near the drawing but below half an ulp after translation.
+OFFSET_MM = 2**-35
+
+
+def check_work_gap(test, tool, traces, gap_key, limit, error_code):
+    with TemporaryDirectory() as folder:
+        root, cmd = Path(folder).resolve(), Commands()
+
+        def call(name_, **args):
+            return cmd.call_local(name_, args, root)
+
+        def edit(name_, **args):
+            return call(name_, **guard(call("get_document")), **args)
+
+        def state():
+            doc = call("get_document")
+            ctx = {"document_id": doc["document_id"]}
+            return doc, call("get_selection", **ctx), call("cam_list", **ctx)
+
+        for name in ("BODY", "MOUNTS", "MARKS"):
+            edit("create_layer", name=name)
+        outline, left, right = edit("create_capsule_mounting_plate", **BASE)["entity_ids"]
+        ids = []
+        for points in traces:
+            if len(points) == 2:
+                mark = edit("create_line", start_mm=points[0], end_mm=points[1], layer="MARKS")
+            else:
+                mark = edit("create_polyline", vertices_mm=points, closed=False, layer="MARKS")
+            ids.append(mark["entity_id"])
+        before = state()
+        request = arguments(before[0], outline, [left, right], ids[0])
+        if len(ids) > 1:
+            request.pop("engraving_entity_id")
+            request["engraving_entity_ids"] = ids
+        request[gap_key] = limit + OFFSET_MM
+        test.assertEqual(len(call(tool, **request)["stages"]), 2)
+        request.update(work_origin_mm=[-900000, -900000],
+                       stock_bounds_mm=[899995, 899990, 900080, 900025])
+        # The translated geometry loses OFFSET_MM, leaving exactly limit.
+        test.assertEqual(900000 + limit + OFFSET_MM, 900000 + limit)
+        with test.assertRaises(WorkbenchError) as error:
+            call(tool, **request)
+        test.assertEqual(error.exception.code, error_code)
+        test.assertIn("工件坐标", str(error.exception))
+        test.assertIn(str(limit + OFFSET_MM), str(error.exception))
+        test.assertEqual(state(), before)
+        request[gap_key] = limit
+        proof = call(tool, **request)["clearance"]
+        test.assertTrue(proof["work_mounting_wall_check"]["fits"])
+        test.assertEqual(state(), before)
+        test.assertEqual(list(root.iterdir()), [])
+        return proof
+
+
 class CapsuleJobPreviewTests(unittest.TestCase):
+    def test_work_origin_cannot_shrink_mark_to_hole_gap(self):
+        proof = check_work_gap(self, TOOL, [[[30+OFFSET_MM, 5], [40, 5]]],
+                               "minimum_mark_clearance_mm", 5, CLEARANCE)
+        self.assertEqual(proof["hole_clearances"][0]["clearance_lower_bound_mm"], 5)
+
+    def test_work_origin_checks_outer_wall_and_moved_hole(self):
+        plate = mounting_plate([10,-5], 60, 20, 8, 5)
+        opts = dict(mark_diameter_mm=2, work_origin_mm=[-900000, -900000],
+                    minimum_wall_mm=5, minimum_mark_clearance_mm=5+OFFSET_MM)
+        # With Ø2 and top at 15, the upper wall gap goes from 5+offset to 5.
+        trace = Line((33, 9-OFFSET_MM), (43, 9-OFFSET_MM))
+        with self.assertRaises(WorkbenchError) as outer:
+            plaque_clearance(plate.outline, plate.holes, trace, **opts)
+        self.assertEqual(outer.exception.code, CLEARANCE)
+        # Move the Ø8 hole up just less than 1; its work-space wall becomes 5.
+        holes = (Circle((20, 6-OFFSET_MM), 4), plate.holes[1])
+        opts.update(minimum_wall_mm=5+OFFSET_MM, minimum_mark_clearance_mm=3)
+        with self.assertRaises(WorkbenchError) as wall:
+            plaque_clearance(plate.outline, holes, trace, **opts)
+        self.assertEqual(wall.exception.code, "CAPSULE_WALL_INSUFFICIENT")
+
     def test_two_read_only_stages_through_strict_dispatch(self):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()

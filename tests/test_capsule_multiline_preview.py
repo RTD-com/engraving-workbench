@@ -16,7 +16,7 @@ from engraving.document import WorkbenchError
 from engraving.local_ipc import error_reply
 from engraving.mcp_bridge import make_server
 from test_ai_2d_roundtrip import guard
-from test_capsule_job_preview import arguments as single_args, TOOL as SINGLE
+from test_capsule_job_preview import OFFSET_MM, check_work_gap, arguments as single_args, TOOL as SINGLE
 from test_capsule_mounting_plate import BASE, SPEC
 from test_capsule_outline import assert_geometry
 
@@ -154,6 +154,11 @@ async def exercise_capsule_multiline_preview(test, request, root):
 
 
 class CapsuleMultilinePreviewTests(unittest.TestCase):
+    def test_pair_gap_must_survive_work_translation(self):
+        traces = [[[32, 3], [43, 3]], [[32, 7+OFFSET_MM], [43, 7+OFFSET_MM]]]
+        proof = check_work_gap(self, TOOL, traces, "minimum_between_marks_mm", 2, PAIR_ERROR)
+        self.assertEqual(proof["pairs"][0]["clearance_lower_bound_mm"], 2)
+
     def test_ordered_multi_line_pair_proofs_and_immutable_project(self):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()

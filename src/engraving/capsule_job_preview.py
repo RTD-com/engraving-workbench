@@ -7,7 +7,7 @@ from . import cam
 from .capsule_clearance import ExactXY, _canonical_horizontal_axis, _checked_hole, _root_bounds, check_clearances
 from .capsule_mounting_plate import _lower_bound_mm
 from .document import WorkbenchError
-from .geometry import Circle, Line, Point, Polyline
+from .geometry import Circle, Line, Point, Polyline, translate
 from .line_depth_profile import MAX_GEOMETRY_MM, _number, _xy
 from .segments import EPSILON
 
@@ -52,6 +52,35 @@ def _require_resolvable(a: Point, b: Point) -> None:
 def plaque_clearance(outline: Polyline, holes: tuple[Circle, Circle], trace: Line, *,
                      mark_diameter_mm: float, work_origin_mm, minimum_wall_mm: float,
                      minimum_mark_clearance_mm: float) -> dict:
+    origin = _xy(work_origin_mm, "共用工件原点")
+    needed = _number(minimum_mark_clearance_mm, 0, MAX_GEOMETRY_MM, "刻线要求净距")
+    if needed <= 0:
+        raise WorkbenchError("INVALID_ARGUMENT", "刻线要求净距须为正数。")
+    params = dict(mark_diameter_mm=mark_diameter_mm, minimum_wall_mm=minimum_wall_mm,
+                  needed=needed)
+    drawing = _line_proof(outline, holes, trace, **params)
+    # The preview stores translated floats. Recompute from those coordinates,
+    # not an exact translation of the drawing, which would hide rounding.
+    delta = (-origin[0], -origin[1])
+    try:
+        work = _line_proof(translate(outline, delta), tuple(translate(h, delta) for h in holes),
+                           translate(trace, delta), **params)
+    except WorkbenchError as err:
+        raise WorkbenchError(err.code, f"工件坐标：{err}") from err
+
+    return {
+        "scope": "planar_design_only", "units": "mm", "minimum_mark_clearance_mm": needed,
+        "outer_clearance_lower_bound_mm": min(drawing[1], work[1]),
+        "hole_clearances": [{"clearance_lower_bound_mm": min(a, b)}
+                            for a, b in zip(drawing[2], work[2], strict=True)],
+        "mounting_wall_check": drawing[0], "work_mounting_wall_check": work[0],
+        "comparison": "exact_stored_coordinates_and_finite_segment_projection",
+    }
+
+
+def _line_proof(outline: Polyline, holes: tuple[Circle, Circle], trace: Line, *,
+                mark_diameter_mm: float, minimum_wall_mm: float,
+                needed: float) -> tuple[dict, float, list[float]]:
     axis = _canonical_horizontal_axis(outline, unsupported_code="UNSUPPORTED_CAPSULE_JOB_GEOMETRY")
     wall = check_clearances(outline, holes, minimum_wall_mm)
     for i, row in enumerate(wall["holes"], 1):
@@ -63,12 +92,7 @@ def plaque_clearance(outline: Polyline, holes: tuple[Circle, Circle], trace: Lin
         raise WorkbenchError(_INVALID_TRACE, "刻线仅接受单一非零直线图元。")
     src_a, src_b = _xy(trace.start, "刻线起点"), _xy(trace.end, "刻线终点")
     _require_resolvable(src_a, src_b)
-    origin = _xy(work_origin_mm, "共用工件原点")
-    _require_resolvable((src_a[0]-origin[0], src_a[1]-origin[1]), (src_b[0]-origin[0], src_b[1]-origin[1]))
     a, b = ((Fraction(p[0]), Fraction(p[1])) for p in (src_a, src_b))
-    needed = _number(minimum_mark_clearance_mm, 0, MAX_GEOMETRY_MM, "刻线要求净距")
-    if needed <= 0:
-        raise WorkbenchError("INVALID_ARGUMENT", "刻线要求净距须为正数。")
     # The call supplies a diameter already normalized by the existing CAM
     # checker. Compare exact stored float geometry; round only reported bounds.
     mark_radius = Fraction(mark_diameter_mm) / 2
@@ -82,8 +106,8 @@ def plaque_clearance(outline: Polyline, holes: tuple[Circle, Circle], trace: Lin
         lower_distance, _ = _root_bounds(square)
         lower = _lower_bound_mm(lower_distance - radius - mark_radius)
         if square < required**2:
-            raise WorkbenchError(_CLEARANCE, f"刻线到第 {index} 孔的净距不足，下界 {lower:.9g} mm，要求 {needed:g} mm。")
-        hole_rows.append({"clearance_lower_bound_mm": lower})
+            raise WorkbenchError(_CLEARANCE, f"刻线到第 {index} 孔的净距不足，下界 {lower:.9g} mm，要求 {needed!r} mm。")
+        hole_rows.append(lower)
 
     # The eroded capsule is convex. If both segment endpoints fit inside,
     # the complete straight mark fits. The endpoint test uses the finite axis.
@@ -94,11 +118,7 @@ def plaque_clearance(outline: Polyline, holes: tuple[Circle, Circle], trace: Lin
         _, distance_upper = _root_bounds(square)
         lower = _lower_bound_mm(axis.radius - mark_radius - distance_upper)
         if allowance < 0 or square > allowance**2:
-            raise WorkbenchError(_CLEARANCE, f"刻线{name}到外壁的净距不足，下界 {lower:.9g} mm，要求 {needed:g} mm。")
+            raise WorkbenchError(_CLEARANCE, f"刻线{name}到外壁的净距不足，下界 {lower:.9g} mm，要求 {needed!r} mm。")
         outer_rows.append(lower)
 
-    return {
-        "scope": "planar_design_only", "units": "mm", "minimum_mark_clearance_mm": needed,
-        "outer_clearance_lower_bound_mm": min(outer_rows), "hole_clearances": hole_rows,
-        "mounting_wall_check": wall, "comparison": "exact_stored_coordinates_and_finite_segment_projection",
-    }
+    return wall, min(outer_rows), hole_rows

@@ -7,8 +7,8 @@ from .capsule_clearance import ExactXY, _root_bounds
 from .capsule_job_preview import _squared_distance_to_segment, plaque_clearance
 from .capsule_mounting_plate import _lower_bound_mm
 from .document import WorkbenchError
-from .geometry import Circle, Line, Polyline
-from .line_depth_profile import MAX_GEOMETRY_MM, _number
+from .geometry import Circle, Line, Polyline, translate
+from .line_depth_profile import MAX_GEOMETRY_MM, _number, _xy
 
 
 MIN_MARKS = 2
@@ -53,8 +53,10 @@ def plaque_multiline_clearance(
     cutter_width = Fraction(mark_diameter_mm)
     limit_sq = (cutter_width + Fraction(need))**2
 
-    evidence, geometry = [], []
-    layout = None
+    origin = _xy(work_origin_mm, "共用工件原点")
+    delta = (-origin[0], -origin[1])
+    evidence, geometry, work = [], [], []
+    layout = work_layout = None
     for index,(eid,line) in enumerate(marks,1):
         try:
             proof = plaque_clearance(
@@ -64,23 +66,28 @@ def plaque_multiline_clearance(
         except WorkbenchError as err:
             raise WorkbenchError(err.code, f"刻线 {index}：{err}") from err
         layout = proof["mounting_wall_check"]
+        work_layout = proof["work_mounting_wall_check"]
         evidence.append({
             "entity_id": eid, "outer_clearance_lower_bound_mm": proof["outer_clearance_lower_bound_mm"],
             "hole_clearances": [{"entity_id": h, **row} for h,row in zip(hole_ids,proof["hole_clearances"],strict=True)],
         })
-        geometry.append(tuple(tuple(Fraction(v) for v in pt) for pt in (line.start,line.end)))
+        for frame, mark in ((geometry, line), (work, translate(line, delta))):
+            frame.append(tuple((Fraction(x), Fraction(y)) for x, y in (mark.start, mark.end)))
 
     pairs = []
     for i,j in combinations(range(len(geometry)),2):
-        square = _segment_square(*geometry[i], *geometry[j])
+        drawing_sq = _segment_square(*geometry[i], *geometry[j])
+        work_sq = _segment_square(*work[i], *work[j])
+        square = min(drawing_sq, work_sq)
         lower, _ = _root_bounds(square)
         clearance = _lower_bound_mm(lower - cutter_width)
         if square < limit_sq:
             region = "中途相交或接触" if square == 0 else f"净距下界 {clearance:.9g} mm"
-            raise WorkbenchError(_PAIR_ERROR, f"刻线 {i+1} 和刻线 {j+1}：{region}，不满足 {need:g} mm。")
+            label = "工件坐标：" if work_sq < drawing_sq else ""
+            raise WorkbenchError(_PAIR_ERROR, f"{label}刻线 {i+1} 和刻线 {j+1}：{region}，不满足 {need!r} mm。")
         pairs.append({"entity_ids": [marks[i][0], marks[j][0]], "clearance_lower_bound_mm": clearance})
     return {
         "scope": "planar_design_only", "units": "mm", "minimum_mark_clearance_mm": minimum_mark_clearance_mm,
         "minimum_between_marks_mm": need, "mounting_wall_check": layout, "marks": evidence, "pairs": pairs,
-        "comparison": "exact_stored_coordinates_and_finite_segments",
+        "work_mounting_wall_check": work_layout, "comparison": "exact_stored_coordinates_and_finite_segments",
     }
