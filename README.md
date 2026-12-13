@@ -76,6 +76,8 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 - `get_image_trace` 按作业 ID 查询。`offset` 和 `limit` 同时用于候选路径和提示的页。状态为 `loaded` 时底图已可显示，可调整选区或参数。状态为 `review` 时可核对分层与提示。
 - `apply_image_trace` 使用当前文档版本、候选的 `review_revision` 及已确认的路径角色。确认后查到 `applied`，用返回图层名传给 `export_dxf(layer_names=...)`。MCP 和桌面使用同一个作业。
 
+选中一条开放圆弧，从「绘制 → 沿圆弧布字」按起点、居中或终点排版；可反向。每个字沿局部切线放置，不拉伸、不镜像。排版总宽不能超过弧长，但不会裁掉字形外伸。MCP `create_arc_text_outlines` 用圆弧的 `arc_entity_id`，无需 `baseline_mm`，可传 `reverse`。预览不写，确认只生成轮廓，原弧保留；不支持整圆或任意曲线。
+
 ## 离线二维加工预览
 
 桌面「加工」面板、MCP 和 CLI 共用离线二维加工预览，支持分层轮廓、轴对齐矩形口袋、无岛圆形口袋、同心圆环口袋和等直径圆心钻孔。矩形口袋可以仅选外框，也可以加选最多 8 个圆岛。桌面与 MCP 可保存预览工序，编辑引用几何后工序会标为过期。输出限于工序和离线预览数据。 [AI 二维加工预览](docs/ai-cam-preview.md)
