@@ -504,9 +504,12 @@ class EditorTools:
             font.setAccessibleName("本机字体")
             form.addRow("本机字体", font)
             height = self._line(form, "字高 (mm)", 10)
-            origin = self._point(dialog, form, guard, "基线起点")
+            spacing = self._line(form, "附加字距 (mm)", 0)
+            alignment = self._choice(form, "基线对齐", [("左对齐", "left"), ("居中", "center"), ("右对齐", "right")])
+            origin = self._point(dialog, form, guard, "基线锚点")
             return lambda preview: self.commands.create_text_outlines(
                 content.text(), font.currentFont().family(), float(height.text()), origin(),
+                alignment=alignment.currentData(), letter_spacing_mm=float(spacing.text()),
                 layer=self.window.active_layer(), preview=preview, **guard
             )
         self._show("文字转轮廓", configure, preview=True)

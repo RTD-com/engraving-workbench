@@ -917,12 +917,14 @@ class Commands:
         return self._calculate(check)
 
     def create_text_outlines(self, text: str, font_family: str, height_mm, baseline_mm, *, layer="0",
-                             preview=False, document_id: str, expected_revision: int) -> dict:
+                             alignment="left", letter_spacing_mm=0, preview=False,
+                             document_id: str, expected_revision: int) -> dict:
         from .glyphs import text_contours
 
         doc = self._write_guard(document_id, expected_revision)
         destination = self._target_layer(doc, layer)
-        shapes = self._calculate(lambda: text_contours(text, font_family, positive_radius(height_mm), point(baseline_mm)))
+        shapes = self._calculate(lambda: text_contours(text, font_family, height_mm, baseline_mm,
+                                                        alignment=alignment, letter_spacing_mm=letter_spacing_mm))
         template = Entity("", shapes[0], destination.name)
         return self._edit_paths(doc, [(template, shapes)], preview=preview, keep_original=True)
 
