@@ -79,6 +79,7 @@ class CamDeleteTests(unittest.TestCase):
                 with patch.object(QInputDialog, "getItem", side_effect=choose_first):
                     with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as box:
                         window.delete_saved_cam_operation()
+                        self.assertIn(ids[0], box.call_args.args[2])
                         self.assertEqual(box.call_args.args[-1], QMessageBox.StandardButton.Cancel)
                     self.assertEqual(current_order(c), ids)
                     with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):

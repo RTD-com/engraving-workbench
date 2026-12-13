@@ -174,7 +174,7 @@ MCP 和 CLI 参数使用 `"mode": "pocket_raster"`、`"stepover_mm": 3`，不传
 
 ## 删除保存的工序
 
-在「加工 → 删除保存的工序」选一项，明确确认后才删除，默认按钮为「取消」。MCP 的 `cam_delete(operation_id, document_id, expected_revision)` 需要完整工序 ID 和当前版本。只移除一条离线工序，不删除图形、文件或其他工序；和普通工程编辑一样支持撤销、重做和保存重开。
+在「加工 → 删除保存的工序」按序号与完整 ID 选一项，确认框再显示完整 ID，默认按钮为「取消」。MCP 的 `cam_delete(operation_id, document_id, expected_revision)` 需要完整工序 ID 和当前版本。只移除一条离线工序，不删除图形、文件或其他工序；和普通工程编辑一样支持撤销、重做和保存重开。
 
 ## 原位重算过期工序
 

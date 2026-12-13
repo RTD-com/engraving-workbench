@@ -1375,7 +1375,7 @@ class WorkbenchWindow(QMainWindow):
         if not entries:
             self.status.setText("当前工程没有保存的加工工序。")
             return
-        choices = {f"{i}. {row['parameters']['mode']} · {row['operation_id'][:8]}"
+        choices = {f"{i}. {row['parameters']['mode']} · {row['operation_id']}"
                    + (" · 已过期" if row["stale"] else ""): row["operation_id"]
                    for i, row in enumerate(entries, 1)}
         choice, selected = QInputDialog.getItem(self, "删除加工工序", "选择工序", list(choices), editable=False)
