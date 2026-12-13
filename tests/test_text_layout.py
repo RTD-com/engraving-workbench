@@ -1,6 +1,8 @@
 """Straight-line outline layout, including desktop preview and MCP persistence."""
 
 import asyncio
+import os
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -19,6 +21,16 @@ class TextLayoutTests(unittest.TestCase):
 
         cls.app = QApplication.instance() or QApplication([])
         families = set(QFontDatabase.families())
+        if not families and sys.platform == "win32":
+            # Qt offscreen may not enumerate installed Windows fonts.
+            for name in ("arial.ttf", "msyh.ttc"):
+                path = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / name
+                if path.is_file():
+                    font_id = QFontDatabase.addApplicationFont(str(path))
+                    if font_id >= 0:
+                        cls.addClassCleanup(QFontDatabase.removeApplicationFont, font_id)
+                        families.update(QFontDatabase.applicationFontFamilies(font_id))
+                        break
         cls.family = next((font for font in ("DejaVu Sans", "Arial", "Liberation Sans", "Microsoft YaHei")
                            if font in families), None)
         if cls.family is None:
