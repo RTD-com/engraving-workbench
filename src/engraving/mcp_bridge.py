@@ -119,6 +119,13 @@ def make_server(workspace: Path) -> MCPServer:
         return call("import_jdp", path=path, document_id=document_id, expected_revision=expected_revision,
                     source_unit=source_unit)
 
+    @server.strict_tool
+    def relief_preview(path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                       z_min_mm: StrictFloat, z_max_mm: StrictFloat) -> dict[str, Any]:
+        """只读预览项目内的灰度 PNG 高度场；返回毫米坐标和逐行高度。"""
+        return call("relief_preview", path=path, width_mm=width_mm, height_mm=height_mm,
+                    z_min_mm=z_min_mm, z_max_mm=z_max_mm)
+
     @server.tool(structured_output=True)
     def get_selection(document_id: str) -> dict[str, Any]:
         """读取当前画布的选区及对象 ID、类型。"""
