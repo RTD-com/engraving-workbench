@@ -1,4 +1,4 @@
-# 主线 001–015 验收教训与后续回归
+# 主线 001–016 验收教训与后续回归
 
 记录的是合并提交相对其第一父提交的实际改动，不把最初开发功能、后来补的断言和 PR 描述中的人工复核混为一谈。新功能按下方门槛设计测试，同时保留旧用例。发现同类错误时修实现并加针对性回归，不降低精度或放宽成功条件让测试变绿。
 
@@ -22,6 +22,8 @@
 | [014 / PR #18](https://github.com/RTD-com/engraving-workbench/pull/18) | `test_work_origin_cannot_shift_only_the_island`：外圆可表示不代表偏心岛可表示；只偏移岛心也必须只读拒绝。扫描方向、实际刀具余量和跨岛空移逐项检查。 | S13/S18 同时核对每个独立基准点、公差与两套坐标，以实际端点和有限线段为准。 |
 
 | [015 / PR #19](https://github.com/RTD-com/engraving-workbench/pull/19) | Windows 离屏未枚举字体时尝试注册已有系统字体；`test_preserves_old_origin_and_aligns_by_typographic_advance` 独立核基线与排版宽度，相同 O 字的孔洞保留。 | 把输入缺失与正确输出分开；旧基线不漂移、预览只读、确认或重开后仍同图。 |
+
+| [016 / PR #20](https://github.com/RTD-com/engraving-workbench/pull/20) | 直排与沿弧测试共用系统字体后备入口。原弧、内孔、正反和起中末对齐均作独立校验，取消、版本过期和非法弧不能写入。 | 信息改变的位置与方向必须单独核对；完整保留原始参考、含孔方向和确认前后状态。 |
 
 ## 新功能测试门槛
 

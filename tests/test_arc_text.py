@@ -4,9 +4,9 @@ import asyncio
 from math import cos, pi, sin, sqrt
 from pathlib import Path
 import tempfile
-import unittest
 from unittest.mock import patch
 
+from outline_support import OutlineTestCase
 from engraving.commands import Commands
 from engraving.document import WorkbenchError
 from engraving.geometry import geometry_from_dict
@@ -17,19 +17,7 @@ def quarter_arc(c, radius=40):
     return c.create_arc((radius, 0), (on_arc, on_arc), (0, radius), **c.guard())["entity_id"]
 
 
-class ArcTextTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        from PySide6.QtGui import QFontDatabase
-        from PySide6.QtWidgets import QApplication
-
-        cls.app = QApplication.instance() or QApplication([])
-        families = set(QFontDatabase.families())
-        cls.family = next((font for font in ("DejaVu Sans", "Arial", "Liberation Sans", "Microsoft YaHei")
-                           if font in families), None)
-        if cls.family is None:
-            raise unittest.SkipTest("沿弧布字样件需要一种含拉丁字母的常用字体。")
-
+class ArcTextTests(OutlineTestCase):
     def test_each_glyph_is_rigid_on_analytic_tangent_and_spacing_follows_arc(self):
         from PySide6.QtGui import QFont, QFontMetricsF
         from engraving.glyphs import text_contours

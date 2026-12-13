@@ -1,41 +1,17 @@
 """Straight-line outline layout, including desktop preview and MCP persistence."""
 
 import asyncio
-import os
-import sys
 from pathlib import Path
 import tempfile
-import unittest
 from unittest.mock import patch
 
+from outline_support import OutlineTestCase
 from engraving.commands import Commands
 from engraving.document import WorkbenchError
 from engraving.geometry import combined_bounds, geometry_from_dict
 
 
-class TextLayoutTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        from PySide6.QtGui import QFontDatabase
-        from PySide6.QtWidgets import QApplication
-
-        cls.app = QApplication.instance() or QApplication([])
-        families = set(QFontDatabase.families())
-        if not families and sys.platform == "win32":
-            # Qt offscreen may not enumerate installed Windows fonts.
-            for name in ("arial.ttf", "msyh.ttc"):
-                path = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / name
-                if path.is_file():
-                    font_id = QFontDatabase.addApplicationFont(str(path))
-                    if font_id >= 0:
-                        cls.addClassCleanup(QFontDatabase.removeApplicationFont, font_id)
-                        families.update(QFontDatabase.applicationFontFamilies(font_id))
-                        break
-        cls.family = next((font for font in ("DejaVu Sans", "Arial", "Liberation Sans", "Microsoft YaHei")
-                           if font in families), None)
-        if cls.family is None:
-            raise unittest.SkipTest("需要 DejaVu Sans、Arial、Liberation Sans 或微软雅黑测试字体。")
-
+class TextLayoutTests(OutlineTestCase):
     def test_preserves_old_origin_and_aligns_by_typographic_advance(self):
         from PySide6.QtGui import QFont, QFontMetricsF
         from engraving.glyphs import text_contours
