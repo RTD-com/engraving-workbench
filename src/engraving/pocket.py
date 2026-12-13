@@ -152,28 +152,44 @@ def identify_round(entities: list[Entity]) -> Entity:
 
 
 def _validate_chords(rows: list[tuple[int, Line]], center: Point, limit: float, stepover: float,
-                     offset: Point = (0, 0)) -> None:
+                     offset: Point = (0, 0), *, protection: float = 0.0) -> None:
     # Reproduce the desktop's actual addition, including rounding back to the drawing.
-    previous_y = None
-    for _, line in rows:
+    previous_y = previous_row = None
+    for row, line in rows:
         x1, x2 = line.start[0] + offset[0], line.end[0] + offset[0]
         y = line.start[1] + offset[1]
-        if previous_y is not None and not 0 < y - previous_y <= stepover * (1 + 1e-12):
+        if previous_y is not None and previous_row != row and not 0 < y - previous_y <= stepover * (1 + 1e-12):
             raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保证圆形口袋的扫描步距。")
-        previous_y = y
+        previous_y, previous_row = y, row
+        if protection:
+            nearest = min(max(center[0], min(x1, x2)), max(x1, x2))
+            if not hypot(nearest - center[0], y - center[1]) > protection:
+                raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保留圆岛余量。")
         # A horizontal chord is farthest from the center at one of its endpoints.
         dx = max(abs(x1 - center[0]), abs(x2 - center[0]))
         if abs(x2 - x1) <= EPSILON or not hypot(dx, y - center[1]) < limit:
             raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保留圆形口袋的有效弦线与刀具余量。")
 
 
-def round_raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
-                       origin: Point) -> tuple[Entity, Circle, list[tuple[int, Line]]]:
-    boundary = identify_round(entities)
+def identify_annular(entities: list[Entity]) -> tuple[Entity, Entity]:
+    if len(entities) != 2 or any(not isinstance(e.geometry, Circle) for e in entities):
+        raise WorkbenchError("ANNULAR_POCKET_SELECTION", "圆环口袋需要恰好两个同心圆。")
+    island, boundary = sorted(entities, key=lambda e: e.geometry.radius)
+    if island.geometry.center != boundary.geometry.center:
+        raise WorkbenchError("ANNULAR_POCKET_NONCONCENTRIC", "圆环口袋的内外圆中心必须相同。")
+    if boundary.geometry.radius - island.geometry.radius <= EPSILON:
+        raise WorkbenchError("ANNULAR_POCKET_SELECTION", "圆环口袋的内外半径必须不同。")
+    return boundary, island
+
+
+def round_raster_lines(boundary: Entity, tool_radius: float, stepover: float,
+                       origin: Point, *, island: Entity | None = None) -> tuple[Circle, list[tuple[int, Line]]]:
     circle = boundary.geometry
     limit = circle.radius - tool_radius
     radius = limit - _CLEARANCE_MM
-    if radius <= EPSILON:
+    protection = island.geometry.radius + tool_radius if island is not None else 0.0
+    inner_radius = protection + _CLEARANCE_MM if island is not None else 0.0
+    if radius - inner_radius <= EPSILON:
         raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后圆形口袋没有足够余量。")
     count = int((2 * Decimal(str(radius)) / Decimal(str(stepover))).to_integral_value(rounding=ROUND_CEILING))
     if count > MAX_SCAN_ROWS:
@@ -188,12 +204,16 @@ def round_raster_lines(entities: list[Entity], tool_radius: float, stepover: flo
     for row in range(count):
         dy = radius * ((2 * row + 1) / count - 1)
         dx = sqrt((radius - abs(dy)) * (radius + abs(dy)))
-        left, right = cx - dx, cx + dx
         y = cy + dy
+        spans = [(cx - dx, cx + dx)]
+        if abs(dy) < inner_radius:
+            gap = sqrt((inner_radius - abs(dy)) * (inner_radius + abs(dy)))
+            spans = [(cx - dx, cx - gap), (cx + gap, cx + dx)]
         if row % 2:
-            left, right = right, left
-        rows.append((row, Line((left, y), (right, y))))
-    _validate_chords(rows, (cx, cy), limit, stepover)
+            spans = [(right, left) for left, right in reversed(spans)]
+        for x1, x2 in spans:
+            rows.append((row, Line((x1, y), (x2, y))))
+    _validate_chords(rows, (cx, cy), limit, stepover, protection=protection)
     if origin != (0, 0):
-        _validate_chords(rows, circle.center, limit, stepover, origin)
-    return boundary, Circle((cx, cy), circle.radius), rows
+        _validate_chords(rows, circle.center, limit, stepover, origin, protection=protection)
+    return Circle((cx, cy), circle.radius), rows
