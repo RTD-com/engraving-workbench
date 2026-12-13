@@ -51,6 +51,19 @@ class ConvexPocketTests(unittest.TestCase):
                     self.assertGreater(len(ys), 2)
                     self.assertLessEqual(max(b - a for a, b in zip(ys, ys[1:])), 3)
 
+    def test_precision_loss_on_return_to_drawing_is_read_only(self):
+        for x, y, height, step in [(2 ** 35, 0, 10, 3), (0, 2 ** 45, 4.125, .001)]:
+            with self.subTest(x=x, y=y):
+                c = Commands()
+                vertices = [(x, y), (x+10, y), (x+10, y+height), (x, y+height)]
+                eid = c.create_polyline(vertices, True, **c.guard())["entity_id"]
+                before = c.get_document()
+                spec = {**SPEC, "stepover_mm": step, "work_origin_mm": [x, y]}
+                with self.assertRaises(WorkbenchError) as exc:
+                    c.cam_preview([eid], spec, **c.guard())
+                self.assertEqual(exc.exception.code, "POCKET_CLEARANCE")
+                self.assertEqual(c.get_document(), before)
+
     def test_invalid_profiles_are_read_only(self):
         c = Commands()
         convex = c.create_polyline(TRIANGLE, True, **c.guard())["entity_id"]

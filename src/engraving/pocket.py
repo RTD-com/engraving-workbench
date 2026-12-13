@@ -181,15 +181,20 @@ def identify_eccentric(entities: list[Entity]) -> tuple[Entity, Entity]:
 
 
 def _validate_round_chords(rows: list[tuple[int, Line]], center: Point, limit: float, stepover: float,
-                           offset: Point = (0, 0)) -> None:
+                           offset: Point = (0, 0), *, island_center: Point | None = None,
+                           protection: float = 0.0) -> None:
     # Reproduce the desktop's addition, including rounding back to the drawing.
-    previous_y = None
-    for _, line in rows:
+    previous_y = previous_row = None
+    for row, line in rows:
         x1, x2 = line.start[0] + offset[0], line.end[0] + offset[0]
         y = line.start[1] + offset[1]
-        if previous_y is not None and not 0 < y - previous_y <= stepover * (1 + 1e-12):
+        if previous_y is not None and previous_row != row and not 0 < y - previous_y <= stepover * (1 + 1e-12):
             raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保证圆形口袋的扫描步距。")
-        previous_y = y
+        previous_y, previous_row = y, row
+        if island_center is not None:
+            nearest = min(max(island_center[0], min(x1, x2)), max(x1, x2))
+            if not hypot(nearest - island_center[0], y - island_center[1]) > protection:
+                raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保留圆岛余量。")
         dx = max(abs(x1 - center[0]), abs(x2 - center[0]))
         if abs(x2 - x1) <= EPSILON or not hypot(dx, y - center[1]) < limit:
             raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保留圆形口袋的有效弦线与刀具余量。")
@@ -205,15 +210,15 @@ def round_raster_lines(boundary: Entity, tool_radius: float, stepover: float,
     cx, cy = circle.center[0] - origin[0], circle.center[1] - origin[1]
     ix, iy = (cx, cy) if island is None else (island.geometry.center[0] - origin[0],
                                               island.geometry.center[1] - origin[1])
-    if island is None:
-        if radius <= EPSILON:
-            raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后圆形口袋没有足够余量。")
-        if not isfinite(cx) or not isfinite(cy) or hypot(
-                _drawing_delta(cx, origin[0], circle.center[0]),
-                _drawing_delta(cy, origin[1], circle.center[1])) > EPSILON:
-            raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标无法准确表示圆形口袋的圆心。")
-    elif radius - inner_radius - hypot(ix - cx, iy - cy) <= EPSILON:
+    if radius - inner_radius - hypot(ix - cx, iy - cy) <= EPSILON:
         raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后圆形口袋没有足够余量。")
+    drawing_centers = [(cx, cy, circle.center)]
+    if island is not None:
+        drawing_centers.append((ix, iy, island.geometry.center))
+    for x, y, center in drawing_centers:
+        if not isfinite(x) or not isfinite(y) or hypot(
+                _drawing_delta(x, origin[0], center[0]), _drawing_delta(y, origin[1], center[1])) > EPSILON:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标无法准确表示圆形口袋的圆心。")
     count = int((2 * Decimal(str(radius)) / Decimal(str(stepover))).to_integral_value(rounding=ROUND_CEILING))
     if count > MAX_SCAN_ROWS:
         raise WorkbenchError("TOO_COMPLEX", f"圆形口袋预览最多生成 {MAX_SCAN_ROWS} 行。")
@@ -238,10 +243,12 @@ def round_raster_lines(boundary: Entity, tool_radius: float, stepover: float,
                     or hypot(closest - ix, y - iy) < protection):
                 raise WorkbenchError("POCKET_CLEARANCE", "当前坐标精度无法保留圆形口袋的刀具余量。")
             rows.append((row, Line((x1, y), (x2, y))))
-    if island is None:
-        _validate_round_chords(rows, (cx, cy), limit, stepover)
-        if origin != (0, 0):
-            _validate_round_chords(rows, circle.center, limit, stepover, origin)
+    _validate_round_chords(rows, (cx, cy), limit, stepover,
+                           island_center=(ix, iy) if island is not None else None, protection=protection)
+    if origin != (0, 0):
+        _validate_round_chords(rows, circle.center, limit, stepover, origin,
+                               island_center=island.geometry.center if island is not None else None,
+                               protection=protection)
     return Circle((cx, cy), circle.radius), rows
 
 
@@ -296,7 +303,8 @@ def _clip_inward(points: list[Point], planes: list[tuple[float, float, float]], 
 
 
 def convex_raster_lines(points: list[Point], planes: list[tuple[float, float, float]],
-                        tool_radius: float, stepover: float, shift: Point) -> list[tuple[int, Line]]:
+                        tool_radius: float, stepover: float, shift: Point, *,
+                        origin: Point, anchor: Point) -> list[tuple[int, Line]]:
     inset = tool_radius + _CLEARANCE_MM
     clipped = _clip_inward(points, planes, inset)
     if len(clipped) < 3:
@@ -311,6 +319,8 @@ def convex_raster_lines(points: list[Point], planes: list[tuple[float, float, fl
     min_x, max_x = min(p[0] for p in points), max(p[0] for p in points)
     rows = []
     sx, sy = shift
+    frames = (((0, 0), shift), (origin, anchor))
+    previous_y = [None, None]
     for row in range(count):
         y = bottom + (top - bottom) * ((row + .5) / count)
         left, right = min_x, max_x
@@ -323,10 +333,17 @@ def convex_raster_lines(points: list[Point], planes: list[tuple[float, float, fl
             elif required > 0:
                 raise WorkbenchError("POCKET_CLEARANCE", "扫描线不在有效工件范围内。")
         x1, x2, at_y = left + sx, right + sx, y + sy
-        if (not x2 - x1 > EPSILON or
-                any(not nx * (x - sx) + ny * (at_y - sy) - k >= tool_radius
-                    for x in (x1, x2) for nx, ny, k in planes)):
-            raise WorkbenchError("POCKET_CLEARANCE", "当前坐标精度无法保留凸多边形的刀具余量。")
+        for i, (offset, base) in enumerate(frames):
+            a, b = x1 + offset[0], x2 + offset[0]
+            scan_y = at_y + offset[1]
+            last = previous_y[i]
+            if last is not None and not 0 < scan_y - last <= stepover * (1 + 1e-12):
+                raise WorkbenchError("POCKET_CLEARANCE", "当前坐标精度无法保留凸多边形的扫描步距。")
+            previous_y[i] = scan_y
+            if (not b - a > EPSILON or
+                    any(not nx * (x - base[0]) + ny * (scan_y - base[1]) - k > tool_radius
+                        for x in (a, b) for nx, ny, k in planes)):
+                raise WorkbenchError("POCKET_CLEARANCE", "当前坐标精度无法保留凸多边形的刀具余量。")
         if row % 2:
             x1, x2 = x2, x1
         rows.append((row, Line((x1, at_y), (x2, at_y))))

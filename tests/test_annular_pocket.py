@@ -46,7 +46,7 @@ class AnnularPocketTests(unittest.TestCase):
                 for move in path["motions"][:-3]:
                     self.assertEqual((move["kind"], move["from_mm"][2], move["to_mm"][2]), ("travel", 6, 6))
                 scans[path["scan_row"]] += 1
-            self.assertEqual(len(scans), 7)
+            self.assertEqual([scans[i] for i in range(7)], [1, 2, 2, 2, 2, 2, 1])
             self.assertEqual(scans[3], 2)
             self.assertEqual(scans[0], 1)
         op = c.cam_commit(ids, SPEC, **guard, plan_hash=result["plan_hash"], request_id="annular")
@@ -85,6 +85,19 @@ class AnnularPocketTests(unittest.TestCase):
                     c.cam_preview(ids, spec, **c.guard())
                 self.assertEqual(raised.exception.code, code)
                 self.assertEqual(c.get_document(), state)
+
+    def test_drawing_rounding_must_not_touch_island(self):
+        c = Commands()
+        x = 2.0 ** 35
+        ids = [c.create_circle((x, 20), r, **c.guard())["entity_id"] for r in (4, 12.02)]
+        spec = {**SPEC, "work_origin_mm": [x - 20, 5]}
+        before = c.get_document()
+        # In work coordinates the split clears R6. Adding the origin loses that gap.
+        self.assertEqual((20 + 6.000001) + (x - 20) - x, 6)
+        with self.assertRaises(WorkbenchError) as error:
+            c.cam_preview(ids, spec, **c.guard())
+        self.assertEqual(error.exception.code, "DEGENERATE_GEOMETRY")
+        self.assertEqual(c.get_document(), before)
 
     def test_desktop_mode_and_mcp_wire(self):
         from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QPushButton

@@ -364,7 +364,7 @@ def preview(entities: list[Entity], spec: dict) -> dict:
                     bottom - EPSILON <= y + sy <= top + EPSILON) for x, y in points):
             raise WorkbenchError("OUT_OF_BOUNDS", "凸多边形口袋外框超出毛坯检查范围。")
         lines = pocket.convex_raster_lines(points, planes, spec["tool_diameter_mm"] / 2,
-                                          spec["stepover_mm"], (sx, sy))
+                                          spec["stepover_mm"], (sx, sy), origin=(ox, oy), anchor=(ax, ay))
         verification = "analytic_2d_convex_pocket_clearance"
         coords = [
             ({"entity_id": border.id, "scan_row": row, "closed": False,
