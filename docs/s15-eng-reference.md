@@ -4,9 +4,11 @@
 
 ## 入口
 
-- 桌面：**文件 → 检查 ENG 参考结构…**。只打开报告，不替换图纸、不切换加工命令、不清除当前预览。
-- MCP：`inspect_eng_reference(path, offset=0, limit=128, require_motion=false)`。路径限在工作区内；返回整份结构检查结果和指定页的块头。用 `next_offset` 翻页，索引从零开始。
-- 命令行（用项目的 Python 环境）：`python -m engraving.eng_reference example.ENG --offset 0 --limit 128`。标准输出是结构 JSON。请求 `--require-motion` 时，未能解码就返回状态 2 和结构化错误，不返回空刀路。
+- 桌面：**文件 → 检查 ENG 参考结构…**。只打开报告，不替换图纸、不切换加工命令、不清除当前预览。多页时用**上一页／下一页**浏览打开报告时的内存快照，不随磁盘变动；要看最新副本，关闭后重新检查。
+- MCP：`inspect_eng_reference(path, offset=0, limit=128, require_motion=false, snapshot_id=null)`。路径限在工作区内。首读不需要标识；继续时把返回的 `next_offset` 和 `snapshot_id` 一起传回。非零偏移缺少标识会返回 `ENG_SNAPSHOT_REQUIRED`；标识不再匹配或文件变得不可读时返回 `ENG_CHANGED`，应从第 1 页重新开始。
+- 命令行（用项目的 Python 环境）：`python -m engraving.eng_reference example.ENG --limit 128`。标准输出是结构 JSON。后续用同一个文件路径，加 `--offset <next_offset> --snapshot-id <snapshot_id>`。上述分页错误和 `--require-motion` 未能解码均返回状态 2 和结构化错误，不返回空刀路。
+
+分页标识只绑定文件状态与已检查的目录、刀表及块头，不读取不透明数据，也不是整文件的完整性或运动验证。不要用它替代文件校验。
 
 ## 可以读什么
 

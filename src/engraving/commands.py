@@ -316,10 +316,17 @@ class Commands:
         return inspect_jdp_sections(Path(path))
 
     def inspect_eng_reference(self, path: Path | str, *, offset=0, limit=ENG_PAGE,
-                              require_motion: bool = False) -> dict:
+                              require_motion: bool = False, snapshot_id: str | None = None) -> dict:
         from .eng_reference import inspect_eng_reference
 
-        return inspect_eng_reference(path, offset=offset, limit=limit, require_motion=require_motion)
+        return inspect_eng_reference(path, offset=offset, limit=limit, require_motion=require_motion,
+                                     snapshot_id=snapshot_id)
+
+    def read_eng_reference_snapshot(self, path: Path | str):
+        """Retain a bounded, immutable structure report for an open desktop dialog."""
+        from .eng_reference import read_eng_envelope
+
+        return read_eng_envelope(path)
 
     def inspect_jdp_relief_grid(self, path: Path | str, index: int, *, offset=0, limit=JDP_PAGE_DEFAULT) -> dict:
         from .jdp_sections import inspect_jdp_relief_grid

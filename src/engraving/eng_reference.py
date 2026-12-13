@@ -2,11 +2,13 @@
 
 import argparse
 from dataclasses import asdict, dataclass
+from hashlib import sha256
 from io import BytesIO
 import json
 from math import isfinite
 import os
 from pathlib import Path
+import re
 from stat import S_ISREG
 from struct import Struct
 import sys
@@ -36,6 +38,9 @@ _F32 = Struct("<f")
 _DIRECTORY = Struct("<H2x2I")
 _PAIR16 = Struct("<2H")
 _TRIPLE16 = Struct("<3H")
+_STRUCTURAL_SPAN = Struct("<II")
+_SNAPSHOT_VERSION = "eng-structure-v1"
+_SNAPSHOT_ID = re.compile(rf"{_SNAPSHOT_VERSION}:[0-9a-f]{{64}}")
 
 MISSING_MOTION_FIELDS = (
     "codec_mode_and_seed_or_control_fields",
@@ -57,6 +62,22 @@ def _invalid(at, detail):
 
 def _unsupported(at, detail):
     return _error("UNSUPPORTED_ENG_ENCODING", at, detail)
+
+
+def _validate_page(offset, limit):
+    if type(offset) is not int or not 0 <= offset <= ENG_MAX_BLOCKS:
+        raise WorkbenchError("INVALID_ARGUMENT", "ENG 块分页偏移超出范围。")
+    if type(limit) is not int or not 1 <= limit <= ENG_PAGE:
+        raise WorkbenchError("INVALID_ARGUMENT", f"ENG 块分页每页须为 1 至 {ENG_PAGE}。")
+
+
+def _snapshot_changed():
+    return WorkbenchError("ENG_CHANGED", "ENG 参考文件已变化或不再可读，请从第 1 页重新检查。")
+
+
+def _file_state(info):
+    # Bind to the opened file, not to its name. The raw identity and times are not reported.
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 def _take(stream, offset, n, limit):
@@ -115,6 +136,7 @@ class EngEnvelope:
     frame_flags_raw: tuple[int, int]
     tools: tuple[EngTool, ...]
     blocks: tuple[EngBlock, ...]
+    snapshot_id: str
 
     def require_motion(self):
         """Fail closed rather than return empty points/arcs/events as if decoded."""
@@ -125,10 +147,7 @@ class EngEnvelope:
                            "辅助事件类型、单位和坐标基准的独立证据。")
 
     def report(self, *, offset=0, limit=ENG_PAGE):
-        if type(offset) is not int or not 0 <= offset <= ENG_MAX_BLOCKS:
-            raise WorkbenchError("INVALID_ARGUMENT", "ENG 块分页偏移超出范围。")
-        if type(limit) is not int or not 1 <= limit <= ENG_PAGE:
-            raise WorkbenchError("INVALID_ARGUMENT", f"ENG 块分页每页须为 1 至 {ENG_PAGE}。")
+        _validate_page(offset, limit)
         last = min(offset + limit, len(self.blocks))
         return {
             "format": "JDP-ENG",
@@ -145,6 +164,7 @@ class EngEnvelope:
             "frame_flags_raw": list(self.frame_flags_raw),
             "tools": [asdict(tool) for tool in self.tools],
             "block_count": len(self.blocks),
+            "snapshot_id": self.snapshot_id,
             "offset": offset,
             "next_offset": last if last < len(self.blocks) else None,
             "blocks": [dict(asdict(block), xy_header_raw=list(block.xy_header_raw))
@@ -152,18 +172,31 @@ class EngEnvelope:
         }
 
 
-def _read_envelope(stream: BinaryIO, size: int) -> EngEnvelope:
+def _read_envelope(stream: BinaryIO, size: int, *, file_state=()) -> EngEnvelope:
     if size > _MAX_BYTES:
         raise _error("ENG_LIMIT", 0, "ENG 文件超过只读检查上限。")
-    head = _take(stream, 0, _DIR_END, size)
+
+    # Only hash bytes this structure check already reads. Payload and skipped data
+    # are not part of the token; it is for pagination, not a file integrity digest.
+    digest = sha256((_SNAPSHOT_VERSION + json.dumps((size, *file_state))).encode("ascii"))
+
+    def take(offset, length, limit):
+        data = _take(stream, offset, length, limit)
+        digest.update(_STRUCTURAL_SPAN.pack(offset, length))
+        digest.update(data)
+        return data
+
+    head = take(0, _DIR_END, size)
     if not head.startswith(_MAGIC):
         raise _unsupported(0, "文件签名不是 JDP-ENG。")
     version, table, frame = _DIRECTORY.unpack_from(head, 20)
     if version != _VERSION:
         raise _unsupported(20, f"未支持的版本 0x{version:04X}。")
-    if not _DIR_END <= table <= frame - 4 <= size - 4:
-        raise _invalid(24, "刀表、工件帧的目录偏移无效。")
-    count, tag = _PAIR16.unpack(_take(stream, table, 4, frame))
+    if not _DIR_END <= table <= size - 4:
+        raise _invalid(24, "刀表的目录偏移无效。")
+    if not table + 4 <= frame <= size:
+        raise _invalid(28, "工件帧的目录偏移无效，或与刀表相冲突。")
+    count, tag = _PAIR16.unpack(take(table, 4, frame))
     if tag != _TABLE_TAG:
         raise _unsupported(table + 2, f"未支持的刀表标记 0x{tag:04X}。")
     if not 1 <= count <= _MAX_TOOLS:
@@ -174,7 +207,7 @@ def _read_envelope(stream: BinaryIO, size: int) -> EngEnvelope:
     tools = []
     for index in range(count):
         at = table + 4 + index * _TOOL_BYTES
-        raw = _take(stream, at, _TOOL_BYTES, frame)
+        raw = take(at, _TOOL_BYTES, frame)
         name_raw, nul, _ = raw[:32].partition(b"\0")
         if not nul or not name_raw:
             raise _unsupported(at, "刀具名称缺少有界结束标记或为空。")
@@ -188,7 +221,7 @@ def _read_envelope(stream: BinaryIO, size: int) -> EngEnvelope:
                              _number(_F32, raw, 72, at), _number(_F32, raw, 76, at),
                              _number(_I32, raw, 64, at), _number(_F32, raw, 80, at)))
 
-    raw_frame = _take(stream, frame, _FRAME_BYTES, size)
+    raw_frame = take(frame, _FRAME_BYTES, size)
     first, = _U32.unpack_from(raw_frame, 4)
     if first != frame + _FRAME_BYTES:
         raise _unsupported(frame + 4, "未支持的帧长度或首块目录值。")
@@ -200,7 +233,7 @@ def _read_envelope(stream: BinaryIO, size: int) -> EngEnvelope:
     while at < size:
         if len(blocks) >= ENG_MAX_BLOCKS:
             raise _error("ENG_LIMIT", at, "超过只读数据块数量上限。")
-        raw = _take(stream, at, _BLOCK_BYTES, size)
+        raw = take(at, _BLOCK_BYTES, size)
         tag, tool = _PAIR16.unpack_from(raw)
         if tag != _BLOCK_TAG:
             raise _unsupported(at, f"未支持的块类型 0x{tag:04X}，不能跳过。")
@@ -212,8 +245,10 @@ def _read_envelope(stream: BinaryIO, size: int) -> EngEnvelope:
             raise _unsupported(at + 64, f"未知编码模式 {mode}，不能解码记录。")
         if padding > 2:
             raise _unsupported(at + 68, "未支持的块头扩展长度。")
-        if not commands or not payload:
-            raise _invalid(at + 54, "块声明了空命令或空编码数据。")
+        if not commands:
+            raise _invalid(at + 54, "块声明了空命令。")
+        if not payload:
+            raise _invalid(at + 56, "块声明了空编码数据。")
         total_commands += commands
         if total_commands > _MAX_ENCODED_COMMANDS:
             raise _error("ENG_LIMIT", at + 54, "超过申报命令总数上限。")
@@ -228,7 +263,8 @@ def _read_envelope(stream: BinaryIO, size: int) -> EngEnvelope:
             _number(_F32, raw, 28, at), field,
         ))
         at = end
-    return EngEnvelope(size, table, frame, first, _PAIR16.unpack_from(raw_frame), tuple(tools), tuple(blocks))
+    return EngEnvelope(size, table, frame, first, _PAIR16.unpack_from(raw_frame), tuple(tools),
+                       tuple(blocks), f"{_SNAPSHOT_VERSION}:{digest.hexdigest()}")
 
 
 def parse_eng_envelope(data: bytes) -> EngEnvelope:
@@ -247,20 +283,35 @@ def read_eng_envelope(path: Path | str) -> EngEnvelope:
             before = os.fstat(stream.fileno())
             if not S_ISREG(before.st_mode):
                 raise WorkbenchError("INVALID_ENG", "ENG 来源必须为普通文件。")
-            result = _read_envelope(stream, before.st_size)
-            after = os.fstat(stream.fileno())
-            if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
-                    after.st_size, after.st_mtime_ns, after.st_ctime_ns):
-                raise WorkbenchError("ENG_CHANGED", "检查期间文件已变化，请重新选择稳定副本。")
+            state = _file_state(before)
+            result = _read_envelope(stream, before.st_size, file_state=state)
+            if state != _file_state(os.fstat(stream.fileno())):
+                raise _snapshot_changed()
             return result
     except (OSError, ValueError, TypeError) as error:
         raise WorkbenchError("ENG_READ_FAILED", "无法只读打开 ENG 来源。") from error
 
 
-def inspect_eng_reference(path: Path | str, *, offset=0, limit=ENG_PAGE, require_motion=False):
+def inspect_eng_reference(path: Path | str, *, offset=0, limit=ENG_PAGE, require_motion=False,
+                          snapshot_id: str | None = None):
+    _validate_page(offset, limit)
     if type(require_motion) is not bool:
         raise WorkbenchError("INVALID_ARGUMENT", "require_motion 需要布尔值。")
-    envelope = read_eng_envelope(path)
+    if snapshot_id is None and offset:
+        raise WorkbenchError("ENG_SNAPSHOT_REQUIRED", "ENG 后续页需要第 1 页返回的 snapshot_id。")
+    if snapshot_id is not None and (type(snapshot_id) is not str
+                                    or not _SNAPSHOT_ID.fullmatch(snapshot_id)):
+        raise WorkbenchError("INVALID_ARGUMENT", "ENG 快照标识格式不正确。")
+    try:
+        envelope = read_eng_envelope(path)
+    except WorkbenchError as error:
+        if snapshot_id is None or error.code == "ENG_CHANGED":
+            raise
+        # The prior snapshot no longer has a readable matching structure.
+        # A new first-page check can report the replacement's exact parse error.
+        raise _snapshot_changed() from error
+    if snapshot_id is not None and snapshot_id != envelope.snapshot_id:
+        raise _snapshot_changed()
     if require_motion:
         envelope.require_motion()
     return envelope.report(offset=offset, limit=limit)
@@ -271,11 +322,12 @@ def main(argv=None):
     cli.add_argument("path", type=Path)
     cli.add_argument("--offset", type=int, default=0)
     cli.add_argument("--limit", type=int, default=ENG_PAGE)
+    cli.add_argument("--snapshot-id", help="传入第 1 页返回的 snapshot_id，继续同一次结构检查。")
     cli.add_argument("--require-motion", action="store_true", help="要求有序刀路；未知编码会明确拒绝。")
     args = cli.parse_args(argv)
     try:
         report = inspect_eng_reference(args.path, offset=args.offset, limit=args.limit,
-                                       require_motion=args.require_motion)
+                                       require_motion=args.require_motion, snapshot_id=args.snapshot_id)
     except WorkbenchError as error:
         print(json.dumps({"error": {"code": error.code, "message": str(error)}}, ensure_ascii=True), file=sys.stderr)
         return 2

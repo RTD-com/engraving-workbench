@@ -24,6 +24,7 @@ from .rounded_board_panel import (
 from .capsule_preview_panel import LAYER_MENU_TITLE, MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
 from .commands import Commands
 from .document import WorkbenchError
+from .eng_reference import ENG_PAGE
 from .editor_tools import EditorTools
 from .geometry import Line, geometry_from_dict, translate
 from .machining_setup_panel import MENU_TITLE as MACHINING_SETUP_TITLE, open_machining_setup
@@ -818,27 +819,38 @@ class WorkbenchWindow(QMainWindow):
             return
         source = Path(filename)
         try:
-            report = self.commands.inspect_eng_reference(source)
+            snapshot = self.commands.read_eng_reference_snapshot(source)
+        except WorkbenchError as error:
+            text = f"检查未完成，未导入。\n{error.code}：{error}"
+            self._jdp_read_only_report(source, "ENG 参考结构", text, prefix="engReference")
+            return
+
+        page_count = (len(snapshot.blocks) + ENG_PAGE - 1) // ENG_PAGE
+
+        def render_page(page):
+            offset = page * ENG_PAGE
+            report = snapshot.report(offset=offset)
             rows = [
                 "只读参考：未解码有序刀路、圆弧或事件，不导入工程，不生成加工文件。",
+                "翻页使用打开时的结构快照；如需查看最新文件，请关闭报告后重新检查。",
                 f"JDP-ENG {report['version']} · 刀具 {len(report['tools'])} · 数据块 {report['block_count']}",
                 f"首段未解码数据：0x{report['first_undecoded_offset']:X}",
                 "缺少：编码控制、操作码及参数、坐标点序、圆弧方向、事件、单位与坐标基准。",
                 "", "刀表：",
             ]
-            rows.extend(f"[{row['index']}] {row['name']} · 刀径 {row['diameter_mm']:g} mm" for row in report["tools"])
-            rows.extend(["", "块（文件顺序，命令数量仅为声明）："])
+            # Up to nine significant digits are enough to distinguish binary32 values.
+            rows.extend(f"[{row['index']}] {row['name']} · 刀径 {row['diameter_mm']:.9g} mm"
+                        for row in report["tools"])
+            rows.extend(["", f"块（文件顺序，命令数量仅为声明） · 第 {page + 1}/{page_count} 页："])
             rows.extend(f"[{row['index']}] 0x{row['offset']:X} · 刀 {row['tool_index']} · "
                         f"编码 {row['coding_mode']} · {row['encoded_command_count']} 条申报命令"
                         for row in report["blocks"])
-            if report["next_offset"] is not None:
-                rows.append(f"其余块可通过只读查询从索引 {report['next_offset']} 继续查看。")
-            text = "\n".join(rows)
-        except WorkbenchError as error:
-            text = f"检查未完成，未导入。\n{error.code}：{error}"
-        self._jdp_read_only_report(source, "ENG 参考结构", text, prefix="engReference")
+            return "\n".join(rows)
 
-    def _jdp_read_only_report(self, source, title, text, *, prefix):
+        self._jdp_read_only_report(source, "ENG 参考结构", render_page(0), prefix="engReference",
+                                   page_count=page_count, render_page=render_page)
+
+    def _jdp_read_only_report(self, source, title, text, *, prefix, page_count=1, render_page=None):
         # A read-only report must not cancel a pending canvas pick or clear its preview.
         dialog = QDialog(self, objectName=prefix + "Dialog")
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
@@ -855,6 +867,25 @@ class WorkbenchWindow(QMainWindow):
         layout.addWidget(report)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
+        if page_count > 1:
+            previous = buttons.addButton("上一页", QDialogButtonBox.ButtonRole.ActionRole)
+            previous.setObjectName(prefix + "PreviousPage")
+            following = buttons.addButton("下一页", QDialogButtonBox.ButtonRole.ActionRole)
+            following.setObjectName(prefix + "NextPage")
+            current = 0
+            previous.setEnabled(False)
+
+            def move_page(step):
+                nonlocal current
+                target = current + step
+                if 0 <= target < page_count:
+                    report.setPlainText(render_page(target))
+                    current = target
+                    previous.setEnabled(current > 0)
+                    following.setEnabled(current + 1 < page_count)
+
+            previous.clicked.connect(lambda: move_page(-1))
+            following.clicked.connect(lambda: move_page(1))
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
         dialog.open()

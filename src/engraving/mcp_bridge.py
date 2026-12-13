@@ -358,10 +358,11 @@ def make_server(workspace: Path) -> MCPServer:
         offset: Annotated[StrictInt, Field(ge=0, le=ENG_MAX_BLOCKS)] = 0,
         limit: Annotated[StrictInt, Field(ge=1, le=ENG_PAGE)] = ENG_PAGE,
         require_motion: StrictBool = False,
+        snapshot_id: StrictStr | None = None,
     ) -> dict[str, Any]:
-        """只读检查工作区 ENG 刀表和块目录。未获证实的刀路、弧和事件明确拒绝，不导入或写文件。"""
+        """只读检查工作区 ENG 刀表和块目录。翻页须带首屏 snapshot_id；不解码或写入刀路。"""
         return call("inspect_eng_reference", path=path, offset=offset, limit=limit,
-                    require_motion=require_motion)
+                    require_motion=require_motion, snapshot_id=snapshot_id)
 
     @server.strict_tool
     def import_jdp_design_only(path: StrictStr, document_id: StrictStr,
