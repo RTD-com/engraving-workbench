@@ -10,7 +10,7 @@ import json
 from .document import Entity, WorkbenchError
 from . import pocket
 from .geometry import (
-    Arc, ArcSpan, Circle, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point,
+    Arc, ArcSpan, BezierPath, Circle, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point,
     translate, validate_extents,
 )
 from .regions import (
@@ -334,6 +334,8 @@ def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
 
 
 def preview(entities: list[Entity], spec: dict) -> dict:
+    if any(isinstance(e.geometry, BezierPath) for e in entities):
+        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "原生 Bézier 目前仅用于设计图，不生成刀路。")
     spec = parameters(spec)
     mode = spec["mode"]
     verification = "cutter_center_xy_bounds_only"

@@ -69,9 +69,12 @@ class S06JdpCurveRecordTests(unittest.TestCase):
                 self.assertEqual((report["parent_start"], report["parent_end_exclusive"]),
                                  (parent, parent + 36 + 8 + 4 + 10 * len(points)))
                 row, = report["segments"]
-                self.assertEqual(row, dict(segment_type=3, start_offset=parent + 44,
-                                           end_offset_exclusive=report["parent_end_exclusive"],
-                                           points=expected_points(points)))
+                expected = dict(segment_type=3, start_offset=parent + 44,
+                                end_offset_exclusive=report["parent_end_exclusive"],
+                                points=expected_points(points))
+                if not closed:
+                    expected["semantics_issue_offset"] = parent + 56
+                self.assertEqual(row, expected)
                 # Binary round-trip is an independent check on signed zero and the stored float precision.
                 reencoded = b"".join(pack("<ffH", *p["xy_mm"], p["flag_raw"]) for p in row["points"])
                 self.assertEqual(reencoded, raw[parent + 48:report["parent_end_exclusive"]])
@@ -111,7 +114,7 @@ class S06JdpCurveRecordTests(unittest.TestCase):
         self.assertEqual((report["readable_count"], report["blocked_count"], report["importable"]), (2, 1, False))
         issue, = report["issues"]
         self.assertEqual((issue["object_type"], issue["segment_type"], issue["offset"]),
-                         (1, 3, offsets[1] + 44))
+                         (1, 3, offsets[1] + 56))
         blocker, = inspect_jdp_layer_blockers(self.sample, "曲线层")["blockers"]
         self.assertEqual((blocker["object_index"], blocker["segment_type"], blocker["issue_offset"]),
                          (1, 3, issue["offset"]))

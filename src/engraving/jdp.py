@@ -12,7 +12,8 @@ from uuid import uuid4
 from ezdxf.colors import DXF_DEFAULT_COLORS, int2rgb
 
 from .document import Drawing, Entity, Layer, WorkbenchError
-from .geometry import Arc, ArcSpan, Circle, Geometry, Point, Polyline, Vertex, validate_extents
+from .geometry import (MAX_BEZIER_POINTS, Arc, ArcSpan, BezierPath, Circle, Geometry, Point, Polyline, Vertex,
+                       make_bezier_path, validate_extents)
 
 
 _HEADER_SIZE = 0x118
@@ -47,7 +48,8 @@ JDP_BLOCKER_DEFAULT_PAGE = 20
 JDP_BLOCKER_MAX_PAGE = 64
 JDP_BLOCKER_MAX_OFFSET = 0xFFFFFFFF
 JDP_LAYER_NAME_LIMIT = 32
-_MAX_CURVE_POINTS = 4096  # Aggregate limit per composite, not a format rule.
+# Aggregate per composite, not a format rule.
+_MAX_CURVE_POINTS = MAX_BEZIER_POINTS
 _MAX_INSPECT_SEGMENTS = 512
 _T = TypeVar("_T")
 _PALETTE = tuple((aci, int2rgb(color)) for aci, color in enumerate(DXF_DEFAULT_COLORS) if aci)
@@ -197,6 +199,31 @@ class _Type3PointStream:
     points: tuple[tuple[float, float, int], ...]
 
 
+def _undecoded_curve(offset: int, message: str) -> _JdpUnsupported:
+    return _unsupported(offset, message, segment_type=_CURVE_SEGMENT, known_segment_type=_CURVE_SEGMENT)
+
+
+def _open_cubic_points(stream: _Type3PointStream, offset: int) -> BezierPath:
+    count = len(stream.points)
+    if count < 4 or count % 3 != 1:
+        raise _undecoded_curve(offset + 2, "类型 3 点数不符合已确认的开放三次 Bézier 布局。")
+    # Recognize complete storage patterns, not a universal meaning for any bit.
+    # In both patterns, roles come from position: anchor, two handles, next anchor.
+    uniform_interior, marked_anchors = True, True
+    for i, (_, _, flag) in enumerate(stream.points):
+        uniform_interior &= flag == (0 if i in (0, count - 1) else 2)
+        marked_anchors &= flag == (1 if i == 0 else 0 if i == count - 1 or i % 3 else 2)
+        if not (uniform_interior or marked_anchors):
+            raise _undecoded_curve(offset + 4 + i * _CURVE_POINT.size + 8,
+                                   "类型 3 点标记不符合已确认的组合，节点与控制点角色未确认。")
+    points = tuple((x, y) for x, y, _ in stream.points)
+    for i in range(3, count, 3):
+        if points[i] == points[i - 3] or (i == count - 1 and points[i] == points[0]):
+            raise _undecoded_curve(offset + 4 + i * _CURVE_POINT.size,
+                                   "开放 Bézier 的相邻节点或首尾节点重合。")
+    return make_bezier_path(points)
+
+
 def _type3_points(data: mmap.mmap | bytes, start: int, end: int,
                   budget: int) -> tuple[_Type3PointStream, int]:
     count_offset = start + _UINT16.size
@@ -320,19 +347,21 @@ def _composite_parts(data: mmap.mmap | bytes, offset: int, end: int,
         raise _unsupported(offset, "多段线有未识别的附加记录。")
 
 
-def _composite(data: mmap.mmap | bytes, start: int, end: int) -> tuple[Polyline, _Composite]:
+def _composite(data: mmap.mmap | bytes, start: int, end: int) -> tuple[Polyline | BezierPath, _Composite | None]:
     closed, count, offset = _composite_header(data, start, end)
     segments = []
     first_type3 = None
     for _, child_start, _, segment in _composite_parts(data, offset, end, count):
         if isinstance(segment, _Type3PointStream):
             if first_type3 is None:
-                first_type3 = child_start
+                first_type3 = child_start, segment
         elif first_type3 is None:
             segments.append(segment)
     if first_type3 is not None:
-        raise _unsupported(first_type3, "类型 3 点记录可只读检查，但节点与控制点角色未确认，不能导入曲线。",
-                           segment_type=_CURVE_SEGMENT, known_segment_type=_CURVE_SEGMENT)
+        curve_start, curve = first_type3
+        if closed or count != 1:
+            raise _undecoded_curve(curve_start, "类型 3 只导入开放、仅含一个曲线子段的复合对象。")
+        return _open_cubic_points(curve, curve_start), None
     raw = _Composite(closed, tuple(segments))
     if closed and (cardinal := _exact_cardinal_outline(raw.segments)) is not None:
         # The raw reader (084) still receives every original float and endpoint.
@@ -376,30 +405,39 @@ def _drawable_object_header(data: mmap.mmap | bytes, offset: int, limit: int) ->
 
 
 def _inspect_curve_object(data: mmap.mmap | bytes, offset: int, limit: int) -> tuple[dict, int]:
-    kind, end, _ = _drawable_object_header(data, offset, limit)
+    kind, end, color = _drawable_object_header(data, offset, limit)
     if kind != _COMPOSITE_KIND:
         raise _unsupported(offset, "指定对象不是包含类型 3 子段的复合对象。")
     closed, count, first = _composite_header(data, offset + _OBJECT.size, end)
     if count > _MAX_INSPECT_SEGMENTS:
         raise _unsupported(first, f"复合对象超过 {_MAX_INSPECT_SEGMENTS} 个可检查的子段。")
     rows = []
-    first_type3 = None
+    curves = confirmed = 0
     for child_kind, start, stop, segment in _composite_parts(data, first, end, count):
         row = dict(segment_type=child_kind, start_offset=start, end_offset_exclusive=stop)
         if isinstance(segment, _Type3PointStream):
-            if first_type3 is None:
-                first_type3 = start
+            curves += 1
             row["points"] = [dict(xy_mm=[x, y], flag_raw=flag) for x, y, flag in segment.points]
+            if not closed:
+                try:
+                    path = _open_cubic_points(segment, start)
+                except _JdpUnsupported as error:
+                    row["semantics_issue_offset"] = error.offset
+                else:
+                    confirmed += 1
+                    row["cubic_spans_mm"] = [[list(p) for p in span] for span in path.spans()]
         elif segment.arc is not None:
             row.update(center_mm=list(segment.arc.center), radius_mm=segment.arc.radius,
                        angles_rad=list(segment.source_angles_rad))
         else:
             row.update(start_mm=list(segment.start), end_mm=list(segment.end))
         rows.append(row)
-    if first_type3 is None:
+    if not curves:
         raise _unsupported(offset, "指定复合对象不含类型 3 子段。")
+    _aci(color, offset + 28)
     return dict(parent_start=offset, parent_end_exclusive=end, closed=closed, segments=rows,
-                curve_semantics="unverified", importable=False), end
+                curve_semantics="cubic_bezier" if confirmed == curves else "unverified",
+                importable=count == confirmed == 1), end
 
 
 def _object(

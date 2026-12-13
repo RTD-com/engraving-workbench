@@ -30,7 +30,7 @@ from .dxf_ellipse import (
 )
 from .dxf_spline import MAX_FILE_SPLINE_VERTICES, checked_tolerance, cubic_polyline
 from .geometry import (
-    Arc, Circle, Geometry, Line, Polyline, Vertex, arc_span, geometry_from_dict, number,
+    Arc, BezierPath, Circle, Geometry, Line, Polyline, Vertex, arc_span, geometry_from_dict, number,
     positive_radius, validate_extents,
 )
 
@@ -457,7 +457,7 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
         return result
 
 
-_V4_FIELDS = {"schema_version", "units", "layers", "entities", "cam_operations", "groups", "sources"}
+_METADATA_FIELDS = {"schema_version", "units", "layers", "entities", "cam_operations", "groups", "sources"}
 _GROUP_FIELDS = {"id", "name", "parent_id", "entity_ids"}
 _SOURCE_FIELDS = {"id", "kind", "source_unit", "unit_basis", "to_project_mm", "entity_ids"}
 
@@ -503,10 +503,10 @@ def read_project(path: Path) -> Drawing:
     try:
         data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_project_object)
         version = data["schema_version"]
-        if type(version) is not int or version not in (1, 2, 3, 4) or data["units"] != PROJECT_UNITS:
+        if type(version) is not int or version not in (1, 2, 3, 4, 5) or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
-        if version == 4:
-            _require_fields(data, _V4_FIELDS)
+        if version >= 4:
+            _require_fields(data, _METADATA_FIELDS)
             if type(data["layers"]) is not list or type(data["entities"]) is not list:
                 raise ValueError("工程图层和实体必须是列表。")
         elif "groups" in data or "sources" in data:
@@ -522,7 +522,7 @@ def read_project(path: Path) -> Drawing:
             if any(type(value) is not bool for value in flags.values()):
                 raise ValueError("图层状态必须是布尔值。")
             layer = Layer(name, _display_color(row["color"], layer=True), **flags)
-            if version == 4:
+            if version >= 4:
                 _require_fields(row, layer.as_dict().keys())
             layers.append(layer)
         if "0" not in names:
@@ -536,9 +536,11 @@ def read_project(path: Path) -> Drawing:
             if not isinstance(layer, str) or layer.casefold() not in names:
                 raise ValueError("对象引用了缺失图层。")
             geometry = geometry_from_dict(row["type"], row)
+            if isinstance(geometry, BezierPath) and version < 5:
+                raise ValueError("原生 Bézier 路径需要工程格式 v5。")
             validate_extents(geometry)
             entity = Entity(entity_id, geometry, layer, _display_color(row["color"]))
-            if version == 4:
+            if version >= 4:
                 _require_fields(row, entity.as_dict().keys())
             entities.append(entity)
             identifiers.add(entity_id)
@@ -550,7 +552,7 @@ def read_project(path: Path) -> Drawing:
                 raise ValueError("工序列表不可读或数量超限。")
             operation_ids, requests = set(), set()
             for row in rows:
-                if version == 4:
+                if version >= 4:
                     _require_fields(row, {"id", "request_id", "entity_ids", "plan_hash", "source_hash", "parameters"})
                 oid, request = row["id"], row["request_id"]
                 refs = row["entity_ids"]
@@ -571,7 +573,7 @@ def read_project(path: Path) -> Drawing:
                                                tuple(refs), json.dumps(settings, sort_keys=True)))
                 operation_ids.add(oid)
                 requests.add(request)
-        groups, sources = _project_metadata(data) if version == 4 else ((), ())
+        groups, sources = _project_metadata(data) if version >= 4 else ((), ())
         drawing = Drawing(tuple(layers), tuple(entities), tuple(operations), groups, sources)
         validate_project_metadata(drawing)
         return drawing
@@ -712,8 +714,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
         validate_project_metadata(drawing)
     except (TypeError, ValueError, OverflowError) as error:
         raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
-    metadata = bool(drawing.groups or drawing.sources)
-    data = {"schema_version": 4 if metadata else (3 if drawing.cam_operations else 2),
+    has_beziers = any(isinstance(item.geometry, BezierPath) for item in drawing.entities)
+    metadata = has_beziers or bool(drawing.groups or drawing.sources)
+    data = {"schema_version": 5 if has_beziers else 4 if metadata else (3 if drawing.cam_operations else 2),
             "units": PROJECT_UNITS, "layers": [layer.as_dict() for layer in drawing.layers],
             "entities": [item.as_dict() for item in drawing.entities]}
 
@@ -738,6 +741,8 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
 def export_dxf(drawing: Drawing, path: Path) -> int:
     if path.suffix.lower() != ".dxf":
         raise WorkbenchError("INVALID_FILE", "导出文件名应以 .dxf 结尾。")
+    if any(isinstance(item.geometry, BezierPath) for item in drawing.entities):
+        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 导出暂不支持原生 Bézier，不会静默转换或丢弃。")
     try:
         target = ezdxf.new("R12")
         target.encoding = "gbk"
