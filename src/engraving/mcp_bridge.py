@@ -15,6 +15,7 @@ from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
 from .geometry import MAX_EDIT_VERTICES
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
+from .height_grid import HEIGHT_GRID_NAME_LIMIT
 from .jdp_dxf_compare import MAX_COMPARE_TOLERANCE_MM, MAX_DXF_COMPARE_LAYER, MIN_COMPARE_TOLERANCE_MM
 from .capsule_layer_batch import CAPSULE_BATCH_COUNT, CAPSULE_BATCH_LABEL_LIMIT
 from .capsule_layer_workflow import MAX_ROLE_LAYER_NAME
@@ -368,6 +369,26 @@ def make_server(workspace: Path) -> MCPServer:
         """单独只读已有路径和记录，不创建工程图元、加工工序或设备输出。"""
         return call("inspect_jdp_reference_path", path=path, index=index, record_index=record_index,
                     offset=offset, limit=limit)
+
+    @server.strict_tool
+    def import_jdp_height_grid(path: StrictStr, index: JdpIndex, document_id: StrictStr,
+                               expected_revision: NonNegativeInt,
+                               name: Annotated[StrictStr, Field(min_length=1, max_length=HEIGHT_GRID_NAME_LIMIT)] | None = None,
+                               z_datum_mm: FiniteFloat | None = None) -> dict[str, Any]:
+        """把一个 JDP 浮雕网格追加到当前设计；可记录设计 Z 基准，不平移原高度。"""
+        return call("import_jdp_height_grid", path=path, index=index, document_id=document_id,
+                    expected_revision=expected_revision, name=name, z_datum_mm=z_datum_mm)
+
+    @server.strict_tool
+    def list_height_grids(document_id: StrictStr) -> dict[str, Any]:
+        """列出当前工作台工程内的高度网格与基准；不运行加工。"""
+        return call("list_height_grids", document_id=document_id)
+
+    @server.strict_tool
+    def get_height_grid(document_id: StrictStr, grid_id: Annotated[StrictStr, Field(min_length=1, max_length=128)],
+                        offset: JdpIndex = 0, limit: JdpLimit = JDP_PAGE_DEFAULT) -> dict[str, Any]:
+        """读取已存设计网格的分页高度采样和未解释的原始色样。"""
+        return call("get_height_grid", document_id=document_id, grid_id=grid_id, offset=offset, limit=limit)
 
     @server.strict_tool
     def compare_jdp_dxf_primitive(

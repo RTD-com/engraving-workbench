@@ -7,6 +7,7 @@ import re
 from uuid import uuid4
 
 from .geometry import Geometry, geometry_dict, geometry_type, number
+from .height_grid import HeightGrid, validate_grids
 
 
 class WorkbenchError(Exception):
@@ -96,6 +97,7 @@ class Drawing:
     cam_operations: tuple[CamOperation, ...] = ()
     groups: tuple[DrawingGroup, ...] = ()
     sources: tuple[DrawingSource, ...] = ()
+    height_grids: tuple[HeightGrid, ...] = ()
 
     def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
                            to_project_mm: AffineXY = IDENTITY_XY) -> "Drawing":
@@ -132,7 +134,8 @@ def _check_affine(values: object) -> None:
 
 
 def validate_project_metadata(drawing: Drawing) -> None:
-    """Validate v4-only references without treating old CAM refs as live memberships."""
+    """Validate design metadata without treating old CAM refs as live memberships."""
+    validate_grids(drawing.height_grids, (item.id for item in drawing.entities))
     if (type(drawing.groups) is not tuple or type(drawing.sources) is not tuple
             or max(len(drawing.groups), len(drawing.sources)) > MAX_PROJECT_METADATA_ROWS):
         raise ValueError("分组或来源列表无效或超出数量限制。")
@@ -194,7 +197,9 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
 
             edited = replace(edited, groups=prune(edited.groups) if inherited_groups else edited.groups,
                              sources=prune(edited.sources) if inherited_sources else edited.sources)
-    if edited.groups is not previous.groups or edited.sources is not previous.sources:
+    if (edited.groups is not previous.groups or edited.sources is not previous.sources
+            or edited.height_grids is not previous.height_grids
+            or (edited.height_grids and edited.entities is not previous.entities)):
         validate_project_metadata(edited)
     return edited
 
