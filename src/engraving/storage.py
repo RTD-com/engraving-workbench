@@ -15,7 +15,7 @@ from uuid import uuid4
 import ezdxf
 from ezdxf import units
 from ezdxf.filemanagement import dxf_stream_info
-from ezdxf.lldxf.const import DXFError
+from ezdxf.lldxf.const import DXFError, POLYLINE_CLOSED, POLYLINE_GENERATE_LINETYPE_PATTERN
 
 from .document import (
     MAX_PROJECT_METADATA_ROWS, PROJECT_UNITS, CamOperation, Drawing, DrawingGroup, DrawingSource,
@@ -31,12 +31,13 @@ from .dxf_ellipse import (
 )
 from .dxf_spline import MAX_FILE_SPLINE_VERTICES, checked_tolerance, cubic_polyline
 from .geometry import (
-    Arc, BezierPath, Circle, Geometry, Line, Polyline, Vertex, arc_span, geometry_from_dict, number,
+    Arc, BezierPath, Circle, Geometry, Line, Polyline, Vertex, arc_span, bulge_span, geometry_from_dict, number,
     positive_radius, validate_extents,
 )
 
 UNIT_CODES = {"mm": 4, "cm": 5, "m": 6, "in": 1, "ft": 2}
 PLANAR_TYPES = {"LINE", "CIRCLE", "ARC", "POLYLINE", "LWPOLYLINE"}
+_R12_PLANAR_POLYLINE_FLAGS = POLYLINE_CLOSED | POLYLINE_GENERATE_LINETYPE_PATTERN
 
 
 def _input_file(path: Path, suffix: str) -> None:
@@ -74,8 +75,8 @@ def _mapped_xy(x, y, scale: float, placement: BlockPlacement | None) -> tuple[fl
     return placement.xy_mm(x, y, scale)
 
 
-def _xy(vector, scale: float, placement: BlockPlacement | None = None) -> tuple[float, float]:
-    bound = 0 if placement is not None else 1e-9
+def _xy(vector, scale: float, placement: BlockPlacement | None = None, *, exact_plane: bool = False) -> tuple[float, float]:
+    bound = 0 if exact_plane or placement is not None else 1e-9
     if abs(number(vector.z)) > bound:
         raise ValueError("含非零 Z 坐标。")
     return _mapped_xy(vector.x, vector.y, scale, placement)
@@ -99,8 +100,42 @@ def _check_scaled_block_geometry(geometry: Geometry) -> None:
         raise ValueError("图块缩放后的线段、圆或圆弧不能可靠表示，几何退化。")
 
 
+def _check_r12_geometry(geometry: Geometry) -> None:
+    """Refuse circular geometry the workbench cannot render as supplied."""
+    if isinstance(geometry, (Circle, Arc)):
+        r = geometry.radius
+        number(2 * r)
+        if any(not number(c - r) < c < number(c + r) for c in geometry.center):
+            raise ValueError("圆或圆弧在原坐标的精度下无法表示。")
+        if isinstance(geometry, Arc):
+            difference = abs(number(geometry.end_angle - geometry.start_angle))
+            if not 0 < difference <= 360:
+                raise ValueError("圆弧需要非零角差，且不能超过一周。")
+            span = arc_span(geometry)
+            if difference != 360 and span.at(span.start) == span.at(span.start + span.sweep):
+                raise ValueError("圆弧端点在原坐标的精度下重合。")
+    elif isinstance(geometry, Polyline):
+        # Only an actual outgoing segment uses a bulge; retain an open last vertex unchanged.
+        for index, (a, b) in enumerate(geometry.segments(), 1):
+            if not a.bulge:
+                continue
+            span = bulge_span(a, b)
+            if span is None or not 0 < abs(span.sweep) < 360:
+                raise ValueError(f"第 {index} 段凸度对应的圆弧无法表示。")
+            try:
+                radius = positive_radius(span.radius)
+                number(2 * radius)
+                if span.at(span.start) == span.at(span.start + span.sweep):
+                    raise ValueError("凸度圆弧端点重合。")
+                for c in span.center:
+                    number(c - radius)
+                    number(c + radius)
+            except ValueError as error:
+                raise ValueError(f"第 {index} 段凸度对应的圆弧无法表示。") from error
+
+
 def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, ellipse_arc: bool,
-              placement: BlockPlacement | None = None):
+              placement: BlockPlacement | None = None, exact_r12: bool = False):
     kind = entity.dxftype()
     if entity.dxf.hasattr("true_color"):
         raise ValueError("含 R12 无法保留的真彩色。")
@@ -111,9 +146,10 @@ def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, 
 
     match kind:
         case "LINE":
-            geometry = Line(_xy(entity.dxf.start, scale, placement), _xy(entity.dxf.end, scale, placement))
+            geometry = Line(_xy(entity.dxf.start, scale, placement, exact_plane=exact_r12),
+                            _xy(entity.dxf.end, scale, placement, exact_plane=exact_r12))
         case "CIRCLE" | "ARC":
-            center = _xy(entity.dxf.center, scale, placement)
+            center = _xy(entity.dxf.center, scale, placement, exact_plane=exact_r12)
             radius = entity.dxf.radius
             radius = (positive_radius(radius * scale) if placement is None
                       else placement.radius_mm(radius, scale))
@@ -128,11 +164,16 @@ def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, 
                 raise ValueError("需要普通二维多段线。")
             if entity.dxf.elevation.z or entity.dxf.default_start_width or entity.dxf.default_end_width:
                 raise ValueError("多段线包含标高或线宽。")
+            if exact_r12 and (entity.dxf.flags & ~_R12_PLANAR_POLYLINE_FLAGS or entity.dxf.get("smooth_type", 0)):
+                raise ValueError("R12 多段线包含网格、曲面拟合或不支持的标志。")
             vertices = []
-            for vertex in entity.vertices:
+            for index, vertex in enumerate(entity.vertices, 1):
+                if exact_r12 and vertex.dxf.flags:
+                    raise ValueError(f"第 {index} 个 R12 顶点含拟合、网格或不支持的标志。")
                 if vertex.dxf.start_width or vertex.dxf.end_width:
-                    raise ValueError("顶点包含线宽。")
-                vertices.append(Vertex(*_xy(vertex.dxf.location, scale), number(vertex.dxf.bulge)))
+                    raise ValueError(f"第 {index} 个顶点包含线宽。")
+                vertices.append(Vertex(*_xy(vertex.dxf.location, scale, exact_plane=exact_r12),
+                                       number(vertex.dxf.bulge)))
             geometry = Polyline(tuple(vertices), entity.is_closed)
         case "LWPOLYLINE":
             if entity.dxf.elevation or entity.dxf.const_width:
@@ -152,6 +193,8 @@ def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, 
             raise ValueError("首版未实现该实体。")
     if isinstance(geometry, Polyline) and len(geometry.vertices) < 2:
         raise ValueError("多段线缺少顶点。")
+    if exact_r12:
+        _check_r12_geometry(geometry)
     validate_extents(geometry)
     if placement is not None and placement.xy_scale != 1:
         _check_scaled_block_geometry(geometry)
@@ -254,7 +297,8 @@ def _expand_block(source, layers, item, scale, remaining_entities, remaining_ver
         child_cost = len(child) if kind == "LWPOLYLINE" else 2 if kind == "LINE" else 1
         if child_cost > MAX_BLOCK_POLYLINE_VERTICES or cost + child_cost > remaining_vertices:
             raise ValueError("图块多段线或整图展开顶点超出上限。")
-        geometry = _geometry(child, scale, None, 0, ellipse_arc=False, placement=placement)
+        geometry = _geometry(child, scale, None, 0, ellipse_arc=False, placement=placement,
+                             exact_r12=source.dxfversion == "AC1009")
         color = _display_color(child.dxf.color)
         result.append(_DxfEntity(geometry, layer.name, inherited_color if color == 0 else color))
         cost += child_cost
@@ -267,6 +311,7 @@ def _dxf_checks(source, layers, scale, preserve_layer_state, tolerances,
     """Yield one accounted result per modelspace entity for both preflight and import."""
     remaining = {"SPLINE": MAX_FILE_SPLINE_VERTICES, "ELLIPSE": MAX_FILE_ELLIPSE_VERTICES}
     modelspace = source.modelspace()
+    exact_r12 = source.dxfversion == "AC1009"
     if flatten_translated_blocks and len(modelspace) > MAX_MODELSPACE_ENTITIES:
         raise WorkbenchError("DXF_BLOCK_LIMIT", "源模型空间对象数超出图块展开预检上限。")
     block_entities = MAX_EXPANDED_ENTITIES
@@ -299,7 +344,8 @@ def _dxf_checks(source, layers, scale, preserve_layer_state, tolerances,
             color = _display_color(item.dxf.color)
             checked = None
             if scale is not None:
-                geometry = _geometry(item, scale, tolerance, remaining.get(kind, 0), ellipse_arc=ellipse_arc)
+                geometry = _geometry(item, scale, tolerance, remaining.get(kind, 0), ellipse_arc=ellipse_arc,
+                                     exact_r12=exact_r12)
                 checked = _DxfChecked((_DxfEntity(geometry, layer_name, color),))
                 if tolerance is not None:
                     remaining[kind] -= len(geometry.vertices)
@@ -317,6 +363,11 @@ def _validate_block_options(flatten_translated_blocks: bool, allow_quarter_turn_
     if (allow_quarter_turn_blocks or allow_uniform_scale_blocks) and not flatten_translated_blocks:
         raise WorkbenchError("INVALID_ARGUMENT", "启用图块直角旋转或等比缩放前需显式启用图块展开。")
 
+def _r12_paperspace_count(source) -> int:
+    # R12 ENTITIES contains modelspace and its single paper layout.
+    return len(source.entities) - len(source.modelspace()) if source.dxfversion == "AC1009" else 0
+
+
 def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False,
              spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None,
              ellipse_arc_tolerance_mm: float | None = None,
@@ -330,19 +381,17 @@ def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state
     with _dxf_input(path) as source:
         scale = _scale(source, source_unit)
         layers = _dxf_layers(source)
+        if count := _r12_paperspace_count(source):
+            raise WorkbenchError("UNSUPPORTED_GEOMETRY", f"R12 图纸空间有 {count} 个对象；不会只导入模型空间。")
         entities = []
-        omissions = set()
-        for kind, layer_name, issue, checked in _dxf_checks(
-                source, layers, scale, preserve_layer_state, tolerances,
-                flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks):
+        checks = _dxf_checks(source, layers, scale, preserve_layer_state, tolerances,
+                             flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks)
+        for index, (kind, layer_name, issue, checked) in enumerate(checks, 1):
             if issue is not None:
-                code, detail = issue
-                omissions.add(kind if code == "UNSUPPORTED_TYPE" else f"{kind}（{detail}）")
-            else:
-                entities.extend(Entity(uuid4().hex, row.geometry, row.layer, row.color) for row in checked.entities)
-        if omissions:
-            names = "、".join(sorted(omissions))
-            raise WorkbenchError("UNSUPPORTED_GEOMETRY", f"无法按 R12 覆盖范围导入 {names}。")
+                _, detail = issue
+                raise WorkbenchError("UNSUPPORTED_GEOMETRY",
+                                     f"模型空间 #{index} {kind[:80]} · {layer_name[:255]}：{detail[:256]}")
+            entities.extend(Entity(uuid4().hex, row.geometry, row.layer, row.color) for row in checked.entities)
         header = source.header.get("$INSUNITS", 0)
         code = header or UNIT_CODES[source_unit.lower()]
         label = next((name for name, value in UNIT_CODES.items() if value == code), f"dxf-{code}")
@@ -433,9 +482,10 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
                                                     "vertex_count": vertex_count})
                     else:
                         summary["unlisted_count"] += 1
+        paperspace_count = _r12_paperspace_count(source)
         result = {
             "dxf_version": source.dxfversion,
-            "ready_to_import": unit_error is None and rejected == 0,
+            "ready_to_import": unit_error is None and rejected == 0 and not paperspace_count,
             "preserve_layer_state": preserve_layer_state,
             "units": {"header_code": header if type(header) is int else None,
                       "source": ("header" if header else "explicit") if unit_error is None else None,
@@ -453,6 +503,8 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
             "issues": issues, "unlisted_issue_count": rejected - len(issues),
         }
         result.update({f"{kind.lower()}_approximation": data for kind, data in approximations.items()})
+        if source.dxfversion == "AC1009":
+            result["paperspace_count"] = paperspace_count
         if flatten_translated_blocks:
             result.update(translated_blocks=blocks, output_entity_count=output_entity_count)
         return result

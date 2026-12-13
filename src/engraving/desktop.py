@@ -58,6 +58,8 @@ def _dxf_preflight_text(data: dict) -> str:
              f"DXF {data['dxf_version']} · 模型空间 {data['modelspace_count']} 个对象",
              f"可导入 {data['accepted_count']}，不支持 {data['rejected_count']}，"
              f"单位待确认、未核对几何 {data['unchecked_count']}"]
+    if data.get("paperspace_count"):
+        lines.append(f"R12 图纸空间另有 {data['paperspace_count']} 个对象；不会只导入模型空间。")
     if units["error"]:
         lines.append(f"{units['error']['code']}：{units['error']['message']}")
     else:
