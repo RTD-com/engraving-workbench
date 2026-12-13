@@ -17,7 +17,7 @@ from .storage import MAX_AUDIT_REPORT_BYTES, validate_cam_audit_filename
 
 _DIGEST = re.compile(r"[0-9a-fA-F]{64}")
 _DOCUMENT_ID = re.compile(r"[0-9a-f]{32}")
-# Numerical limits for v1 on-line readback, never machining tolerances.
+# Numerical limits for v1 arc readback, never machining tolerances.
 _ARC_ROUNDING_FLOOR_MM = 1e-9
 _ARC_ROUNDING_CEILING_MM = 1e-5
 
@@ -78,19 +78,26 @@ def _validate_stock_sweep(data, where, *, basis="ideal_circular_xy_cut_only"):
             _num(margin, where)
 
 
-def _check_on_line_arc(a, b, center, radius: float, sweep: float, where: str) -> None:
+def _check_arc_geometry(a, b, center, radius: float, sweep: float, where: str, *, on_line: bool) -> None:
     # Budget for subtracting quantized world coordinates, hypot, and the
     # products/sums of a rotation. Cap it instead of accepting coarse input.
     rounding = max(_ARC_ROUNDING_FLOOR_MM, 16 * max(ulp(value) for value in
                                                    (*a[:2], *b[:2], *center[:2], radius)))
-    _require(rounding <= _ARC_ROUNDING_CEILING_MM, where, "坐标精度不足以独立核验圆弧。")
     start = (a[0] - center[0], a[1] - center[1])
     end = (b[0] - center[0], b[1] - center[1])
     angle = radians(sweep)
     full = abs(sweep) == 360
-    chord = 2 * radius * abs(sin(angle / 2))
-    _require(radius > 4 * rounding and (full or chord > 4 * rounding),
-             where, "圆弧过小或端点位移不可分辨。")
+    if on_line:
+        _require(rounding <= _ARC_ROUNDING_CEILING_MM, where, "坐标精度不足以独立核验圆弧。")
+        chord = 2 * radius * abs(sin(angle / 2))
+        _require(radius > 4 * rounding and (full or chord > 4 * rounding),
+                 where, "圆弧过小或端点位移不可分辨。")
+    else:
+        # Previously valid closed profiles at a far origin need not be rejected
+        # merely because a worst-case world ULP overestimates the actual error.
+        # Assess the actual relative vectors, but never enlarge the tolerance.
+        rounding = min(rounding, _ARC_ROUNDING_CEILING_MM, radius / 4)
+        _require(full or start != end, where, "非整周圆弧端点重合。")
     _require(abs(hypot(*start) - radius) <= rounding and abs(hypot(*end) - radius) <= rounding,
              where, "首末端到圆心的距离与声明半径不符。")
     c, s = cos(angle), sin(angle)
@@ -173,8 +180,8 @@ def _read_path(path, path_index, mode, z, previous, safe_z, where, *, circle_isl
                 radius = _num(row["radius_mm"], location)
                 sweep = _num(row["sweep_deg"], location)
                 _require(center[2] == z and radius > 0 and 0 < abs(sweep) <= 360, location, "圆弧字段无效。")
-                if mode == "on_line":
-                    _check_on_line_arc(a, b, center, radius, sweep, location)
+                if mode in ("on_line", "closed_profile"):
+                    _check_arc_geometry(a, b, center, radius, sweep, location, on_line=mode == "on_line")
                 cut_lengths.append(radius * radians(abs(sweep)))
             else:
                 cut_lengths.append(dist(a, b))
@@ -568,7 +575,7 @@ def validate_report(report) -> dict:
     _require(type(levels) is list and levels, "报告", "缺少深度层。")
     rows, path_count = 0, 0
     signature = None
-    on_line_reference_arcs = []
+    reference_arcs = []
     previous, safe_z, prior_z = None, None, 0
     for level_index, level in enumerate(levels):
         label = f"levels[{level_index}]"
@@ -632,12 +639,12 @@ def validate_report(report) -> dict:
                     _require(hole not in seen_holes, where, "同一深度层重复孔心。")
                     seen_holes.add(hole)
                     entry += (hole,)
-            if mode == "on_line":
+            if mode in ("on_line", "closed_profile"):
                 arcs = _arc_positions(path)
                 if level_index == 0:
-                    on_line_reference_arcs.append({i: geometry for i, (_, geometry) in arcs.items()})
-                elif path_index < len(on_line_reference_arcs):
-                    first = on_line_reference_arcs[path_index]
+                    reference_arcs.append({i: geometry for i, (_, geometry) in arcs.items()})
+                elif path_index < len(reference_arcs):
+                    first = reference_arcs[path_index]
                     for i, (row_index, geometry) in arcs.items():
                         _require(geometry == first.get(i), f"{where}.rows[{row_index}]",
                                  "圆弧的 XY 几何或方向与第一层不一致。")

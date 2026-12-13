@@ -93,6 +93,64 @@ class CamAuditVerifyTests(unittest.TestCase):
                 self.assertIn(message, self.refuses("INVALID_AUDIT_REPORT"))
                 self.assertEqual(self.path.read_bytes(), payload)
 
+    def test_closed_profile_arc_geometry_and_direction_are_independently_checked(self):
+        before = self.reader.get_document()
+        path0 = self.report["levels"][0]["paths"][0]
+        arc_index = next(i for i, row in enumerate(path0["rows"]) if row["geometry"] == "arc")
+
+        def arc_of_first_path(report, level=0, path=0):
+            rows = report["levels"][level]["paths"][path]["rows"]
+            return next(row for row in rows if row["geometry"] == "arc")
+
+        # Inner circle: shifting the center by 0.25 mm does not alter the
+        # arc length or the streamed row endpoints, but cannot describe those points.
+        shifted = deepcopy(self.report)
+        arc_of_first_path(shifted)["center_mm"][0] += 0.25
+        # Rounded rectangle: a signed quarter-turn in the other direction
+        # has the same length, but reaches a different measured endpoint.
+        bad_direction = deepcopy(self.report)
+        arc = arc_of_first_path(bad_direction, path=1)
+        self.assertEqual(abs(arc["sweep_deg"]), 90)
+        arc["sweep_deg"] *= -1
+        # A half or full turn can reach the same endpoint in either direction.
+        # Nonetheless a deeper layer may not silently reverse this circle arc.
+        drift = deepcopy(self.report)
+        arc = arc_of_first_path(drift, level=1)
+        self.assertIn(abs(arc["sweep_deg"]), (180, 360))
+        arc["sweep_deg"] *= -1
+
+        for bad, message in ((shifted, f"rows[{arc_index}]"),
+                             (bad_direction, "带符号扫角"), (drift, "第一层不一致")):
+            with self.subTest(message=message):
+                raw = json.dumps(bad).encode("utf-8")
+                self.path.write_bytes(raw)
+                self.assertIn(message, self.refuses("INVALID_AUDIT_REPORT"))
+                self.assertEqual(self.path.read_bytes(), raw)
+                self.assertEqual(self.reader.get_document(), before)
+        self.path.write_bytes(self.raw)
+        self.assertEqual(self.read()["path_count"], 6)
+        self.assertEqual(self.reader.get_document(), before)
+
+    def test_closed_profile_with_exact_far_coordinates_can_still_be_read(self):
+        source = Commands()
+        ring = source.create_circle([30, 15], 5, **source.guard())["entity_id"]
+        # Binary64 numbers here have ulps over the nominal arc rounding
+        # ceiling, but the cardinal extents and radius remain exactly spaced.
+        offset = 2 ** 40
+        args = {"entity_ids": [ring], "spec": SPEC | {
+            "mode": "closed_profile", "work_origin_mm": [-offset, 0],
+            "stock_bounds_mm": [-1e15, -100, 1e15, 100],
+        }, **source.guard()}
+        path = self.root / "far-circle.cam-audit.json"
+        receipt = source.cam_export_audit_json(path, **args, plan_hash=source.cam_preview(**args)["plan_hash"])
+        raw = path.read_bytes()
+        arc = next(row for row in json.loads(raw)["levels"][0]["paths"][0]["rows"]
+                   if row["geometry"] == "arc")
+        self.assertEqual(arc["center_mm"][:2], [offset + 30, 15])
+        self.assertEqual(abs(arc["start_mm"][0] - arc["center_mm"][0]), arc["radius_mm"])
+        self.assertEqual(self.read(path=path.name)["row_count"], receipt["row_count"])
+        self.assertEqual(path.read_bytes(), raw)
+
     def test_invalid_json_and_resource_limits_are_rejected_read_only(self):
         for raw in (b"", b"\xff", self.raw[:-3], b'{"scope":"fake",' + self.raw[1:],
                     self.raw.replace(b'"row_count":', b'"row_count":NaN,"x":', 1),
