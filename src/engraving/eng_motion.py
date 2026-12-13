@@ -39,18 +39,21 @@ class _Coding:
     opcode_mask: int = 0
     operand_mask: bytes = bytes(4)
     byte_order: tuple[int, ...] = (0, 1, 2, 3)
+    xor_operand_with_opcode: bool = False
 
-    def read_operand(self, payload: bytes, at: int) -> float:
-        # Each operand restarts at byte zero. Opcode bytes never advance this mask.
-        data = bytes(payload[at + i] ^ mask for i, mask in zip(self.byte_order, self.operand_mask, strict=True))
+    def read_operand(self, payload: bytes, at: int, opcode: int) -> float:
+        # Mode 2 uses the decoded opcode. Other masks restart per float.
+        operand_mask = bytes([opcode]) * 4 if self.xor_operand_with_opcode else self.operand_mask
+        data = bytes(payload[at + i] ^ mask for i, mask in zip(self.byte_order, operand_mask, strict=True))
         return _F32.unpack(data)[0]
 
 
 # Explicit allowlists, not a general axis bitmask or inference from a plausible result.
 _LINES_AND_ARCS = frozenset((0x01, 0x04, 0x05, 0x07, 0x10, 0x11))
 _X_Z_XYZ = frozenset((0x01, 0x04, 0x07))
+_Z_XYZ = frozenset((0x04, 0x07))
 _MODE3 = {
-    0: _Coding(frozenset((0x04, 0x07)), byte_order=(1, 0, 2, 3)),
+    0: _Coding(_Z_XYZ, byte_order=(1, 0, 2, 3)),
     3: _Coding(_X_Z_XYZ, byte_order=(3, 1, 2, 0)),
 }
 
@@ -65,11 +68,18 @@ def motion_coding(block: "EngBlock") -> _Coding:
     if mode == 1:
         key = field & 0xFF
         return _Coding(_LINES_AND_ARCS, key, bytes([key]) * 4)
+    if mode == 2:
+        return _Coding(_Z_XYZ, field & 0xFF, xor_operand_with_opcode=True)
     if mode == 3:
         if field not in _MODE3:
             raise _error(block.offset + 66, f"块 {block.index} 的模式 3 缺少此参数的字节排列规则。",
                          unsupported=True)
         return _MODE3[field]
+    if mode == 4:
+        if field != 0:
+            raise _error(block.offset + 66, f"块 {block.index} 的模式 4 只支持完整参数为零。",
+                         unsupported=True)
+        return _Coding(_Z_XYZ)
     if mode == 5:
         # The two possible low-byte rules agree only for odd fields.
         if field & 1 == 0:
@@ -161,7 +171,7 @@ def decode_motion_block(block: "EngBlock", payload: bytes) -> tuple[EngMotionRec
             raise _error(at, "记录跨出申报的块边界，或编码数据已截断。")
         values = []
         for index in range(pos + 1, stop, 4):
-            value = coding.read_operand(payload, index)
+            value = coding.read_operand(payload, index, opcode)
             if not isfinite(value):
                 raise _error(block.data_offset + index, "运动记录包含非有限坐标。")
             values.append(value)
