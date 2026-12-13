@@ -16,6 +16,7 @@ from engraving.commands import Commands
 from engraving.document import WorkbenchError
 from engraving.local_ipc import error_reply
 from engraving.mcp_bridge import make_server
+from test_circle_island_audit_report import check_far_origin_walls
 from test_mixed_wood_sample_roundtrip import guard
 from test_two_circle_islands_audit import BORDER, CIRCLES, DEPTHS, ROWS, SPEC
 import test_two_circle_islands_audit
@@ -117,6 +118,9 @@ async def exercise_two_island_archive(test, request, workspace):
 
 
 class TwoCircleIslandsAuditReportTests(unittest.TestCase):
+    def test_work_rounding_does_not_hide_an_outer_wall_intrusion(self):
+        check_far_origin_walls(self, 2)
+
     def test_typed_mcp_archives_both_islands_and_offset_variant(self):
         with TemporaryDirectory() as folder:
             workspace = Path(folder).resolve()

@@ -101,7 +101,47 @@ async def exercise_circle_island_archive(test, request, workspace):
     test.assertEqual(archive.read_bytes(), raw)
 
 
+def check_far_origin_walls(test, count):
+    shift = 2 ** 35
+    spec = SPEC | {"depth_mm": 1, "work_origin_mm": [-shift, -shift],
+                   "stock_bounds_mm": [shift - 5, shift - 5, shift + 65, shift + 45]}
+    source, reader = Commands(), Commands()
+    ids = [source.create_polyline([(0, 0), (60, 0), (60, 40), (0, 40)], True, **source.guard())["entity_id"]]
+    for xy in [(20, 20), (40, 20)][:count]:
+        ids.append(source.create_circle(xy, 0.25, **source.guard())["entity_id"])
+    args = {"entity_ids": ids, "spec": spec, **source.guard()}
+    preview = source.cam_preview(**args)
+    before = reader.get_document()
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "walls.cam-audit.json"
+        receipt = source.cam_export_audit_json(path, **args, plan_hash=preview["plan_hash"])
+        test.assertTrue(reader.cam_verify_audit_json(path, receipt["sha256"])["sha256_matches"])
+        baseline = json.loads(path.read_bytes())
+        setup = "circle_island_setup" if count == 1 else "two_circle_islands_setup"
+        # The first centerline is exactly one radius inside the drawing at this origin.
+        first = baseline["levels"][0]["paths"][0]["rows"][-2]
+        test.assertEqual([v - shift for v in first["start_mm"][:2]], [2, 2])
+        for i, delta in enumerate((1e-6, 1e-6, -1e-6, -1e-6)):
+            with test.subTest(wall=i):
+                changed = deepcopy(baseline)
+                box = changed[setup]["boundary_drawing_bounds_mm"]
+                edge = box[i]
+                box[i] += delta
+                test.assertEqual(edge + shift, box[i] + shift)  # lost in the work-coordinate layout
+                payload = json.dumps(changed).encode()
+                path.write_bytes(payload)
+                with test.assertRaises(WorkbenchError) as caught:
+                    reader.cam_verify_audit_json(path)
+                test.assertEqual(caught.exception.code, "INVALID_AUDIT_REPORT")
+                test.assertIn("外框", str(caught.exception))
+                test.assertEqual(path.read_bytes(), payload)
+                test.assertEqual(reader.get_document(), before)
+
+
 class CircleIslandAuditReportTests(unittest.TestCase):
+    def test_work_rounding_does_not_hide_an_outer_wall_intrusion(self):
+        check_far_origin_walls(self, 1)
+
     def test_typed_mcp_saves_same_215_actions_and_independent_reader_needs_no_project(self):
         with TemporaryDirectory() as folder:
             workspace = Path(folder).resolve()

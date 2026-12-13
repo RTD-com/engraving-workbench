@@ -349,6 +349,23 @@ def _close_binary(actual, expected):
     return abs(actual - expected) <= 2 * max(ulp(actual), ulp(expected))
 
 
+def _check_island_walls(scan, bounds, origin, cutter, where):
+    # A sub-ULP change to the drawing wall can disappear from the reconstructed
+    # work-coordinate layout. Compare the issued segment and its drawing overlay.
+    (x0, y), (x1, _) = scan
+    left, bottom, right, top = map(Fraction, bounds)
+    ox, oy = map(Fraction, origin)
+    radius = Fraction(cutter)
+    lo, hi = sorted((x0, x1))
+    for low, high, lower_wall, upper_wall, offset in (
+        (lo, hi, left, right, ox), (y, y, bottom, top, oy),
+    ):
+        a, b = Fraction(low) + offset, Fraction(high) + offset
+        _require(lower_wall + radius <= a and b <= upper_wall - radius
+                 and lower_wall + radius <= float(a) and float(b) <= upper_wall - radius,
+                 where, "按归档图纸坐标复算，刀具超出矩形外框。")
+
+
 def _check_island_distance(data, scan, center, radius, tool, where, *, island_id=None):
     fields = ("basis island_center_mm island_radius_mm cutter_radius_mm center_distance_mm "
               "required_center_distance_mm clearance_mm")
@@ -443,6 +460,7 @@ def _validate_circle_island_report(report):
                      and all(_close_binary(x, y) for x, y in zip((*a, *b), (*start, *end), strict=True)),
                      at, "横向扫描分段、端点或行序与归档设置不符。")
             _check_island_distance(path["island_clearance"], scan, center, radius, cutter, at)
+            _check_island_walls(scan, original_bounds, origin, cutter, at)
             xy.append((row, a, b))
         if reference is None:
             reference = xy
@@ -565,6 +583,7 @@ def _validate_two_islands_report(report):
             _require((a[0] < b[0]) == (row % 2 == 0)
                      and all(_close_binary(x, y) for x, y in zip((*a, *b), (*expected_a, *expected_b), strict=True)),
                      at, "复算的行组、方向或分段端点与归档不符。")
+            _check_island_walls(scan, bounds, origin, cutter, at)
             signature.append((row, a, b))
         if reference is None:
             reference = signature
