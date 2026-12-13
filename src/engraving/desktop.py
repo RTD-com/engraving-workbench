@@ -312,6 +312,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(file_menu, "预检 JDP 5.21…", self.preflight_jdp, switch=False)
         self._action(file_menu, "检查 JDP 图层与参考区段…", self.inspect_jdp_sections, switch=False)
         self._action(file_menu, "检查 ENG 参考结构…", self.inspect_eng_reference, switch=False)
+        self._action(file_menu, "检查 ENG 块参考动作…", self.inspect_eng_block_motion, switch=False)
         export_dxf = self._action(file_menu, "导出 DXF", self.export, "Ctrl+E", icon="export")
         self._action(file_menu, "按图层导出 DXF", lambda: self.export_layers())
         self._action(file_menu, "导入图片描线…", self.open_trace_image)
@@ -836,7 +837,7 @@ class WorkbenchWindow(QMainWindow):
                 "翻页使用打开时的结构快照；如需查看最新文件，请关闭报告后重新检查。",
                 f"JDP-ENG {report['version']} · 刀具 {len(report['tools'])} · 数据块 {report['block_count']}",
                 f"首段未解码数据：0x{report['first_undecoded_offset']:X}",
-                "缺少：编码控制、操作码及参数、坐标点序、圆弧方向、事件、单位与坐标基准。",
+                "查看已证实的单块动作，请使用「检查 ENG 块参考动作」。",
                 "", "刀表：",
             ]
             # Up to nine significant digits are enough to distinguish binary32 values.
@@ -850,6 +851,55 @@ class WorkbenchWindow(QMainWindow):
 
         self._jdp_read_only_report(source, "ENG 参考结构", render_page(0), prefix="engReference",
                                    page_count=page_count, render_page=render_page)
+
+    def inspect_eng_block_motion(self):
+        title = "ENG 块参考动作（只读）"
+        filename, _ = QFileDialog.getOpenFileName(self, title, str(self.workspace), "ENG (*.eng *.ENG)")
+        if not filename:
+            return
+        source = Path(filename)
+        try:
+            envelope = self.commands.read_eng_reference_snapshot(source)
+            index, chosen = QInputDialog.getInt(self, title, "选择零基块索引（第一块为 0）",
+                                                0, 0, len(envelope.blocks) - 1, 1)
+            if not chosen:
+                return
+            snapshot = self.commands.read_eng_motion_snapshot(source, index, snapshot_id=envelope.snapshot_id)
+        except WorkbenchError as error:
+            self._jdp_read_only_report(source, title, f"检查未完成，未导入。\n{error.code}：{error}",
+                                       prefix="engBlockMotion")
+            return
+
+        page_count = (len(snapshot.records) + ENG_PAGE - 1) // ENG_PAGE
+
+        def values(positions):
+            return "(" + ", ".join(f"{value:.9g}" for value in positions) + ")"
+
+        def render(page):
+            report = snapshot.report(offset=page * ENG_PAGE)
+            anchor = report["block_start"]
+            rows = [
+                "仅此块参考动作。没有导入、生成或执行加工路径；不连接不同数据块。",
+                "翻页使用打开时的动作快照，如需最新文件，请关闭后重新检查。",
+                f"块 {index} · 刀索引 {report['tool']['index']} · {report['record_count']} 条可读记录",
+                f"块起点 0x{anchor['offset']:X} · {values(anchor['xyz_mm'])} mm（参考坐标）",
+            ]
+            change = report["tool_index_change"]
+            if change:
+                rows.append(f"块头刀索引改变：{change['previous_tool_index']} → {change['tool_index']}（不是换刀指令）。")
+            rows.extend(["", f"记录 · 第 {page + 1}/{page_count} 页："])
+            for row in report["records"]:
+                coords = values(row["start_xyz_mm"]) + " → " + values(row["xyz_mm"])
+                if row["kind"] == "arc":
+                    summary = (f"XY 圆弧 · {coords} · 圆心 {values(row['center_xy_mm'])}"
+                               f" · 扫角 {row['sweep_deg']:+.9g}°")
+                else:
+                    summary = "直线 · " + coords
+                rows.append(f"0x{row['offset']:X} · {summary}")
+            return "\n".join(rows)
+
+        self._jdp_read_only_report(source, title, render(0), prefix="engBlockMotion",
+                                   page_count=page_count, render_page=render)
 
     def _jdp_read_only_report(self, source, title, text, *, prefix, page_count=1, render_page=None):
         # A read-only report must not cancel a pending canvas pick or clear its preview.

@@ -12,7 +12,7 @@ from PySide6.QtCore import QCoreApplication
 
 from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
-from .eng_reference import ENG_MAX_BLOCKS, ENG_PAGE
+from .eng_reference import ENG_MAX_BLOCKS, ENG_MAX_MOTION_OFFSET, ENG_PAGE
 from .geometry import MAX_EDIT_VERTICES
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -360,9 +360,21 @@ def make_server(workspace: Path) -> MCPServer:
         require_motion: StrictBool = False,
         snapshot_id: StrictStr | None = None,
     ) -> dict[str, Any]:
-        """只读检查工作区 ENG 刀表和块目录。翻页须带首屏 snapshot_id；不解码或写入刀路。"""
+        """只读检查 ENG 刀表和块目录。require_motion 要求全部块可检查；不生成、导入或执行。"""
         return call("inspect_eng_reference", path=path, offset=offset, limit=limit,
                     require_motion=require_motion, snapshot_id=snapshot_id)
+
+    @server.strict_tool
+    def inspect_eng_block_motion(
+        path: StrictStr,
+        block_index: Annotated[StrictInt, Field(ge=0, lt=ENG_MAX_BLOCKS)],
+        offset: Annotated[StrictInt, Field(ge=0, le=ENG_MAX_MOTION_OFFSET)] = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=ENG_PAGE)] = ENG_PAGE,
+        snapshot_id: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """只读工作区内一个受支持的 ENG 块。动作后续页须带该块首读标识；不跨块补动作。"""
+        return call("inspect_eng_block_motion", path=path, block_index=block_index, offset=offset,
+                    limit=limit, snapshot_id=snapshot_id)
 
     @server.strict_tool
     def import_jdp_design_only(path: StrictStr, document_id: StrictStr,

@@ -12,7 +12,10 @@ import re
 from stat import S_ISREG
 from struct import Struct
 import sys
-from typing import BinaryIO
+from typing import BinaryIO, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .eng_mode1 import EngMode1Record
 
 from .document import WorkbenchError
 
@@ -31,6 +34,8 @@ _MAX_TOOLS = 256
 ENG_MAX_BLOCKS = 8192
 _MAX_ENCODED_COMMANDS = 4_000_000
 ENG_PAGE = 128
+ENG_MAX_MOTION_OFFSET = 0xFFFF
+_MOTION_BLOCK_LIMIT = 500_000
 _U16 = Struct("<H")
 _U32 = Struct("<I")
 _I32 = Struct("<i")
@@ -41,6 +46,8 @@ _TRIPLE16 = Struct("<3H")
 _STRUCTURAL_SPAN = Struct("<II")
 _SNAPSHOT_VERSION = "eng-structure-v1"
 _SNAPSHOT_ID = re.compile(rf"{_SNAPSHOT_VERSION}:[0-9a-f]{{64}}")
+_MOTION_SNAPSHOT_VERSION = "eng-reference-block-v1"
+_MOTION_SNAPSHOT_ID = re.compile(rf"{_MOTION_SNAPSHOT_VERSION}:[0-9a-f]{{64}}")
 
 MISSING_MOTION_FIELDS = (
     "codec_mode_and_seed_or_control_fields",
@@ -64,8 +71,8 @@ def _unsupported(at, detail):
     return _error("UNSUPPORTED_ENG_ENCODING", at, detail)
 
 
-def _validate_page(offset, limit):
-    if type(offset) is not int or not 0 <= offset <= ENG_MAX_BLOCKS:
+def _validate_page(offset, limit, *, max_offset=ENG_MAX_BLOCKS):
+    if type(offset) is not int or not 0 <= offset <= max_offset:
         raise WorkbenchError("INVALID_ARGUMENT", "ENG 块分页偏移超出范围。")
     if type(limit) is not int or not 1 <= limit <= ENG_PAGE:
         raise WorkbenchError("INVALID_ARGUMENT", f"ENG 块分页每页须为 1 至 {ENG_PAGE}。")
@@ -138,14 +145,6 @@ class EngEnvelope:
     blocks: tuple[EngBlock, ...]
     snapshot_id: str
 
-    def require_motion(self):
-        """Fail closed rather than return empty points/arcs/events as if decoded."""
-        first = self.blocks[0]
-        raise _unsupported(first.data_offset,
-                           "不能解码有序刀路。缺少编码模式与控制字段、操作码边界和参数、"
-                           "绝对/相对坐标与重复点、圆弧平面/圆心/方向、"
-                           "辅助事件类型、单位和坐标基准的独立证据。")
-
     def report(self, *, offset=0, limit=ENG_PAGE):
         _validate_page(offset, limit)
         last = min(offset + limit, len(self.blocks))
@@ -170,6 +169,57 @@ class EngEnvelope:
             "blocks": [dict(asdict(block), xy_header_raw=list(block.xy_header_raw))
                        for block in self.blocks[offset:last]],
         }
+
+
+@dataclass(frozen=True, slots=True)
+class EngMotionBlock:
+    block: EngBlock
+    block_count: int
+    tool: EngTool
+    previous_tool_index: int | None
+    records: tuple["EngMode1Record", ...]
+    snapshot_id: str
+
+    def report(self, *, offset=0, limit=ENG_PAGE):
+        _validate_page(offset, limit, max_offset=ENG_MAX_MOTION_OFFSET)
+        end = min(offset + limit, len(self.records))
+        block = self.block
+        xyz = [*block.xy_header_raw, -block.float_plus28_raw]
+        change = None
+        if self.previous_tool_index is not None and self.previous_tool_index != block.tool_index:
+            change = {
+                "kind": "tool_index_change",
+                "evidence": "adjacent_block_tool_indices",
+                "offset": block.offset,
+                "previous_tool_index": self.previous_tool_index,
+                "tool_index": block.tool_index,
+            }
+        return {
+            "format": "JDP-ENG",
+            "version": "0x0501",
+            "scope": "reference_read_only_motion_block",
+            "motion_status": "supported_block_only",
+            "units": "mm",
+            "coordinate_scope": "stored_reference_coordinates",
+            "block_index": block.index,
+            "block_count": self.block_count,
+            "coding_mode": block.coding_mode,
+            "block_start": {"offset": block.offset, "xyz_mm": xyz},
+            "tool": asdict(self.tool),
+            "tool_index_change": change,
+            "interblock_motion": "not_inferred",
+            "snapshot_id": self.snapshot_id,
+            "record_count": len(self.records),
+            "offset": offset,
+            "next_offset": end if end < len(self.records) else None,
+            "records": [_motion_record(row) for row in self.records[offset:end]],
+        }
+
+
+def _motion_record(row):
+    data = asdict(row)
+    return {key: list(value) if isinstance(value, tuple) else value
+            for key, value in data.items() if value is not None}
 
 
 def _read_envelope(stream: BinaryIO, size: int, *, file_state=()) -> EngEnvelope:
@@ -275,21 +325,61 @@ def parse_eng_envelope(data: bytes) -> EngEnvelope:
     return _read_envelope(BytesIO(data), len(data))
 
 
-def read_eng_envelope(path: Path | str) -> EngEnvelope:
-    # Inspect an already opened file. Don't allocate, retain or transmit the coded payload.
+def _with_eng_file(path, visit, *, structure_id=None, retained=False):
+    # Hold one opened regular file while checking inventory and, if explicitly
+    # requested, a bounded supported payload. Never combine versions or paths.
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
         with os.fdopen(fd, "rb", buffering=0) as stream:
             before = os.fstat(stream.fileno())
             if not S_ISREG(before.st_mode):
+                if retained:
+                    raise _snapshot_changed()
                 raise WorkbenchError("INVALID_ENG", "ENG 来源必须为普通文件。")
             state = _file_state(before)
-            result = _read_envelope(stream, before.st_size, file_state=state)
-            if state != _file_state(os.fstat(stream.fileno())):
-                raise _snapshot_changed()
-            return result
+            try:
+                try:
+                    envelope = _read_envelope(stream, before.st_size, file_state=state)
+                except WorkbenchError as error:
+                    if retained:
+                        raise _snapshot_changed() from error
+                    raise
+                if structure_id is not None and structure_id != envelope.snapshot_id:
+                    raise _snapshot_changed()
+                return visit(stream, envelope)
+            finally:
+                if state != _file_state(os.fstat(stream.fileno())):
+                    raise _snapshot_changed()
     except (OSError, ValueError, TypeError) as error:
+        if retained:
+            raise _snapshot_changed() from error
         raise WorkbenchError("ENG_READ_FAILED", "无法只读打开 ENG 来源。") from error
+
+
+def read_eng_envelope(path: Path | str) -> EngEnvelope:
+    """Read the bounded structure only, without opening any encoded payload."""
+    return _with_eng_file(path, lambda _stream, envelope: envelope)
+
+
+def _mode1_payload(stream, block, *, retained=False):
+    if block.coding_mode != 1:
+        if retained:
+            raise _snapshot_changed()
+        raise _unsupported(block.offset + 64,
+                           f"块 {block.index} 的编码模式 {block.coding_mode} 仍缺可验证的解码规则。")
+    return _take(stream, block.data_offset, block.encoded_byte_count, block.end_offset)
+
+
+def _whole_motion_report(stream, envelope):
+    from .eng_mode1 import decode_mode1_block
+
+    verified = 0
+    for block in envelope.blocks:
+        payload = _mode1_payload(stream, block)
+        if verified + block.encoded_command_count > _MOTION_BLOCK_LIMIT:
+            raise _error("ENG_LIMIT", block.offset + 54, "整份 ENG 的只读动作检查超过记录数量上限。")
+        verified += len(decode_mode1_block(block, payload))
+    return verified
 
 
 def inspect_eng_reference(path: Path | str, *, offset=0, limit=ENG_PAGE, require_motion=False,
@@ -301,33 +391,79 @@ def inspect_eng_reference(path: Path | str, *, offset=0, limit=ENG_PAGE, require
         raise WorkbenchError("ENG_SNAPSHOT_REQUIRED", "ENG 后续页需要第 1 页返回的 snapshot_id。")
     if snapshot_id is not None and (type(snapshot_id) is not str
                                     or not _SNAPSHOT_ID.fullmatch(snapshot_id)):
-        raise WorkbenchError("INVALID_ARGUMENT", "ENG 快照标识格式不正确。")
-    try:
-        envelope = read_eng_envelope(path)
-    except WorkbenchError as error:
-        if snapshot_id is None or error.code == "ENG_CHANGED":
-            raise
-        # The prior snapshot no longer has a readable matching structure.
-        # A new first-page check can report the replacement's exact parse error.
-        raise _snapshot_changed() from error
-    if snapshot_id is not None and snapshot_id != envelope.snapshot_id:
-        raise _snapshot_changed()
-    if require_motion:
-        envelope.require_motion()
-    return envelope.report(offset=offset, limit=limit)
+        raise WorkbenchError("INVALID_ARGUMENT", "ENG 结构快照标识格式不正确。")
+
+    def inspect(stream, envelope):
+        report = envelope.report(offset=offset, limit=limit)
+        if require_motion:
+            count = _whole_motion_report(stream, envelope)
+            report.update(motion_decoded=True, motion_status="decoded_supported_file",
+                          decoded_record_count=count, first_undecoded_offset=None,
+                          missing_fields=["unverified_process_settings_and_machine_frame"])
+        return report
+
+    return _with_eng_file(path, inspect, structure_id=snapshot_id, retained=snapshot_id is not None)
+
+
+def read_eng_motion_block(path: Path | str, block_index: int, *, snapshot_id: str | None = None) -> EngMotionBlock:
+    """Read one supported block without connecting it to another block or toolpath."""
+    from .eng_mode1 import decode_mode1_block
+
+    if type(block_index) is not int or not 0 <= block_index < ENG_MAX_BLOCKS:
+        raise WorkbenchError("INVALID_ARGUMENT", "ENG 块索引必须为有效的零基整数。")
+    structure_id = motion_id = None
+    if snapshot_id is not None:
+        if type(snapshot_id) is str and _SNAPSHOT_ID.fullmatch(snapshot_id):
+            structure_id = snapshot_id
+        elif type(snapshot_id) is str and _MOTION_SNAPSHOT_ID.fullmatch(snapshot_id):
+            motion_id = snapshot_id
+        else:
+            raise WorkbenchError("INVALID_ARGUMENT", "ENG 快照标识格式不正确。")
+
+    def inspect(stream, envelope):
+        if block_index >= len(envelope.blocks):
+            if motion_id is not None:
+                raise _snapshot_changed()
+            raise WorkbenchError("INVALID_ARGUMENT", "ENG 文件没有该块索引。")
+        block = envelope.blocks[block_index]
+        payload = _mode1_payload(stream, block, retained=motion_id is not None)
+        digest = sha256(f"{_MOTION_SNAPSHOT_VERSION}:{envelope.snapshot_id}:{block_index}:".encode("ascii"))
+        digest.update(payload)
+        current = f"{_MOTION_SNAPSHOT_VERSION}:{digest.hexdigest()}"
+        if motion_id is not None and current != motion_id:
+            raise _snapshot_changed()
+        previous = envelope.blocks[block_index - 1].tool_index if block_index else None
+        return EngMotionBlock(block, len(envelope.blocks), envelope.tools[block.tool_index],
+                              previous, decode_mode1_block(block, payload), current)
+
+    return _with_eng_file(path, inspect, structure_id=structure_id, retained=snapshot_id is not None)
+
+
+def inspect_eng_block_motion(path: Path | str, block_index: int, *, offset=0, limit=ENG_PAGE,
+                             snapshot_id: str | None = None) -> dict:
+    _validate_page(offset, limit, max_offset=ENG_MAX_MOTION_OFFSET)
+    if offset and (type(snapshot_id) is not str or not _MOTION_SNAPSHOT_ID.fullmatch(snapshot_id)):
+        raise WorkbenchError("ENG_SNAPSHOT_REQUIRED", "动作后续页需要该块首屏返回的 snapshot_id。")
+    return read_eng_motion_block(path, block_index, snapshot_id=snapshot_id).report(offset=offset, limit=limit)
 
 
 def main(argv=None):
-    cli = argparse.ArgumentParser(description="只读 ENG 0x0501 结构检查，不解码或写入刀路。")
+    cli = argparse.ArgumentParser(description="只读 ENG 0x0501 结构与受支持的参考块检查，不写加工文件。")
     cli.add_argument("path", type=Path)
     cli.add_argument("--offset", type=int, default=0)
     cli.add_argument("--limit", type=int, default=ENG_PAGE)
     cli.add_argument("--snapshot-id", help="传入第 1 页返回的 snapshot_id，继续同一次结构检查。")
-    cli.add_argument("--require-motion", action="store_true", help="要求有序刀路；未知编码会明确拒绝。")
+    kind = cli.add_mutually_exclusive_group()
+    kind.add_argument("--require-motion", action="store_true", help="只在全部块可解码时报告已检查；不生成刀路。")
+    kind.add_argument("--motion-block", type=int, help="只读指定零基块的已证实动作。")
     args = cli.parse_args(argv)
     try:
-        report = inspect_eng_reference(args.path, offset=args.offset, limit=args.limit,
-                                       require_motion=args.require_motion, snapshot_id=args.snapshot_id)
+        if args.motion_block is None:
+            report = inspect_eng_reference(args.path, offset=args.offset, limit=args.limit,
+                                           require_motion=args.require_motion, snapshot_id=args.snapshot_id)
+        else:
+            report = inspect_eng_block_motion(args.path, args.motion_block, offset=args.offset, limit=args.limit,
+                                              snapshot_id=args.snapshot_id)
     except WorkbenchError as error:
         print(json.dumps({"error": {"code": error.code, "message": str(error)}}, ensure_ascii=True), file=sys.stderr)
         return 2
