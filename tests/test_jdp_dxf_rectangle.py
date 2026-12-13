@@ -209,6 +209,25 @@ class JdpDxfRectangleTests(unittest.TestCase):
         path.write_bytes(data)
         self.denied("INVALID_FILE")
 
+    def test_surface_fit_marker_rejected_even_on_unselected_polyline(self):
+        command = Commands()
+        before = command.get_document()
+        for layer in ("R12_R5", "SHIFTED"):
+            with self.subTest(layer=layer):
+                item = self.dxf.modelspace().query(f'POLYLINE[layer=="{layer}"]')[0]
+                # Group 75 is independent of the closed bit in group 70.
+                item.dxf.smooth_type = 6
+                self.dxf.saveas(self.work / DXF)
+                item.dxf.smooth_type = 0
+                saved = {p.name: p.read_bytes() for p in self.work.iterdir()}
+                with self.assertRaises(WorkbenchError) as error:
+                    command.call_local(TOOL, ARGS, self.work)
+                self.assertEqual(error.exception.code, "COMPARE_ROUNDED_RECTANGLE")
+                self.assertEqual(command.get_document(), before)
+                self.assertEqual({p.name: p.read_bytes() for p in self.work.iterdir()}, saved)
+                self.dxf.saveas(self.work / DXF)
+                self.assertTrue(command.call_local(TOOL, ARGS, self.work)["within_tolerance"])
+
     def test_dxf_malformed_or_wrong_topology_is_not_fixed(self):
         path = self.work / DXF
         model = self.dxf.modelspace()

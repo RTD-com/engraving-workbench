@@ -226,6 +226,7 @@ class JdpDxfOpenChainTests(unittest.TestCase):
         for node, field, value, reset in (
             (a, "location", (a0.x, a0.y, 1e-12), a0), (a, "location", b.dxf.location, a0),
             (a, "flags", 1, 0), (a, "bulge", 0.001, 0), (b, "bulge", 0, bulge),
+            (item, "smooth_type", 5, 0),
             (b, "bulge", 1e-15, bulge), (b, "bulge", 1e7, bulge),
         ):
             with self.subTest(field=field, value=value):

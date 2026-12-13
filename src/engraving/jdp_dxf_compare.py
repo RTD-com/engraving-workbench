@@ -95,7 +95,8 @@ def _read_r12_shape(path: Path, layer: str, source_unit: str | None, *,
                         or any(item.dxf.get(key).z != 0 for key in fields if key in ("start", "end", "center"))):
                     raise WorkbenchError("COMPARE_PRIMITIVE", "DXF 含非平面或隐藏实体。")
                 if item.dxftype() == "POLYLINE":
-                    if (item.dxf.flags & ~129 or tuple(item.dxf.elevation) != (0, 0, 0)
+                    if (item.dxf.flags & ~129 or item.dxf.get("smooth_type", 0)
+                            or tuple(item.dxf.elevation) != (0, 0, 0)
                             or any(not v.dxf.hasattr("location") or v.dxf.flags or v.dxf.location.z != 0
                                    or v.dxf.get("invisible", 0) for v in item.vertices)):
                         raise WorkbenchError("COMPARE_ROUNDED_RECTANGLE", "DXF 多段线或顶点含非平面、隐藏或拟合标志。")
