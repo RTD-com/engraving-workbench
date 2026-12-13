@@ -24,6 +24,18 @@ def recipe(c):
 
 
 class EccentricPocketTests(unittest.TestCase):
+    def test_work_origin_cannot_shift_only_the_island(self):
+        c = Commands()
+        ids = [c.create_circle(center, r, **c.guard())["entity_id"]
+               for center, r in [((34.1, 23), 3), ((30, 20), 14)]]
+        x = 2 ** 40
+        spec = {**SPEC, "work_origin_mm": [-x, -5], "stock_bounds_mm": [x, 0, x + 60, 50]}
+        before = c.get_document()
+        with self.assertRaises(WorkbenchError) as failure:
+            c.cam_preview(ids, spec, **c.guard())
+        self.assertEqual(failure.exception.code, "DEGENERATE_GEOMETRY")
+        self.assertEqual(c.get_document(), before)
+
     def test_displaced_chords_stay_inside_and_do_not_cross_island(self):
         c = Commands()
         island, outer = ids = recipe(c)

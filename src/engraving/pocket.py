@@ -210,15 +210,15 @@ def round_raster_lines(boundary: Entity, tool_radius: float, stepover: float,
     cx, cy = circle.center[0] - origin[0], circle.center[1] - origin[1]
     ix, iy = (cx, cy) if island is None else (island.geometry.center[0] - origin[0],
                                               island.geometry.center[1] - origin[1])
-    if radius - inner_radius - hypot(ix - cx, iy - cy) <= EPSILON:
-        raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后圆形口袋没有足够余量。")
-    drawing_centers = [(cx, cy, circle.center)]
+    drawing_centers = [(cx, cy, circle.center, "圆形口袋")]
     if island is not None:
-        drawing_centers.append((ix, iy, island.geometry.center))
-    for x, y, center in drawing_centers:
+        drawing_centers.append((ix, iy, island.geometry.center, "圆岛"))
+    for x, y, center, label in drawing_centers:
         if not isfinite(x) or not isfinite(y) or hypot(
                 _drawing_delta(x, origin[0], center[0]), _drawing_delta(y, origin[1], center[1])) > EPSILON:
-            raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标无法准确表示圆形口袋的圆心。")
+            raise WorkbenchError("DEGENERATE_GEOMETRY", f"工件坐标无法准确表示{label}的圆心。")
+    if radius - inner_radius - hypot(ix - cx, iy - cy) <= EPSILON:
+        raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后圆形口袋没有足够余量。")
     count = int((2 * Decimal(str(radius)) / Decimal(str(stepover))).to_integral_value(rounding=ROUND_CEILING))
     if count > MAX_SCAN_ROWS:
         raise WorkbenchError("TOO_COMPLEX", f"圆形口袋预览最多生成 {MAX_SCAN_ROWS} 行。")
@@ -237,9 +237,10 @@ def round_raster_lines(boundary: Entity, tool_radius: float, stepover: float,
         if row % 2:
             spans = [(right, left) for left, right in reversed(spans)]
         for x1, x2 in spans:
+            if (x2 - x1) * (-1 if row % 2 else 1) <= EPSILON:
+                raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保留圆形口袋的扫描方向。")
             closest = min(max(ix, min(x1, x2)), max(x1, x2))
-            if island is not None and ((x2 - x1) * (-1 if row % 2 else 1) <= EPSILON
-                    or max(hypot(x1 - cx, y - cy), hypot(x2 - cx, y - cy)) > limit
+            if island is not None and (max(hypot(x1 - cx, y - cy), hypot(x2 - cx, y - cy)) > limit
                     or hypot(closest - ix, y - iy) < protection):
                 raise WorkbenchError("POCKET_CLEARANCE", "当前坐标精度无法保留圆形口袋的刀具余量。")
             rows.append((row, Line((x1, y), (x2, y))))

@@ -1416,7 +1416,8 @@ class WorkbenchWindow(QMainWindow):
         operations = QListWidget(dialog)
         operations.setAccessibleName("工序顺序")
         modes = {"on_line": "线上", "closed_profile": "闭环", "pocket_raster": "口袋",
-                 "round_pocket": "圆形口袋", "drill_points": "钻孔"}
+                 "round_pocket": "圆形口袋", "annular_pocket": "圆环口袋",
+                 "eccentric_pocket": "偏心圆岛", "convex_pocket": "凸多边形口袋", "drill_points": "钻孔"}
         for original, row in enumerate(entries, 1):
             operation_id = row["operation_id"]
             mode = row["parameters"]["mode"]

@@ -1,4 +1,4 @@
-# 主线 001–013 验收教训与后续回归
+# 主线 001–014 验收教训与后续回归
 
 记录的是合并提交相对其第一父提交的实际改动，不把最初开发功能、后来补的断言和 PR 描述中的人工复核混为一谈。新功能按下方门槛设计测试，同时保留旧用例。发现同类错误时修实现并加针对性回归，不降低精度或放宽成功条件让测试变绿。
 
@@ -18,6 +18,8 @@
 | [011 / PR #15](https://github.com/RTD-com/engraving-workbench/pull/15) | `test_precision_loss_on_return_to_drawing_is_read_only` 验证凸外框扫行在图纸侧不会丢余量、重行或误保存。 | 核查边与整段距离、实际行距和唯一性；无法表示时只读拒绝。 |
 | [012 / PR #16](https://github.com/RTD-com/engraving-workbench/pull/16) | 同前缀工序在列表及确认框用完整 ID 区分，默认取消；截短 ID、旧版本不写。 | 确认框核完整身份；保存重开保留剩余工序和顺序。 |
 | [013 / PR #17](https://github.com/RTD-com/engraving-workbench/pull/17)，`e53f3ee` | 再次编辑或隐藏面板立即清除叠图和待确认结果，按钮禁用；令牌不跨工序或版本，原位确认维持 ID、参数、排序和重试。 | S11/S21/S29 的预览都要单测 UI 立刻不可确认和后端拒绝旧版本；区分隐藏拥有者面板与最小化主窗口。 |
+
+| [014 / PR #18](https://github.com/RTD-com/engraving-workbench/pull/18) | `test_work_origin_cannot_shift_only_the_island`：外圆可表示不代表偏心岛可表示；只偏移岛心也必须只读拒绝。扫描方向、实际刀具余量和跨岛空移逐项检查。 | S13/S18 同时核对每个独立基准点、公差与两套坐标，以实际端点和有限线段为准。 |
 
 ## 新功能测试门槛
 
