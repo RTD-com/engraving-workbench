@@ -40,6 +40,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "offset_contours", "boolean_contours", "list_layers", "create_layer", "update_layer", "delete_layer",
     "set_entity_style", "measure_geometry", "create_text_outlines", "array_polar", "distribute_entities",
     "check_layout_frame", "cam_inspect", "cam_preview", "cam_commit", "cam_get", "cam_list", "cam_reorder", "cam_delete",
+    "cam_refresh_preview", "cam_refresh_commit",
 } | TRACE_TOOLS
 
 
@@ -602,6 +603,47 @@ class Commands:
         doc.edit(replace(doc.drawing, cam_operations=remaining))
         self._changed()
         return {"revision": doc.revision, "operation_id": operation_id, "deleted": True}
+
+    def _cam_refresh(self, operation_id: str, document_id: str, expected_revision: int):
+        doc = self._write_guard(document_id, expected_revision)
+        if not isinstance(operation_id, str) or not operation_id:
+            raise WorkbenchError("INVALID_ARGUMENT", "重算工序需要完整的工序 ID。")
+        operation = next((entry for entry in doc.drawing.cam_operations if entry.id == operation_id), None)
+        if operation is None:
+            raise WorkbenchError("UNKNOWN_OPERATION", "找不到加工预览工序。")
+        info, entities = self._cam_entry(doc, operation)
+        if len(entities) != len(operation.entity_ids):
+            raise WorkbenchError("MISSING_OPERATION_GEOMETRY", "原工序引用的对象已删除，不能以其他对象替代。")
+        preview = cam.preview(entities, info["parameters"])
+        source_hash = cam.geometry_fingerprint(entities)
+        refresh_hash = cam.canonical_digest({
+            "action": "refresh_saved_cam", "operation_id": operation.id,
+            "document_id": doc.id, "revision": doc.revision,
+            "source_hash": source_hash, "preview": preview,
+        })
+        return doc, operation, source_hash, {
+            **info, "document_id": doc.id, "revision": doc.revision,
+            "refresh_hash": refresh_hash, "preview": preview,
+        }
+
+    def cam_refresh_preview(self, operation_id: str, *, document_id: str, expected_revision: int) -> dict:
+        return self._cam_refresh(operation_id, document_id, expected_revision)[3]
+
+    def cam_refresh_commit(self, operation_id: str, *, document_id: str, expected_revision: int,
+                           refresh_hash: str) -> dict:
+        if not isinstance(refresh_hash, str) or len(refresh_hash) != 64:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要当前重算预览的哈希。")
+        doc, operation, source_hash, result = self._cam_refresh(operation_id, document_id, expected_revision)
+        if result["refresh_hash"] != refresh_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "工序或重算预览已变化，请重新计算。")
+        changed = operation.source_hash != source_hash
+        if changed:
+            # The original plan and request ID still identify its creation for replay.
+            refreshed = replace(operation, source_hash=source_hash)
+            operations = tuple(refreshed if item.id == operation.id else item for item in doc.drawing.cam_operations)
+            doc.edit(replace(doc.drawing, cam_operations=operations))
+            self._changed()
+        return {"operation_id": operation.id, "revision": doc.revision, "changed": changed}
 
     def cam_get(self, document_id: str, operation_id: str) -> dict:
         doc = self._check(document_id)
