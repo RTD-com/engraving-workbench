@@ -162,7 +162,8 @@ def _verify_extended_trace_audit_evidence(workspace: Path, *, geometry, entity_i
                                           expected_audit_sha256: str, expected_work_origin_mm
                                           ) -> tuple[dict, _Snapshot]:
     return _verify_trace_audit_evidence(
-        workspace, checked_source=lambda: _checked_extended_mixed_trace(geometry)[2],
+        workspace,
+        checked_source=lambda: _checked_extended_mixed_trace(geometry, work_origin_mm=expected_work_origin_mm)[2],
         entity_id=entity_id, audit_path=audit_path, expected_audit_sha256=expected_audit_sha256,
         expected_work_origin_mm=expected_work_origin_mm, scope="offline_four_segment_source_audit_only",
         trace_name="四段线稿", cut_count_label="四个", mismatch_code=_MISMATCH,

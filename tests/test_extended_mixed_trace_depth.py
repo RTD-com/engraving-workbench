@@ -154,6 +154,18 @@ async def exercise_extended_mixed_depth(test, request, root):
 
 
 class ExtendedMixedTraceDepthTests(unittest.TestCase):
+    def test_work_rounding_cannot_fold_back_extra_leg(self):
+        x = 10 + 2**-35
+        self.assertGreater(x, 10)
+        self.assertEqual(900000 + x, 900010)
+        for reverse in (False, True):
+            trace = chain(tail=(x, -12.99), reverse=reverse)
+            inspect_extended_mixed_trace(trace, work_origin_mm=[0, 0], anchors=DEPTHS)
+            with self.subTest(reverse=reverse):
+                with self.assertRaisesRegex(WorkbenchError, "工件坐标.*折回") as err:
+                    inspect_extended_mixed_trace(trace, work_origin_mm=[-900000, -900000], anchors=DEPTHS)
+                self.assertEqual(err.exception.code, ERROR)
+
     def test_four_segment_recheck_through_strict_mcp(self):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()

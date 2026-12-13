@@ -19,7 +19,7 @@ from engraving.mcp_bridge import make_server
 
 from test_ai_2d_roundtrip import guard
 from test_extended_trace_audit import (ORIGIN, PROJECT, SOURCE, SPEC, SUFFIX, TOOL as XY_TOOL,
-                                       audit_args, report_bytes, write_traces)
+                                       audit_args, check_rounded_fold, report_bytes, write_traces)
 
 
 TOOL = "verify_extended_trace_offline_depth_schedule"
@@ -142,6 +142,9 @@ async def exercise_extended_trace_depth_schedule(test, request, root):
 
 
 class ExtendedTraceDepthScheduleTests(unittest.TestCase):
+    def test_matching_depths_cannot_approve_a_work_fold(self):
+        check_rounded_fold(self, TOOL, expected_final_depth_mm=2.5, expected_max_stepdown_mm=1)
+
     def test_strict_mcp_verifies_two_schedules_from_same_geometry(self):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()

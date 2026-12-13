@@ -18,7 +18,7 @@ from engraving.document import WorkbenchError
 from engraving.local_ipc import error_reply
 from engraving.mcp_bridge import make_server
 from test_ai_2d_roundtrip import guard
-from test_extended_mixed_trace_depth import LENGTH, ORIGIN, write_traces
+from test_extended_mixed_trace_depth import LENGTH, ORIGIN, chain, write_traces
 
 
 TOOL = "verify_extended_trace_offline_audit"
@@ -189,7 +189,40 @@ async def exercise_extended_trace_audit(test, request, root):
         test.assertEqual((root / name).read_bytes(),old)
 
 
+def check_rounded_fold(test, tool, **depths):
+    with TemporaryDirectory() as folder:
+        root, commands = Path(folder).resolve(), Commands()
+
+        def call(method, **args):
+            return commands.call_local(method, args, root)
+
+        offset = 900000
+        origin = [-offset, -offset]
+        trace = chain(tail=(10+2**-35, -12.99))
+        vertices = [[v.x, v.y, v.bulge] for v in trace.vertices]
+        eid = call("create_polyline", vertices_mm=vertices, closed=False,
+                   **guard(call("get_document")))["entity_id"]
+        doc = call("get_document")
+        spec = SPEC | dict(work_origin_mm=origin,
+                           stock_bounds_mm=[offset-30, offset-30, offset+30, offset+30])
+        fields = dict(entity_ids=[eid], spec=spec, **guard(doc))
+        preview = call("cam_preview", **fields)
+        name = "translated"+SUFFIX
+        call("cam_export_audit_json", output_path=name, plan_hash=preview["plan_hash"], **fields)
+        before = (root/name).read_bytes()
+        request = audit_args(doc, eid, name, sha256(before).hexdigest())
+        request["expected_work_origin_mm"] = origin
+        with test.assertRaisesRegex(WorkbenchError, "工件坐标") as err:
+            call(tool, **request, **depths)
+        test.assertEqual(err.exception.code, "INVALID_DEPTH_PROFILE_EXTENDED_MIXED_TRACE")
+        test.assertEqual(call("get_document"), doc)
+        test.assertEqual((root/name).read_bytes(), before)
+
+
 class ExtendedTraceAuditTests(unittest.TestCase):
+    def test_audit_rejects_rounded_work_fold(self):
+        check_rounded_fold(self, TOOL)
+
     def test_source_bound_audit_through_strict_mcp(self):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()

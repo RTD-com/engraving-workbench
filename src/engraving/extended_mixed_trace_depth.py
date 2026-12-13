@@ -7,7 +7,7 @@ from math import dist
 from .document import WorkbenchError
 from .geometry import Point, Polyline
 from .line_depth_profile import MIN_SPACING_MM, _number, _xy
-from .mixed_trace_depth_profile import _checked, _inspect_checked_chain
+from .mixed_trace_depth_profile import _checked, _inspect_checked_chain, _require_simple
 from .polyline_depth_profile import ExactPoint, _segments_meet, _turn
 from .segments import Segment
 
@@ -67,7 +67,7 @@ def _check_extra_leg(points: list[Point], bulge: float) -> None:
         raise WorkbenchError(_ERROR, "新增直段接近、进入或穿过圆弧的支持圆，未通过保守间隙检查。")
 
 
-def _checked_extended_mixed_trace(geometry: Polyline) -> tuple[list[Point], float, tuple[Segment, ...], int]:
+def _checked_extended_mixed_trace(geometry: Polyline, *, work_origin_mm: Point = (0, 0)) -> tuple[list[Point], float, tuple[Segment, ...], int]:
     if not isinstance(geometry, Polyline) or geometry.closed or len(geometry.vertices) != 5:
         raise WorkbenchError("UNSUPPORTED_DEPTH_PROFILE_GEOMETRY",
                              "需要恰五个顶点的开放直线—圆弧—直线—直线或其整链反向。")
@@ -90,12 +90,27 @@ def _checked_extended_mixed_trace(geometry: Polyline) -> tuple[list[Point], floa
     else:
         _check_extra_leg(points[::-1], -bulge)
         pieces = (Segment(points[0], points[1]), *triple)
+    # Recheck the actual rounded work vertices: a small turn at the extra
+    # leg can become an overlap even though neither segment loses length.
+    ox, oy = _xy(work_origin_mm, "工件原点")
+    if ox or oy:
+        work = [(x-ox, y-oy) for x, y in points]
+        if any(dist(a, b) < MIN_SPACING_MM for a, b in combinations(work, 2)):
+            raise WorkbenchError(_ERROR, "工件坐标：点重复或过近。")
+        try:
+            _require_simple(work[group_start:group_start+4], bulge)
+            if arc_index == 1:
+                _check_extra_leg(work, bulge)
+            else:
+                _check_extra_leg(work[::-1], -bulge)
+        except WorkbenchError as error:
+            raise WorkbenchError(_ERROR, f"工件坐标：{error}") from error
     return points, bulge, pieces, arc_index
 
 
 def inspect_extended_mixed_trace(geometry: Polyline, *, work_origin_mm: Point, anchors: list[dict],
                                  sample_fractions: list[float] | None = None) -> dict:
-    points, bulge, pieces, arc_index = _checked_extended_mixed_trace(geometry)
+    points, bulge, pieces, arc_index = _checked_extended_mixed_trace(geometry, work_origin_mm=work_origin_mm)
     result = _inspect_checked_chain(points, pieces, scope=_SCOPE, work_origin_mm=work_origin_mm,
                                     source_arcs={"source_arc_bulge": bulge},
                                     anchors=anchors, sample_fractions=sample_fractions)
