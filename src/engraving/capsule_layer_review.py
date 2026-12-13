@@ -3,6 +3,7 @@
 from math import dist, isfinite, radians, sin, sqrt
 from xml.sax.saxutils import escape
 
+from .cam_display import depth_text
 from .document import WorkbenchError
 from .geometry import Arc, Circle, Line, Polyline, arc_span, bulge_span, geometry_from_dict
 
@@ -142,7 +143,7 @@ def _panel(projection, x, title, selected, prefix, index, *, y=129):
     panel = f'''<g id="{prefix}" transform="translate({x} {y})">
 <rect width="482" height="327" rx="14" fill="#fffcf7" stroke="#e1d8ca"/>
 <text x="22" y="31" font-size="19" font-weight="bold">{title}</text>
-<text x="22" y="56" font-size="14" fill="#474c51">第 {index+1} 层 · Z = {depth:.12g} mm</text>
+<text x="22" y="56" font-size="14" fill="#474c51">第 {index+1} 层 · Z = {depth_text(depth)} mm</text>
 {projection.stock_rect()}
 <g class="travel" fill="none" stroke="#783e8c" stroke-width="1.7" stroke-dasharray="5 5">
 {chr(10).join(travel)}

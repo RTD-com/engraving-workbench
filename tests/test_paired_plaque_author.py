@@ -152,6 +152,39 @@ class PairedPlaqueAuthorTests(unittest.TestCase):
             review.close()
             w.hide()
 
+    def test_close_terminal_depth_remains_distinct_in_summary_picker_and_review(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            w, actions, d = self.fixture(root)
+            before = w.commands.get_document()
+            self.fill(d)
+            d.forms[1].entries["profile_depth_mm"].setText("1.5000000000001")
+            self.preflight(d)
+            summary = d.summary.text()
+            self.select_save(d, root / RECIPE)
+            actions[VIEW].trigger()
+            review = w._paired_plaque_dialog
+            with patch.object(QFileDialog, "getOpenFileName", return_value=(str(root / RECIPE), "")):
+                review.choose_recipe()
+            review.sha.setText(d.digest.text())
+            review.verify.click()
+            for i, group in enumerate(review.levels, 1):
+                group["engraving"].setCurrentIndex(0)
+                group["profile"].setCurrentIndex(i)
+            depth = review.levels[1]["profile"]
+            self.assertEqual(depth.itemText(1), "-1.5 mm")
+            with patch.object(review.view, "load", wraps=review.view.load) as load:
+                review.render.click()
+                self.assertTrue(review.view.renderer().isValid(), review.status.text())
+                svg = bytes(load.call_args.args[0]).decode("utf-8")
+            for where, text in (("summary", summary), ("picker", depth.currentText()), ("svg", svg)):
+                with self.subTest(where=where):
+                    self.assertIn("-1.5000000000001 mm", text)
+            self.assertEqual(w.commands.get_document(), before)
+            review.close()
+            d.close()
+            w.hide()
+
     def test_second_job_failure_visibility_and_unsaved_cad_refuse_save(self):
         with TemporaryDirectory() as tmp:
             root=Path(tmp).resolve()

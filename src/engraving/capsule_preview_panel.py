@@ -6,7 +6,7 @@ from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import QComboBox, QFileDialog, QFormLayout, QLabel, QLineEdit, QPushButton
 
 from . import storage
-from .cam_display import lower_bound_text
+from .cam_display import depth_text, lower_bound_text
 from .document import WorkbenchError
 from .geometry import Arc, Circle, Polyline
 
@@ -240,7 +240,7 @@ def open_capsule_preview(window, *, by_layer=False):
 
     def show_save_depths():
         z = [s["preview"]["levels"][i]["z_mm"] for s, i in zip(pending["stages"], levels, strict=True)]
-        save.setToolTip(f"另存：刻纹 {z[0]:g} mm，轮廓 {z[1]:g} mm。仅供离线审图。")
+        save.setToolTip(f"另存：刻纹 {depth_text(z[0])} mm，轮廓 {depth_text(z[1])} mm。仅供离线审图。")
 
     def remember_depth(index):
         nonlocal review_epoch

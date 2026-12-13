@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from . import storage
 from .cam import POCKET_MODES
+from .cam_display import depth_text
 from .canvas import Canvas
 from .rounded_board_panel import (
     ENGRAVE_MENU_TITLE as ROUNDED_BOARD_ENGRAVE_TITLE, MENU_TITLE as ROUNDED_BOARD_TITLE,
@@ -1181,7 +1182,7 @@ class WorkbenchWindow(QMainWindow):
 
         with QSignalBlocker(depth):
             depth.clear()
-            depth.addItems([f"{level['z_mm']:g} mm" for level in result["levels"]])
+            depth.addItems([f"{depth_text(level['z_mm'])} mm" for level in result["levels"]])
             depth.setCurrentIndex(level_index)
         # Only one preview callback may own the same layer picker.
         old = getattr(depth, "_cam_show_level", None)

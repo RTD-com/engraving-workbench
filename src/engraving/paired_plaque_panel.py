@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from .cam_display import depth_text
 from .document import WorkbenchError
 from .paired_plaque_setup import SUFFIX, _filename
 
@@ -232,7 +233,7 @@ class PairedPlaqueReviewDialog(QDialog):
                 box = group[key]
                 with QSignalBlocker(box):
                     for level in stage["preview"]["levels"]:
-                        box.addItem(f"{level['z_mm']:g} mm")
+                        box.addItem(f"{depth_text(level['z_mm'])} mm")
                     # A valid first layer still needs an explicit selection.
                     box.setCurrentIndex(-1)
                     box.setPlaceholderText("请选择深度")

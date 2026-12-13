@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from .cam_display import depth_text
 from .capsule_layer_batch import CAPSULE_BATCH_LABEL_LIMIT
 from .document import WorkbenchError
 from .paired_plaque_setup import SUFFIX, normalize_jobs, project_locator
@@ -134,7 +135,7 @@ class _JobForm(QScrollArea):
 
 def _summaries(preview):
     def depths(levels):
-        values = [f"{level['z_mm']:g}" for level in levels]
+        values = [depth_text(level["z_mm"]) for level in levels]
         return ("/".join(values) if len(values) <= 5 else f"{values[0]} 至 {values[-1]}（{len(values)} 层）")
 
     lines = []

@@ -8,3 +8,8 @@ def lower_bound_text(value: float) -> str:
     with localcontext(prec=12, rounding=ROUND_FLOOR):
         bound = Decimal.from_float(value).normalize()
     return format(bound, "f") if bound.adjusted() >= -9 else str(bound)
+
+
+def depth_text(value: float) -> str:
+    """Preserve adjacent Z values while keeping integral depths compact."""
+    return str(value).removesuffix(".0")

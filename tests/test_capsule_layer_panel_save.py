@@ -92,6 +92,26 @@ class CapsuleLayerPanelSaveTests(unittest.TestCase):
             stage.setCurrentIndex(1)
             self.assertEqual(depth.currentText(), "-1 mm")  # recalculation resets both
 
+    def test_close_depths_stay_distinct_in_picker_tooltip_and_saved_svg(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            window, dock, _, run, stage, depth, save = self._prepare(root)
+            before = window.commands.get_document()
+            dock.findChild(QLineEdit, "profile_depth_mm").setText("2.0000000000001")
+            run.click()
+            stage.setCurrentIndex(1)
+            depth.setCurrentIndex(2)
+            path = root / "close-depths.svg"
+            with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "SVG")):
+                save.click()
+            profile = ET.fromstring(path.read_bytes()).find('.//s:g[@id="profile"]', NS)
+            self.assertEqual(depth.itemText(1), "-2 mm")
+            for where, text in (("picker", depth.currentText()), ("tip", save.toolTip()),
+                                ("svg", "".join(profile.itertext()))):
+                with self.subTest(where=where):
+                    self.assertIn("-2.0000000000001 mm", text)
+            self.assertEqual(window.commands.get_document(), before)
+
     def test_layer_panel_rejects_stale_dialog_and_protects_files(self):
         with TemporaryDirectory() as folder:
             base = Path(folder).resolve()
