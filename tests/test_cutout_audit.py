@@ -157,6 +157,42 @@ class CutoutAuditTests(unittest.TestCase):
         self.assertIn("顺序与第一层不一致",
                       self.refuses("INVALID_AUDIT_REPORT", Commands().cam_verify_audit_json, path))
 
+    def test_first_layer_rejects_split_corner_and_reordered_notch_scans(self):
+        c, args, path = self.setup_preview(U, NOTCHED | {"depth_mm": 1})
+        c.cam_export_audit_json(path, **args)
+        report = json.loads(path.read_bytes())
+        reader = Commands()
+        before = reader.get_document()
+        paths = report["levels"][0]["paths"]
+        ys = [p["rows"][-2]["start_mm"][1] for p in paths]
+        split = next(i for i in range(1, len(paths)) if ys[i] == ys[i - 1])
+
+        for case, swap in (("split L", None), ("descending Y", (1, 3)),
+                           ("reversed row direction", (1, 2)), ("reversed U spans", (split-1, split))):
+            with self.subTest(case=case):
+                changed = deepcopy(report)
+                if swap is None:
+                    changed["mode"] = "corner_pocket"
+                else:
+                    i, j = swap
+                    edited = changed["levels"][0]["paths"]
+                    edited[i], edited[j] = edited[j], edited[i]
+                    # Keep indexing and every travel connected so only raster order is wrong.
+                    for index, item in enumerate(edited[1:], 1):
+                        item["path_index"] = index
+                        item["rows"][0]["start_mm"] = edited[index-1]["rows"][-1]["end_mm"]
+                raw = json.dumps(changed).encode()
+                path.write_bytes(raw)
+                self.refuses("INVALID_AUDIT_REPORT", reader.cam_verify_audit_json, path)
+                self.assertEqual(path.read_bytes(), raw)
+                self.assertEqual(reader.get_document(), before)
+
+    def test_side_opening_does_not_require_split_rows(self):
+        c, args, path = self.setup_preview([(y, x) for x, y in U], NOTCHED)
+        receipt = c.cam_export_audit_json(path, **args)
+        verified = Commands().cam_verify_audit_json(path, receipt["sha256"])
+        self.assertTrue(verified["sha256_matches"])
+
     def test_typed_commands_refuse_unbound_or_unverifiable_reports(self):
         c, args, path = self.setup_preview(U, NOTCHED)
         before = c.get_document()

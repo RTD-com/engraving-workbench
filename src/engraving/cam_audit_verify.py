@@ -8,9 +8,9 @@ from math import cos, dist, fsum, hypot, isclose, isfinite, radians, sin, sqrt, 
 from pathlib import Path
 import re
 
-from .cam_audit import (AUDIT_MODES, CIRCLE_ISLAND_REPORT_VERSION, DRILL_MODE, DRILL_SWEEP_BASIS, MAX_REPORT_ROWS,
-                        PLAIN_RECTANGLE_MODE, PLAIN_ROUND_MODE, SCAN_AUDIT_MODES, TWO_ISLAND_REPORT_VERSION,
-                        _stock_sweep, drill_footprint_sweep)
+from .cam_audit import (AUDIT_MODES, CIRCLE_ISLAND_REPORT_VERSION, CUTOUT_AUDIT_MODES, DRILL_MODE,
+                        DRILL_SWEEP_BASIS, MAX_REPORT_ROWS, PLAIN_RECTANGLE_MODE, PLAIN_ROUND_MODE,
+                        SCAN_AUDIT_MODES, TWO_ISLAND_REPORT_VERSION, _stock_sweep, drill_footprint_sweep)
 from .document import WorkbenchError
 from .segments import EPSILON
 from .storage import MAX_AUDIT_REPORT_BYTES, validate_cam_audit_filename
@@ -263,6 +263,26 @@ def _round_tolerance(*values: float) -> float:
     # Millimetre floor plus the representational error of translated coordinates.
     # Relative tolerance on absolute X or Y would hide large shifts from the axis.
     return max(EPSILON, 8 * max(ulp(value) for value in values))
+
+
+def _check_cutout_scan(scans, mode: str, label: str) -> None:
+    """Check raster structure without guessing the opening from an absent outline."""
+    prior_y = None
+    row = -1
+    for i, ((x1, y), (x2, _)) in enumerate(scans):
+        where = f"{label}.paths[{i}]"
+        if y != prior_y:
+            _require(prior_y is None or y > prior_y, where, "凹口扫描行的 Y 必须递增。")
+            row += 1
+            first = i
+        else:
+            _require(mode == "notched_pocket" and i == first + 1, where,
+                     "L 形每行只能有一段，U 形每行最多两段。")
+            prior_end = scans[i - 1][1][0]
+            _require(prior_end < x1 if row % 2 == 0 else prior_end > x1, where,
+                     "同一行的凹口切段须按扫描方向分离。")
+        _require((x1 < x2) == (row % 2 == 0), where, "凹口扫描方向必须逐行交替。")
+        prior_y = y
 
 
 def _check_round_scan(scans, label: str) -> None:
@@ -654,6 +674,8 @@ def validate_report(report) -> dict:
         if signature is None:
             if circular:
                 _check_round_scan([entry[-1] for entry in entries], label)
+            elif mode in CUTOUT_AUDIT_MODES:
+                _check_cutout_scan([entry[-1] for entry in entries], mode, label)
             signature = entries
         _require(entries == signature, label, "切段坐标、方向或顺序与第一层不一致。" if scanning else
                  "孔心、图元或顺序与第一层不一致。" if drilling else "路径顺序或角色与第一层不一致。")
