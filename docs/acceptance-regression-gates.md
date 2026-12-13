@@ -1,4 +1,4 @@
-# 主线 001–009 验收教训与后续回归
+# 主线 001–013 验收教训与后续回归
 
 记录的是合并提交相对其第一父提交的实际改动，不把最初开发功能、后来补的断言和 PR 描述中的人工复核混为一谈。新功能按下方门槛设计测试，同时保留旧用例。发现同类错误时修实现并加针对性回归，不降低精度或放宽成功条件让测试变绿。
 
@@ -13,6 +13,11 @@
 | [007 / PR #10](https://github.com/RTD-com/engraving-workbench/pull/10)，`b099eeb` | `test_work_origin_rounding_cannot_merge_targets_or_hide_projection_overhang`、`test_saved_drill_preview_labels_the_green_circles_as_projections`：远原点不能隐藏圆心合并、移位、投影吞边或失真；重开仍不能把投影当作切削轨迹。 | 先比较中心至毛坯边而非显示外框；复核工作图和图纸往返、不放宽几何容差，重开标签表意一致。 |
 | [008 / PR #11](https://github.com/RTD-com/engraving-workbench/pull/11)，`494dd78` | `test_desktop_distinguishes_saved_operations_with_the_same_id_prefix`、`test_stale_desktop_order_blocks_confirmation_until_reopened`：同前缀的同类工序显示原位次，完整 ID 有工具提示；并发改序后首次确认禁用旧窗口。原序不改 revision 和重做，保存重开仍同几何。 | 用户可辨识标识，不用缩略 ID 提交；确认核当前工程，取消、重复、未知、截短、过期不写。 |
 | [009 / PR #12](https://github.com/RTD-com/engraving-workbench/pull/12)，`ce79a85` | `test_small_stepover_cannot_round_up_or_collapse_rows`、`test_chords_must_remain_inside_in_work_and_drawing_coordinates`、`test_stock_limits_use_radius_even_when_bounds_round_to_the_wall`：远原点的扫描行不能重合或超步距，两坐标刀心弦端必须严格内收。防止圆外框真实越界被浮点包围盒舍入隐藏。 | 对每行两端和实际步进分别验证；先比较圆心距毛坯边缘和半径，再画外接框；真正的圆不能用边界看似齐平判定。 |
+
+| [010 / PR #14](https://github.com/RTD-com/engraving-workbench/pull/14) | `test_drawing_rounding_must_not_touch_island` 检查工件刀心弦段回到图纸后是否因舍入贴岛。 | 两坐标系都查全段内外壁余量，使用更严格结果。 |
+| [011 / PR #15](https://github.com/RTD-com/engraving-workbench/pull/15) | `test_precision_loss_on_return_to_drawing_is_read_only` 验证凸外框扫行在图纸侧不会丢余量、重行或误保存。 | 核查边与整段距离、实际行距和唯一性；无法表示时只读拒绝。 |
+| [012 / PR #16](https://github.com/RTD-com/engraving-workbench/pull/16) | 同前缀工序在列表及确认框用完整 ID 区分，默认取消；截短 ID、旧版本不写。 | 确认框核完整身份；保存重开保留剩余工序和顺序。 |
+| [013 / PR #17](https://github.com/RTD-com/engraving-workbench/pull/17)，`e53f3ee` | 再次编辑或隐藏面板立即清除叠图和待确认结果，按钮禁用；令牌不跨工序或版本，原位确认维持 ID、参数、排序和重试。 | S11/S21/S29 的预览都要单测 UI 立刻不可确认和后端拒绝旧版本；区分隐藏拥有者面板与最小化主窗口。 |
 
 ## 新功能测试门槛
 
