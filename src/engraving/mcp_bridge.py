@@ -12,6 +12,7 @@ from PySide6.QtCore import QCoreApplication
 
 from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
+from .eng_reference import ENG_MAX_BLOCKS, ENG_PAGE
 from .geometry import MAX_EDIT_VERTICES
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -350,6 +351,17 @@ def make_server(workspace: Path) -> MCPServer:
     def inspect_jdp_sections(path: StrictStr) -> dict[str, Any]:
         """只读盘点 JDP 图层、组、浮雕及已有路径。不替代导入几何验证。"""
         return call("inspect_jdp_sections", path=path)
+
+    @server.strict_tool
+    def inspect_eng_reference(
+        path: StrictStr,
+        offset: Annotated[StrictInt, Field(ge=0, le=ENG_MAX_BLOCKS)] = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=ENG_PAGE)] = ENG_PAGE,
+        require_motion: StrictBool = False,
+    ) -> dict[str, Any]:
+        """只读检查工作区 ENG 刀表和块目录。未获证实的刀路、弧和事件明确拒绝，不导入或写文件。"""
+        return call("inspect_eng_reference", path=path, offset=offset, limit=limit,
+                    require_motion=require_motion)
 
     @server.strict_tool
     def import_jdp_design_only(path: StrictStr, document_id: StrictStr,

@@ -309,6 +309,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(file_menu, "查看工程高度网格…", self.inspect_height_grids, switch=False)
         self._action(file_menu, "预检 JDP 5.21…", self.preflight_jdp, switch=False)
         self._action(file_menu, "检查 JDP 图层与参考区段…", self.inspect_jdp_sections, switch=False)
+        self._action(file_menu, "检查 ENG 参考结构…", self.inspect_eng_reference, switch=False)
         export_dxf = self._action(file_menu, "导出 DXF", self.export, "Ctrl+E", icon="export")
         self._action(file_menu, "按图层导出 DXF", lambda: self.export_layers())
         self._action(file_menu, "导入图片描线…", self.open_trace_image)
@@ -810,6 +811,32 @@ class WorkbenchWindow(QMainWindow):
         except WorkbenchError as error:
             text = f"检查未完成，未导入。\n{error.code}：{error}"
         self._jdp_read_only_report(source, "JDP 图层与参考区段", text, prefix="jdpSections")
+
+    def inspect_eng_reference(self):
+        filename, _ = QFileDialog.getOpenFileName(self, "检查 ENG 参考结构", str(self.workspace), "ENG (*.eng *.ENG)")
+        if not filename:
+            return
+        source = Path(filename)
+        try:
+            report = self.commands.inspect_eng_reference(source)
+            rows = [
+                "只读参考：未解码有序刀路、圆弧或事件，不导入工程，不生成加工文件。",
+                f"JDP-ENG {report['version']} · 刀具 {len(report['tools'])} · 数据块 {report['block_count']}",
+                f"首段未解码数据：0x{report['first_undecoded_offset']:X}",
+                "缺少：编码控制、操作码及参数、坐标点序、圆弧方向、事件、单位与坐标基准。",
+                "", "刀表：",
+            ]
+            rows.extend(f"[{row['index']}] {row['name']} · 刀径 {row['diameter_mm']:g} mm" for row in report["tools"])
+            rows.extend(["", "块（文件顺序，命令数量仅为声明）："])
+            rows.extend(f"[{row['index']}] 0x{row['offset']:X} · 刀 {row['tool_index']} · "
+                        f"编码 {row['coding_mode']} · {row['encoded_command_count']} 条申报命令"
+                        for row in report["blocks"])
+            if report["next_offset"] is not None:
+                rows.append(f"其余块可通过只读查询从索引 {report['next_offset']} 继续查看。")
+            text = "\n".join(rows)
+        except WorkbenchError as error:
+            text = f"检查未完成，未导入。\n{error.code}：{error}"
+        self._jdp_read_only_report(source, "ENG 参考结构", text, prefix="engReference")
 
     def _jdp_read_only_report(self, source, title, text, *, prefix):
         # A read-only report must not cancel a pending canvas pick or clear its preview.

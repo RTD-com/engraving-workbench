@@ -23,6 +23,7 @@ from .geometry import (
 )
 from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, regions, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
+from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
 from .precision import (
@@ -44,7 +45,7 @@ DUAL_FILE_TOOLS = {
 }
 FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "inspect_jdp_curve_record", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_relief_grid",
-               "inspect_jdp_reference_path", "import_jdp_height_grid", "import_gray_height_grid"}
+               "inspect_jdp_reference_path", "inspect_eng_reference", "import_jdp_height_grid", "import_gray_height_grid"}
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
@@ -313,6 +314,12 @@ class Commands:
         from .jdp_sections import inspect_jdp_sections
 
         return inspect_jdp_sections(Path(path))
+
+    def inspect_eng_reference(self, path: Path | str, *, offset=0, limit=ENG_PAGE,
+                              require_motion: bool = False) -> dict:
+        from .eng_reference import inspect_eng_reference
+
+        return inspect_eng_reference(path, offset=offset, limit=limit, require_motion=require_motion)
 
     def inspect_jdp_relief_grid(self, path: Path | str, index: int, *, offset=0, limit=JDP_PAGE_DEFAULT) -> dict:
         from .jdp_sections import inspect_jdp_relief_grid

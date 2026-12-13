@@ -1,0 +1,287 @@
+"""Inspect the bounded JDP-ENG 0x0501 envelope, never generate or import a path."""
+
+import argparse
+from dataclasses import asdict, dataclass
+from io import BytesIO
+import json
+from math import isfinite
+import os
+from pathlib import Path
+from stat import S_ISREG
+from struct import Struct
+import sys
+from typing import BinaryIO
+
+from .document import WorkbenchError
+
+_MAGIC = b"JDP-ENG\0"
+_VERSION = 0x0501
+_DIR_END = 32
+_TABLE_TAG = 0x0102
+_TOOL_BYTES = 84
+_FRAME_BYTES = 64
+_BLOCK_BYTES = 70
+_BLOCK_TAG = 1
+# These IDs identify observed envelopes, not implemented decoders.
+_OBSERVED_CODING_MODES = frozenset(range(1, 10))
+_MAX_BYTES = 128 * 1024 * 1024
+_MAX_TOOLS = 256
+ENG_MAX_BLOCKS = 8192
+_MAX_ENCODED_COMMANDS = 4_000_000
+ENG_PAGE = 128
+_U16 = Struct("<H")
+_U32 = Struct("<I")
+_I32 = Struct("<i")
+_F32 = Struct("<f")
+_DIRECTORY = Struct("<H2x2I")
+_PAIR16 = Struct("<2H")
+_TRIPLE16 = Struct("<3H")
+
+MISSING_MOTION_FIELDS = (
+    "codec_mode_and_seed_or_control_fields",
+    "opcode_boundaries_operands_and_integrity",
+    "ordered_xyz_absolute_relative_and_repeated_points",
+    "arc_plane_center_signed_sweep",
+    "auxiliary_events_and_motion_types",
+    "units_and_coordinate_frame",
+)
+
+
+def _error(code, at, detail):
+    return WorkbenchError(code, f"ENG 偏移 0x{at:X}：{detail}")
+
+
+def _invalid(at, detail):
+    return _error("INVALID_ENG", at, detail)
+
+
+def _unsupported(at, detail):
+    return _error("UNSUPPORTED_ENG_ENCODING", at, detail)
+
+
+def _take(stream, offset, n, limit):
+    if offset < 0 or n < 0 or offset > limit or n > limit - offset:
+        raise _invalid(offset, "结构与声明边界不一致，或数据已截断。")
+    stream.seek(offset)
+    data = stream.read(n)
+    if len(data) != n:
+        raise _invalid(offset, "读取中发现截断。")
+    return data
+
+
+def _number(layout, raw, slot, base):
+    value, = layout.unpack_from(raw, slot)
+    if type(value) is float and not isfinite(value):
+        raise _invalid(base + slot, "数值必须为有限数。")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class EngTool:
+    index: int
+    offset: int
+    name: str
+    diameter_mm: float
+    tip_diameter_mm: float
+    included_angle_rad: float
+    length_field_raw: int
+    last_float_raw: float
+
+
+@dataclass(frozen=True, slots=True)
+class EngBlock:
+    index: int
+    offset: int
+    data_offset: int
+    end_offset: int
+    tool_index: int
+    encoded_command_count: int
+    encoded_byte_count: int
+    coding_mode: int
+    header_padding_bytes: int
+    integer_plus4_raw: int
+    float_plus8_raw: float
+    xy_header_raw: tuple[float, float]
+    float_plus28_raw: float
+    coding_field_plus66_raw: int
+
+
+@dataclass(frozen=True, slots=True)
+class EngEnvelope:
+    file_size: int
+    tool_header_offset: int
+    frame_offset: int
+    first_block_offset: int
+    frame_flags_raw: tuple[int, int]
+    tools: tuple[EngTool, ...]
+    blocks: tuple[EngBlock, ...]
+
+    def require_motion(self):
+        """Fail closed rather than return empty points/arcs/events as if decoded."""
+        first = self.blocks[0]
+        raise _unsupported(first.data_offset,
+                           "不能解码有序刀路。缺少编码模式与控制字段、操作码边界和参数、"
+                           "绝对/相对坐标与重复点、圆弧平面/圆心/方向、"
+                           "辅助事件类型、单位和坐标基准的独立证据。")
+
+    def report(self, *, offset=0, limit=ENG_PAGE):
+        if type(offset) is not int or not 0 <= offset <= ENG_MAX_BLOCKS:
+            raise WorkbenchError("INVALID_ARGUMENT", "ENG 块分页偏移超出范围。")
+        if type(limit) is not int or not 1 <= limit <= ENG_PAGE:
+            raise WorkbenchError("INVALID_ARGUMENT", f"ENG 块分页每页须为 1 至 {ENG_PAGE}。")
+        last = min(offset + limit, len(self.blocks))
+        return {
+            "format": "JDP-ENG",
+            "version": "0x0501",
+            "scope": "reference_read_only_envelope",
+            "motion_decoded": False,
+            "motion_status": "unsupported",
+            "missing_fields": list(MISSING_MOTION_FIELDS),
+            "first_undecoded_offset": self.blocks[0].data_offset,
+            "file_size": self.file_size,
+            "tool_header_offset": self.tool_header_offset,
+            "frame_offset": self.frame_offset,
+            "first_block_offset": self.first_block_offset,
+            "frame_flags_raw": list(self.frame_flags_raw),
+            "tools": [asdict(tool) for tool in self.tools],
+            "block_count": len(self.blocks),
+            "offset": offset,
+            "next_offset": last if last < len(self.blocks) else None,
+            "blocks": [dict(asdict(block), xy_header_raw=list(block.xy_header_raw))
+                       for block in self.blocks[offset:last]],
+        }
+
+
+def _read_envelope(stream: BinaryIO, size: int) -> EngEnvelope:
+    if size > _MAX_BYTES:
+        raise _error("ENG_LIMIT", 0, "ENG 文件超过只读检查上限。")
+    head = _take(stream, 0, _DIR_END, size)
+    if not head.startswith(_MAGIC):
+        raise _unsupported(0, "文件签名不是 JDP-ENG。")
+    version, table, frame = _DIRECTORY.unpack_from(head, 20)
+    if version != _VERSION:
+        raise _unsupported(20, f"未支持的版本 0x{version:04X}。")
+    if not _DIR_END <= table <= frame - 4 <= size - 4:
+        raise _invalid(24, "刀表、工件帧的目录偏移无效。")
+    count, tag = _PAIR16.unpack(_take(stream, table, 4, frame))
+    if tag != _TABLE_TAG:
+        raise _unsupported(table + 2, f"未支持的刀表标记 0x{tag:04X}。")
+    if not 1 <= count <= _MAX_TOOLS:
+        raise _invalid(table, "刀表数量为零或超过上限。")
+    if table + 4 + count * _TOOL_BYTES != frame:
+        raise _invalid(table, "刀表数量与目录边界不符。")
+
+    tools = []
+    for index in range(count):
+        at = table + 4 + index * _TOOL_BYTES
+        raw = _take(stream, at, _TOOL_BYTES, frame)
+        name_raw, nul, _ = raw[:32].partition(b"\0")
+        if not nul or not name_raw:
+            raise _unsupported(at, "刀具名称缺少有界结束标记或为空。")
+        try:
+            name = name_raw.decode("gbk")
+        except UnicodeDecodeError as error:
+            raise _unsupported(at + error.start, "未支持的刀具名称编码。") from error
+        if not name.isprintable():
+            raise _invalid(at, "刀具名称含控制字符。")
+        tools.append(EngTool(index, at, name, _number(_F32, raw, 68, at),
+                             _number(_F32, raw, 72, at), _number(_F32, raw, 76, at),
+                             _number(_I32, raw, 64, at), _number(_F32, raw, 80, at)))
+
+    raw_frame = _take(stream, frame, _FRAME_BYTES, size)
+    first, = _U32.unpack_from(raw_frame, 4)
+    if first != frame + _FRAME_BYTES:
+        raise _unsupported(frame + 4, "未支持的帧长度或首块目录值。")
+    if first >= size:
+        raise _invalid(first, "缺少第一个刀路数据块。")
+
+    blocks = []
+    at, total_commands = first, 0
+    while at < size:
+        if len(blocks) >= ENG_MAX_BLOCKS:
+            raise _error("ENG_LIMIT", at, "超过只读数据块数量上限。")
+        raw = _take(stream, at, _BLOCK_BYTES, size)
+        tag, tool = _PAIR16.unpack_from(raw)
+        if tag != _BLOCK_TAG:
+            raise _unsupported(at, f"未支持的块类型 0x{tag:04X}，不能跳过。")
+        if tool >= len(tools):
+            raise _invalid(at + 2, "块引用了不存在的零基刀表索引。")
+        commands, payload = _PAIR16.unpack_from(raw, 54)
+        mode, field, padding = _TRIPLE16.unpack_from(raw, 64)
+        if mode not in _OBSERVED_CODING_MODES:
+            raise _unsupported(at + 64, f"未知编码模式 {mode}，不能解码记录。")
+        if padding > 2:
+            raise _unsupported(at + 68, "未支持的块头扩展长度。")
+        if not commands or not payload:
+            raise _invalid(at + 54, "块声明了空命令或空编码数据。")
+        total_commands += commands
+        if total_commands > _MAX_ENCODED_COMMANDS:
+            raise _error("ENG_LIMIT", at + 54, "超过申报命令总数上限。")
+        payload_at = at + _BLOCK_BYTES + padding
+        if payload_at > size or payload > size - payload_at:
+            raise _invalid(at + 56, "编码数据与块声明长度不符，或块已截断。")
+        end = payload_at + payload
+        blocks.append(EngBlock(
+            len(blocks), at, payload_at, end, tool, commands, payload, mode, padding,
+            _number(_I32, raw, 4, at), _number(_F32, raw, 8, at),
+            (_number(_F32, raw, 20, at), _number(_F32, raw, 24, at)),
+            _number(_F32, raw, 28, at), field,
+        ))
+        at = end
+    return EngEnvelope(size, table, frame, first, _PAIR16.unpack_from(raw_frame), tuple(tools), tuple(blocks))
+
+
+def parse_eng_envelope(data: bytes) -> EngEnvelope:
+    if type(data) is not bytes:
+        raise WorkbenchError("INVALID_ARGUMENT", "ENG 解析仅接受不可变的 bytes。")
+    if len(data) > _MAX_BYTES:
+        raise _error("ENG_LIMIT", 0, "ENG 文件超过只读检查上限。")
+    return _read_envelope(BytesIO(data), len(data))
+
+
+def read_eng_envelope(path: Path | str) -> EngEnvelope:
+    # Inspect an already opened file. Don't allocate, retain or transmit the coded payload.
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb", buffering=0) as stream:
+            before = os.fstat(stream.fileno())
+            if not S_ISREG(before.st_mode):
+                raise WorkbenchError("INVALID_ENG", "ENG 来源必须为普通文件。")
+            result = _read_envelope(stream, before.st_size)
+            after = os.fstat(stream.fileno())
+            if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                    after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                raise WorkbenchError("ENG_CHANGED", "检查期间文件已变化，请重新选择稳定副本。")
+            return result
+    except (OSError, ValueError, TypeError) as error:
+        raise WorkbenchError("ENG_READ_FAILED", "无法只读打开 ENG 来源。") from error
+
+
+def inspect_eng_reference(path: Path | str, *, offset=0, limit=ENG_PAGE, require_motion=False):
+    if type(require_motion) is not bool:
+        raise WorkbenchError("INVALID_ARGUMENT", "require_motion 需要布尔值。")
+    envelope = read_eng_envelope(path)
+    if require_motion:
+        envelope.require_motion()
+    return envelope.report(offset=offset, limit=limit)
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description="只读 ENG 0x0501 结构检查，不解码或写入刀路。")
+    cli.add_argument("path", type=Path)
+    cli.add_argument("--offset", type=int, default=0)
+    cli.add_argument("--limit", type=int, default=ENG_PAGE)
+    cli.add_argument("--require-motion", action="store_true", help="要求有序刀路；未知编码会明确拒绝。")
+    args = cli.parse_args(argv)
+    try:
+        report = inspect_eng_reference(args.path, offset=args.offset, limit=args.limit,
+                                       require_motion=args.require_motion)
+    except WorkbenchError as error:
+        print(json.dumps({"error": {"code": error.code, "message": str(error)}}, ensure_ascii=True), file=sys.stderr)
+        return 2
+    print(json.dumps(report, ensure_ascii=True, allow_nan=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
