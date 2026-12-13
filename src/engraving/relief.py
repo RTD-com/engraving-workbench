@@ -2,7 +2,8 @@
 
 from collections import Counter, defaultdict
 from contextlib import contextmanager
-from math import fsum, hypot
+from fractions import Fraction
+from math import fsum, hypot, ulp
 import os
 from pathlib import Path
 from struct import pack
@@ -155,7 +156,18 @@ def _base_height(field: dict, base_z_mm) -> float | None:
         base = number(base_z_mm)
     except (TypeError, ValueError, OverflowError) as exc:
         raise WorkbenchError("INVALID_RELIEF_BASE", message) from exc
-    if abs(base) > MAX_MM or min(map(min, field["z_mm"])) - base < 1e-6:
+    if abs(base) > MAX_MM:
+        raise WorkbenchError("INVALID_RELIEF_BASE", message)
+    top = min(map(min, field["z_mm"]))
+    minimum = 1e-6
+    clearance = top - base
+    if abs(clearance - minimum) <= ulp(top) + ulp(base) + ulp(minimum):
+        # Float conversion of either design coordinate can move the comparison
+        # across the decimal limit. Resolve only that ambiguity, without slack.
+        enough = Fraction(str(top)) - Fraction(str(base)) >= Fraction(1, 1_000_000)
+    else:
+        enough = clearance >= minimum
+    if not enough:
         raise WorkbenchError("INVALID_RELIEF_BASE", message)
     return base
 
