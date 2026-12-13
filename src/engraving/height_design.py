@@ -1,9 +1,10 @@
 """Bounded design-only operations on the native height grid."""
 
 from dataclasses import replace
+from fractions import Fraction
 from hashlib import sha256
 import json
-from math import cos, radians, sin
+from math import cos, inf, nextafter, radians, sin, ulp
 from pathlib import Path
 from uuid import uuid4
 
@@ -129,15 +130,39 @@ class _FloatRows:
         return _FloatRow(self.rows[i])
 
 
+def _section_axis_offset(value, origin, last, pitch, intervals):
+    # Check world coordinates first: subtracting the origin can round a true
+    # overrun onto the local boundary. The supplied lower boundary needs no repair.
+    if origin <= value <= last:
+        return value - origin
+    # Only the immediate neighbor can represent the same decimal edge. Bound
+    # the correction in local units so a far origin cannot enlarge a small grid.
+    if value > last and value == nextafter(last, inf):
+        span = intervals * pitch
+        if value - last <= 2 * ulp(span):
+            decimal_offset = Fraction(str(value)) - Fraction(str(origin))
+            # Multiplication can lose a digit too (3 * 0.3). Keep the assembled
+            # span as evidence when the pitch is a rounded quotient (0.7 / 3).
+            if decimal_offset in (Fraction(str(span)), intervals * Fraction(str(pitch))):
+                return last - origin
+    raise WorkbenchError("RELIEF_SECTION_OUTSIDE", "剖面两端都必须位于工件边界内。")
+
+
 def grid_section(grid, start_mm, end_mm, sample_count):
     if min(grid.nx, grid.ny) < 2:
         raise ValueError("此剖面视图需要至少两行两列采样。")
     start, end = point(start_mm), point(end_mm)
     ox, oy = grid.origin_xy_mm
     last_x, last_y = grid.last_xy_mm
+    dx, dy = grid.pitch_xy_mm
+
+    def offset(xy):
+        return (_section_axis_offset(xy[0], ox, last_x, dx, grid.nx - 1),
+                _section_axis_offset(xy[1], oy, last_y, dy, grid.ny - 1))
+
     source = {"width_mm": last_x - ox, "height_mm": last_y - oy, "columns": grid.nx, "rows": grid.ny,
               "z_mm": _FloatRows(_array(grid)[::-1])}
-    result = line_section(source, (start[0] - ox, start[1] - oy), (end[0] - ox, end[1] - oy), sample_count)
+    result = line_section(source, offset(start), offset(end), sample_count)
     for sample in result["samples"]:
         x, y = sample["xy_mm"]
         sample["xy_mm"] = [x + ox, y + oy]

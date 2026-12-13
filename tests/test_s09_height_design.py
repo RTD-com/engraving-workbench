@@ -1,6 +1,7 @@
 """Synthetic image orientation, masked edits and independent design view checks."""
 
 import asyncio
+from math import hypot, inf, nextafter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -154,6 +155,89 @@ class S09HeightDesignTests(unittest.TestCase):
         self.assertEqual((one["row_indices"], one["column_indices"]), ([0, 1], [0, 2]))
         self.assertNotEqual(one["projected_rows"], two["projected_rows"])
         self.assertEqual(self.c.document.drawing, before)
+
+    def test_decimal_boundary_section_both_directions_after_reopen_through_mcp(self):
+        cases = (
+            ((0.1, 0.2), (0.7, 0.8), (0.8, 1.0)),
+            ((1.1, 1.2), (3.5, 9.2), (4.6, 10.4)),
+        )
+        grids = [self.load(origin_xy_mm=origin, width_mm=width, height_mm=height)
+                 for origin, (width, height), _ in cases]
+        path = self.root / "decimal-boundaries.cad.json"
+        self.c.save_project_as(path, **self.c.guard())
+        self.c.open_project(path, **self.c.guard())
+        before = self.c.get_document(), self.c.document.drawing
+
+        async def check():
+            server = make_server(self.root)
+            with patch("engraving.mcp_bridge.request_tool", side_effect=lambda ws, name, data:
+                       {"ok": True, "result": self.c.call_local(name, data, ws)}):
+                for (origin, (width, height), corner), grid in zip(cases, grids, strict=True):
+                    params = dict(grid_id=grid["id"], document_id=self.c.document.id, sample_count=5)
+                    for start, end, first_z, last_z in ((origin, corner, -1, 46), (corner, origin, 46, -1)):
+                        with self.subTest(start=start, end=end):
+                            result = await server.call_tool(
+                                "height_grid_section", params | dict(start_mm=list(start), end_mm=list(end)))
+                            section = result.structured_content["result"]
+                            samples = section["samples"]
+                            self.assertEqual(samples[0]["xy_mm"], list(start))
+                            self.assertEqual(samples[-1]["xy_mm"], list(end))
+                            self.assertEqual((samples[0]["z_mm"], samples[-1]["z_mm"]), (first_z, last_z))
+                            self.assertAlmostEqual(samples[2]["z_mm"], (6 + 17) / 2)
+                            self.assertAlmostEqual(section["length_mm"], hypot(width, height))
+
+        asyncio.run(check())
+        self.assertEqual((self.c.get_document(), self.c.document.drawing), before)
+
+    def test_decimal_boundary_from_multi_interval_spacing_after_reopen(self):
+        self.png.write_bytes(png(((10, 22, 51, 90), (4, 11, 2, 31))))
+        cases = (((0.2, 0.2), 0.9, (1.1, 1.0)), ((0.1, 0.2), 0.7, (0.8, 1.0)))
+        grids = [self.load(origin_xy_mm=origin, width_mm=width, height_mm=0.8)
+                 for origin, width, _ in cases]
+        path = self.root / "multi-interval.cad.json"
+        self.c.save_project_as(path, **self.c.guard())
+        self.c.open_project(path, **self.c.guard())
+        before = self.c.get_document(), self.c.document.drawing
+        for (origin, width, corner), g in zip(cases, grids, strict=True):
+            test_grid = self.c.get_height_grid(self.c.document.id, g["id"])
+            self.assertEqual(test_grid["nx"], 4)
+            self.assertEqual(nextafter(test_grid["last_xy_mm"][0], inf), corner[0])
+            for start, stop, zs in ((origin, corner, (-1, 85)), (corner, origin, (85, -1))):
+                with self.subTest(width=width, start=start, stop=stop):
+                    result = self.c.height_grid_section(g["id"], self.c.document.id, start, stop, 3)
+                    samples = result["samples"]
+                    self.assertEqual((samples[0]["xy_mm"], samples[-1]["xy_mm"]), (list(start), list(stop)))
+                    self.assertEqual((samples[0]["z_mm"], samples[-1]["z_mm"]), zs)
+                    self.assertAlmostEqual(result["length_mm"], hypot(width, 0.8))
+            too_far = (nextafter(corner[0], inf), corner[1])
+            for start, stop in ((origin, too_far), (too_far, origin)):
+                with self.assertRaises(WorkbenchError) as rejected:
+                    self.c.height_grid_section(g["id"], self.c.document.id, start, stop)
+                self.assertEqual(rejected.exception.code, "RELIEF_SECTION_OUTSIDE")
+        self.assertEqual((self.c.get_document(), self.c.document.drawing), before)
+
+    def test_fractional_section_rejects_true_outside_without_roundoff_or_far_origin_slack(self):
+        cases = (
+            # One more representable coordinate than the decimal boundary above.
+            ((0.1, 0.2), (0.7, 0.8), (nextafter(0.8, inf), 1.0)),
+            # Subtraction from this negative origin can hide a world-space overrun.
+            ((-0.7, -0.2), (0.8, 0.8), (nextafter(-0.7 + 0.8, inf), 0.1)),
+            # One world-space ULP is a significant portion of this small grid.
+            ((1e9, -1e9), (1e-6, 1e-6), (nextafter(1e9 + 1e-6, inf), -1e9)),
+            # The supplied origin is already exact; no slack at the lower edge.
+            ((0.1, 0.2), (0.7, 0.8), (nextafter(0.1, -inf), 0.2)),
+        )
+        for origin, (width, height), outside in cases:
+            with self.subTest(origin=origin, outside=outside):
+                g = self.load(origin_xy_mm=origin, width_mm=width, height_mm=height)
+                before = self.c.get_document(), self.c.document.drawing
+                boundary = self.c.height_grid_section(g["id"], self.c.document.id, origin, g["last_xy_mm"], 3)
+                self.assertEqual([boundary["samples"][i]["z_mm"] for i in (0, -1)], [-1, 46])
+                for start, end in ((origin, outside), (outside, origin)):
+                    with self.assertRaises(WorkbenchError) as rejected:
+                        self.c.height_grid_section(g["id"], self.c.document.id, start, end)
+                    self.assertEqual(rejected.exception.code, "RELIEF_SECTION_OUTSIDE")
+                self.assertEqual((self.c.get_document(), self.c.document.drawing), before)
 
     def test_workspace_mcp_schema_and_desktop_confirmation_and_rotation(self):
         app = QApplication.instance() or QApplication([])
