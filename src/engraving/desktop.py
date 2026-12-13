@@ -26,6 +26,7 @@ from .commands import Commands
 from .document import WorkbenchError
 from .editor_tools import EditorTools
 from .geometry import Line, geometry_from_dict, translate
+from .machining_setup_panel import MENU_TITLE as MACHINING_SETUP_TITLE, open_machining_setup
 from .height_design_panel import EDIT_TITLE as HEIGHT_EDIT_TITLE, GRAY_TITLE as HEIGHT_GRAY_TITLE, VIEW_TITLE as HEIGHT_VIEW_TITLE
 from .height_design_panel import open_gray_grid, open_grid_edit, open_grid_view
 from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open_paired_plaque_author
@@ -291,6 +292,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, HEIGHT_EDIT_TITLE, lambda: open_grid_edit(self))
         self._action(cam_menu, HEIGHT_VIEW_TITLE, lambda: open_grid_view(self))
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
+        self._action(cam_menu, MACHINING_SETUP_TITLE, lambda: open_machining_setup(self))
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
         self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)
         open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open")

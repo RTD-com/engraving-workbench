@@ -22,6 +22,7 @@ from .document import (
     Entity, Layer, WorkbenchError, validate_project_metadata,
 )
 from .height_grid import read_grid_rows
+from .machining_setup import check_shared_identities, normalize as normalize_machining_setup
 from .dxf_blocks import (
     BLOCK_TYPES, MAX_BLOCK_ENTITIES, MAX_BLOCK_POLYLINE_VERTICES, MAX_EXPANDED_ENTITIES,
     MAX_EXPANDED_VERTICES, MAX_MODELSPACE_ENTITIES, BlockPlacement, block_definition,
@@ -565,14 +566,14 @@ def read_project(path: Path) -> Drawing:
             raise WorkbenchError("PROJECT_FILE_LIMIT", "工作台工程文件超过 128 MiB。")
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object)
         version = data["schema_version"]
-        if type(version) is not int or version not in (1, 2, 3, 4, 5, 6, 7) or data["units"] != PROJECT_UNITS:
+        if type(version) is not int or version not in (1, 2, 3, 4, 5, 6, 7, 8) or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
         if version < 6 and "height_grids" in data:
             raise ValueError("原生高度网格需要工程格式 v6。")
         if version < 7 and "contour_roles" in data:
             raise ValueError("轮廓角色需要工程格式 v7。")
         if version >= 4:
-            _require_fields(data, _ROLE_FIELDS if version == 7 else _HEIGHT_FIELDS if version == 6 else _METADATA_FIELDS)
+            _require_fields(data, _ROLE_FIELDS if version >= 7 else _HEIGHT_FIELDS if version == 6 else _METADATA_FIELDS)
             if type(data["layers"]) is not list or type(data["entities"]) is not list:
                 raise ValueError("工程图层和实体必须是列表。")
         elif "groups" in data or "sources" in data:
@@ -619,7 +620,10 @@ def read_project(path: Path) -> Drawing:
             operation_ids, requests = set(), set()
             for row in rows:
                 if version >= 4:
-                    _require_fields(row, {"id", "request_id", "entity_ids", "plan_hash", "source_hash", "parameters"})
+                    row_fields = {"id", "request_id", "entity_ids", "plan_hash", "source_hash", "parameters"}
+                    _require_fields(row, row_fields | ({"machining_setup"} if version == 8 else set()))
+                elif "machining_setup" in row:
+                    raise ValueError("已声明工序设置需要工程格式 v8。")
                 oid, request = row["id"], row["request_id"]
                 refs = row["entity_ids"]
                 if (not isinstance(oid, str) or not 1 <= len(oid) <= 64 or oid in operation_ids
@@ -635,15 +639,22 @@ def read_project(path: Path) -> Drawing:
                     settings = parameters(row["parameters"])
                 except WorkbenchError as error:
                     raise ValueError(str(error)) from error
+                setup_json = None
+                if version == 8 and row["machining_setup"] is not None:
+                    setup = normalize_machining_setup(row["machining_setup"], settings)
+                    setup_json = json.dumps(setup, sort_keys=True, allow_nan=False)
                 operations.append(CamOperation(oid, request, row["plan_hash"], row["source_hash"],
-                                               tuple(refs), json.dumps(settings, sort_keys=True)))
+                                               tuple(refs), json.dumps(settings, sort_keys=True), setup_json))
                 operation_ids.add(oid)
                 requests.add(request)
+        if version == 8:
+            check_shared_identities(json.loads(row.machining_setup_json) for row in operations
+                                    if row.machining_setup_json is not None)
         groups, sources = _project_metadata(data) if version >= 4 else ((), ())
         grid_rows = data["height_grids"] if version >= 6 else []
-        grids = () if version < 6 or (version == 7 and grid_rows == []) else read_grid_rows(grid_rows)
+        grids = () if version < 6 or (version >= 7 and grid_rows == []) else read_grid_rows(grid_rows)
         roles = []
-        if version == 7:
+        if version >= 7:
             rows = data["contour_roles"]
             if type(rows) is not list or len(rows) > MAX_PROJECT_METADATA_ROWS:
                 raise ValueError("轮廓角色列表无效或超限。")
@@ -793,8 +804,10 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
     has_beziers = any(isinstance(item.geometry, BezierPath) for item in drawing.entities)
     has_grids = bool(drawing.height_grids)
     has_roles = bool(drawing.contour_roles)
-    metadata = has_roles or has_grids or has_beziers or bool(drawing.groups or drawing.sources)
-    version = 7 if has_roles else 6 if has_grids else 5 if has_beziers else 4 if metadata else (3 if drawing.cam_operations else 2)
+    has_setup = any(row.machining_setup_json is not None for row in drawing.cam_operations)
+    metadata = has_setup or has_roles or has_grids or has_beziers or bool(drawing.groups or drawing.sources)
+    version = (8 if has_setup else 7 if has_roles else 6 if has_grids else 5 if has_beziers
+               else 4 if metadata else 3 if drawing.cam_operations else 2)
     data = {"schema_version": version,
             "units": PROJECT_UNITS, "layers": [layer.as_dict() for layer in drawing.layers],
             "entities": [item.as_dict() for item in drawing.entities]}
@@ -802,18 +815,34 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
     if metadata:
         data["groups"] = [group.as_dict() for group in drawing.groups]
         data["sources"] = [source.as_dict() for source in drawing.sources]
-    if has_grids or has_roles:
+    if version >= 6:
         data["height_grids"] = [grid.as_project_row() for grid in drawing.height_grids]
-    if has_roles:
+    if version >= 7:
         data["contour_roles"] = [{"entity_id": entity_id, "role": role}
                                  for entity_id, role in drawing.contour_roles]
 
     if metadata or drawing.cam_operations:
-        data["cam_operations"] = [
-            {"id": o.id, "request_id": o.request_id, "plan_hash": o.plan_hash, "source_hash": o.source_hash,
-             "entity_ids": list(o.entity_ids), "parameters": json.loads(o.settings_json)}
-            for o in drawing.cam_operations
-        ]
+        rows = []
+        for operation in drawing.cam_operations:
+            parameters = json.loads(operation.settings_json)
+            row = {"id": operation.id, "request_id": operation.request_id, "plan_hash": operation.plan_hash,
+                   "source_hash": operation.source_hash, "entity_ids": list(operation.entity_ids),
+                   "parameters": parameters}
+            if has_setup:
+                row["machining_setup"] = None
+                if operation.machining_setup_json is not None:
+                    try:
+                        row["machining_setup"] = normalize_machining_setup(
+                            json.loads(operation.machining_setup_json), parameters)
+                    except (KeyError, TypeError, ValueError, OverflowError) as error:
+                        raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
+            rows.append(row)
+        if has_setup:
+            try:
+                check_shared_identities(row["machining_setup"] for row in rows if row["machining_setup"] is not None)
+            except ValueError as error:
+                raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
+        data["cam_operations"] = rows
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)

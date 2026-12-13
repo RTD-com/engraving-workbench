@@ -20,7 +20,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, part_measurements, regions, storage
+from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, regions, storage
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
@@ -88,6 +88,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "set_entity_style", "measure_geometry", "create_text_outlines", "create_arc_text_outlines", "array_polar", "distribute_entities",
     "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_export_audit_json", "cam_commit", "cam_get", "cam_list", "cam_check_setup", "cam_reorder", "cam_delete",
     "cam_refresh_preview", "cam_refresh_commit",
+    "get_machining_setup", "preview_machining_setup", "commit_machining_setup",
 } | TRACE_TOOLS
 
 
@@ -2295,6 +2296,75 @@ class Commands:
         return {"revision": doc.revision,
                 "operations": [self._cam_entry(doc, o)[0] for o in doc.drawing.cam_operations]}
 
+    def _machining_setup_operation(self, operation_id, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        if type(operation_id) is not str or not operation_id:
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定完整工序 ID。")
+        entry = next((item for item in doc.drawing.cam_operations if item.id == operation_id), None)
+        if entry is None:
+            raise WorkbenchError("UNKNOWN_OPERATION", "未找到该工序。")
+        info, entities = self._cam_entry(doc, entry)
+        return doc, entry, info, entities
+
+    def get_machining_setup(self, operation_id: str, *, document_id: str, expected_revision: int) -> dict:
+        doc, entry, info, _ = self._machining_setup_operation(operation_id, document_id, expected_revision)
+        result = {"document_id": doc.id, "revision": doc.revision, "operation_id": entry.id,
+                  "scope": "offline_setup_record_only", "stale": info["stale"], "parameters": info["parameters"]}
+        result["required_source_fields"] = sorted({"tool", "frame", "stock", *info["parameters"]})
+        if entry.machining_setup_json is None:
+            return {**result, "status": "unknown", "setup": None,
+                    "missing": ["stock_identity_and_thickness", "tool_identity_and_geometry",
+                                "declared_coordinate_frame", "declared_parameter_sources"]}
+        view = machining_setup.describe(json.loads(entry.machining_setup_json), info["parameters"])
+        result["setup"] = view.pop("draft_setup")
+        return {**result, **view, "status": "stale" if info["stale"] else "declared", "missing": []}
+
+    def preview_machining_setup(self, operation_id: str, spec: dict, *,
+                                document_id: str, expected_revision: int) -> dict:
+        doc, entry, info, entities = self._machining_setup_operation(operation_id, document_id, expected_revision)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "原工序的几何已变化；请先检查或重算，不附加旧设置。")
+        try:
+            setup = machining_setup.normalize(spec, info["parameters"])
+        except (KeyError, ValueError, TypeError, OverflowError) as error:
+            raise WorkbenchError("INVALID_MACHINING_SETUP", str(error)) from error
+        existing = [json.loads(other.machining_setup_json) for other in doc.drawing.cam_operations
+                    if other.id != entry.id and other.machining_setup_json is not None]
+        try:
+            machining_setup.check_shared_identities([*existing, setup])
+        except ValueError as error:
+            raise WorkbenchError("SETUP_ID_CONFLICT", str(error)) from error
+        machining_setup.check_geometry(setup, entities)
+        view = machining_setup.describe(setup, info["parameters"])
+        token = cam.canonical_digest({
+            "scope": view["scope"], "document_id": doc.id, "revision": doc.revision,
+            "selection_epoch": doc.selection_epoch, "operation_id": entry.id, "geometry": entry.source_hash,
+            "parameters": info["parameters"], "setup": setup,
+        })
+        return {"document_id": doc.id, "revision": doc.revision, "operation_id": entry.id, **view,
+                "checked_entity_count": len(entities), "confirmation_token": token}
+
+    def commit_machining_setup(self, operation_id: str, spec: dict, confirmation_token: str, *,
+                               document_id: str, expected_revision: int) -> dict:
+        guard = {"document_id": document_id, "expected_revision": expected_revision}
+        doc = self._write_guard(**guard)
+        if (type(confirmation_token) is not str or len(confirmation_token) != 64
+                or any(x not in "0123456789abcdef" for x in confirmation_token)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "请先预览并提供相同的工序设置令牌。")
+        p = self.preview_machining_setup(operation_id, spec, **guard)
+        if p["confirmation_token"] != confirmation_token:
+            raise WorkbenchError("PREVIEW_MISMATCH", "已选工序、版本、选区或设置变化，请重新预览确认。")
+        text = json.dumps(p["draft_setup"], sort_keys=True, allow_nan=False)
+        current = next(entry for entry in doc.drawing.cam_operations if entry.id == operation_id)
+        changed = current.machining_setup_json != text
+        if changed:
+            ops = tuple(replace(item, machining_setup_json=text) if item.id == operation_id else item
+                        for item in doc.drawing.cam_operations)
+            doc.edit(replace(doc.drawing, cam_operations=ops))
+            self._changed()
+        return {**self.get_machining_setup(operation_id, **self.guard()), "changed": changed}
+
+
     def cam_check_setup(self, *, document_id: str, expected_revision: int) -> dict:
         doc = self._write_guard(document_id, expected_revision)
         operations = doc.drawing.cam_operations
@@ -2372,6 +2442,8 @@ class Commands:
         info, entities = self._cam_entry(doc, operation)
         if len(entities) != len(operation.entity_ids):
             raise WorkbenchError("MISSING_OPERATION_GEOMETRY", "原工序引用的对象已删除，不能以其他对象替代。")
+        if operation.machining_setup_json is not None:
+            machining_setup.check_geometry(json.loads(operation.machining_setup_json), entities)
         preview = cam.preview(entities, info["parameters"])
         source_hash = cam.geometry_fingerprint(entities)
         refresh_hash = cam.canonical_digest({
