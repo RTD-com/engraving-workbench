@@ -48,6 +48,29 @@ def write_turns(path, angles=(0, 90, 180, 270), *, units=4, extras=None, arc=(35
     doc.saveas(path)
 
 
+FAR_COORDINATE = 2**54 + 4096  # A binary64 coordinate here resolves 4 mm increments.
+
+
+def write_precision_block(path, kind, insertion, rotation=0, scale=1):
+    drawing = ezdxf.new("R2007", units=4)
+    block = drawing.blocks.new("PRECISION_DETAIL", base_point=(16, 24))
+    if kind == "line":
+        block.add_line((16, 24), (17, 24))
+    elif kind == "polyline":
+        block.add_lwpolyline([(16, 24), (17, 24), (16, 28)], close=True)
+    elif kind == "bulge":
+        block.add_lwpolyline([(16, 24, 1), (20, 24, 0)], format="xyb")
+    elif kind == "circle":
+        block.add_circle((16, 24), .75)
+    else:
+        block.add_arc((16, 24), .75, 10, 100)
+    model = drawing.modelspace()
+    model.add_line((0, 0), (3, 4))
+    model.add_blockref(block.name, insertion,
+                       dxfattribs={"rotation": rotation, "xscale": scale, "yscale": scale})
+    drawing.saveas(path)
+
+
 class DxfQuarterTurnBlockTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -101,6 +124,42 @@ class DxfQuarterTurnBlockTests(unittest.TestCase):
                     self.assertEqual((crossing.dxf.start_angle, crossing.dxf.end_angle), (350, 20))
                 self.assertAlmostEqual((crossing.dxf.end_angle - crossing.dxf.start_angle) % 360, 30)
         self.assertEqual(self.path.read_bytes(), original)
+
+    def test_all_block_placements_reject_unrepresentable_child_geometry_atomically(self):
+        c = self.commands
+        entity = c.create_line((1, 2), (9, 4), **c.guard())["entity_id"]
+        c.select_entities([entity])
+        saved = self.root / "prior.cad.json"
+        c.save_project_as(saved, **c.guard())
+        old_bytes = saved.read_bytes()
+        old_project = c.get_document()
+        for label, rotation, scale, opts in (
+                ("translation", 0, 1, TRANSLATE),
+                ("quarter_turn", 90, 1, ROTATE),
+                ("uniform_scale", 90, 0.5, ROTATE | {"allow_uniform_scale_blocks": True})):
+            for kind in ("line", "polyline", "bulge", "circle", "arc"):
+                with self.subTest(placement=label, kind=kind):
+                    write_precision_block(self.path, kind, (22, 41), rotation, scale)
+                    ready = c.preflight_dxf(self.path, **opts)
+                    self.assertTrue(ready["ready_to_import"], ready)
+                    self.assertEqual((ready["accepted_count"], ready["output_entity_count"]), (2, 2))
+                    write_precision_block(self.path, kind, (FAR_COORDINATE, FAR_COORDINATE), rotation, scale)
+                    raw = self.path.read_bytes()
+                    report = c.preflight_dxf(self.path, **opts)
+                    self.assertFalse(report["ready_to_import"], report)
+                    self.assertEqual((report["accepted_count"], report["rejected_count"]), (1, 1))
+                    issue, = report["issues"]
+                    self.assertEqual((issue["modelspace_index"], issue["type"], issue["reason"]),
+                                     (2, "INSERT", "NOT_IMPORTABLE"))
+                    self.assertIn("退化", issue["message"])
+                    with self.assertRaises(WorkbenchError) as failure:
+                        c.import_dxf(self.path, **opts, **c.guard())
+                    self.assertEqual(failure.exception.code, "UNSUPPORTED_GEOMETRY")
+                    self.assertEqual(c.get_document(), old_project)
+                    self.assertEqual(c.document.selection, (entity,))
+                    self.assertEqual(saved.read_bytes(), old_bytes)
+                    self.assertEqual(self.path.read_bytes(), raw)
+                    self.assertEqual(set(self.root.iterdir()), {self.path, saved})
 
     def test_typed_mcp_rotation_before_inches_and_large_base_cancellation(self):
         d = ezdxf.new("R2007", units=1)

@@ -83,22 +83,37 @@ def _xy(vector, scale: float, placement: BlockPlacement | None = None, *, exact_
     return _mapped_xy(vector.x, vector.y, scale, placement)
 
 
-def _check_scaled_block_geometry(geometry: Geometry) -> None:
+def _check_block_geometry(geometry: Geometry, *, scaled: bool) -> None:
+    def radius_collapsed(center, radius) -> bool:
+        # A nonzero radius must have a distinct extent in both XY directions.
+        return any(not number(c - radius) < c < number(c + radius) for c in center)
+
+    collapsed = False
     if isinstance(geometry, Line):
         collapsed = geometry.start == geometry.end
     elif isinstance(geometry, Polyline):
-        collapsed = any(a.xy == b.xy for a, b in geometry.segments())
+        for a, b in geometry.segments():
+            if a.xy == b.xy:
+                collapsed = True
+                break
+            if a.bulge:
+                span = bulge_span(a, b)
+                if (span is None or not 0 < abs(span.sweep) < 360
+                        or radius_collapsed(span.center, span.radius)
+                        or span.at(span.start) == span.at(span.start + span.sweep)):
+                    collapsed = True
+                    break
     else:
-        # A nonzero radius must make a distinct extent in both XY directions.
-        r = geometry.radius
-        collapsed = any(c + r == c or c - r == c for c in geometry.center)
+        collapsed = radius_collapsed(geometry.center, geometry.radius)
         if isinstance(geometry, Arc):
             span = arc_span(geometry)
             sweep = number(span.sweep)
-            collapsed = (collapsed or sweep == 0
-                         or (sweep < 360 and span.at(span.start) == span.at(span.start + sweep)))
+            # Preserve the existing explicitly zero-sweep, unscaled ARC.
+            # A previously nonzero arc may never collapse during placement.
+            collapsed = (collapsed or (scaled and sweep == 0)
+                         or (0 < sweep < 360 and span.at(span.start) == span.at(span.start + sweep)))
     if collapsed:
-        raise ValueError("图块缩放后的线段、圆或圆弧不能可靠表示，几何退化。")
+        raise ValueError("图块展开后的线段、凸度圆弧、圆或圆弧无法按当前坐标精度表示，几何退化。")
 
 
 def _check_r12_geometry(geometry: Geometry) -> None:
@@ -197,8 +212,9 @@ def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, 
     if exact_r12:
         _check_r12_geometry(geometry)
     validate_extents(geometry)
-    if placement is not None and placement.xy_scale != 1:
-        _check_scaled_block_geometry(geometry)
+    if placement is not None:
+        # Translation and rigid rotation can lose detail too, even at unit scale.
+        _check_block_geometry(geometry, scaled=placement.xy_scale != 1)
     return geometry
 
 
