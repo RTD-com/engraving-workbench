@@ -471,8 +471,8 @@ def _object(
 def _drawing(data: mmap.mmap | bytes, audit: _Preflight | None = None, *,
              layer_blockers: _LayerBlockers | None = None,
              inspect_curve: tuple[str, int] | None = None,
-             select_composite: str | None = None,
-             require_visible_composite_layer: bool = False) -> Drawing | dict | _Composite:
+             select_layer: str | None = None, raw_composite: bool = False,
+             require_visible_composite_layer: bool = False) -> Drawing | dict | _Composite | Geometry:
     diagnostic = audit is not None or layer_blockers is not None or inspect_curve is not None
     size = len(data)
     if size < _HEADER_SIZE or data[:8] != b"JDPAINT\0":
@@ -512,7 +512,7 @@ def _drawing(data: mmap.mmap | bytes, audit: _Preflight | None = None, *,
     layers: dict[str, Layer] = {}
     entities = []
     selected_count = 0
-    selected_composite = None
+    selected_shape = None
     curve_layer_found = False
     curve_report = None
     for _ in range(layer_count):
@@ -533,7 +533,8 @@ def _drawing(data: mmap.mmap | bytes, audit: _Preflight | None = None, *,
         selected = layer_blockers if layer_blockers is not None and name == layer_blockers.name else None
         curve_here = inspect_curve is not None and name == inspect_curve[0]
         curve_layer_found |= curve_here
-        selected_source_name = select_composite is not None and name == select_composite
+        # Compare the recorded name before assigning a display label to an unnamed layer.
+        selected_source_name = select_layer is not None and name == select_layer
         if selected_source_name and require_visible_composite_layer and not flags & _VISIBLE:
             raise WorkbenchError("COMPARE_HIDDEN_LAYER", "JDP 指定图层不可见。")
         name = name or f"图层{index}"
@@ -566,8 +567,8 @@ def _drawing(data: mmap.mmap | bytes, audit: _Preflight | None = None, *,
             else:
                 if selected_source_name:
                     selected_count += 1
-                    selected_composite = composite
-                if not diagnostic and select_composite is None:
+                    selected_shape = composite if raw_composite else entity.geometry
+                if not diagnostic and select_layer is None:
                     entities.append(entity)
                 readable += 1
         if audit is not None:
@@ -588,12 +589,12 @@ def _drawing(data: mmap.mmap | bytes, audit: _Preflight | None = None, *,
         return layer_blockers.result()
     if audit is not None:
         return audit.result()
-    if select_composite is not None:
+    if select_layer is not None:
         if selected_count != 1:
             raise WorkbenchError("COMPARE_ENTITY_COUNT", "JDP 指定图层必须恰有一个实体。")
-        if selected_composite is None:
+        if selected_shape is None:
             raise WorkbenchError("COMPARE_ROUNDED_RECTANGLE", "JDP 指定图层的实体必须是闭合复合轮廓。")
-        return selected_composite
+        return selected_shape
     layers.setdefault("0", Layer("0"))
     return Drawing(tuple(layers.values()), tuple(entities))
 
@@ -622,11 +623,17 @@ def read_jdp(path: Path, source_unit: str | None = None) -> Drawing:
         "jdp", "mm", "explicit" if source_unit is not None else "known_format")
 
 
+def _read_selected_geometry(path: Path, layer: str) -> Geometry:
+    """Strictly validate the full JDP and select one shape by original layer name."""
+    return _load(path, "mm", lambda data: _drawing(data, select_layer=layer))
+
+
 def _read_selected_composite(path: Path, layer: str, *, snapshot: bytes | None = None,
                              require_visible_layer: bool = False) -> _Composite:
     """Strictly read all records, but return the chosen raw segment geometry before join normalization."""
     def parse(data):
-        return _drawing(data, select_composite=layer, require_visible_composite_layer=require_visible_layer)
+        return _drawing(data, select_layer=layer, raw_composite=True,
+                        require_visible_composite_layer=require_visible_layer)
 
     return parse(snapshot) if snapshot is not None else _load(path, "mm", parse)
 

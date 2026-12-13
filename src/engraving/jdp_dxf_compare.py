@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .document import WorkbenchError
 from .geometry import Arc, ArcSpan, Circle, Geometry, Line, Polyline, arc_span
-from .jdp import JDP_LAYER_NAME_LIMIT, read_jdp
+from .jdp import JDP_LAYER_NAME_LIMIT, _read_selected_geometry
 from .storage import UNIT_CODES, _dxf_input, _geometry, _scale
 
 
@@ -142,16 +142,11 @@ def _validate_args(jdp_layer: str, dxf_layer: str, tolerance_mm: float, dxf_sour
         raise WorkbenchError("UNIT_MISMATCH", "DXF 来源单位只能明确指定 mm。")
 
 
-def _selected_jdp_geometry(path: Path, layer: str) -> Geometry:
-    work = read_jdp(path, "mm")
-    return _one((e.geometry for e in work.entities if e.layer == layer), "JDP")
-
-
 def compare_jdp_dxf_primitive(jdp_path: Path, dxf_path: Path, *, jdp_layer: str, dxf_layer: str,
                               tolerance_mm: float, dxf_source_unit: str | None = None) -> dict:
     """Compare two selected decoded primitives without replacing an active drawing."""
     _validate_args(jdp_layer, dxf_layer, tolerance_mm, dxf_source_unit)
-    jdp = _primitive(_selected_jdp_geometry(jdp_path, jdp_layer))
+    jdp = _primitive(_read_selected_geometry(jdp_path, jdp_layer))
     dxf, unit_evidence = _read_r12_shape(dxf_path, dxf_layer, dxf_source_unit)
     if type(jdp) is not type(dxf):
         raise WorkbenchError("COMPARE_PRIMITIVE", "两个图层必须选择相同类型的图元。")
@@ -204,7 +199,7 @@ def compare_jdp_dxf_arc(jdp_path: Path, dxf_path: Path, *, jdp_layer: str, dxf_l
                         tolerance_mm: float, dxf_source_unit: str | None = None) -> dict:
     """Compare one independent circular arc at equal sweep fractions, read-only."""
     _validate_args(jdp_layer, dxf_layer, tolerance_mm, dxf_source_unit)
-    jdp = _checked_arc(_selected_jdp_geometry(jdp_path, jdp_layer))
+    jdp = _checked_arc(_read_selected_geometry(jdp_path, jdp_layer))
     dxf, unit_evidence = _read_r12_shape(dxf_path, dxf_layer, dxf_source_unit, allow_arc=True)
     if not isinstance(dxf, ArcSpan):
         raise WorkbenchError("COMPARE_ARC", "DXF 指定图层只对照一条独立 ARC。")

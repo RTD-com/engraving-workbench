@@ -13,6 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from engraving.commands import Commands
 from engraving.document import WorkbenchError
+from engraving.jdp import read_jdp
 from engraving.jdp_dxf_compare import compare_jdp_dxf_primitive
 from engraving.local_ipc import error_reply
 from engraving.mcp_bridge import make_server
@@ -120,6 +121,22 @@ class JdpDxfCompareTests(unittest.TestCase):
             self.comparison(**kwargs)
         self.assertEqual(err.exception.code, code)
         self.assertEqual(expected, {name: (self.work / name).read_bytes() for name in expected})
+
+    def test_import_display_name_is_not_a_jdp_source_layer(self):
+        path = self.work / JDP
+        path.write_bytes(drawing([("", [line()])])[0])
+        self.assertEqual(read_jdp(path).entities[0].layer, "图层0")
+        command = Commands()
+        before = command.get_document()
+        original = path.read_bytes()
+        request = ARGS | {"jdp_layer": "图层0"}
+        with self.assertRaises(WorkbenchError) as error:
+            command.call_local(TOOL, request, self.work)
+        self.assertEqual(error.exception.code, "COMPARE_ENTITY_COUNT")
+        self.assertEqual(path.read_bytes(), original)
+        path.write_bytes(drawing([("图层0", [line()])])[0])
+        self.assertTrue(command.call_local(TOOL, request, self.work)["within_tolerance"])
+        self.assertEqual(command.get_document(), before)
 
     def test_two_sources_through_local_workspace_without_edit(self):
         command = Commands()

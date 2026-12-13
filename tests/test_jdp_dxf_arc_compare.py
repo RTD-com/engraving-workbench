@@ -130,6 +130,14 @@ class JdpDxfArcCompareTests(unittest.TestCase):
             self.compare(**request)
         self.assertEqual(result.exception.code, code)
 
+    def test_arc_requires_the_literal_jdp_layer_not_a_generated_label(self):
+        path = self.work / JDP
+        shape = arc(radians(10), radians(-10))
+        path.write_bytes(drawing([("", [shape])])[0])
+        self.denied("COMPARE_ENTITY_COUNT", jdp_layer="图层0")
+        path.write_bytes(drawing([("图层0", [shape])])[0])
+        self.assertTrue(self.compare(jdp_layer="图层0")["within_tolerance"])
+
     def test_runtime_arguments_and_synthetic_values(self):
         command = Commands()
         command.create_line([0, 0], [1, 1], **command.guard())
