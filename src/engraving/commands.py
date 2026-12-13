@@ -12,13 +12,15 @@ from uuid import uuid4
 
 from ezdxf.lldxf.validator import is_valid_layer_name
 
-from .document import CamOperation, Document, Drawing, DrawingGroup, Entity, Layer, WorkbenchError
+from .document import (
+    CONTOUR_ROLES, MAX_PROJECT_METADATA_ROWS, CamOperation, Document, Drawing, DrawingGroup, Entity, Layer, WorkbenchError,
+)
 from .geometry import (
     Arc, Circle, Geometry, Line, Polyline, Vertex, bounds_of, combined_bounds, geometry_dict, geometry_from_dict,
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contours, drawing_curves, part_measurements, regions, storage
+from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, part_measurements, regions, storage
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
@@ -81,6 +83,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
+    "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
     "offset_contours", "boolean_contours", "list_layers", "create_layer", "update_layer", "delete_layer",
     "set_entity_style", "measure_geometry", "create_text_outlines", "create_arc_text_outlines", "array_polar", "distribute_entities",
     "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_export_audit_json", "cam_commit", "cam_get", "cam_list", "cam_check_setup", "cam_reorder", "cam_delete",
@@ -2056,33 +2059,120 @@ class Commands:
 
     def inspect_contours(self, document_id: str, entity_ids: list[str], tolerance_mm=0.01) -> dict:
         doc = self._check(document_id)
+        items = self._entities(doc, entity_ids)
+        result = self._calculate(lambda: contour_diagnostics.inspect(items, number(tolerance_mm)))
+        return {"document_id": doc.id, "revision": doc.revision, **result}
 
-        def inspect():
-            tolerance = number(tolerance_mm)
-            if tolerance < 0:
-                raise ValueError("拼接容差不能小于零。")
-            opened = [item for item in self._entities(doc, entity_ids) if not is_closed(item.geometry)]
-            usable = [(item, pieces) for item in opened if (pieces := segments_of(item.geometry))]
-            ends, links = contours.endpoint_links([pieces for _, pieces in usable], tolerance)
-            gaps = []
-            branches = []
-            unpaired = []
-            for key, matches in links.items():
-                left = usable[key[0]][0].id
-                if not matches:
-                    unpaired.append({"entity_id": left, "point_mm": list(ends[key])})
-                if len(matches) > 1:
-                    branches.append({"entity_id": left, "point_mm": list(ends[key])})
-                for other in matches:
-                    separation = dist(ends[key], ends[other])
-                    if key < other and separation > 0:
-                        gaps.append({"entity_ids": [left, usable[other[0]][0].id],
-                                     "points_mm": [list(ends[key]), list(ends[other])],
-                                     "distance_mm": separation})
-            return {"document_id": doc.id, "revision": doc.revision, "open_entity_ids": [e.id for e in opened],
-                    "gaps": gaps, "branches": branches, "unpaired_endpoints": unpaired}
+    def list_contour_roles(self, document_id: str, expected_revision: int, *, offset=0, limit=50) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= ENTITY_PAGE_LIMIT:
+            raise WorkbenchError("INVALID_ARGUMENT", "角色列表页码或条数无效。")
+        rows = doc.drawing.contour_roles
+        return {"document_id": doc.id, "revision": doc.revision, "count": len(rows),
+                "roles": [{"entity_id": entity_id, "role": role} for entity_id, role in rows[offset:offset + limit]],
+                "next_offset": offset + limit if offset + limit < len(rows) else None}
 
-        return self._calculate(inspect)
+    def set_contour_roles(self, assignments: list[dict], *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        if type(assignments) is not list or not 1 <= len(assignments) <= MAX_PROJECT_METADATA_ROWS:
+            raise WorkbenchError("INVALID_ARGUMENT", "请明确指定要分配的轮廓实体和角色。")
+        roles = {}
+        for assignment in assignments:
+            if type(assignment) is not dict or assignment.keys() != {"entity_id", "role"}:
+                raise WorkbenchError("INVALID_ARGUMENT", "每行需要实体 ID 和角色。")
+            entity_id, role = assignment["entity_id"], assignment["role"]
+            if (type(entity_id) is not str or not entity_id or entity_id in roles
+                    or (role is not None and (type(role) is not str or role not in CONTOUR_ROLES))):
+                raise WorkbenchError("INVALID_ARGUMENT", "轮廓角色或引用无效，或一项重复指定。")
+            roles[entity_id] = role
+        self._require_editable(doc, self._entities(doc, list(roles)))
+        updated = dict(doc.drawing.contour_roles)
+        for entity_id, role in roles.items():
+            if role is None:
+                updated.pop(entity_id, None)
+            else:
+                updated[entity_id] = role
+        changed = updated != dict(doc.drawing.contour_roles)
+        if changed:
+            rows = tuple((e.id, updated[e.id]) for e in doc.drawing.entities if e.id in updated)
+            doc.edit(replace(doc.drawing, contour_roles=rows))
+            self._changed()
+        return {**self.get_document(), "changed": changed, "assigned_count": len(updated)}
+
+    @staticmethod
+    def _contour_repair_spec(spec: dict) -> tuple[str, dict]:
+        try:
+            if type(spec) is not dict:
+                raise ValueError("轮廓修整需要一个明确的参数对象。")
+            options = dict(spec)
+            kind = options.pop("operation", None)
+
+            def ids(values, minimum=1):
+                if (type(values) not in (list, tuple) or not minimum <= len(values) <= contour_diagnostics.MAX_SEGMENTS
+                        or any(type(value) is not str or not value for value in values)
+                        or len(set(values)) != len(values)):
+                    raise ValueError("请提供指定数量、不重复的实体 ID。")
+                return list(values)
+
+            def flag(name, default):
+                value = options.get(name, default)
+                if type(value) is not bool:
+                    raise ValueError(f"{name} 应为布尔值。")
+                return value
+
+            if kind == "join" and options.keys() <= {"entity_ids", "tolerance_mm", "allow_close"}:
+                return kind, {"entity_ids": ids(options.get("entity_ids"), 2),
+                              "tolerance_mm": number(options.get("tolerance_mm", 0.01)),
+                              "allow_close": flag("allow_close", False)}
+            if kind == "trim" and options.keys() == {"entity_id", "boundary_ids", "point_mm"}:
+                target, = ids([options["entity_id"]])
+                return kind, {"entity_id": target, "boundary_ids": ids(options["boundary_ids"]),
+                              "point_mm": point(options["point_mm"])}
+            if (kind == "offset" and {"entity_ids", "distance_mm", "side"} <= options.keys()
+                    <= {"entity_ids", "distance_mm", "side", "side_point_mm", "join", "keep_original"}):
+                side, corner = options["side"], options.get("join", "miter")
+                if side not in ("inside", "outside", "left", "right", "point") or corner not in ("miter", "round"):
+                    raise ValueError("偏移方向或拐角方式无效。")
+                point_value = options.get("side_point_mm")
+                if (side == "point") != (point_value is not None):
+                    raise ValueError("仅拾取侧向时需给参考点。")
+                return kind, {"entity_ids": ids(options["entity_ids"]),
+                              "distance_mm": positive_radius(options["distance_mm"]), "side": side, "join": corner,
+                              "side_point_mm": point(point_value) if point_value is not None else None,
+                              "keep_original": flag("keep_original", True)}
+            raise ValueError("修整方式或参数不完整、包含未知字段。")
+        except (TypeError, ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+
+    def preview_contour_repair(self, spec: dict, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        kind, options = self._contour_repair_spec(spec)
+        ids = [options["entity_id"], *options["boundary_ids"]] if kind == "trim" else options["entity_ids"]
+        items = self._entities(doc, ids)
+        self._calculate(lambda: contour_diagnostics.require_repairable(items))
+        if kind == "join":
+            selected = set(ids)
+            assigned = {role for entity_id, role in doc.drawing.contour_roles if entity_id in selected}
+            if len(assigned) > 1:
+                raise WorkbenchError("ROLE_CONFLICT", "拼接选区含不同的已分配角色，请先明确改为一致或清除。")
+        command = {"join": self.join_contours, "trim": self.trim_contour, "offset": self.offset_contours}[kind]
+        result = command(**options, document_id=doc.id, expected_revision=doc.revision, preview=True)
+        token = cam.canonical_digest({"domain": "contour_repair_v1", "document_id": doc.id,
+                                      "revision": doc.revision, "selection_epoch": doc.selection_epoch,
+                                      "operation": kind, "parameters": options, "preview": result["preview"]})
+        return {**result, "confirmation_token": token}
+
+    def confirm_contour_repair(self, spec: dict, confirmation_token: str, *,
+                               document_id: str, expected_revision: int) -> dict:
+        guard = {"document_id": document_id, "expected_revision": expected_revision}
+        self._write_guard(**guard)
+        if (type(confirmation_token) is not str or len(confirmation_token) != 64
+                or any(c not in "0123456789abcdef" for c in confirmation_token)
+                or self.preview_contour_repair(spec, **guard)["confirmation_token"] != confirmation_token):
+            raise WorkbenchError("PREVIEW_MISMATCH", "轮廓修整预览已变化，请重新预览并确认。")
+        kind, options = self._contour_repair_spec(spec)
+        command = {"join": self.join_contours, "trim": self.trim_contour, "offset": self.offset_contours}[kind]
+        return command(**options, **guard)
 
     @classmethod
     def _cam_entities(cls, doc, entity_ids):
@@ -2323,8 +2413,10 @@ class Commands:
         raise WorkbenchError("UNKNOWN_OPERATION", "找不到加工预览工序。")
 
     def join_contours(self, entity_ids: list[str], tolerance_mm=0.01, *, document_id: str, expected_revision: int,
-                      preview: bool = False) -> dict:
+                      preview: bool = False, allow_close: bool = True) -> dict:
         doc = self._write_guard(document_id, expected_revision)
+        if type(allow_close) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "允许拼接闭合需要布尔值。")
         selected = self._entities(doc, entity_ids)
         self._require_editable(doc, selected)
 
@@ -2335,6 +2427,8 @@ class Commands:
             return contours.join_paths([item.geometry for item in selected], tolerance)
 
         joined = self._calculate(join)
+        if joined.closed and not allow_close:
+            raise WorkbenchError("CLOSE_NOT_APPROVED", "该拼接会形成闭合轮廓，请明确启用允许闭合再预览。")
         return self._edit_paths(doc, [(selected[0], (joined,)), *((item, ()) for item in selected[1:])],
                                 preview=preview)
 

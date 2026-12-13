@@ -512,6 +512,7 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
 
 _METADATA_FIELDS = {"schema_version", "units", "layers", "entities", "cam_operations", "groups", "sources"}
 _HEIGHT_FIELDS = _METADATA_FIELDS | {"height_grids"}
+_ROLE_FIELDS = _HEIGHT_FIELDS | {"contour_roles"}
 _MAX_PROJECT_FILE_BYTES = 128 * 1024 * 1024
 _GROUP_FIELDS = {"id", "name", "parent_id", "entity_ids"}
 _SOURCE_FIELDS = {"id", "kind", "source_unit", "unit_basis", "to_project_mm", "entity_ids"}
@@ -564,12 +565,14 @@ def read_project(path: Path) -> Drawing:
             raise WorkbenchError("PROJECT_FILE_LIMIT", "工作台工程文件超过 128 MiB。")
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object)
         version = data["schema_version"]
-        if type(version) is not int or version not in (1, 2, 3, 4, 5, 6) or data["units"] != PROJECT_UNITS:
+        if type(version) is not int or version not in (1, 2, 3, 4, 5, 6, 7) or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
         if version < 6 and "height_grids" in data:
             raise ValueError("原生高度网格需要工程格式 v6。")
+        if version < 7 and "contour_roles" in data:
+            raise ValueError("轮廓角色需要工程格式 v7。")
         if version >= 4:
-            _require_fields(data, _HEIGHT_FIELDS if version == 6 else _METADATA_FIELDS)
+            _require_fields(data, _ROLE_FIELDS if version == 7 else _HEIGHT_FIELDS if version == 6 else _METADATA_FIELDS)
             if type(data["layers"]) is not list or type(data["entities"]) is not list:
                 raise ValueError("工程图层和实体必须是列表。")
         elif "groups" in data or "sources" in data:
@@ -637,8 +640,17 @@ def read_project(path: Path) -> Drawing:
                 operation_ids.add(oid)
                 requests.add(request)
         groups, sources = _project_metadata(data) if version >= 4 else ((), ())
-        grids = read_grid_rows(data["height_grids"]) if version == 6 else ()
-        drawing = Drawing(tuple(layers), tuple(entities), tuple(operations), groups, sources, grids)
+        grid_rows = data["height_grids"] if version >= 6 else []
+        grids = () if version < 6 or (version == 7 and grid_rows == []) else read_grid_rows(grid_rows)
+        roles = []
+        if version == 7:
+            rows = data["contour_roles"]
+            if type(rows) is not list or len(rows) > MAX_PROJECT_METADATA_ROWS:
+                raise ValueError("轮廓角色列表无效或超限。")
+            for row in rows:
+                _require_fields(row, {"entity_id", "role"})
+                roles.append((row["entity_id"], row["role"]))
+        drawing = Drawing(tuple(layers), tuple(entities), tuple(operations), groups, sources, grids, tuple(roles))
         validate_project_metadata(drawing)
         return drawing
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError, RecursionError) as error:
@@ -780,8 +792,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
         raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
     has_beziers = any(isinstance(item.geometry, BezierPath) for item in drawing.entities)
     has_grids = bool(drawing.height_grids)
-    metadata = has_grids or has_beziers or bool(drawing.groups or drawing.sources)
-    version = 6 if has_grids else 5 if has_beziers else 4 if metadata else (3 if drawing.cam_operations else 2)
+    has_roles = bool(drawing.contour_roles)
+    metadata = has_roles or has_grids or has_beziers or bool(drawing.groups or drawing.sources)
+    version = 7 if has_roles else 6 if has_grids else 5 if has_beziers else 4 if metadata else (3 if drawing.cam_operations else 2)
     data = {"schema_version": version,
             "units": PROJECT_UNITS, "layers": [layer.as_dict() for layer in drawing.layers],
             "entities": [item.as_dict() for item in drawing.entities]}
@@ -789,8 +802,11 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
     if metadata:
         data["groups"] = [group.as_dict() for group in drawing.groups]
         data["sources"] = [source.as_dict() for source in drawing.sources]
-    if has_grids:
+    if has_grids or has_roles:
         data["height_grids"] = [grid.as_project_row() for grid in drawing.height_grids]
+    if has_roles:
+        data["contour_roles"] = [{"entity_id": entity_id, "role": role}
+                                 for entity_id, role in drawing.contour_roles]
 
     if metadata or drawing.cam_operations:
         data["cam_operations"] = [

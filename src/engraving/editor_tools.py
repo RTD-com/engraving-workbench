@@ -4,11 +4,11 @@ from math import dist, isfinite
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFontComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QCheckBox, QComboBox, QDialogButtonBox, QFontComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QPlainTextEdit, QPushButton, QSpinBox, QWidget,
 )
 
-from .document import WorkbenchError
+from .document import CONTOUR_ROLES, WorkbenchError
 from .drawing_tools import DrawingTools
 from .geometry import MAX_EDIT_VERTICES, Polyline, Vertex, geometry_from_dict
 from .segments import is_closed, segments_of
@@ -35,7 +35,7 @@ class EditorTools:
         self.window._action(draw, "沿圆弧布字", self.add_arc_text)
         contours = edit.addMenu("轮廓")
         for title, callback in (
-            ("拼接", self.join), ("闭合", self.close), ("断口检查", self.inspect), ("编辑节点", self.edit_node),
+            ("拼接", self.join), ("闭合", self.close), ("断口检查", self.inspect), ("设置加工角色…", self.set_roles), ("编辑节点", self.edit_node),
             ("打断", self.break_path), ("分解", self.explode), ("修剪", lambda: self.cut(False)),
             ("延伸", lambda: self.cut(True)), ("圆角", lambda: self.corner(True)),
             ("倒角", lambda: self.corner(False)), ("偏移", self.offset), ("布尔运算", self.boolean),
@@ -70,14 +70,17 @@ class EditorTools:
             return []
         return selected
 
-    def _show(self, title, configure, *, preview=False, fit_preview=False):
+    def _show(self, title, configure, *, preview=False, fit_preview=False, preview_required=False):
         widgets = self.window._command_form(title)
         if widgets is None:
             return
         dialog, layout, form = widgets
         action = configure(dialog, form, self.commands.guard())
+        if preview_required:
+            dialog._repair_reset = action.clear
         self.window._command_buttons(dialog, layout, lambda: action(False),
-                                     preview=(lambda: action(True)) if preview else None, fit_preview=fit_preview)
+                                     preview=(lambda: action(True)) if preview else None, fit_preview=fit_preview,
+                                     preview_required=preview_required)
         dialog.open()
 
     @staticmethod
@@ -361,13 +364,41 @@ class EditorTools:
 
         pick_again()
 
+    def _repair_action(self, make_spec, guard):
+        token = None
+
+        def clear():
+            nonlocal token
+            token = None
+
+        def invoke(preview):
+            nonlocal token
+            spec = make_spec()
+            if preview:
+                result = self.commands.preview_contour_repair(spec, **guard)
+                token = result["confirmation_token"]
+                return result
+            if token is None:
+                raise WorkbenchError("PREVIEW_MISMATCH", "先预览并确认。")
+            return self.commands.confirm_contour_repair(spec, token, **guard)
+
+        invoke.clear = clear
+        return invoke
+
     def join(self):
-        selected = self._selection()
-        if selected:
-            self.window.parameters("拼接", [("端点容差", 0.01)],
-                                   lambda values, guard, **options: self.commands.join_contours(
-                                       selected, values[0], **guard, **options
-                                   ), preview=True)
+        selected = self._selection(2)
+        if not selected:
+            return
+
+        def configure(_dialog, form, guard):
+            tolerance = self._line(form, "端点容差 (mm)", 0.01)
+            close = QCheckBox("明确允许形成闭合轮廓")
+            form.addRow(close)
+            return self._repair_action(lambda: {
+                "operation": "join", "entity_ids": selected,
+                "tolerance_mm": float(tolerance.text()), "allow_close": close.isChecked(),
+            }, guard)
+        self._show("拼接", configure, preview=True, preview_required=True)
 
     def close(self):
         selected = self._selection(1, 1)
@@ -381,13 +412,69 @@ class EditorTools:
         selected = list(self.commands.document.selection or self.window.canvas.items_by_id)
         try:
             result = self.commands.inspect_contours(self.commands.document.id, selected)
-            marked = [row["point_mm"] for row in result["branches"] + result["unpaired_endpoints"]]
-            marked.extend(point for gap in result["gaps"] for point in gap["points_mm"])
-            self.window.canvas.mark_positions(marked)
-            self.window.status.setText(f"{len(result['open_entity_ids'])} 个开放轮廓 · "
-                                       f"{len(result['gaps'])} 处近端断口 · {len(result['branches'])} 个分叉端点")
         except WorkbenchError as error:
             self.window.show_error(error)
+            return
+        widgets = self.window._command_form("轮廓诊断")
+        if widgets is None:
+            return
+        dialog, layout, form = widgets
+        dialog.resize(620, 410)
+        dialog._diagnostic_marks = True
+        dialog.preview_hidden.connect(lambda: self.window._clear_form_preview(dialog))
+        labels = {"gap": "断口", "duplicate": "重复", "overlap": "重叠", "intersection": "相交或接触",
+                  "coincident_endpoint": "重合端点", "degenerate": "退化段"}
+        issues = result["issues"]
+        totals = "、".join(f"{labels[key]} {count}" for key, count in result["issue_counts"].items())
+        form.addRow(QLabel(totals or "指定线弧范围内未发现所检查的问题。"))
+        if result["unlisted_issue_count"]:
+            form.addRow(QLabel(f"另有 {result['unlisted_issue_count']} 处未逐条列出，请缩小选区。"))
+        rows = QListWidget()
+        rows.setObjectName("contourIssues")
+        for row in issues:
+            where = " / ".join(f"{entity_id} 第 {index} 段"
+                               for entity_id, index in zip(row["entity_ids"], row["segments"]))
+            points = " → ".join(f"({x:.6g}, {y:.6g})" for x, y in row["points_mm"])
+            item = QListWidgetItem(f"{labels[row['kind']]} · {points} mm · {where}")
+            item.setToolTip(where)
+            rows.addItem(item)
+        layout.addWidget(rows)
+
+        def mark(index):
+            if self.window._form_is_current(dialog):
+                points = issues[index]["points_mm"] if 0 <= index < len(issues) else [
+                    point for issue in issues for point in issue["points_mm"]]
+                self.window.canvas.mark_positions(points)
+
+        rows.currentRowChanged.connect(mark)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        mark(-1)
+        dialog.open()
+
+    def set_roles(self):
+        selected = self._selection()
+        if not selected:
+            return
+        labels = dict(zip(CONTOUR_ROLES, ("沿线", "区域", "外框", "忽略")))
+
+        def configure(_dialog, form, guard):
+            old = dict(self.commands.document.drawing.contour_roles)
+            previous = "、".join(f"{labels.get(role, '未分配')} {sum(old.get(e) == role for e in selected)}"
+                               for role in (None, *CONTOUR_ROLES) if any(old.get(e) == role for e in selected))
+            form.addRow("选区原角色", QLabel(previous))
+            role = self._choice(form, "指定角色", [("先选择角色", ""), *[(label, key) for key, label in labels.items()],
+                                                      ("清除角色", None)])
+
+            def apply(_preview):
+                if role.currentData() == "":
+                    raise WorkbenchError("INVALID_ARGUMENT", "请选择一种角色或明确清除。")
+                return self.commands.set_contour_roles(
+                    [{"entity_id": e, "role": role.currentData()} for e in selected], **guard)
+            return apply
+
+        self._show("设置轮廓加工角色", configure)
 
     def edit_node(self):
         selected = self._selection(1, 1)
@@ -484,15 +571,20 @@ class EditorTools:
             else:
                 position = self._point(dialog, form, guard, "移除段内一点", ("", ""))
 
-            def apply(preview):
+            def args():
                 key = target.currentData()
-                edges = [candidate for candidate in selected if candidate != key]
-                if extend:
-                    return self.commands.extend_contour(key, edges, endpoint.currentData(), preview=preview, **guard)
-                return self.commands.trim_contour(key, edges, position(), preview=preview, **guard)
+                return key, [candidate for candidate in selected if candidate != key]
 
-            return apply
-        self._show("延伸" if extend else "修剪", configure, preview=True)
+            if extend:
+                return lambda preview: self.commands.extend_contour(
+                    *args(), endpoint.currentData(), preview=preview, **guard)
+
+            def spec():
+                target_id, edges = args()
+                return dict(operation="trim", entity_id=target_id, boundary_ids=edges, point_mm=position())
+
+            return self._repair_action(spec, guard)
+        self._show("延伸" if extend else "修剪", configure, preview=True, preview_required=not extend)
 
     def corner(self, rounded):
         selected = self._selection(1, 2)
@@ -535,12 +627,13 @@ class EditorTools:
             keep = QCheckBox("保留原件")
             keep.setChecked(True)
             form.addRow(keep)
-            return lambda preview: self.commands.offset_contours(
-                selected, float(distance.text()), side.currentData(), join=join.currentData(),
-                side_point_mm=picked() if side.currentData() == "point" else None, keep_original=keep.isChecked(),
-                preview=preview, **guard
-            )
-        self._show("偏移", configure, preview=True)
+            return self._repair_action(lambda: {
+                "operation": "offset", "entity_ids": selected, "distance_mm": float(distance.text()),
+                "side": side.currentData(), "join": join.currentData(),
+                "side_point_mm": picked() if side.currentData() == "point" else None,
+                "keep_original": keep.isChecked(),
+            }, guard)
+        self._show("偏移", configure, preview=True, preview_required=True)
 
     def boolean(self):
         selected = self._selection(2)

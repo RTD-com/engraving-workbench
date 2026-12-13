@@ -1272,8 +1272,34 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def inspect_contours(entity_ids: list[str], document_id: str,
                          tolerance_mm: StrictFloat = 0.01) -> dict[str, Any]:
-        """检查开放轮廓的近端断口、分叉和未连接端点。"""
+        """只读定位断口、分叉和不相连的端点，以及有限线弧的交叉、重复、重叠和重合端点。"""
         return call("inspect_contours", entity_ids=entity_ids, document_id=document_id, tolerance_mm=tolerance_mm)
+
+    @server.strict_tool
+    def preview_contour_repair(spec: dict[str, Any], document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """预览拼接、修剪或偏移，不写工程；返回与参数、几何、文档版本及桌面选区绑定的确认令牌。"""
+        return call("preview_contour_repair", spec=spec, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_contour_repair(spec: dict[str, Any], confirmation_token: str, document_id: str,
+                               expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """明确确认同一份修整预览；改图或改选区后旧令牌失效。"""
+        return call("confirm_contour_repair", spec=spec, confirmation_token=confirmation_token,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def list_contour_roles(document_id: str, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+                           limit: StrictInt = 50) -> dict[str, Any]:
+        """分页查看明确已分配的轮廓角色，不从图层名称或位置推断。"""
+        return call("list_contour_roles", document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
+    def set_contour_roles(assignments: list[dict[str, Any]], document_id: str,
+                          expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """按实体 ID 明确分配 on_line/region/outline/ignore；role 为 null 时清除，不生成加工工序。"""
+        return call("set_contour_roles", assignments=assignments, document_id=document_id,
+                    expected_revision=expected_revision)
 
     @server.strict_tool
     def cam_inspect(entity_ids: list[str], document_id: str, expected_revision: NonNegativeInt,

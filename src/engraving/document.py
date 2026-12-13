@@ -58,6 +58,7 @@ class CamOperation:
 type AffineXY = tuple[float, float, float, float, float, float]
 IDENTITY_XY: AffineXY = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
 MAX_PROJECT_METADATA_ROWS = 4096
+CONTOUR_ROLES = ("on_line", "region", "outline", "ignore")
 PROJECT_UNITS = "mm"
 
 
@@ -98,6 +99,7 @@ class Drawing:
     groups: tuple[DrawingGroup, ...] = ()
     sources: tuple[DrawingSource, ...] = ()
     height_grids: tuple[HeightGrid, ...] = ()
+    contour_roles: tuple[tuple[str, str], ...] = ()
 
     def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
                            to_project_mm: AffineXY = IDENTITY_XY) -> "Drawing":
@@ -139,11 +141,22 @@ def validate_project_metadata(drawing: Drawing) -> None:
     if (type(drawing.groups) is not tuple or type(drawing.sources) is not tuple
             or max(len(drawing.groups), len(drawing.sources)) > MAX_PROJECT_METADATA_ROWS):
         raise ValueError("分组或来源列表无效或超出数量限制。")
-    if not drawing.groups and not drawing.sources:
+    roles = drawing.contour_roles
+    if type(roles) is not tuple or len(roles) > MAX_PROJECT_METADATA_ROWS:
+        raise ValueError("轮廓角色列表无效或超限。")
+    if not (drawing.groups or drawing.sources or roles):
         return
     live = {entity.id for entity in drawing.entities}
     if len(live) != len(drawing.entities):
-        raise ValueError("实体 ID 重复，不能绑定分组或来源。")
+        raise ValueError("实体 ID 重复，不能绑定分组、来源或角色。")
+    assigned = set()
+    for assignment in roles:
+        if type(assignment) is not tuple or len(assignment) != 2:
+            raise ValueError("轮廓角色需要一个实体 ID 和一个角色。")
+        entity_id, role = assignment
+        if type(entity_id) is not str or entity_id not in live or entity_id in assigned or role not in CONTOUR_ROLES:
+            raise ValueError("轮廓角色的引用或取值无效，或实体被重复分配。")
+        assigned.add(entity_id)
     parents, grouped = {}, set()
     for group in drawing.groups:
         if not isinstance(group, DrawingGroup) or not _metadata_id(group.id) or group.id in parents:
@@ -188,7 +201,8 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
     # silently. Historical toolpath refs are intentionally not pruned.
     inherited_groups = bool(previous.groups) and previous.groups is edited.groups
     inherited_sources = bool(previous.sources) and previous.sources is edited.sources
-    if previous.entities is not edited.entities and (inherited_groups or inherited_sources):
+    inherited_roles = bool(previous.contour_roles) and previous.contour_roles is edited.contour_roles
+    if previous.entities is not edited.entities and (inherited_groups or inherited_sources or inherited_roles):
         removed = {e.id for e in previous.entities}.difference(e.id for e in edited.entities)
         if removed:
             def prune(rows):
@@ -196,10 +210,12 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
                              if removed.intersection(row.entity_ids) else row for row in rows)
 
             edited = replace(edited, groups=prune(edited.groups) if inherited_groups else edited.groups,
-                             sources=prune(edited.sources) if inherited_sources else edited.sources)
+                             sources=prune(edited.sources) if inherited_sources else edited.sources,
+                             contour_roles=tuple(row for row in edited.contour_roles if row[0] not in removed)
+                             if inherited_roles else edited.contour_roles)
     if (edited.groups is not previous.groups or edited.sources is not previous.sources
-            or edited.height_grids is not previous.height_grids
-            or (edited.height_grids and edited.entities is not previous.entities)):
+            or edited.height_grids is not previous.height_grids or edited.contour_roles is not previous.contour_roles
+            or ((edited.height_grids or edited.contour_roles) and edited.entities is not previous.entities)):
         validate_project_metadata(edited)
     return edited
 
@@ -211,10 +227,21 @@ class Document:
         self.revision = 0
         self.source_path = source_path
         self.project_path = project_path
-        self.selection: tuple[str, ...] = ()
+        self._selection: tuple[str, ...] = ()
+        self.selection_epoch = 0
         self._saved = drawing
         self._history = [drawing]
         self._index = 0
+
+    @property
+    def selection(self) -> tuple[str, ...]:
+        return self._selection
+
+    @selection.setter
+    def selection(self, value: tuple[str, ...]) -> None:
+        if self._selection != value:
+            self._selection = value
+            self.selection_epoch += 1
 
     @property
     def drawing(self) -> Drawing:
