@@ -284,7 +284,9 @@ class WorkbenchWindow(QMainWindow):
         import_dxf = self._action(file_menu, "导入 DXF", self.import_dxf, "Ctrl+I", icon="import")
         self._action(file_menu, "预检 DXF…", self.preflight_dxf)
         self._action(file_menu, "导入 JDP 5.21", self.import_jdp)
+        self._action(file_menu, "JDP 5.21：仅导入二维设计…", self.import_jdp_design_only)
         self._action(file_menu, "预检 JDP 5.21…", self.preflight_jdp, switch=False)
+        self._action(file_menu, "检查 JDP 图层与参考区段…", self.inspect_jdp_sections, switch=False)
         export_dxf = self._action(file_menu, "导出 DXF", self.export, "Ctrl+E", icon="export")
         self._action(file_menu, "按图层导出 DXF", lambda: self.export_layers())
         self._action(file_menu, "导入图片描线…", self.open_trace_image)
@@ -765,18 +767,37 @@ class WorkbenchWindow(QMainWindow):
             text = _jdp_preflight_text(self.commands.preflight_jdp(source))
         except WorkbenchError as error:
             text = f"预检未完成，未导入。\n{error.code}：{error}"
+        self._jdp_read_only_report(source, "JDP 5.21 导入预检", text, prefix="jdpPreflight")
 
+    def inspect_jdp_sections(self):
+        filename, _ = QFileDialog.getOpenFileName(self, "检查 JDP 图层与参考区段",
+                                                   str(self.workspace), "JDP (*.jdp)")
+        if not filename:
+            return
+        source = Path(filename)
+        try:
+            report = self.commands.inspect_jdp_sections(source)
+            rows = [f"二维对象 {report['planar_count']} · 分组 {report['group_count']}",
+                    f"浮雕 {report['relief_count']} · 已有路径 {report['reference_path_count']}",
+                    "仅检查区段边界。不引入已有路径，不表示整份图纸可导入。", ""]
+            rows.extend(f"{row['name']}：{row['top_level_objects']} 个顶层记录" for row in report["layers"])
+            text = "\n".join(rows)
+        except WorkbenchError as error:
+            text = f"检查未完成，未导入。\n{error.code}：{error}"
+        self._jdp_read_only_report(source, "JDP 图层与参考区段", text, prefix="jdpSections")
+
+    def _jdp_read_only_report(self, source, title, text, *, prefix):
         # A read-only report must not cancel a pending canvas pick or clear its preview.
-        dialog = QDialog(self, objectName="jdpPreflightDialog")
+        dialog = QDialog(self, objectName=prefix + "Dialog")
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        dialog.setWindowTitle("JDP 5.21 导入预检")
+        dialog.setWindowTitle(title)
         dialog.resize(660, 500)
         layout = QVBoxLayout(dialog)
-        name = QLabel(source.name, objectName="jdpPreflightFile")
+        name = QLabel(source.name, objectName=prefix + "File")
         name.setTextFormat(Qt.TextFormat.PlainText)
         name.setWordWrap(True)
         layout.addWidget(name)
-        report = QPlainTextEdit(objectName="jdpPreflightReport")
+        report = QPlainTextEdit(objectName=prefix + "Report")
         report.setReadOnly(True)
         report.setPlainText(text)
         layout.addWidget(report)
@@ -793,6 +814,22 @@ class WorkbenchWindow(QMainWindow):
         filename, _ = QFileDialog.getOpenFileName(self, "导入 JDP 5.21", str(self.workspace), "JDP (*.jdp)")
         if filename:
             self.load_jdp(filename, guard)
+
+    def import_jdp_design_only(self):
+        if not self._permit_replace():
+            return
+        guard = self.commands.guard()
+        filename, _ = QFileDialog.getOpenFileName(self, "JDP 5.21：仅导入二维设计",
+                                                   str(self.workspace), "JDP (*.jdp)")
+        if not filename:
+            return
+        try:
+            result = self.commands.import_jdp_design_only(filename, **guard)["jdp_import"]
+            self.status.setText(f"已导入 {result['imported_planar_count']} 个二维对象；"
+                                f"未导入 {result['omitted_relief_count']} 个浮雕、"
+                                f"{result['omitted_recorded_path_count']} 条已有路径。")
+        except WorkbenchError as error:
+            self.show_error(error)
 
     def load_jdp(self, filename, guard, source_unit=None):
         try:
