@@ -12,6 +12,7 @@ from .geometry import Point, Polyline, Vertex, number, point, positive_radius, v
 _FONT_PIXELS = 1024
 _CHORD_ERROR_MM = 0.005
 _MAX_VERTICES = 250_000
+_MAX_SPACING_PIXELS = 16_384
 
 
 def _path_contours(path: QPainterPath, scale: float, remaining: int) -> Iterator[list[Point]]:
@@ -50,14 +51,22 @@ def _path_contours(path: QPainterPath, scale: float, remaining: int) -> Iterator
         yield points
 
 
-def text_contours(text: str, font_family: str, height_mm: float, baseline_mm: Point) -> tuple[Polyline, ...]:
-    """Use height_mm as the font's nominal em size and baseline_mm as the pen origin."""
+def text_contours(text: str, font_family: str, height_mm: float, baseline_mm: Point, *,
+                  alignment: str = "left", letter_spacing_mm: float = 0) -> tuple[Polyline, ...]:
+    """Shape one line with a nominal em height and anchor its typographic advance."""
     if (not isinstance(text, str) or not text.strip()
             or any(category(character) in {"Cc", "Cs", "Zl", "Zp"} for character in text)):
         raise ValueError("请输入一行文字。")
     if not isinstance(font_family, str) or not font_family.strip():
         raise ValueError("请选择本机字体。")
-    scale = positive_radius(height_mm) / _FONT_PIXELS
+    if alignment not in ("left", "center", "right"):
+        raise ValueError("文字对齐必须是左对齐、居中或右对齐。")
+    spacing = number(letter_spacing_mm)
+    height = positive_radius(height_mm)
+    scale = height / _FONT_PIXELS
+    if scale == 0 or not 0 <= spacing <= 16 * height:
+        raise ValueError("附加字距必须非负，且不超过字高的 16 倍。")
+    spacing_pixels = min(spacing / scale, _MAX_SPACING_PIXELS)
     baseline_x, baseline_y = point(baseline_mm)
     if not isinstance(QGuiApplication.instance(), QGuiApplication):
         raise ValueError("文字轮廓需要在图形应用中生成。")
@@ -69,6 +78,8 @@ def text_contours(text: str, font_family: str, height_mm: float, baseline_mm: Po
     font.setPixelSize(_FONT_PIXELS)
     font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
     font.setStyleStrategy(QFont.StyleStrategy.NoFontMerging | QFont.StyleStrategy.PreferOutline)
+    if spacing:
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, spacing_pixels)
 
     layout = QTextLayout(text, font)
     options = QTextOption()
@@ -79,6 +90,9 @@ def text_contours(text: str, font_family: str, height_mm: float, baseline_mm: Po
     line.setLineWidth(1e9)
     layout.endLayout()
     baseline = line.y() + line.ascent()
+    if alignment != "left":
+        advance = number(line.horizontalAdvance() * scale)
+        baseline_x = number(baseline_x - advance / (2 if alignment == "center" else 1))
     original_characters = {}
     offset = 0
     for character in text:
