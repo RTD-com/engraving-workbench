@@ -63,7 +63,13 @@ def _depth_at(t: float, fractions: list[float], depths: list[float]) -> float:
         return depths[i]
     if depths[i] == depths[i + 1]:
         return depths[i]
-    progress = (t - fractions[i]) / (fractions[i + 1] - fractions[i])
+    # Measure the smaller weight directly. Subtracting a rounded progress
+    # from one can turn a positive taper into zero or flip a width decision.
+    left, right = fractions[i], fractions[i + 1]
+    if right - t < t - left:
+        remaining = (right - t) / (right - left)
+        return remaining * depths[i] + (1 - remaining) * depths[i + 1]
+    progress = (t - left) / (right - left)
     return (1 - progress) * depths[i] + progress * depths[i + 1]
 
 

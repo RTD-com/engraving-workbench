@@ -121,6 +121,13 @@ async def exercise_line_depth(test, request, root):
 
 
 class LineDepthProfileTests(unittest.TestCase):
+    def test_falling_depth_stays_positive_until_the_zero_anchor(self):
+        t = nextafter(1., 0.)
+        profile = inspect_line(Line(tuple(A), tuple(B)), work_origin_mm=ORIGIN,
+                               anchors=anchors((0, 1), (.3, 1), (1, 0)), sample_fractions=[t])
+        self.assertEqual(profile["samples"][0]["depth_mm"], (1 - t) / .7)
+        self.assertEqual(profile["anchors"][-1]["depth_mm"], 0)
+
     def test_analytic_depth_through_mcp_and_no_writes(self):
         with TemporaryDirectory() as folder:
             ws = Path(folder).resolve()

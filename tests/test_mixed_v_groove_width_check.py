@@ -125,6 +125,16 @@ async def exercise_mixed_v_groove_width_check(test, request, root):
     test.assertAlmostEqual(rev["checks"][0]["signed_width_error_mm"], mid["signed_width_error_mm"], delta=1e-14)
     test.assertTrue(all(s["arc"]["sweep_deg"]<0 for s in rev["segments"] if "arc" in s))
 
+    # At 90 degrees the ideal width is twice the depth. On the 3/4-length
+    # falling ramp, points 1/256 and 1/512 before zero are exactly 1/96
+    # and 1/192 mm wide. Neither tolerance boundary is a pass or a failure.
+    taper = dict(cone=CONE | {"tip_flat_diameter_mm": 0, "included_angle_deg": 90},
+                 anchors=anchors((0, 1), (1/8, 1), (7/8, 0), (1, 0)),
+                 checks=checks((7/8 - 1/256, 1/96 + .01, .01), (7/8 - 1/512, 1/192 + .01, .01)))
+    edge = await ok(TOOL, **(params | taper))
+    test.assertEqual([row["decision"] for row in edge["checks"]], ["numeric_boundary"] * 2)
+    test.assertEqual(edge["decision"], "numeric_boundary")
+
     for code, change in (
         ("V_GROOVE_TARGET_WIDTH_OUT_OF_RANGE", dict(checks=checks((0,nextafter(.4,0),.1)))),
         ("V_GROOVE_TARGET_WIDTH_OUT_OF_RANGE", dict(checks=checks((1,nextafter(6,7),.1)))),
