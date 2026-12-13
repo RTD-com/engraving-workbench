@@ -87,6 +87,31 @@ class DrillAuditReportTests(unittest.TestCase):
                                     edge_margins_mm={"left": x-radius, "bottom": y-radius,
                                                      "right": 60-x-radius, "top": 40-y-radius})
 
+    def test_readback_uses_preview_center_tolerance_in_work_coordinates(self):
+        spec = SPEC | {"max_stepdown_mm": 3}
+        c = self.source
+        args = {"entity_ids": self.ids, "spec": spec, **c.guard()}
+        c.cam_export_audit_json(self.path, **args, plan_hash=c.cam_preview(**args)["plan_hash"])
+        report = json.loads(self.path.read_bytes())
+        before = self.reader.get_document()
+        # A diagonal may be longer than 1e-8 mm with both components below it.
+        for dx, dy, duplicate in ((5e-9, 0, True), (4e-9, 4e-9, True), (8e-9, 8e-9, False)):
+            with self.subTest(dx=dx, dy=dy):
+                other = c.create_circle((20 + dx, 15 + dy), 2, **c.guard())["entity_id"]
+                ids = [self.ids[1], other]
+                self.reanchor_last_hole(report["levels"][0]["paths"][-1], 10 + dx, 10 + dy)
+                payload = json.dumps(report).encode()
+                self.path.write_bytes(payload)
+                if duplicate:
+                    self.assert_code("DRILL_DUPLICATE_CENTER", c.cam_preview, ids, spec, **c.guard())
+                    reason = self.assert_code("INVALID_AUDIT_REPORT", self.reader.cam_verify_audit_json, self.path)
+                    self.assertIn("重复孔心", reason)
+                else:
+                    c.cam_preview(ids, spec, **c.guard())
+                    self.assertEqual(self.reader.cam_verify_audit_json(self.path)["path_count"], 2)
+                self.assertEqual(self.path.read_bytes(), payload)
+                self.assertEqual(self.reader.get_document(), before)
+
     def test_verifier_rejects_wrong_roles_motions_and_hole_order(self):
         self.source.cam_export_audit_json(self.path, **self.args())
         baseline = json.loads(self.path.read_bytes())

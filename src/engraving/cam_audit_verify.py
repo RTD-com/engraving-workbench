@@ -8,6 +8,7 @@ from math import cos, dist, fsum, hypot, isclose, isfinite, radians, sin, sqrt, 
 from pathlib import Path
 import re
 
+from .cam import _has_duplicate_centers
 from .cam_audit import (AUDIT_MODES, CIRCLE_ISLAND_REPORT_VERSION, CUTOUT_AUDIT_MODES, DRILL_MODE,
                         DRILL_SWEEP_BASIS, MAX_REPORT_ROWS, PLAIN_RECTANGLE_MODE, PLAIN_ROUND_MODE,
                         SCAN_AUDIT_MODES, TWO_ISLAND_REPORT_VERSION, _stock_sweep, drill_footprint_sweep)
@@ -672,7 +673,10 @@ def validate_report(report) -> dict:
             entries.append(entry)
             path_count += 1
         if signature is None:
-            if circular:
+            if drilling:
+                # Subsequent layers must repeat the same XY signature exactly.
+                _require(not _has_duplicate_centers(seen_holes), label, "同一深度层重复孔心。")
+            elif circular:
                 _check_round_scan([entry[-1] for entry in entries], label)
             elif mode in CUTOUT_AUDIT_MODES:
                 _check_cutout_scan([entry[-1] for entry in entries], mode, label)
