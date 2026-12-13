@@ -149,6 +149,38 @@ class PartMeasurementVerifyTests(unittest.TestCase):
                   patch.object(commands, "_changed", side_effect=no_access)):
                 asyncio.run(exercise_measurement_verify(self, request, root))
 
+    def test_repeated_measurements_must_agree_on_source_geometry(self):
+        source, reader = Commands(), Commands()
+        board = source.create_polyline([(0, 0), (100, 0), (100, 60), (0, 60)], True,
+                                       **source.guard())["entity_id"]
+        pair = [source.create_circle((x, 15), 5, **source.guard())["entity_id"] for x in (15, 85)]
+        rows = [check_row("width", "rectangle_width", [board], 100.1),
+                check_row("height", "rectangle_height", [board], 59.9),
+                check_row("ab", "circle_center_distance", pair, 70),
+                check_row("ba", "circle_center_distance", pair[::-1], 70.2, 0.25)]
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / ("repeat" + SUFFIX)
+            receipt = source.save_part_measurement_report(path, units="mm", checks=rows, **source.guard())
+            before = reader.get_document()
+            checked = reader.verify_part_measurement_report(path, receipt["sha256"])
+            self.assertTrue(checked["all_passed"])
+            original = path.read_bytes()
+            for i, changes in (
+                (1, {"kind": "rectangle_width"}),  # One width cannot be both 60 and 100.
+                (1, {"kind": "circle_diameter"}),  # A rectangle cannot also be a circle.
+                (3, {"nominal_mm": 80, "observed_mm": 80.2}),  # Direction cannot change distance.
+            ):
+                with self.subTest(changes=changes):
+                    report = json.loads(original)
+                    report["checks"][i].update(changes)
+                    payload = json.dumps(report).encode()
+                    path.write_bytes(payload)
+                    with self.assertRaises(WorkbenchError) as caught:
+                        reader.verify_part_measurement_report(path)
+                    self.assertEqual(caught.exception.code, "INVALID_MEASUREMENT_REPORT")
+                    self.assertEqual(path.read_bytes(), payload)
+                    self.assertEqual(reader.get_document(), before)
+
     def test_rejects_forged_rows_counts_and_noncanonical_numbers(self):
         sample, _ = synthetic_reports()
         valid = json.loads(sample)

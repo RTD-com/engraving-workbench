@@ -11,7 +11,7 @@ from stat import S_ISREG
 from .document import WorkbenchError
 from .part_measurements import (
     CENTER_DISTANCE, KINDS, MAX_ENTITY_ID_LENGTH, MAX_LENGTH_MM, MAX_MEASUREMENT_CHECKS,
-    MAX_TOLERANCE_MM, MIN_LENGTH_MM,
+    MAX_TOLERANCE_MM, MIN_LENGTH_MM, RECTANGLE_KINDS,
 )
 from .storage import MAX_PART_MEASUREMENT_REPORT_BYTES, validate_part_measurement_report_filename
 
@@ -189,7 +189,16 @@ def verify_part_measurement_report(path: Path, expected_sha256: str | None = Non
     with localcontext(Context(prec=64)):
         rows = [_check_row(row, index, seen) for index, row in enumerate(original, start=1)]
     counts = dict.fromkeys(STATUSES, 0)
-    for row in rows:
+    shapes, nominals = {}, {}
+    for index, row in enumerate(rows, start=1):
+        # Repeat readings may differ; their underlying design cannot change
+        # within one revision. Reversing a pair of circles preserves distance.
+        kind, ids = row["kind"], row["entity_ids"]
+        shape = "rectangle" if kind in RECTANGLE_KINDS else "circle"
+        for identifier in ids:
+            _require(shapes.setdefault(identifier, shape) == shape, f"第 {index} 项的图形类型与前项冲突。")
+        key, nominal = (kind, tuple(sorted(ids))), row["nominal_mm"]
+        _require(nominals.setdefault(key, nominal) == nominal, f"第 {index} 项的标称尺寸与前项冲突。")
         counts[row["status"]] += 1
     all_passed = counts["pass"] == len(rows)
     _require(data["counts"] == counts and data["all_passed"] == all_passed, "量测记录汇总与复算不符。")
