@@ -78,6 +78,8 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 MCP 的 `cam_inspect` 可只读预检矩形口袋选区，先返回外框，再按 ID 返回圆岛。
 
+「凸多边形口袋：无岛」选择一条 3 至 128 个顶点的严格凸闭合直边多段线。MCP 和 CLI 使用 `convex_pocket` 与 `stepover_mm`。不接受弧段、自交或共线顶点。
+
 圆环口袋选两个同心圆。在「加工 → 二维刀路预览」选择「圆环口袋：同心圆」，较小的圆作为岛。MCP 和 CLI 使用 `annular_pocket` 与 `stepover_mm`。
 
 圆形口袋只选一个圆。在「加工 → 二维刀路预览」中选择「圆形口袋：无岛」，设置刀径和步距后计算。MCP 和 CLI 使用 `round_pocket` 模式与 `stepover_mm` 参数。
