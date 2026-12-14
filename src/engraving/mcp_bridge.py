@@ -14,6 +14,7 @@ from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
 from .eng_reference import ENG_MAX_BLOCKS, ENG_MAX_MOTION_OFFSET, ENG_PAGE
 from .geometry import MAX_EDIT_VERTICES
+from .selection_candidates import MAX_CANDIDATES, MAX_CHOICES, MAX_LAYER_CHARS, EntityType, LayerState, Role, SourceScope
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT
@@ -56,6 +57,17 @@ type GroupPageLimit = Annotated[StrictInt, Field(ge=1, le=ENTITY_PAGE_LIMIT)]
 type FiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
 type DraftingXY = Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)]
 type PolylineVertexInput = Annotated[list[FiniteFloat], Field(min_length=2, max_length=3)]
+
+
+class SelectionCandidateQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope: SourceScope
+    layer_state: LayerState = "visible"
+    layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_LAYER_CHARS)] | None = None
+    entity_type: EntityType | None = None
+    role: Role | None = None
+    group_id: DraftingId | None = None
+    entity_id: DraftingId | None = None
 
 
 class LineEditInput(BaseModel):
@@ -841,6 +853,35 @@ def make_server(workspace: Path) -> MCPServer:
     def get_selection(document_id: str) -> dict[str, Any]:
         """读取当前画布的选区及对象 ID、类型。"""
         return call("get_selection", document_id=document_id)
+
+    @server.strict_tool
+    def query_selection_candidates(query: SelectionCandidateQuery, document_id: StrictStr,
+                                   expected_revision: NonNegativeInt, limit: GroupPageLimit = 50) -> dict[str, Any]:
+        """以明确范围和精确过滤按图纸顺序读取候选，不会选中任何对象。"""
+        return call("query_selection_candidates", query=query.model_dump(exclude_none=True, exclude_unset=True),
+                    document_id=document_id, expected_revision=expected_revision, limit=limit)
+
+    @server.strict_tool
+    def read_selection_candidates(
+        query: SelectionCandidateQuery, candidate_hash: StrictStr, document_id: StrictStr,
+        expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+        offset: Annotated[StrictInt, Field(ge=0, le=MAX_CANDIDATES)] = 0, limit: GroupPageLimit = 50,
+    ) -> dict[str, Any]:
+        """在相同工程、修订、选区代数和候选摘要下读取候选分页。"""
+        return call("read_selection_candidates", query=query.model_dump(exclude_none=True, exclude_unset=True),
+                    candidate_hash=candidate_hash, document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def confirm_selection_candidates(
+        query: SelectionCandidateQuery, entity_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_CHOICES)],
+        candidate_hash: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+        expected_selection_epoch: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """明确确认候选 ID，按给定次序仅替换当前选区；不会改图、历史、刀路或文件。"""
+        return call("confirm_selection_candidates", query=query.model_dump(exclude_none=True, exclude_unset=True),
+                    entity_ids=entity_ids, candidate_hash=candidate_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
 
     @server.strict_tool
     def list_entities(document_id: str, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,

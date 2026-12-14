@@ -21,7 +21,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, eng_reference_compare, eng_write_preflight, machining_setup, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, eng_reference_compare, eng_write_preflight, machining_setup, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -62,6 +62,7 @@ FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
+    "query_selection_candidates", "read_selection_candidates", "confirm_selection_candidates",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
     "preview_relief_finishing", "preview_relief_process", "cam_commit_relief_process", "cam_read_relief_process",
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
@@ -963,6 +964,76 @@ class Commands:
         return {"document_id": doc.id, "revision": doc.revision,
                 "count": len(entities), "entities": entities}
 
+    def _candidate_context(self, document_id: str, expected_revision: int,
+                           selection_epoch: int | None = None) -> Document:
+        doc = self._write_guard(document_id, expected_revision)
+        if selection_epoch is not None and doc.selection_epoch != selection_epoch:
+            raise WorkbenchError("STALE_SELECTION", "选区已经改变，请重新读取候选。")
+        return doc
+
+    def _selection_candidates_snapshot(self, query: dict, document_id: str, expected_revision: int,
+                                       *, expected_selection_epoch: int | None = None) -> selection_candidates.Snapshot:
+        doc = self._candidate_context(document_id, expected_revision, expected_selection_epoch)
+        context = selection_candidates.Context(doc.id, doc.revision, doc.selection_epoch)
+        drawing, selection = doc.drawing, doc.selection
+        normalized = selection_candidates.parameters(query)
+        if normalized.layer is not None:
+            normalized = replace(normalized, layer=self._find_layer(doc, normalized.layer).name)
+        members = None if normalized.group_id is None else self._drawing_group_members(doc, normalized.group_id)
+        snapshot = selection_candidates.build(drawing, selection, normalized, context, members)
+        self._candidate_context(document_id, expected_revision, context.selection_epoch)
+        return snapshot
+
+    @staticmethod
+    def _candidate_page_arguments(offset, limit):
+        if (type(offset) is not int or not 0 <= offset <= selection_candidates.MAX_CANDIDATES
+                or type(limit) is not int or not 1 <= limit <= ENTITY_PAGE_LIMIT):
+            raise WorkbenchError("INVALID_ARGUMENT", "须给有效候选偏移和每页 1 至 100 个结果。")
+
+    def query_selection_candidates(self, query: dict, document_id: str, expected_revision: int, *,
+                                   limit: int = 50) -> dict:
+        self._candidate_page_arguments(0, limit)
+        return self._selection_candidates_snapshot(query, document_id, expected_revision).page(0, limit)
+
+    def _validated_selection_candidates(self, query: dict, candidate_hash: str, document_id: str,
+                                        expected_revision: int, expected_selection_epoch: int) -> selection_candidates.Snapshot:
+        self._write_guard(document_id, expected_revision)
+        if (type(expected_selection_epoch) is not int or expected_selection_epoch < 0
+                or not selection_candidates.valid_hash(candidate_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "须给出候选摘要和非负整数选区代数。")
+        snapshot = self._selection_candidates_snapshot(query, document_id, expected_revision,
+                                                       expected_selection_epoch=expected_selection_epoch)
+        if snapshot.candidate_hash != candidate_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "查询或候选与原摘要不符，请重新读取候选。")
+        return snapshot
+
+    def read_selection_candidates(self, query: dict, candidate_hash: str, document_id: str, expected_revision: int,
+                                  expected_selection_epoch: int, *, offset: int = 0, limit: int = 50) -> dict:
+        self._candidate_page_arguments(offset, limit)
+        snapshot = self._validated_selection_candidates(
+            query, candidate_hash, document_id, expected_revision, expected_selection_epoch)
+        return snapshot.page(offset, limit)
+
+    def confirm_selection_candidates(self, query: dict, entity_ids: list[str], candidate_hash: str, document_id: str,
+                                      expected_revision: int, expected_selection_epoch: int) -> dict:
+        """Replace only the drawing selection with the explicitly confirmed IDs."""
+        selection_candidates.choices(entity_ids)
+        requested = tuple(entity_ids)
+        snapshot = self._validated_selection_candidates(
+            query, candidate_hash, document_id, expected_revision, expected_selection_epoch)
+        doc = self._candidate_context(document_id, expected_revision, expected_selection_epoch)
+        entities = self._entities(doc, requested)
+        self._require_editable(doc, entities)
+        eligible = {row.entity_id for row in snapshot.rows if row.visible and not row.locked}
+        if any(key not in eligible for key in requested):
+            raise WorkbenchError("NOT_SELECTION_CANDIDATE", "所选 ID 不在这次候选范围内，不能更改选区。")
+        self._candidate_context(document_id, expected_revision, expected_selection_epoch)
+        changed = requested != doc.selection
+        if changed:
+            self.select_entities(list(requested))
+        return {"document_id": doc.id, "revision": doc.revision, "selection_epoch": doc.selection_epoch,
+                "entity_ids": list(doc.selection), "changed": changed}
+
     def list_entities(self, document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50,
                       layer: str | None = None) -> dict:
         """Bounded inventory in drawing order, independent of the desktop selection."""
@@ -1054,8 +1125,7 @@ class Commands:
             self._changed()
         return {**self.get_document(), "group": self._group_summary(group), "changed": changed}
 
-    def select_drawing_group(self, group_id: str, *, document_id: str, expected_revision: int) -> dict:
-        doc = self._write_guard(document_id, expected_revision)
+    def _drawing_group_members(self, doc: Document, group_id: str) -> set[str]:
         group = self._drawing_group(doc, group_id)
         children = {}
         for row in doc.drawing.groups:
@@ -1065,6 +1135,11 @@ class Commands:
             row = todo.pop()
             member_ids.update(row.entity_ids)
             todo.extend(children.get(row.id, ()))
+        return member_ids
+
+    def select_drawing_group(self, group_id: str, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        member_ids = self._drawing_group_members(doc, group_id)
         visible_layers = {layer.name.casefold() for layer in doc.drawing.layers if layer.visible}
         selection = [item.id for item in doc.drawing.entities
                      if item.id in member_ids and item.layer.casefold() in visible_layers]
