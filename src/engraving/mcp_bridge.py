@@ -42,7 +42,7 @@ type JdpIndex = Annotated[StrictInt, Field(ge=0, le=JDP_PAGE_INDEX)]
 type JdpLimit = Annotated[StrictInt, Field(ge=1, le=JDP_PAGE_LIMIT)]
 type CamMode = Literal["on_line", "closed_profile", "pocket_raster", "round_pocket",
                        "annular_pocket", "eccentric_pocket", "convex_pocket", "notched_pocket",
-                       "corner_pocket", "drill_points", "cutout_island_pocket", "nested_cutout_pocket"]
+                       "corner_pocket", "drill_points", "cutout_island_pocket", "nested_cutout_pocket", "slanted_pocket"]
 
 
 type DepthFraction = Annotated[StrictFloat, Field(ge=0, le=1, allow_inf_nan=False)]
