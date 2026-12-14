@@ -458,6 +458,38 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
 
     @server.strict_tool
+    def cam_commit_relief_process(grid_id: DraftingId, spec: dict[str, Any], document_id: StrictStr,
+                                  expected_revision: NonNegativeInt, plan_hash: StrictStr,
+                                  request_id: StrictStr) -> dict[str, Any]:
+        """确认当前 S20 预览，将配方加入同一已存工序列表；不保存路径。"""
+        return call("cam_commit_relief_process", grid_id=grid_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision, plan_hash=plan_hash, request_id=request_id)
+
+    @server.strict_tool
+    def cam_read_relief_process(operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+                                offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+                                plan_hash: StrictStr | None = None) -> dict[str, Any]:
+        """仅对启用、来源仍匹配的保存浮雕工序，读取确认配方的当前只读 S20 动作。"""
+        return call("cam_read_relief_process", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_preview(operation_id: StrictStr, document_id: StrictStr,
+                                           expected_revision: NonNegativeInt,
+                                           spec: dict[str, Any] | None = None) -> dict[str, Any]:
+        """按同一个网格重算已保存浮雕工序的现有或明确新配方；预览无写入。"""
+        return call("cam_refresh_relief_process_preview", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision, spec=spec)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_commit(operation_id: StrictStr, document_id: StrictStr,
+                                          expected_revision: NonNegativeInt, refresh_hash: StrictStr,
+                                          spec: dict[str, Any] | None = None) -> dict[str, Any]:
+        """确认同版本、同目标的浮雕重算预览；保留工序顺序和原创建请求。"""
+        return call("cam_refresh_relief_process_commit", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision, spec=spec, refresh_hash=refresh_hash)
+
+    @server.strict_tool
     def height_grid_section(grid_id: DraftingId, document_id: StrictStr, start_mm: DraftingXY,
                             end_mm: DraftingXY, sample_count: Annotated[StrictInt, Field(ge=2, le=512)] = 51) -> dict[str, Any]:
         """只读在明确 XY 毫米坐标之间取浮雕剖面。"""

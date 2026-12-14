@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 from . import storage
 from .cam import POCKET_MODES
 from .cam_display import depth_text
-from .cam_operation_panel import MENU_TITLE as CAM_OPERATION_TITLE, open_cam_operation_state, operation_status_text
+from .cam_operation_panel import MENU_TITLE as CAM_OPERATION_TITLE, open_cam_operation_state, operation_mode_text, operation_status_text
 from .canvas import Canvas
 from .rounded_board_panel import (
     ENGRAVE_MENU_TITLE as ROUNDED_BOARD_ENGRAVE_TITLE, MENU_TITLE as ROUNDED_BOARD_TITLE,
@@ -37,6 +37,7 @@ from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, 
 from .paired_plaque_panel import MENU_TITLE as PAIRED_PLAQUE_REVIEW_TITLE, open_paired_plaque_review
 from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count
 from .relief_finishing_panel import MENU_TITLE as RELIEF_FINISHING_TITLE, open_relief_finishing
+from .relief_job import KIND as RELIEF_OPERATION_KIND
 from .relief_panel import open_relief_batch, open_relief_crop, open_relief_preview
 from .relief_process_panel import MENU_TITLE as RELIEF_PROCESS_TITLE, open_relief_process
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
@@ -1432,6 +1433,10 @@ class WorkbenchWindow(QMainWindow):
         except WorkbenchError as error:
             self.show_error(error)
             return
+        if row["kind"] == RELIEF_OPERATION_KIND:
+            self.status.setText(operation_mode_text(row) + " · " + operation_status_text(row)
+                                + "。当前通过浮雕专用 MCP 命令读取和重算。")
+            return
         panel = self._make_cam_panel()
         if panel is None:
             return
@@ -1519,7 +1524,7 @@ class WorkbenchWindow(QMainWindow):
         if not entries:
             self.status.setText("当前工程没有保存的加工工序。")
             return
-        choices = {f"{i}. {row['parameters']['mode']} · {row['operation_id']} · {operation_status_text(row)}":
+        choices = {f"{i}. {operation_mode_text(row)} · {row['operation_id']} · {operation_status_text(row)}":
                    row["operation_id"]
                    for i, row in enumerate(entries, 1)}
         choice, selected = QInputDialog.getItem(self, "删除加工工序", "选择工序", list(choices), editable=False)
@@ -1558,7 +1563,7 @@ class WorkbenchWindow(QMainWindow):
                  "cutout_island_pocket": "凹区域圆岛口袋", "slanted_pocket": "斜边凹区无岛口袋", "slanted_island_pocket": "斜边凹区圆岛口袋"}
         for original, row in enumerate(entries, 1):
             operation_id = row["operation_id"]
-            mode = row["parameters"]["mode"]
+            mode = operation_mode_text(row)
             state = operation_status_text(row)
             item = QListWidgetItem(f"原第 {original} 道 · {modes.get(mode, mode)} · {operation_id[:8]} · {state}")
             item.setToolTip(operation_id)

@@ -1,0 +1,40 @@
+"""Revision-independent definitions for saved S20 relief recipes."""
+
+from hashlib import sha256
+import json
+import re
+
+from . import cam, relief_process
+from .document import PROJECT_UNITS
+from .height_grid import HeightGrid
+
+KIND = "relief_process"
+PLANAR = "planar"
+
+
+def require_grid_id(grid_id: str) -> None:
+    if type(grid_id) is not str or re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", grid_id) is None:
+        raise ValueError("浮雕工序需要一个有效的高度网格 ID。")
+
+
+def normalized_settings(spec) -> dict:
+    setup, stages = relief_process.parameters(spec)
+    return {"setup": setup, "connection": relief_process.CONNECTION, "stages": [stage.report() for stage in stages]}
+
+
+def settings_json(spec) -> str:
+    return json.dumps(normalized_settings(spec), sort_keys=True, allow_nan=False)
+
+
+def source_hash(grid: HeightGrid) -> str:
+    # Display metadata is intentionally not a saved recipe dependency.
+    return cam.canonical_digest({
+        "schema": 1, "units": PROJECT_UNITS, "grid_id": grid.id, "size": [grid.nx, grid.ny],
+        "origin_xy_mm": grid.origin_xy_mm, "pitch_xy_mm": grid.pitch_xy_mm,
+        "z_basis": grid.z_basis, "z_datum_mm": grid.z_datum_mm,
+        "elevations_sha256": sha256(grid.elevations).hexdigest(),
+    })
+
+
+def dependency_hash(grid_id: str, settings: dict) -> str:
+    return cam.canonical_digest({"schema": 1, "kind": KIND, "grid_id": grid_id, "parameters": settings})

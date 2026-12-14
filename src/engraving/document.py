@@ -58,6 +58,24 @@ class CamOperation:
     dependency_hash: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ReliefOperation:
+    """Saved S20 configuration, never cached coordinates or verifier evidence."""
+
+    id: str
+    request_id: str
+    plan_hash: str
+    source_hash: str
+    grid_id: str
+    settings_json: str
+    dependency_hash: str
+    request_hash: str
+    enabled: bool = True
+
+
+type SavedCamOperation = CamOperation | ReliefOperation
+
+
 type AffineXY = tuple[float, float, float, float, float, float]
 IDENTITY_XY: AffineXY = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
 MAX_PROJECT_METADATA_ROWS = 4096
@@ -98,7 +116,7 @@ class DrawingSource:
 class Drawing:
     layers: tuple[Layer, ...] = (Layer("0"),)
     entities: tuple[Entity, ...] = ()
-    cam_operations: tuple[CamOperation, ...] = ()
+    cam_operations: tuple[SavedCamOperation, ...] = ()
     groups: tuple[DrawingGroup, ...] = ()
     sources: tuple[DrawingSource, ...] = ()
     height_grids: tuple[HeightGrid, ...] = ()

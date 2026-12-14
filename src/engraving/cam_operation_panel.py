@@ -4,9 +4,14 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialogButtonBox, QLabel, QListWidget, QListWidgetItem
 
 from .document import WorkbenchError
+from .relief_job import KIND
 
 MENU_TITLE = "启用或停用工序…"
 DIALOG_TITLE = "启用或停用工序"
+
+
+def operation_mode_text(row):
+    return "浮雕粗精配方" if row["kind"] == KIND else row["parameters"]["mode"]
 
 
 def operation_status_text(row):
@@ -35,7 +40,7 @@ def open_cam_operation_state(window):
     form.addRow(info)
     choices = QListWidget(objectName="camEnabledOperations")
     for i, row in enumerate(rows, 1):
-        name = f"{i}. {row['parameters']['mode']} · {row['operation_id'][:8]} · {operation_status_text(row)}"
+        name = f"{i}. {operation_mode_text(row)} · {row['operation_id'][:8]} · {operation_status_text(row)}"
         item = QListWidgetItem(name)
         item.setData(Qt.ItemDataRole.UserRole, row["operation_id"])
         item.setToolTip(row["operation_id"])

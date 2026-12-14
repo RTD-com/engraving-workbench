@@ -14,14 +14,14 @@ from uuid import uuid4
 from ezdxf.lldxf.validator import is_valid_layer_name
 
 from .document import (
-    CONTOUR_ROLES, MAX_PROJECT_METADATA_ROWS, CamOperation, Document, Drawing, DrawingGroup, Entity, Layer, WorkbenchError,
+    CONTOUR_ROLES, MAX_PROJECT_METADATA_ROWS, CamOperation, Document, Drawing, DrawingGroup, Entity, Layer, ReliefOperation, WorkbenchError,
 )
 from .geometry import (
     Arc, Circle, Geometry, Line, Polyline, Vertex, bounds_of, combined_bounds, geometry_dict, geometry_from_dict,
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, pocket_nested, regions, relief_finishing, relief_process, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, pocket_nested, regions, relief_finishing, relief_job, relief_process, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -62,7 +62,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
-    "preview_relief_finishing", "preview_relief_process",
+    "preview_relief_finishing", "preview_relief_process", "cam_commit_relief_process", "cam_read_relief_process",
+    "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
@@ -508,6 +509,145 @@ class Commands:
         snapshot = relief_process.generate(source, stages)
         self._write_guard(document_id, expected_revision)
         return snapshot
+
+    @staticmethod
+    def _require_relief_hash(value):
+        if type(value) is not str or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+            raise WorkbenchError("INVALID_ARGUMENT", "需要有效的浮雕工序预览摘要。")
+
+    def cam_commit_relief_process(self, grid_id: str, spec: dict, document_id: str, expected_revision: int,
+                                  plan_hash: str, request_id: str) -> dict:
+        doc = self._check(document_id)
+        if (type(request_id) is not str or not 1 <= len(request_id) <= 128 or not request_id.strip()
+                or type(expected_revision) is not int or expected_revision < 0):
+            raise WorkbenchError("INVALID_ARGUMENT", "需要有效的请求 ID 及非负工程版本。")
+        try:
+            relief_job.require_grid_id(grid_id)
+        except ValueError as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+        self._require_relief_hash(plan_hash)
+        settings = relief_job.settings_json(spec)
+        normalized = json.loads(settings)
+        request_hash = relief_job.dependency_hash(grid_id, normalized)
+        for existing in doc.drawing.cam_operations:
+            if existing.request_id == request_id:
+                if (not isinstance(existing, ReliefOperation) or existing.plan_hash != plan_hash
+                        or existing.request_hash != request_hash):
+                    raise WorkbenchError("REQUEST_CONFLICT", "请求 ID 已绑定其他预览。")
+                return {"operation_id": existing.id, "revision": doc.revision, "replayed": True}
+        self._write_guard(document_id, expected_revision)
+        if len(doc.drawing.cam_operations) >= MAX_SAVED_CAM_OPERATIONS:
+            raise WorkbenchError("TOO_COMPLEX", "单工程最多保存 100 个预览工序。")
+        grid = self._height_grid(doc, grid_id)
+        snapshot = self._relief_process_snapshot(grid_id, normalized, document_id, expected_revision)
+        if snapshot.plan_hash != plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "网格或浮雕配方已变化，请重新预览并确认。")
+        operation = ReliefOperation(uuid4().hex, request_id, plan_hash, relief_job.source_hash(grid),
+                                    grid_id, settings, request_hash, request_hash)
+        doc.edit(replace(doc.drawing, cam_operations=(*doc.drawing.cam_operations, operation)))
+        self._changed()
+        return {"operation_id": operation.id, "revision": doc.revision, "replayed": False}
+
+    @staticmethod
+    def _relief_entry(doc, operation: ReliefOperation, grids=None, sources=None) -> tuple[dict, object | None]:
+        if grids is None:
+            grids = {grid.id: grid for grid in doc.drawing.height_grids}
+        grid = grids.get(operation.grid_id)
+        parameters = json.loads(operation.settings_json)
+        reasons = []
+        if grid is None:
+            reasons.append("MISSING_OPERATION_GRID")
+        else:
+            if sources is None:
+                sources = {}
+            if grid.id not in sources:
+                sources[grid.id] = relief_job.source_hash(grid)
+            if operation.source_hash != sources[grid.id]:
+                reasons.append("OPERATION_GRID_CHANGED")
+        current = operation.dependency_hash == relief_job.dependency_hash(operation.grid_id, parameters)
+        if not current:
+            reasons.append("OPERATION_DEPENDENCIES_CHANGED")
+        return {"operation_id": operation.id, "kind": relief_job.KIND, "grid_id": operation.grid_id,
+                "parameters": parameters, "enabled": operation.enabled, "stale": bool(reasons),
+                "stale_reasons": reasons, "dependency_status": "current" if current else "changed"}, grid
+
+    def _saved_relief_operation(self, operation_id, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        if type(operation_id) is not str or not operation_id:
+            raise WorkbenchError("INVALID_ARGUMENT", "请明确指定一个完整工序 ID。")
+        operation = next((row for row in doc.drawing.cam_operations if row.id == operation_id), None)
+        if operation is None:
+            raise WorkbenchError("UNKNOWN_OPERATION", "找不到已保存工序。")
+        if not isinstance(operation, ReliefOperation):
+            raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "该工序不是已保存的浮雕粗精配方。")
+        if not operation.enabled:
+            raise WorkbenchError("DISABLED_OPERATION", "浮雕工序已停用；不生成或读取预览。")
+        info, grid = self._relief_entry(doc, operation)
+        if grid is None:
+            raise WorkbenchError("MISSING_OPERATION_GRID", "原工序的高度网格缺失，不能以其他网格代替。")
+        return doc, operation, grid, info
+
+    def cam_read_relief_process(self, operation_id: str, document_id: str, expected_revision: int, *,
+                                offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        if (type(offset) is not int or not 0 <= offset <= relief_process.MAX_STEPS
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定有效偏移和每页动作数（1 至 100）。")
+        if plan_hash is None and offset:
+            raise WorkbenchError("PREVIEW_MISMATCH", "后页必须使用保存工序预览的摘要。")
+        if plan_hash is not None:
+            self._require_relief_hash(plan_hash)
+        doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "浮雕工序已过期；请重算预览并确认。")
+        snapshot = self._relief_process_snapshot(grid.id, info["parameters"], doc.id, expected_revision)
+        digest = cam.canonical_digest({"scope": "offline_saved_relief_process_preview", "operation_id": operation.id,
+                                       "source_hash": operation.source_hash, "dependency_hash": operation.dependency_hash,
+                                       "preview_plan_hash": snapshot.plan_hash})
+        if offset > len(snapshot.steps):
+            raise WorkbenchError("INVALID_ARGUMENT", "保存浮雕工序的分页偏移超过动作总数。")
+        if plan_hash is not None and plan_hash != digest:
+            raise WorkbenchError("PREVIEW_MISMATCH", "保存工序、版本或预览已变化，请重新读首屏。")
+        return snapshot.page(offset, limit) | {"scope": "offline_saved_relief_process_preview",
+                                               "operation_id": operation.id, "preview_plan_hash": snapshot.plan_hash,
+                                               "plan_hash": digest}
+
+    def _refresh_saved_relief(self, operation_id, spec, document_id, expected_revision):
+        doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision)
+        settings = relief_job.settings_json(info["parameters"] if spec is None else spec)
+        recipe = json.loads(settings)
+        snapshot = self._relief_process_snapshot(grid.id, recipe, doc.id, expected_revision)
+        source = relief_job.source_hash(grid)
+        dependency = relief_job.dependency_hash(grid.id, recipe)
+        updated = replace(operation, settings_json=settings, source_hash=source, dependency_hash=dependency)
+        digest = cam.canonical_digest({
+            "scope": "offline_saved_relief_refresh", "operation_id": operation.id,
+            "document_id": doc.id, "revision": doc.revision, "prior_source_hash": operation.source_hash,
+            "prior_dependency_hash": operation.dependency_hash, "source_hash": source,
+            "dependency_hash": dependency, "preview_plan_hash": snapshot.plan_hash,
+        })
+        return doc, operation, updated, info, snapshot, digest
+
+    def cam_refresh_relief_process_preview(self, operation_id: str, *, document_id: str, expected_revision: int,
+                                           spec: dict | None = None) -> dict:
+        doc, operation, updated, info, snapshot, digest = self._refresh_saved_relief(
+            operation_id, spec, document_id, expected_revision)
+        return {**info, "document_id": doc.id, "revision": doc.revision, "refresh_hash": digest,
+                "would_change": updated != operation, "proposed_parameters": json.loads(updated.settings_json),
+                "preview": snapshot.page(0, 50)}
+
+    def cam_refresh_relief_process_commit(self, operation_id: str, *, document_id: str, expected_revision: int,
+                                          refresh_hash: str, spec: dict | None = None) -> dict:
+        self._require_relief_hash(refresh_hash)
+        doc, operation, updated, _, _, digest = self._refresh_saved_relief(
+            operation_id, spec, document_id, expected_revision)
+        if digest != refresh_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "重算的工序、配方或网格已变化，请重新预览。")
+        changed = updated != operation
+        if changed:
+            doc.edit(replace(doc.drawing, cam_operations=tuple(
+                updated if row.id == operation.id else row for row in doc.drawing.cam_operations)))
+            self._changed()
+        return {"operation_id": operation.id, "revision": doc.revision, "changed": changed}
 
     def height_grid_section(self, grid_id: str, document_id: str, start_mm, end_mm, sample_count=51) -> dict:
         from .height_design import grid_section
@@ -2388,7 +2528,8 @@ class Commands:
         settings = json.dumps(cam.parameters(spec), sort_keys=True)
         for existing in doc.drawing.cam_operations:
             if existing.request_id == request_id:
-                if (existing.plan_hash != plan_hash or existing.entity_ids != tuple(entity_ids)
+                if (not isinstance(existing, CamOperation) or existing.plan_hash != plan_hash
+                        or existing.entity_ids != tuple(entity_ids)
                         or existing.settings_json != settings):
                     raise WorkbenchError("REQUEST_CONFLICT", "请求 ID 已绑定其他预览。")
                 return {"operation_id": existing.id, "revision": doc.revision, "replayed": True}
@@ -2437,7 +2578,7 @@ class Commands:
             else:
                 dependency_status = "changed"
                 reasons.append("OPERATION_DEPENDENCIES_CHANGED")
-        return {"operation_id": operation.id, "entity_ids": list(operation.entity_ids),
+        return {"operation_id": operation.id, "kind": relief_job.PLANAR, "entity_ids": list(operation.entity_ids),
                 "parameters": parameters, "enabled": operation.enabled, "stale": bool(reasons),
                 "stale_reasons": reasons, "dependency_status": dependency_status}, entities
 
@@ -2445,9 +2586,11 @@ class Commands:
         doc = self._check(document_id)
         index = {item.id: item for item in doc.drawing.entities}
         roles = dict(doc.drawing.contour_roles)
-        return {"revision": doc.revision,
-                "operations": [self._cam_entry(doc, o, index=index, roles=roles)[0]
-                               for o in doc.drawing.cam_operations]}
+        grids = {grid.id: grid for grid in doc.drawing.height_grids}
+        sources = {}
+        return {"revision": doc.revision, "operations": [
+            self._relief_entry(doc, row, grids=grids, sources=sources)[0] if isinstance(row, ReliefOperation)
+            else self._cam_entry(doc, row, index=index, roles=roles)[0] for row in doc.drawing.cam_operations]}
 
     def _machining_setup_operation(self, operation_id, document_id, expected_revision):
         doc = self._write_guard(document_id, expected_revision)
@@ -2456,6 +2599,8 @@ class Commands:
         entry = next((item for item in doc.drawing.cam_operations if item.id == operation_id), None)
         if entry is None:
             raise WorkbenchError("UNKNOWN_OPERATION", "未找到该工序。")
+        if not isinstance(entry, CamOperation):
+            raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "浮雕工序使用自己的 S20 设置，不适用二维设置入口。")
         info, entities = self._cam_entry(doc, entry)
         return doc, entry, info, entities
 
@@ -2483,7 +2628,8 @@ class Commands:
         except (KeyError, ValueError, TypeError, OverflowError) as error:
             raise WorkbenchError("INVALID_MACHINING_SETUP", str(error)) from error
         existing = [json.loads(other.machining_setup_json) for other in doc.drawing.cam_operations
-                    if other.id != entry.id and other.machining_setup_json is not None]
+                    if (isinstance(other, CamOperation) and other.id != entry.id
+                        and other.machining_setup_json is not None)]
         try:
             machining_setup.check_shared_identities([*existing, setup])
         except ValueError as error:
@@ -2602,6 +2748,8 @@ class Commands:
         ordered = [item for item in doc.drawing.cam_operations if item.id in wanted]
         if len(ordered) != len(wanted):
             raise WorkbenchError("UNKNOWN_OPERATION", "有工序 ID 不存在，不返回部分路径。")
+        if any(not isinstance(row, CamOperation) for row in ordered):
+            raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "统一二维工序模型不能消费浮雕配方，不返回部分路径。")
         index = {item.id: item for item in doc.drawing.entities}
         roles = dict(doc.drawing.contour_roles)
         entries = []
@@ -2675,18 +2823,27 @@ class Commands:
         index = {e.id: e for e in doc.drawing.entities} if operations else {}
         entries = []
         roles = dict(doc.drawing.contour_roles)
+        grids = {grid.id: grid for grid in doc.drawing.height_grids}
+        grid_sources = {}
+        reference = reference_id = None
         for operation in operations:
+            if isinstance(operation, ReliefOperation):
+                info, _ = self._relief_entry(doc, operation, grids=grids, sources=grid_sources)
+                entries.append({"operation_id": operation.id, "kind": relief_job.KIND, "mode": relief_job.KIND,
+                                "setup": None, "mismatch_codes": [], "warning_codes": [],
+                                **{key: info[key] for key in ("enabled", "stale", "stale_reasons", "dependency_status")}})
+                continue
             info, _ = self._cam_entry(doc, operation, index=index, roles=roles)
             parameters = info["parameters"]
             setup = {key: parameters[key] for key, _ in fields}
             setup["tool_diameter_mm"] = parameters["tool_diameter_mm"]
-            # Compare the stored, normalized millimeter values, without merging
-            # coordinate frames, rounding settings, or recalculating any path.
-            reference = entries[0]["setup"] if entries else setup
+            if reference is None:
+                reference, reference_id = setup, operation.id
+            # Compare stored millimetres without merging frames or generating a path.
             mismatch_codes = [code for key, code in fields if setup[key] != reference[key]]
             warning_codes = (["TOOL_DIAMETER_DIFFERS"]
                              if setup["tool_diameter_mm"] != reference["tool_diameter_mm"] else [])
-            entries.append({"operation_id": operation.id, "mode": parameters["mode"],
+            entries.append({"operation_id": operation.id, "kind": relief_job.PLANAR, "mode": parameters["mode"],
                             "setup": setup, "mismatch_codes": mismatch_codes, "warning_codes": warning_codes,
                             **{key: info[key] for key in ("enabled", "stale", "stale_reasons", "dependency_status")}})
 
@@ -2700,10 +2857,12 @@ class Commands:
             blockers.append("DISABLED_OPERATION")
         if any(row["dependency_status"] == "unknown" for row in entries):
             blockers.append("UNKNOWN_OPERATION_DEPENDENCIES")
+        if any(row["kind"] == relief_job.KIND for row in entries):
+            blockers.append("UNSUPPORTED_OPERATION_TYPE")
         blockers.extend(code for _, code in fields if any(code in row["mismatch_codes"] for row in entries))
         warnings = ["TOOL_DIAMETER_DIFFERS"] if any(row["warning_codes"] for row in entries) else []
         return {"scope": "offline_setup_check_only", "document_id": doc.id, "revision": doc.revision,
-                "reference_operation_id": operations[0].id if operations else None,
+                "reference_operation_id": reference_id,
                 "operation_count": len(entries), "operations": entries, "ready_for_offline_review": not blockers,
                 "blocker_codes": blockers, "warning_codes": warnings}
 
@@ -2757,6 +2916,8 @@ class Commands:
         operation = next((entry for entry in doc.drawing.cam_operations if entry.id == operation_id), None)
         if operation is None:
             raise WorkbenchError("UNKNOWN_OPERATION", "找不到加工预览工序。")
+        if not isinstance(operation, CamOperation):
+            raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "请使用浮雕工序的重算入口。")
         info, entities = self._cam_entry(doc, operation)
         if not info["enabled"]:
             raise WorkbenchError("DISABLED_OPERATION", "工序已停用；请先明确重新启用再重算。")
@@ -2802,6 +2963,9 @@ class Commands:
         doc = self._check(document_id)
         for operation in doc.drawing.cam_operations:
             if operation.id == operation_id:
+                if isinstance(operation, ReliefOperation):
+                    info, _ = self._relief_entry(doc, operation)
+                    return {**info, "revision": doc.revision, "preview": None}
                 info, entities = self._cam_entry(doc, operation)
                 reviewable = info["enabled"] and not info["stale"] and info["dependency_status"] == "current"
                 result = cam.preview(entities, info["parameters"]) if reviewable else None
