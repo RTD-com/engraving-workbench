@@ -1577,7 +1577,7 @@ def make_server(workspace: Path) -> MCPServer:
         island_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_REGION_ISLANDS)],
         document_id: str, expected_revision: NonNegativeInt,
     ) -> dict[str, Any]:
-        """只读核对一个显式闭合外框和圆岛的拓扑，不补线、不生成刀路。"""
+        """只读核对明确外框与圆岛，或一对原闭合直边外框与直边岛；不补线或生成刀路。"""
         return call("inspect_engraving_region", assignments=[row.model_dump(exclude_unset=True) for row in assignments],
                     draft_hash=draft_hash, pocket_id=pocket_id, island_ids=island_ids,
                     document_id=document_id, expected_revision=expected_revision)

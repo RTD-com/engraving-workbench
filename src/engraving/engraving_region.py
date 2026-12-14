@@ -1,4 +1,4 @@
-"""Read-only region checking on explicit native rims and circular keepouts."""
+"""Read-only region checking on explicit native rims and supported keepouts."""
 
 from fractions import Fraction
 from itertools import combinations
@@ -66,12 +66,16 @@ def _circle(shape):
     return origin, radius
 
 
-def _polygon(shape):
+def _native_linear_ring(shape):
+    return isinstance(shape, Polyline) and shape.closed and not any(v.bulge for v in shape.vertices)
+
+
+def _polygon(shape, label="外框"):
     if len(shape.vertices) > MAX_VERTICES:
-        raise _error("TOO_COMPLEX", f"环形复核最多检查 {MAX_VERTICES} 个原直边外框顶点。")
+        raise _error("TOO_COMPLEX", f"环形复核最多检查 {MAX_VERTICES} 个原直边{label}顶点。")
     points = tuple(tuple(map(Fraction, v.xy)) for v in shape.vertices)
     if any(abs(x) > XY_LIMIT_MM for pos in points for x in pos):
-        raise _error("INVALID_ENGRAVING_REGION", "外框坐标超出本次二维拓扑的表示范围。")
+        raise _error("INVALID_ENGRAVING_REGION", f"{label}坐标超出本次二维拓扑的表示范围。")
     count = len(points)
     edges = tuple(zip(points, points[1:] + points[:1], strict=True))
     if count < 3 or len(set(points)) != count:
@@ -120,6 +124,31 @@ def _to_polygon(edges, island):
     return "not_contained", index
 
 
+def _linear_ring_relation(perimeter, island):
+    # Both inputs are strictly simple rings. A pair of disjoint Jordan boundaries
+    # has a constant inside/outside classification along each entire boundary.
+    first_contact = None
+    for rim_index, (a, b) in enumerate(perimeter):
+        for island_index, (c, d) in enumerate(island):
+            if not pocket_slanted._intersects(a, b, c, d):
+                continue
+            contact = (rim_index, island_index)
+            side = pocket_slanted._cross
+            if side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0:
+                return "crosses_boundary", contact
+            if first_contact is None:
+                first_contact = contact
+    if first_contact is not None:
+        # Covers endpoint contact, overlap and vertex crossings; don't invent a tangent.
+        return "boundary_contact", first_contact
+    inside = pocket_slanted._inside
+    if inside(island[0][0], perimeter):
+        return "strict_inside", (None, None)
+    if inside(perimeter[0][0], island):
+        return "encloses_perimeter", (None, None)
+    return "outside", (None, None)
+
+
 def _between_islands(a, b):
     p, r = a
     q, s = b
@@ -129,6 +158,8 @@ def _between_islands(a, b):
 
 
 def _shape_candidate(entities):
+    if any(not isinstance(item.geometry, Circle) for item in entities[1:]):
+        return None
     edge = entities[0].geometry
     if isinstance(edge, Circle):
         if len(entities) != 2:
@@ -161,13 +192,15 @@ def inspect(doc, assignments, draft_hash, pocket_id, island_ids):
         diagnostics.append({"code": code, "entity_ids": list(targets)})
 
     edges, circle = None, None
+    linear_pair = (len(children) == 1 and _native_linear_ring(rim.geometry)
+                   and _native_linear_ring(children[0][0].geometry))
     unsupported = False
     if not perimeter["source_closed"]:
         issue("PERIMETER_NOT_NATIVE_CLOSED", pocket_id)
         unsupported = True
     elif isinstance(rim.geometry, Circle):
         circle = _circle(rim.geometry)
-    elif isinstance(rim.geometry, Polyline) and not any(v.bulge for v in rim.geometry.vertices):
+    elif _native_linear_ring(rim.geometry):
         edges, problem = _polygon(rim.geometry)
         if problem:
             issue(problem, pocket_id)
@@ -176,12 +209,26 @@ def inspect(doc, assignments, draft_hash, pocket_id, island_ids):
         issue("UNSUPPORTED_PERIMETER_GEOMETRY", pocket_id)
         unsupported = True
 
-    for e, row in children:
-        if not isinstance(e.geometry, Circle):
-            issue("ISLAND_NOT_NATIVE_CIRCLE" if row["source_closed"] else "ISLAND_NOT_NATIVE_CLOSED", e.id)
-            unsupported = True
+    if linear_pair:
+        child, _ = children[0]
+        result = islands[0]
+        result.update(perimeter_edge_index=None, island_edge_index=None)
+        child_edges, problem = _polygon(child.geometry, "岛")
+        if problem:
+            issue("ISLAND_" + problem, child.id)
+            unsupported |= problem == "ANALYTIC_RING_NOT_VERIFIED"
+        if not diagnostics:
+            relation, (rim_index, island_index) = _linear_ring_relation(edges, child_edges)
+            result.update(relation=relation, perimeter_edge_index=rim_index, island_edge_index=island_index)
+            if relation != "strict_inside":
+                issue("ISLAND_" + relation.upper(), pocket_id, child.id)
+    else:
+        for e, row in children:
+            if not isinstance(e.geometry, Circle):
+                issue("ISLAND_NOT_NATIVE_CIRCLE" if row["source_closed"] else "ISLAND_NOT_NATIVE_CLOSED", e.id)
+                unsupported = True
 
-    if not diagnostics:
+    if not linear_pair and not diagnostics:
         disks = [_circle(e.geometry) for e, _ in children]
         for disk, row in zip(disks, islands, strict=True):
             if circle is not None:
