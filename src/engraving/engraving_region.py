@@ -11,6 +11,14 @@ from .segments import EPSILON
 MAX_ISLANDS = pocket.MAX_ISLANDS
 MAX_VERTICES = 128
 XY_LIMIT_MM = 1_000_000
+_S18_IDENTIFIERS = {
+    "annular_pocket": pocket.identify_annular,
+    "eccentric_pocket": pocket.identify_eccentric,
+    "pocket_raster": pocket.identify,
+    pocket_cutout_islands.MODE: pocket_cutout_islands.identify,
+    pocket_slanted_islands.MODE: pocket_slanted_islands.identify,
+}
+S18_CANDIDATE_MODES = tuple(_S18_IDENTIFIERS)
 _EPS = Fraction(EPSILON)
 
 
@@ -125,14 +133,12 @@ def _shape_candidate(entities):
     if isinstance(edge, Circle):
         if len(entities) != 2:
             return None
-        cases = (("annular_pocket", pocket.identify_annular), ("eccentric_pocket", pocket.identify_eccentric))
+        cases = ("annular_pocket", "eccentric_pocket")
     else:
-        cases = (("pocket_raster", pocket.identify),
-                 (pocket_cutout_islands.MODE, pocket_cutout_islands.identify),
-                 (pocket_slanted_islands.MODE, pocket_slanted_islands.identify))
-    for mode, identify in cases:
+        cases = ("pocket_raster", pocket_cutout_islands.MODE, pocket_slanted_islands.MODE)
+    for mode in cases:
         try:
-            identify(entities)
+            _S18_IDENTIFIERS[mode](entities)
         except (WorkbenchError, ValueError, OverflowError):
             continue
         return mode

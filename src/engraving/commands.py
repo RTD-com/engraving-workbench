@@ -94,6 +94,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "snap_point", "align_entities", "array_rectangular",
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours", "preview_engraving_intent",
     "inspect_engraving_recipe", "preview_engraving_recipe_toolpath", "inspect_engraving_region",
+    "inspect_engraving_region_recipe", "preview_engraving_region_toolpath",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
@@ -3090,6 +3091,10 @@ class Commands:
 
         preview = cam.preview(entities, parameters)
         machining_setup.check_geometry(declaration, entities)
+        return self._package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview)
+
+    @staticmethod
+    def _package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview):
         request_id = cam.canonical_digest({
             "scope": "offline_design_toolpath_preview_v1", "document_id": doc.id, "revision": doc.revision,
             "geometry_hash": cam.geometry_fingerprint(entities), "parameters": parameters,
@@ -3149,6 +3154,50 @@ class Commands:
         return self._page_design_toolpath(operation, report | context | {
             "scope": "offline_engraving_recipe_toolpath", "model_hash": bound_hash,
             "s14_model_hash": report["model_hash"], "machine_ready": False,
+        }, offset, limit, model_hash)
+
+    def inspect_engraving_region_recipe(self, assignments: list[dict], draft_hash: str, pocket_id: str,
+                                        island_ids: list[str], region_hash: str, recipe: dict,
+                                        document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        report, _, _ = engraving_recipe.review_region(doc, assignments, draft_hash, pocket_id, island_ids,
+                                                       region_hash, recipe)
+        self._write_guard(document_id, expected_revision)
+        return report
+
+    def preview_engraving_region_toolpath(self, assignments: list[dict], draft_hash: str, pocket_id: str,
+                                          island_ids: list[str], region_hash: str, recipe: dict, recipe_hash: str,
+                                          document_id: str, expected_revision: int, *,
+                                          offset=0, limit=50, model_hash: str | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        review, spec, setup = engraving_recipe.review_region(doc, assignments, draft_hash, pocket_id, island_ids,
+                                                             region_hash, recipe)
+        if type(recipe_hash) is not str or recipe_hash != review["recipe_hash"]:
+            raise WorkbenchError("STALE_ENGRAVING_RECIPE", "当前区域配方已改变，请重新核对全部字段。")
+        if review["missing_fields"]:
+            raise WorkbenchError("ENGRAVING_RECIPE_INCOMPLETE", "几何试算必需字段尚缺：" + "、".join(review["missing_fields"]))
+        parameters = cam.parameters(spec)
+        try:
+            declared = machining_setup.normalize(setup, parameters, allow_offline_trial=True)
+        except (KeyError, TypeError, ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_MACHINING_SETUP", str(error)) from error
+        if not parameters["depth_mm"] < declared["stock"]["thickness_mm"]:
+            raise WorkbenchError("INVALID_CONTOUR_DEPTH", "清料试算深度须小于声明的毛坯厚度，不允许切穿。")
+        ids = review["entity_ids"]
+        entities = self._cam_entities(doc, ids)
+        machining_setup.check_geometry(declared, entities)
+        preview = cam.preview(entities, parameters)
+        operation, report = self._package_design_toolpath(doc, ids, entities, parameters, declared, "clear_reviewed_region",
+                                                          toolpath_model.OFFLINE_RECIPE_SOURCE, preview)
+        self._write_guard(document_id, expected_revision)
+        context = {"draft_hash": draft_hash, "region_hash": region_hash, "recipe_hash": recipe_hash,
+                   "machine_parameters": review["machine_parameters"]}
+        bound_hash = cam.canonical_digest(context | {"s14_model_hash": report["model_hash"]})
+        return self._page_design_toolpath(operation, report | context | {
+            "scope": "offline_engraving_region_toolpath", "model_hash": bound_hash,
+            "s14_model_hash": report["model_hash"], "verification": preview["verification"],
+            "pocket_id": pocket_id, "island_ids": list(island_ids), "machine_ready": False,
         }, offset, limit, model_hash)
 
     def _offline_toolpath_model(self, operation_ids: list[str], document_id: str, expected_revision: int):

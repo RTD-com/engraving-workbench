@@ -1583,6 +1583,35 @@ def make_server(workspace: Path) -> MCPServer:
                     document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def inspect_engraving_region_recipe(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId,
+        island_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_REGION_ISLANDS)],
+        region_hash: StrictStr, recipe: dict[str, Any], document_id: str, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """复核支持的闭合 S18 区域和明确的离线扫描配置，列出缺项，不试算。"""
+        return call("inspect_engraving_region_recipe",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def preview_engraving_region_toolpath(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId,
+        island_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_REGION_ISLANDS)],
+        region_hash: StrictStr, recipe: dict[str, Any], recipe_hash: StrictStr,
+        document_id: str, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50, model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """对已核闭合区域用原 S18 生成离线扫描预览；不保存工序、文件或控制设备。"""
+        return call("preview_engraving_region_toolpath",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,
+                    recipe_hash=recipe_hash, document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit, model_hash=model_hash)
+
+    @server.strict_tool
     def inspect_engraving_recipe(
         assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
         draft_hash: StrictStr, recipe: dict[str, Any], document_id: str, expected_revision: NonNegativeInt,

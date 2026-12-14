@@ -61,3 +61,13 @@ CLI/桌面没有新增绘制或保存入口。Commands 与已注册 MCP 共用�
 - **形状候选不等于工艺可用**：`topology_checked` 表示判定在本段支持范围内，`topology_valid` 为通过、未通过或未核（`null`）。通过之后才尝试既有 S18 形状识别：如同心/偏心圆环、矩形及现有缺口或斜凹框带圆岛。若形状超出这些算法，拓扑可能成立但 `s18_candidate_mode` 仍为 `null`。即使得到候选模式，仍没有评估刀具余量、狭缝、步距、毛坯和工件变换、切层或机床适用性；输出永远 `toolpath_generated:false`、`machine_ready:false`。
 
 只用当前版本的原始几何和显式草案生成 `region_hash`。返回所选外框与岛、独立岛间关系及对象定位诊断，不改变选区、工程历史或文件。Commands 与已注册 MCP 共用实现；无设备、ENG/NC 或 Windows 原生验收。
+
+### 只对已核且受支持的区域试算清料
+
+一组明确的圆岛和原闭合外框通过上述拓扑复核，并得到非空的 `s18_candidate_mode` 后，才能另行填配方。该步不把区域复核后的拓扑“通过”当作真实可加工。允许的形状模式仍限 S18 实际支持的 `pocket_raster`、`cutout_island_pocket`、`slanted_island_pocket`、`annular_pocket` 和 `eccentric_pocket`。矩形、单缺口、限定的直边斜凹扫描带或单圆岛圆环以外的任意曲边、任意嵌套或未闭合边界不会被近似或自动修补。
+
+1. 调用 `inspect_engraving_region_recipe(assignments, draft_hash, pocket_id, island_ids, region_hash, recipe, document_id, expected_revision)`。使用原区域复核的相同 IDs 和摘要；配方内不可另传选区或补偿。明确给出同一个 `mode`、`units: "mm"`、上表所述 `stock/tool/frame`、`depth_mm/max_stepdown_mm/safety_z_mm`，再给出 `stepover_mm`。步距须为明确正数，不能超过声明刀径。 `sources` 明确为 `mode`、`stock`、`tool`、`frame`、`depth_mm`、`max_stepdown_mm`、`safety_z_mm`、`stepover_mm` 逐项填写来源；可用 `offline_trial_value` 记临时假设。S18 模式自身的刀具补偿不另选，不能关闭对圆岛的保护。可选的进给/转速仍只作独立记录。本步列全几何缺项、返回 `recipe_hash`，不会运行 CAM。
+2. 用相同配置、区域与草案摘要，加上回传的 `recipe_hash` 调用 `preview_engraving_region_toolpath`。整组先按照现有 S13、S18 校验明确坐标、毛坯、工具和扫描步距，再实际计算。切深必须小于声明料厚。如果轮廓和岛在图上是合法拓扑，但刀具补偿后无法保留间隙、扫描带或可信路径，全部拒绝，不能少切一部分后当作通过。区域、配方或工程变化后重新核对，用 `model_hash`、`next_offset` 读取同一结果的动作页。
+3. 返回的 `verification` 如实标记既有 CAM 使用的离线几何算法。来源仍为 `offline_recipe_preview`，保留外框、岛 ID、工件坐标和虚拟安全面，`machine_ready` 仍为 `false`。不是实切、连续清料保证或设备可用证明；不保存工序、不生成 ENG/NC、不调用机床，也不提升为已批准配方。
+
+回归核对近远图纸、全线段的圆岛和墙边净隔、不同形状沿用的现有 S18 路径、过大刀具或不足余量整次拒绝，以及注册 MCP 和文档/文件状态保持。正式原版、Windows、JDSimu 和设备验收仍在本地。
