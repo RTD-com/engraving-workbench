@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, machining_setup, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -106,7 +106,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
 
 
 class Commands:
-    def __init__(self, on_change: Callable[[], None] | None = None):
+    def __init__(self, on_change: Callable[[], None] | None = None, *, model_suggestion_transport=None):
         self.document = Document()
         self.on_change = on_change
         self.trace_session: TraceSession | None = None
@@ -119,6 +119,7 @@ class Commands:
         self._edit_transaction_generation = 0
         self._chinese_edit_tasks = chinese_edit_task.Workflow()
         self._chinese_edit_exports = chinese_edit_dxf.Workflow()
+        self._model_suggestions = model_suggestion.Workflow(model_suggestion_transport)
 
     def _changed(self) -> None:
         ticket = self._edit_transaction_ticket
@@ -129,6 +130,7 @@ class Commands:
             self._edit_transaction_ticket = None
         self._chinese_edit_tasks.invalidate(doc)
         self._chinese_edit_exports.invalidate(doc)
+        self._model_suggestions.invalidate(doc)
         if self.on_change is not None:
             self.on_change()
 
@@ -1181,6 +1183,35 @@ class Commands:
 
     def _chinese_edit_result_is_current(self, result_id: str, result_hash: str) -> bool:
         return self._chinese_edit_tasks.result_is_current(self, result_id, result_hash)
+
+    # These are local UI methods, intentionally not PUBLIC_TOOLS or MCP/IPC.
+    def prepare_model_suggestion(self, prompt: str, *, endpoint: str, model: str, document_id: str,
+                                 expected_revision: int, expected_selection_epoch: int) -> dict:
+        doc = self._candidate_context(document_id, expected_revision, chinese_edit_task._epoch(expected_selection_epoch))
+        return self._model_suggestions.prepare(doc, prompt, endpoint, model)
+
+    def model_suggestion_review_is_current(self, review_id: str, review_hash: str) -> bool:
+        return self._model_suggestions.current(self.document, review_id, review_hash)
+
+    def cancel_model_suggestion(self, review_id: str, review_hash: str) -> bool:
+        return self._model_suggestions.cancel(review_id, review_hash)
+
+    def begin_model_suggestion(self, review_id: str, review_hash: str, *, api_token: str, authorized: bool,
+                               document_id: str, expected_revision: int,
+                               expected_selection_epoch: int) -> model_suggestion.Exchange:
+        return self._model_suggestions.begin(self.document, review_id, review_hash, api_token, authorized,
+                                             (document_id, expected_revision, expected_selection_epoch))
+
+    def finish_model_suggestion(self, exchange: model_suggestion.Exchange) -> dict:
+        return self._model_suggestions.finish(self.document, exchange)
+
+    def send_model_suggestion(self, review_id: str, review_hash: str, *, api_token: str, authorized: bool,
+                              document_id: str, expected_revision: int, expected_selection_epoch: int) -> dict:
+        """Synchronous local seam; a GUI should use begin, worker run, and finish."""
+        exchange = self.begin_model_suggestion(review_id, review_hash, api_token=api_token, authorized=authorized,
+                    document_id=document_id, expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
+        exchange.run()
+        return self.finish_model_suggestion(exchange)
 
     def _dismiss_chinese_edit_dxf_preview(self, preview_id: str, export_hash: str) -> None:
         self._chinese_edit_exports.dismiss_preview(preview_id, export_hash)
