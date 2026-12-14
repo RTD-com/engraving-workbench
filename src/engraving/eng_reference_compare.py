@@ -187,13 +187,13 @@ def _opened(root, name, stack):
 
 
 @dataclass(frozen=True, slots=True)
-class Reference:
+class ReferenceIdentity:
+    """Small, immutable path/handle stamps; freshness checking reads no payload."""
+
     root: Path
     name: Path
     path_state: tuple
     handle_state: tuple
-    raw: bytes
-    content_hash: str
 
     def assert_current(self):
         try:
@@ -211,12 +211,25 @@ class Reference:
         if not same:
             raise _changed()
 
-    def token(self):
+    def token(self, content_hash):
         # Bind same-byte replacements and selected workspace identities, but
         # do not expose native paths, inode numbers or modification timestamps.
         return cam.canonical_digest({"workspace": str(self.root), "path": self.name.as_posix(),
                                      "path_state": self.path_state, "handle_state": self.handle_state,
-                                     "sha256": self.content_hash})
+                                     "sha256": content_hash})
+
+
+@dataclass(frozen=True, slots=True)
+class Reference:
+    identity: ReferenceIdentity
+    raw: bytes
+    content_hash: str
+
+    def assert_current(self):
+        self.identity.assert_current()
+
+    def token(self):
+        return self.identity.token(self.content_hash)
 
 
 def read_reference(workspace, path):
@@ -243,7 +256,7 @@ def read_reference(workspace, path):
             raw = stream.read(MAX_FILE_BYTES + 1)
             if len(raw) != before.st_size or _state(os.fstat(stream.fileno())) != handle_state:
                 raise _changed()
-        reference = Reference(root, name, path_state, handle_state, raw, sha256(raw).hexdigest())
+        reference = Reference(ReferenceIdentity(root, name, path_state, handle_state), raw, sha256(raw).hexdigest())
         reference.assert_current()
         return reference
     except (OSError, RuntimeError, ValueError, TypeError) as error:
@@ -394,6 +407,10 @@ class Snapshot:
     metadata: str
     pairs: str
     rows: tuple[str, ...]
+    reference_identity: ReferenceIdentity
+
+    def assert_current(self):
+        self.reference_identity.assert_current()
 
     @property
     def comparison_hash(self):
@@ -466,4 +483,4 @@ def build(reference, source, spec):
             "whole_file_integrity_verified": False, "motion_classification_verified": False,
             "interblock_motion": "not_inferred", "physical_verified": False, "writes_files": False}
     reference.assert_current()
-    return Snapshot(_json(info), _json(pairs), tuple(data))
+    return Snapshot(_json(info), _json(pairs), tuple(data), reference.identity)

@@ -26,6 +26,7 @@ from .rounded_board_panel import (
 from .capsule_preview_panel import LAYER_MENU_TITLE, MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
 from .commands import Commands
 from .document import WorkbenchError
+from .eng_comparison_panel import MENU_TITLE as ENG_COMPARISON_TITLE, open_eng_comparison
 from .eng_reference import ENG_PAGE
 from .editor_tools import EditorTools
 from .geometry import Line, geometry_from_dict, translate
@@ -307,6 +308,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
         self._action(cam_menu, MACHINING_SETUP_TITLE, lambda: open_machining_setup(self))
         self._action(cam_menu, TOOLPATH_TITLE, lambda: open_toolpath_panel(self))
+        self._action(cam_menu, ENG_COMPARISON_TITLE, lambda: open_eng_comparison(self))
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
         self._action(cam_menu, CAM_OPERATION_TITLE, lambda: open_cam_operation_state(self))
         self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)
