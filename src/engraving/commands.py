@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, machining_setup, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, machining_setup, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -50,6 +50,7 @@ FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_re
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
     "compare_eng_reference", "read_eng_comparison_rows",
+    "preview_chinese_edit_dxf", "confirm_chinese_edit_dxf", "read_chinese_edit_dxf",
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
     "verify_extended_trace_offline_audit", "compare_jdp_dxf_extended_open_chain",
     "verify_extended_trace_offline_depth_schedule",
@@ -117,6 +118,7 @@ class Commands:
         self._edit_transaction_confirming: edit_transaction.Ticket | None = None
         self._edit_transaction_generation = 0
         self._chinese_edit_tasks = chinese_edit_task.Workflow()
+        self._chinese_edit_exports = chinese_edit_dxf.Workflow()
 
     def _changed(self) -> None:
         ticket = self._edit_transaction_ticket
@@ -126,6 +128,7 @@ class Commands:
                                    or monotonic() >= ticket.expires_at):
             self._edit_transaction_ticket = None
         self._chinese_edit_tasks.invalidate(doc)
+        self._chinese_edit_exports.invalidate(doc)
         if self.on_change is not None:
             self.on_change()
 
@@ -1166,6 +1169,25 @@ class Commands:
                                  expected_selection_epoch: int) -> dict:
         return self._chinese_edit_tasks.read(self, result_id, result_hash, document_id, expected_revision,
                                              expected_selection_epoch)
+
+    def preview_chinese_edit_dxf(self, result_id: str, result_hash: str, filename: str, entity_ids: list[str],
+                                 format: str, document_id: str, expected_revision: int, expected_selection_epoch: int,
+                                 *, workspace: Path) -> dict:
+        return self._chinese_edit_exports.preview(self, workspace, result_id, result_hash, filename, entity_ids, format,
+                                                   document_id, expected_revision, expected_selection_epoch)
+
+    def confirm_chinese_edit_dxf(self, result_id: str, result_hash: str, filename: str, export_preview_id: str,
+                                 export_hash: str, document_id: str, expected_revision: int, expected_selection_epoch: int,
+                                 confirmed: bool, *, workspace: Path) -> dict:
+        return self._chinese_edit_exports.confirm(self, workspace, result_id, result_hash, filename, export_preview_id,
+                                                   export_hash, document_id, expected_revision, expected_selection_epoch,
+                                                   confirmed)
+
+    def read_chinese_edit_dxf(self, result_id: str, result_hash: str, filename: str, export_id: str, file_sha256: str,
+                              document_id: str, expected_revision: int, expected_selection_epoch: int,
+                              *, workspace: Path) -> dict:
+        return self._chinese_edit_exports.read(self, workspace, result_id, result_hash, filename, export_id, file_sha256,
+                                                document_id, expected_revision, expected_selection_epoch)
 
     def list_entities(self, document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50,
                       layer: str | None = None) -> dict:

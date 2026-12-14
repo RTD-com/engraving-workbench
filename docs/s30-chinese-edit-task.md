@@ -1,6 +1,6 @@
 # S30 · 中文编辑任务、人工确认与实际读回
 
-本阶段是本地 Commands 和 MCP 工作流，不调用模型，也不解释任意指令。仅支持明确图纸对象的毫米平移或轮廓角色。查找、试算、确认和读回分离；上下文过期不写图。没有新增桌面任务框，不读写文件、不导出 DXF/ENG/NC、不连接机器、不重算已有路径。实际工序影响只依据工程中的依赖状态。
+本阶段是本地 Commands 和 MCP 工作流，不调用模型，也不解释任意指令。仅支持明确图纸对象的毫米平移或轮廓角色。查找、试算、确认和读回分离；上下文过期不写图。没有新增桌面任务框。编辑本身不读写文件、不连接机器、不重算已有路径；下方另有明确确认的二维 DXF 交接，不生成 ENG/NC。实际工序影响只依据工程中的依赖状态。
 
 ## 1. 用明确的语句查找对象
 
@@ -33,4 +33,22 @@
 
 返回值使用**提交后**的 `revision` 和 `selection_epoch`。`readback_status: "current"` 时含 `result_id`、`result_hash`、真实 `entities` 几何/图层/角色及新过期工序的真实依赖状态。可用 `read_chinese_edit_result(result_id, result_hash, document_id, expected_revision, expected_selection_epoch)` 在同一工程、定稿修订和选区下复核这份结果，不能用它重放编辑。撤销、打开别的工程或随后编辑后不能把旧结果当作当前结果。若已执行，但刷新过程中版本又变了，明确返回 `applied` 和 `readback_status: "unavailable"`，不把另一版本的图形或工序当成这次结果。
 
-见[顺序测试台账](jdpaint-test-ledger.md)。Windows 原生传输、桌面专用操作、独立文件写出/回读与实际加工验收不在本次范围。
+见[顺序测试台账](jdpaint-test-ledger.md)。Windows 原生传输、桌面专用操作和实际加工验收不在本阶段范围。
+
+## 4. 另行确认二维 DXF 交接
+
+编辑确认**不授权保存或导出文件**。需要交接二维 CAD 时，从步骤 3 的当前已核实结果另做一次预检。手工选定其中一个或多个稳定对象 ID（不自动取全图、选区或完整图层），并指定当前工作区根目录下一个从未使用的文件名，例如 `木牌 轮廓.dxf`。调用：
+
+`preview_chinese_edit_dxf(result_id, result_hash, filename, entity_ids, format="dxf-r12", document_id, expected_revision, expected_selection_epoch)`。
+
+- 仅支持原生二维直线、圆和真正的非零、非整周圆弧，实体按图纸绘制顺序而非输入 ID 次序。圆弧保留半径、起终点及 R12 模型空间 +Z 平面内的逆时针扫角（可跨过 0°）。图层及 ACI 色号也核对；不把多段线、原生 Bézier、隐藏/锁定几何或其它不支持内容换成替代图。稳定 ID 仅记录本次读回里与模型空间顺序的对应，**不写入 DXF**，也不写轮廓角色、已存工序、刀具或路径。
+- 预检在内存用实际 R12 写法，并用独立读取检查计划字节。读取真实版本 `AC1009` 和模型空间，文件没有内嵌毫米单位，交接明确约定原数值是毫米（`unit_basis: "explicit"`）。在其它 CAD 打开或导入时，请明确选择毫米。
+- 文件名可含常见中文和内部空格，不能含目录、驱动器、路径分隔、保留设备名、链接、重解析点或虚拟文件别名；同名普通文件、目录、链接一律拒绝。只接受已连接的普通本地工作区。检查不能证明安全便不输出。
+
+审阅对象、方向、图层、实际文件名和 `planned_file_sha256` 后，只有取得**另一次明确同意**，才用同一次已核实的原结果、版本、选区和预检调用：
+
+`confirm_chinese_edit_dxf(result_id, result_hash, filename, export_preview_id, export_hash, document_id, expected_revision, expected_selection_epoch, confirmed=true)`。
+
+预检一次可用，5 分钟过期。在原子提交前或同一瞬间出现同名文件时，操作失败且**不覆盖**该文件；不会撤回刚才已完成的图纸编辑。已成功发布后还会独立读回刚写出的真实文件。若文件随后被替换、读回失败或原工程不再当前，返回 `status: "written"`、`readback_status: "unavailable"`，不返回已验证的交接标识，不自动撤回编辑或删除路径上他人的文件。文件交接不修改 CAD 工程或撤销历史。
+
+验证通过会返回 `export_id`、真实 `file_sha256` 和独立模型空间读回。使用 `read_chinese_edit_dxf(result_id, result_hash, filename, export_id, file_sha256, document_id, expected_revision, expected_selection_epoch)` 复核这次交接。校验同一当前工程结果、普通文件身份和完整字节；同字节替换、截断、修改、换成链接或已过期一律拒绝。这次复核不写文件。Linux 开发回归已覆盖实际写入和解析；Windows 原生行为仍需本地验证，设备与原版验收不属本功能。

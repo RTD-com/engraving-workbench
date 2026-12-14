@@ -715,6 +715,16 @@ def read_project(path: Path) -> Drawing:
         raise WorkbenchError("INVALID_FILE", f"无法打开工程 {path.name}。{error}") from error
 
 
+def _install_new_file(source, destination, *, directory_fd=None) -> None:
+    """Atomically publish without replacing any existing directory entry."""
+    if os.name == "nt":
+        os.rename(source, destination)  # Windows rename refuses an existing target.
+    elif directory_fd is None:
+        os.link(source, destination)
+    else:
+        os.link(source, destination, src_dir_fd=directory_fd, dst_dir_fd=directory_fd, follow_symlinks=False)
+
+
 def _atomic_write(path: Path, write, *, encoding: str = "utf-8", newline: str = "",
                   overwrite: bool = False, verify=None) -> int:
     if not overwrite and path.exists():
@@ -733,10 +743,8 @@ def _atomic_write(path: Path, write, *, encoding: str = "utf-8", newline: str = 
         size = temporary.stat().st_size
         if overwrite:
             os.replace(temporary, path)
-        elif os.name == "nt":
-            os.rename(temporary, path)
         else:
-            os.link(temporary, path)
+            _install_new_file(temporary, path)
         return size
     except FileExistsError as error:
         raise WorkbenchError("OUTPUT_EXISTS", f"目标已存在，请选择新文件名。{path.name}") from error
@@ -935,39 +943,55 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
     return _atomic_write(path, write, verify=bounded, overwrite=overwrite)
 
 
-def export_dxf(drawing: Drawing, path: Path) -> int:
-    if path.suffix.lower() != ".dxf":
-        raise WorkbenchError("INVALID_FILE", "导出文件名应以 .dxf 结尾。")
+def _r12_target(drawing: Drawing):
     if drawing.height_grids:
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 不保存高度网格。请另存工作台工程，或明确只导出指定二维图层。")
     if any(isinstance(item.geometry, BezierPath) for item in drawing.entities):
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 导出暂不支持原生 Bézier，不会静默转换或丢弃。")
+    target = ezdxf.new("R12")
+    target.encoding = "gbk"
+    target.header["$DWGCODEPAGE"] = "ANSI_936"
+    for layer in drawing.layers:
+        record = target.layers.get(layer.name) if layer.name in target.layers else target.layers.new(layer.name)
+        record.color = layer.color
+        if layer.off:
+            record.off()
+        if layer.frozen:
+            record.freeze()
+        if layer.locked:
+            record.lock()
+    space = target.modelspace()
+    for item in drawing.entities:
+        attrs = {"layer": item.layer, "color": item.color}
+        match item.geometry:
+            case Line(start, end):
+                space.add_line(start, end, dxfattribs=attrs)
+            case Circle(center, radius):
+                space.add_circle(center, radius, dxfattribs=attrs)
+            case Arc(center, radius, start, end):
+                space.add_arc(center, radius, start, end, dxfattribs=attrs)
+            case Polyline(vertices, closed):
+                space.add_polyline2d([(v.x, v.y, v.bulge) for v in vertices], format="xyb",
+                                      close=closed, dxfattribs=attrs)
+    return target
+
+
+def _r12_bytes(drawing: Drawing) -> bytes:
+    """Use the normal R12 writer without touching the filesystem."""
     try:
-        target = ezdxf.new("R12")
-        target.encoding = "gbk"
-        target.header["$DWGCODEPAGE"] = "ANSI_936"
-        for layer in drawing.layers:
-            record = target.layers.get(layer.name) if layer.name in target.layers else target.layers.new(layer.name)
-            record.color = layer.color
-            if layer.off:
-                record.off()
-            if layer.frozen:
-                record.freeze()
-            if layer.locked:
-                record.lock()
-        space = target.modelspace()
-        for item in drawing.entities:
-            attrs = {"layer": item.layer, "color": item.color}
-            match item.geometry:
-                case Line(start, end):
-                    space.add_line(start, end, dxfattribs=attrs)
-                case Circle(center, radius):
-                    space.add_circle(center, radius, dxfattribs=attrs)
-                case Arc(center, radius, start, end):
-                    space.add_arc(center, radius, start, end, dxfattribs=attrs)
-                case Polyline(vertices, closed):
-                    space.add_polyline2d([(v.x, v.y, v.bulge) for v in vertices], format="xyb",
-                                          close=closed, dxfattribs=attrs)
+        target = _r12_target(drawing)
+        stream = StringIO(newline="\r\n")
+        target.write(stream)
+        return stream.getvalue().encode(target.encoding)
+    except (DXFError, UnicodeError, ValueError) as error:
+        raise WorkbenchError("IO_ERROR", f"无法编码 R12 DXF。{error}") from error
+
+
+def export_dxf(drawing: Drawing, path: Path) -> int:
+    if path.suffix.lower() != ".dxf":
+        raise WorkbenchError("INVALID_FILE", "导出文件名应以 .dxf 结尾。")
+    try:
+        target = _r12_target(drawing)
         return _atomic_write(path, target.write, encoding=target.encoding, newline="\r\n",
                              verify=lambda temporary: _verify_dxf(drawing, temporary))
     except (DXFError, UnicodeError, ValueError) as error:
