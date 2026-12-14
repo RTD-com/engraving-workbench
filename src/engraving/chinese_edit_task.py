@@ -281,6 +281,31 @@ class Workflow:
                 commands._dismiss_edit_transaction_preview(current.edit_id, current.edit_hash)
                 setattr(self, attr, None)
 
+    def dismiss_preview(self, commands, preview_id, task_hash):
+        """Retire only the desktop owner's exact S30 and corresponding S29 approval."""
+        for attr in ("preview", "confirming"):
+            current = getattr(self, attr)
+            if current is not None and (current.id, current.digest) == (preview_id, task_hash):
+                commands._dismiss_edit_transaction_preview(current.edit_id, current.edit_hash)
+                setattr(self, attr, None)
+
+    def preview_is_current(self, commands, preview_id, task_hash):
+        current = self.preview
+        return (current is not None and (current.id, current.digest) == (preview_id, task_hash)
+                and current.context.matches(commands.document)
+                and commands._edit_transaction_preview_is_current(current.edit_id, current.edit_hash,
+                    current.context.document.id, current.context.revision, current.context.selection_epoch))
+
+    def resolution_is_current(self, commands, resolution_hash):
+        current = self.resolution
+        return (current is not None and current.digest == resolution_hash
+                and current.context.matches(commands.document) and monotonic() < current.expires_at)
+
+    def result_is_current(self, commands, result_id, result_hash):
+        current = self.receipt
+        return (current is not None and (current.id, current.digest) == (result_id, result_hash)
+                and current.context.matches(commands.document))
+
     @staticmethod
     def _check(commands, context):
         doc = commands._candidate_context(context.document.id, context.revision, context.selection_epoch)

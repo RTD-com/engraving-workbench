@@ -1170,6 +1170,18 @@ class Commands:
         return self._chinese_edit_tasks.read(self, result_id, result_hash, document_id, expected_revision,
                                              expected_selection_epoch)
 
+    def _dismiss_chinese_edit_task_preview(self, preview_id: str, task_hash: str) -> None:
+        self._chinese_edit_tasks.dismiss_preview(self, preview_id, task_hash)
+
+    def _chinese_edit_task_preview_is_current(self, preview_id: str, task_hash: str) -> bool:
+        return self._chinese_edit_tasks.preview_is_current(self, preview_id, task_hash)
+
+    def _chinese_edit_resolution_is_current(self, resolution_hash: str) -> bool:
+        return self._chinese_edit_tasks.resolution_is_current(self, resolution_hash)
+
+    def _chinese_edit_result_is_current(self, result_id: str, result_hash: str) -> bool:
+        return self._chinese_edit_tasks.result_is_current(self, result_id, result_hash)
+
     def preview_chinese_edit_dxf(self, result_id: str, result_hash: str, filename: str, entity_ids: list[str],
                                  format: str, document_id: str, expected_revision: int, expected_selection_epoch: int,
                                  *, workspace: Path) -> dict:

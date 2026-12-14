@@ -139,11 +139,11 @@ def _details(snapshot):
 
 
 class EditReview(QWidget):
-    def __init__(self):
-        super().__init__(objectName=_PREFIX + "Review")
+    def __init__(self, prefix=_PREFIX):
+        super().__init__(objectName=prefix + "Review")
         self.snapshot = None
-        self.summary = _text(_PREFIX + "Summary")
-        self.details = _named(QPlainTextEdit, "Details")
+        self.summary = _text(prefix + "Summary")
+        self.details = QPlainTextEdit(objectName=prefix + "Details")
         self.details.setReadOnly(True)
         self.details.setTabChangesFocus(True)
         self.details.setMinimumHeight(185)

@@ -25,6 +25,7 @@ from .rounded_board_panel import (
 )
 from .capsule_preview_panel import LAYER_MENU_TITLE, MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
 from .commands import Commands
+from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_edit_task
 from .document import WorkbenchError
 from .eng_comparison_panel import MENU_TITLE as ENG_COMPARISON_TITLE, open_eng_comparison
 from .eng_reference import ENG_PAGE
@@ -339,6 +340,7 @@ class WorkbenchWindow(QMainWindow):
         clear = self._action(edit_menu, "清空选区", self._cancel_pick_or_clear, "Esc", switch=False)
         candidates = self._action(edit_menu, SELECTION_CANDIDATES_TITLE, lambda: open_selection_candidates(self))
         self._action(edit_menu, EDIT_TRANSACTION_TITLE, lambda: open_edit_transaction(self))
+        self._action(edit_menu, CHINESE_TASK_TITLE, lambda: open_chinese_edit_task(self))
         self.move_action = self._action(self.transform_menu, "移动所选", self.move)
         copy = self._action(self.transform_menu, "定距复制", self.copy_selection)
         self.align_action = self._action(self.transform_menu, "对齐", self.align_selection)
