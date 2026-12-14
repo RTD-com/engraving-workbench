@@ -67,8 +67,7 @@ class Frame:
 
 
 @dataclass(frozen=True, slots=True)
-class PlaybackSnapshot:
-    source: SavedReliefSnapshot
+class PlaybackFrames:
     playback_hash: str
     spacing: tuple[float, float]
     bounds: tuple[float, float, float, float]
@@ -77,19 +76,9 @@ class PlaybackSnapshot:
     frames: tuple[Frame, ...]
     candidate_checks: int
 
-    def identity(self):
-        grid = self.source.preview.source
-        params = grid.parameters
-        return {"schema_version": SCHEMA, "scope": SCOPE, "units": "mm",
-                "document_id": grid.document_id, "revision": grid.revision,
-                "operation_id": self.source.operation_id, "grid_id": grid.grid_id, "boundary_id": grid.boundary_id,
-                "source_plan_hash": self.source.plan_hash, "playback_hash": self.playback_hash,
-                "tool": params["tool"], "stock_thickness_mm": params["stock_thickness_mm"],
-                "safety_z_mm": params["safety_z_mm"], "model": "conservative_nominal_flat_end_point_samples",
-                "coverage_verified": False, "physical_verified": False, "frame_count": len(self.frames),
-                "sampling": {"sample_spacing_mm": list(self.spacing), "bounds_work_mm": list(self.bounds),
-                             "shape": [len(self.x_axis), len(self.y_axis)],
-                             "point_count": len(self.x_axis) * len(self.y_axis)}}
+    def sampling(self):
+        return {"sample_spacing_mm": list(self.spacing), "bounds_work_mm": list(self.bounds),
+                "shape": [len(self.x_axis), len(self.y_axis)], "point_count": len(self.x_axis) * len(self.y_axis)}
 
     def summary(self):
         return self.identity() | {"frames": [frame.report() for frame in self.frames],
@@ -104,7 +93,24 @@ class PlaybackSnapshot:
                                               for i, point in enumerate(frame.points[offset:end], offset)]}
 
 
-def parameters(spec):
+@dataclass(frozen=True, slots=True)
+class PlaybackSnapshot(PlaybackFrames):
+    source: SavedReliefSnapshot
+
+    def identity(self):
+        grid = self.source.preview.source
+        params = grid.parameters
+        return {"schema_version": SCHEMA, "scope": SCOPE, "units": "mm",
+                "document_id": grid.document_id, "revision": grid.revision,
+                "operation_id": self.source.operation_id, "grid_id": grid.grid_id, "boundary_id": grid.boundary_id,
+                "source_plan_hash": self.source.plan_hash, "playback_hash": self.playback_hash,
+                "tool": params["tool"], "stock_thickness_mm": params["stock_thickness_mm"],
+                "safety_z_mm": params["safety_z_mm"], "model": "conservative_nominal_flat_end_point_samples",
+                "coverage_verified": False, "physical_verified": False, "frame_count": len(self.frames),
+                "sampling": self.sampling()}
+
+
+def parameters(spec, *, error_code="INVALID_RELIEF_PLAYBACK_SETUP"):
     try:
         if type(spec) is not dict or spec.keys() != {"sample_spacing_mm"}:
             raise ValueError("请明确声明唯一的采样参数 sample_spacing_mm。")
@@ -115,7 +121,7 @@ def parameters(spec):
         if not sx > 0 or not sy > 0:
             raise ValueError("采样步距须为正数。")
     except (ValueError, TypeError, OverflowError) as error:
-        raise WorkbenchError("INVALID_RELIEF_PLAYBACK_SETUP", str(error)) from error
+        raise WorkbenchError(error_code, str(error)) from error
     return sx, sy
 
 
@@ -139,6 +145,7 @@ class PlaybackLocation:
     action_index: int | None
     start_mm: tuple[float, float, float] | None
     end_mm: tuple[float, float, float] | None
+    path_ref: tuple[int, int] | None = None
 
 
 class PlaybackError(WorkbenchError):
@@ -287,6 +294,59 @@ def _covered_depth(kind, a, b, x, y, rr):
     return a[2] + (at - a[0]) * slope
 
 
+@dataclass(slots=True)
+class _Raster:
+    """Shared bounded point grid, contact evidence and frame production."""
+    x_axis: tuple[F, ...]
+    y_axis: tuple[F, ...]
+    states: list[PointState]
+    frames: list[Frame]
+    checks: int = 0
+
+    @classmethod
+    def create(cls, bounds, spacing):
+        left, low, right, high = bounds
+        sx, sy = map(F, spacing)
+        # Small fixed reserve before converting the requested-grid centers to
+        # floats; validate the actual represented adjacent steps afterwards.
+        nx = ceil((right - left) / (sx - min(sx / 100, F(1e-9))))
+        ny = ceil((high - low) / (sy - min(sy / 100, F(1e-9))))
+        if not 1 <= nx * ny <= MAX_POINTS:
+            raise WorkbenchError("RELIEF_PLAYBACK_LIMIT",
+                                 f"离线播放最多采样 {MAX_POINTS} 点；请明确增大采样间距。")
+        x_axis, y_axis = _centers(left, right, nx, sx), _centers(low, high, ny, sy)
+        states = [PointState()] * (nx * ny)
+        return cls(x_axis, y_axis, states, [Frame(0, None, None, None, None, None, tuple(states))])
+
+    def sweep(self, box, radius, action_index, depth_at):
+        xmin, ymin, xmax, ymax = box
+        xs = range(bisect_left(self.x_axis, xmin - radius), bisect_right(self.x_axis, xmax + radius))
+        ys = range(bisect_left(self.y_axis, ymin - radius), bisect_right(self.y_axis, ymax + radius))
+        self.checks += len(xs) * len(ys)
+        if self.checks > MAX_POINT_TESTS:
+            return False
+        rr, nx = radius * radius, len(self.x_axis)
+        for iy in ys:
+            y = self.y_axis[iy]
+            for ix in xs:
+                depth = depth_at(self.x_axis[ix], y, rr)
+                if depth is None:
+                    continue
+                index = iy * nx + ix
+                old = self.states[index]
+                contact = action_index if old.first_contact_action_index is None else old.first_contact_action_index
+                z = relief_finishing._up(depth)
+                if z < old.z_mm:
+                    self.states[index] = PointState(z, contact, action_index)
+                elif old.first_contact_action_index is None:
+                    self.states[index] = PointState(old.z_mm, contact, old.last_lowering_action_index)
+        return True
+
+    def finish_layer(self, stage_id, stage_kind, layer_index, first, last):
+        self.frames.append(Frame(len(self.frames), stage_id, stage_kind, layer_index,
+                                 first, last, tuple(self.states)))
+
+
 def build(saved: SavedReliefSnapshot, spacing: tuple[float, float]) -> PlaybackSnapshot:
     params = saved.preview.source.parameters
     try:
@@ -301,49 +361,22 @@ def build(saved: SavedReliefSnapshot, spacing: tuple[float, float]) -> PlaybackS
         raise _path_error(saved, None, None, None, None, "已保存的刀具、工件坐标或边界不可解析。") from error
     if not (radius > 0 and bottom < 0 < safe and left < right and low < high):
         raise _path_error(saved, None, None, None, None, "工件边界、刀具、料顶/料底或虚拟安全 Z 无效。")
-    sx, sy = map(F, spacing)
-    # Small fixed reserve before converting the requested-grid centers to
-    # floats; validate the actual represented adjacent steps afterwards.
-    nx = ceil((right - left) / (sx - min(sx / 100, F(1e-9))))
-    ny = ceil((high - low) / (sy - min(sy / 100, F(1e-9))))
-    if not 1 <= nx * ny <= MAX_POINTS:
-        raise WorkbenchError("RELIEF_PLAYBACK_LIMIT", f"离线播放最多采样 {MAX_POINTS} 点；请明确增大采样间距。")
-    x_axis, y_axis = _centers(left, right, nx, sx), _centers(low, high, ny, sy)
+    raster = _Raster.create((left, low, right, high), spacing)
     layers = _validate(saved, (left, low, right, high), radius, bottom, safe)
-
-    states = [PointState()] * (nx * ny)
-    frames = [Frame(0, None, None, None, None, None, tuple(states))]
-    checks = 0
-    rr = radius * radius
     for layer in layers:
         start = layer.layer.first_step_index
         for i, (kind, a, b) in enumerate(layer.motions, start=start):
             if kind not in ("approach", "cut"):
                 continue
-            xs = (bisect_left(x_axis, min(a[0], b[0]) - radius), bisect_right(x_axis, max(a[0], b[0]) + radius))
-            ys = (bisect_left(y_axis, a[1] - radius), bisect_right(y_axis, a[1] + radius))
-            checks += (xs[1] - xs[0]) * (ys[1] - ys[0])
-            if checks > MAX_POINT_TESTS:
+            if not raster.sweep((min(a[0], b[0]), a[1], max(a[0], b[0]), a[1]), radius, i,
+                                lambda x, y, rr: _covered_depth(kind, a, b, x, y, rr)):
                 raise _path_error(saved, layer.stage, layer.layer.layer_index, i,
                                   (tuple(map(float, a)), tuple(map(float, b))), "候选点检查工作量超限。",
                                   code="RELIEF_PLAYBACK_LIMIT")
-            for iy in range(*ys):
-                y = y_axis[iy]
-                for ix in range(*xs):
-                    depth = _covered_depth(kind, a, b, x_axis[ix], y, rr)
-                    if depth is None:
-                        continue
-                    index = iy * nx + ix
-                    old = states[index]
-                    contact = i if old.first_contact_action_index is None else old.first_contact_action_index
-                    z = relief_finishing._up(depth)
-                    if z < old.z_mm:
-                        states[index] = PointState(z, contact, i)
-                    elif old.first_contact_action_index is None:
-                        states[index] = PointState(old.z_mm, contact, old.last_lowering_action_index)
-        frames.append(Frame(len(frames), layer.stage.stage_id, layer.stage.kind, layer.layer.layer_index,
-                            start, start + layer.layer.step_count - 1, tuple(states)))
+        raster.finish_layer(layer.stage.stage_id, layer.stage.kind, layer.layer.layer_index,
+                            start, start + layer.layer.step_count - 1)
+    x_axis, y_axis, frames = raster.x_axis, raster.y_axis, raster.frames
     digest = cam.canonical_digest({"schema": SCHEMA, "scope": SCOPE, "source_plan_hash": saved.plan_hash,
                                    "spacing": spacing, "axes": [list(map(float, x_axis)), list(map(float, y_axis))],
                                    "frames": [frame.report() for frame in frames]})
-    return PlaybackSnapshot(saved, digest, spacing, bounds, x_axis, y_axis, tuple(frames), checks)
+    return PlaybackSnapshot(digest, spacing, bounds, x_axis, y_axis, tuple(frames), raster.checks, saved)

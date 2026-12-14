@@ -21,7 +21,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -64,7 +64,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
     "preview_relief_finishing", "preview_relief_process", "cam_commit_relief_process", "cam_read_relief_process",
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
-    "inspect_relief_playback", "read_relief_playback_frame",
+    "inspect_relief_playback", "read_relief_playback_frame", "inspect_planar_playback", "read_planar_playback_frame",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
@@ -676,6 +676,43 @@ class Commands:
             raise WorkbenchError("INVALID_ARGUMENT", "请指定有效的浮雕播放帧、分页偏移和每页点数（1 至 100）。")
         self._require_relief_hash(playback_hash)
         snapshot = self._relief_playback_snapshot(operation_id, spec, document_id, expected_revision)
+        if snapshot.playback_hash != playback_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "工序、工程版本或采样设置已变化，请重新读取播放摘要。")
+        if frame_index >= len(snapshot.frames) or offset > len(snapshot.frames[frame_index].points):
+            raise WorkbenchError("INVALID_ARGUMENT", "帧序号或点偏移超出此播放模型。")
+        return snapshot.page(frame_index, offset, limit)
+
+    def _planar_playback_snapshot(self, operation_id: str, spec: dict, document_id: str,
+                                  expected_revision: int) -> planar_playback.PlanarPlaybackSnapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        spacing = relief_playback.parameters(spec, error_code="INVALID_PLANAR_PLAYBACK_SETUP")
+        saved = doc.drawing.cam_operations
+        model, context = self._offline_toolpath_model([operation_id], document_id, expected_revision)
+        operation, = model.operations
+        self._write_guard(document_id, expected_revision)
+        entry = next(row for row in saved if row.id == operation.operation_id)
+        stock = json.loads(entry.machining_setup_json)["stock"]
+        safe = json.loads(entry.settings_json)["safety_z_mm"]
+        source = planar_playback.Source(context["document_id"], context["revision"], context["model_hash"],
+                                        operation, stock["stock_id"], tuple(stock["bounds_work_mm"]),
+                                        stock["thickness_mm"], safe)
+        playback = planar_playback.build(source, spacing)
+        self._write_guard(document_id, expected_revision)
+        return playback
+
+    def inspect_planar_playback(self, operation_id: str, spec: dict, document_id: str,
+                               expected_revision: int) -> dict:
+        return self._planar_playback_snapshot(operation_id, spec, document_id, expected_revision).summary()
+
+    def read_planar_playback_frame(self, operation_id: str, spec: dict, frame_index: int, playback_hash: str,
+                                  document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50) -> dict:
+        self._write_guard(document_id, expected_revision)
+        if (type(frame_index) is not int or not 0 <= frame_index <= planar_playback.MAX_LAYERS
+                or type(offset) is not int or not 0 <= offset <= relief_playback.MAX_POINTS
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定有效的二维播放帧、分页偏移和每页点数（1 至 100）。")
+        self._require_relief_hash(playback_hash)
+        snapshot = self._planar_playback_snapshot(operation_id, spec, document_id, expected_revision)
         if snapshot.playback_hash != playback_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "工序、工程版本或采样设置已变化，请重新读取播放摘要。")
         if frame_index >= len(snapshot.frames) or offset > len(snapshot.frames[frame_index].points):

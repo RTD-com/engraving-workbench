@@ -508,6 +508,24 @@ def make_server(workspace: Path) -> MCPServer:
                     offset=offset, limit=limit)
 
     @server.strict_tool
+    def inspect_planar_playback(operation_id: StrictStr, spec: dict[str, Any], document_id: StrictStr,
+                                expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读复核一道可用的已存二维平底刀工序，计算名义离散样点逐层播放，不操作设备。"""
+        return call("inspect_planar_playback", operation_id=operation_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_planar_playback_frame(
+        operation_id: StrictStr, spec: dict[str, Any], frame_index: NonNegativeInt, playback_hash: StrictStr,
+        document_id: StrictStr, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """读取同一工序/版本/采样摘要的名义点帧；动作索引可在同一 S14 工序查询。"""
+        return call("read_planar_playback_frame", operation_id=operation_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision, frame_index=frame_index, playback_hash=playback_hash,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
     def height_grid_section(grid_id: DraftingId, document_id: StrictStr, start_mm: DraftingXY,
                             end_mm: DraftingXY, sample_count: Annotated[StrictInt, Field(ge=2, le=512)] = 51) -> dict[str, Any]:
         """只读在明确 XY 毫米坐标之间取浮雕剖面。"""
