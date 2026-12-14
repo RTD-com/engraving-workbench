@@ -13,14 +13,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPlainTextEdit
+from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QPlainTextEdit
 from shiboken6 import isValid
 
 from engraving.desktop import WorkbenchWindow
 from engraving import model_suggestion
 import test_s30_chinese_edit_desktop as native
 import test_s30_chinese_dxf_desktop as handoff
-from test_model_suggestion import ENDPOINT, MODEL, TOKEN, completion
+from test_model_suggestion import CLAUDE_MODEL, CLAUDE_PROTOCOL, CLAUDE_URL, ENDPOINT, MODEL, TOKEN, completion, messages
 from test_s30_chinese_edit_task import moving, role
 
 OTHER_TOKEN = "fixture-other-credential-9754"
@@ -417,3 +417,130 @@ class ModelSuggestionDesktopTests(unittest.TestCase):
         self.assertIs(wizard.result, saved)
         self.transport.assert_called_once()
         dialog.close()
+
+
+    def claude_review(self, page, entity, token=OTHER_TOKEN):
+        page.protocol.setCurrentIndex(page.protocol.findData(CLAUDE_PROTOCOL))
+        page.endpoint.setText(CLAUDE_URL)
+        page.model.setText(CLAUDE_MODEL)
+        page.prompt.setPlainText(self.manual_prompt(entity))
+        page.token.setText(token)
+        self.assertTrue(page.prepare_button.isEnabled())
+        page.prepare_button.click()
+        self.assertIsNotNone(page.review)
+        return page.review
+
+    def test_claude_actual_menu_review_frozen_wire_and_normal_self_confirm(self):
+        a, b, arc, *_ = self.fixture()
+        dialog, wizard = self.open()
+        page = self.preview(wizard, a)
+        chat_ticket = page.review
+        combo = page.findChild(QComboBox, "chineseTaskModelProtocol")
+        self.assertIs(combo, page.protocol)
+        self.assertEqual(combo.currentData(), "chat-completions")
+        combo.setCurrentIndex(combo.findData(CLAUDE_PROTOCOL))
+        self.assertEqual((page.endpoint.text(), page.model.text(), page.token.text(), page.body.toPlainText()), ("", "", "", ""))
+        self.assertEqual(page.prompt.toPlainText(), self.manual_prompt(a))
+        self.assertIsNone(page.review)
+        self.assertFalse(page.send_button.isEnabled())
+        self.assertFalse(self.c.model_suggestion_review_is_current(chat_ticket["review_id"], chat_ticket["review_hash"]))
+        review = self.claude_review(page, a)
+        self.assertIn("Claude Messages", page.destination.text())
+        self.assertIn("anthropic-version: 2026-10-21", page.destination.text())
+        self.assertIn(CLAUDE_URL, page.destination.text())
+        self.assertIn(CLAUDE_MODEL, page.destination.text())
+        self.assertNotIn(OTHER_TOKEN, page.destination.text() + page.body.toPlainText())
+        self.assertEqual(page.body.toPlainText(), review["body_utf8"])
+        self.assertEqual(json.loads(page.body.toPlainText())["messages"],
+                         [{"role": "user", "content": self.manual_prompt(a)}])
+        for not_sent in (b, arc, self.c.document.id, self.workspace.name):
+            self.assertNotIn(not_sent, page.body.toPlainText())
+        QTest.keyClick(page.token, Qt.Key.Key_Return)
+        self.assertTrue(dialog.isVisible())
+        self.transport.assert_not_called()
+        before = self.state()
+        task = moving(a, ".125", "-.375")
+        self.transport.return_value = messages({"task": task})
+        QTest.mouseClick(page.send_button, Qt.MouseButton.LeftButton)
+        self.wait_until(lambda: page.response is not None)
+        self.assertEqual(page.result.toPlainText(), task)
+        self.assertEqual(page.token.text(), "")
+        outbound, headers, _ = self.transport.call_args.args
+        self.assertEqual(outbound.protocol, CLAUDE_PROTOCOL)
+        self.assertEqual(outbound.body.decode(), review["body_utf8"])
+        self.assertEqual(headers, {"Authorization": "Bearer "+OTHER_TOKEN, "anthropic-version": "2026-10-21"})
+        self.assertEqual(self.state(), before)
+        page.send_button.clicked.emit()
+        self.transport.assert_called_once()
+        page.adopt_button.click()
+        self.assertEqual(wizard.task.toPlainText(), task)
+        self.assertIsNone(wizard.resolution)
+        self.assertIsNone(wizard.preview)
+        self.assertEqual(self.state(), before)
+        wizard.resolve_button.click()
+        wizard.preview_button.click()
+        wizard.confirm_button.click()
+        self.assertEqual(self.c.get_entity(self.c.document.id, a)["start"], [-4.125, 8.75])
+        self.assertEqual(self.c.document.selection, (arc,))
+        self.assertEqual(self.state()[-1], before[-1])
+        self.action("撤销").trigger()
+        self.assertIs(self.c.document.drawing, before[1])
+
+    def test_protocol_flip_discards_late_request_and_keeps_manual_and_external_ticket(self):
+        a, b, *_ = self.fixture()
+        _, wizard = self.open()
+        original = moving(b, ".5", "0")
+        editor_preview = self.load(wizard, original)
+        before = self.state()
+        page = self.preview(wizard, a)
+        self.claude_review(page, a)
+        ready, release = Event(), Event()
+        self.addCleanup(release.set)
+        task = moving(a)
+        def late(*_):
+            ready.set()
+            release.wait(2)
+            return messages({"task": task})
+        self.transport.side_effect = late
+        page.send_button.click()
+        self.wait_until(ready.is_set)
+        old = page._exchange
+        self.assertIsNotNone(old)
+        page.protocol.setCurrentIndex(page.protocol.findData("chat-completions"))
+        page.protocol.setCurrentIndex(page.protocol.findData(CLAUDE_PROTOCOL))
+        self.assertEqual(page.prompt.toPlainText(), self.manual_prompt(a))
+        self.assertEqual((page.endpoint.text(), page.model.text(), page.token.text()), ("", "", ""))
+        for field in ("review", "response", "_exchange"):
+            self.assertIsNone(getattr(page, field))
+        fresh_elsewhere = self.c.prepare_model_suggestion(self.manual_prompt(b), endpoint=ENDPOINT, model=MODEL,
+                            expected_selection_epoch=self.c.document.selection_epoch, **self.c.guard())
+        release.set()
+        self.wait_until(lambda: old.done)
+        page.poll()
+        page.send_button.clicked.emit()
+        page.adopt_button.clicked.emit()
+        self.transport.assert_called_once()
+        self.assertTrue(self.c.model_suggestion_review_is_current(fresh_elsewhere["review_id"], fresh_elsewhere["review_hash"]))
+        self.assertIs(wizard.preview, editor_preview)
+        self.assertEqual(wizard.task.toPlainText(), original)
+        self.assertEqual(self.state(), before)
+
+    def test_other_protocol_reply_and_secret_in_version_cannot_be_displayed(self):
+        a, *_ = self.fixture()
+        _, wizard = self.open()
+        page = self.preview(wizard, a)
+        page.protocol.setCurrentIndex(page.protocol.findData(CLAUDE_PROTOCOL))
+        page.endpoint.setText(CLAUDE_URL)
+        page.model.setText(CLAUDE_MODEL)
+        page.token.setText("2026-10-21")
+        page.prepare_button.click()
+        self.assertIsNone(page.review)
+        self.assertNotIn("2026-10-21", page.destination.text())
+        self.transport.assert_not_called()
+        self.claude_review(page, a)
+        self.transport.return_value = completion({"task": moving(a)})
+        page.send_button.click()
+        self.wait_until(lambda: "MODEL_REPLY_INVALID" in page.status.text())
+        self.assertEqual(page.result.toPlainText(), "")
+        self.assertFalse(page.adopt_button.isEnabled())
+        self.transport.assert_called_once()

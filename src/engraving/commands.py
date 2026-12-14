@@ -1186,9 +1186,10 @@ class Commands:
 
     # These are local UI methods, intentionally not PUBLIC_TOOLS or MCP/IPC.
     def prepare_model_suggestion(self, prompt: str, *, endpoint: str, model: str, document_id: str,
-                                 expected_revision: int, expected_selection_epoch: int) -> dict:
+                                 expected_revision: int, expected_selection_epoch: int,
+                                 protocol: str = model_suggestion.PROTOCOL) -> dict:
         doc = self._candidate_context(document_id, expected_revision, chinese_edit_task._epoch(expected_selection_epoch))
-        return self._model_suggestions.prepare(doc, prompt, endpoint, model)
+        return self._model_suggestions.prepare(doc, prompt, endpoint, model, protocol)
 
     def model_suggestion_review_is_current(self, review_id: str, review_hash: str) -> bool:
         return self._model_suggestions.current(self.document, review_id, review_hash)

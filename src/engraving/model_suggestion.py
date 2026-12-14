@@ -10,6 +10,8 @@ import socket
 import ssl
 from threading import Event, Lock, Thread
 from time import monotonic
+from types import MappingProxyType
+from typing import Callable
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -18,6 +20,9 @@ from .cam import canonical_digest
 from .document import WorkbenchError
 
 PROTOCOL = "chat-completions"
+CLAUDE_PROTOCOL = "claude-messages"
+CLAUDE_ENDPOINT = "https://api.anthropic.com/v1/messages"
+CLAUDE_VERSION = "2026-10-21"
 PROMPT_BYTES = 4096
 REPLY_BYTES = 32 * 1024
 REVIEW_SECONDS = 180
@@ -39,7 +44,8 @@ NOTICE = (
     "不可用科学计数法。每步是完整单句，用中文分号分隔，最多十二步。不要处理文件、刀路或设备。"
 )
 ERRORS = {
-    "MODEL_ENDPOINT_INVALID": "请明确填写普通公共 HTTPS Chat Completions 地址（443），不接受账号、IP、查询、片段或自定义端口。",
+    "MODEL_PROTOCOL_INVALID": "请明确选择受支持的模型协议。",
+    "MODEL_ENDPOINT_INVALID": "请填写与所选协议相符的 HTTPS 地址（443），不接受账号、IP、查询、片段或自定义端口。",
     "MODEL_NAME_INVALID": "请明确填写受支持样式的模型名。",
     "MODEL_PROMPT_INVALID": "请填写有限的手工文字，不要粘贴凭据或控制字符。",
     "MODEL_TICKET_UNAVAILABLE": "本次发送许可已取消、使用、替换或过期；请重新检查实际外发内容。",
@@ -85,7 +91,8 @@ class Endpoint:
     path: str
 
 
-def endpoint(value):
+def endpoint(value, protocol=PROTOCOL):
+    adapter = _adapter(protocol)
     def fail():
         raise error("MODEL_ENDPOINT_INVALID")
     if (type(value) is not str or not 1 <= len(value) <= 512 or not value.isascii()
@@ -104,7 +111,8 @@ def endpoint(value):
             or parts.username is not None or parts.password is not None or port not in (None, 443)
             or parts.netloc.lower() not in (host, host+":443")
             or labels[-1] in {"local", "localhost", "internal", "onion", "home", "lan", "test"}
-            or not PATH.fullmatch(parts.path)):
+            or (adapter.fixed_origin != (host, parts.path) if adapter.fixed_origin is not None
+                else not PATH.fullmatch(parts.path))):
         fail()
     return Endpoint(f"https://{host}{parts.path}", host, parts.path)
 
@@ -113,6 +121,13 @@ def endpoint(value):
 class Outbound:
     endpoint: Endpoint
     body: bytes = field(repr=False)
+    protocol: str = PROTOCOL
+
+    headers: tuple[tuple[str, str], ...] = ()
+
+    def contains_token(self, token):
+        return (token.encode("ascii") in self.body or token in self.endpoint.url
+                or any(token in name or token in value for name, value in self.headers))
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,8 +138,19 @@ class Reply:
     content_encoding: str = "identity"
 
 
-def _outbound(prompt, destination, model):
-    target = endpoint(destination)
+def _chat_body(prompt, model):
+    return {"model": model, "messages": [{"role": "system", "content": NOTICE},
+            {"role": "user", "content": prompt}], "stream": False, "n": 1, "store": False,
+            "max_completion_tokens": 512, "response_format": {"type": "json_object"}}
+
+
+def _claude_body(prompt, model):
+    return {"model": model, "max_tokens": 512, "stream": False, "system": NOTICE,
+            "messages": [{"role": "user", "content": prompt}]}
+
+
+def _outbound(prompt, destination, model, protocol=PROTOCOL):
+    target = endpoint(destination, protocol)
     if type(model) is not str or not MODEL.fullmatch(model):
         raise error("MODEL_NAME_INVALID")
     if (type(prompt) is not str or not prompt.strip() or len(prompt) > PROMPT_BYTES
@@ -135,11 +161,9 @@ def _outbound(prompt, destination, model):
             raise error("MODEL_PROMPT_INVALID")
     except UnicodeError:
         raise error("MODEL_PROMPT_INVALID") from None
-    body = json.dumps({"model": model, "messages": [{"role": "system", "content": NOTICE},
-                       {"role": "user", "content": prompt}], "stream": False, "n": 1, "store": False,
-                       "max_completion_tokens": 512, "response_format": {"type": "json_object"}},
-                      ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    return Outbound(target, body)
+    adapter = _PROTOCOLS[protocol]
+    body = json.dumps(adapter.body(prompt, model), ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return Outbound(target, body, protocol, adapter.headers)
 
 
 def _unique(pairs):
@@ -173,7 +197,73 @@ def _check_status(status):
     _require(status == 200, "MODEL_STATUS_REFUSED")
 
 
-def _suggestion(reply, allowed, token):
+def _chat_text(data):
+    _require(type(data) is dict and set(data) <= {"id", "object", "created", "model", "choices", "usage",
+             "system_fingerprint", "service_tier"} and data.get("object") == "chat.completion", "MODEL_REPLY_INVALID")
+    choices = data.get("choices")
+    _require(type(choices) is list and len(choices) == 1, "MODEL_REPLY_INVALID")
+    choice = choices[0]
+    _require(type(choice) is dict and set(choice) <= {"index", "finish_reason", "message", "logprobs"}
+             and type(choice.get("index")) is int and choice["index"] == 0 and choice.get("finish_reason") == "stop"
+             and choice.get("logprobs") is None, "MODEL_REPLY_INVALID")
+    message = choice.get("message")
+    _require(type(message) is dict and set(message) <= {"role", "content", "refusal", "annotations", "tool_calls",
+             "function_call"} and message.get("role") == "assistant" and type(message.get("content")) is str
+             and all(message.get(key) is None for key in ("refusal", "tool_calls", "function_call"))
+             and message.get("annotations") in (None, []), "MODEL_REPLY_INVALID")
+    return message["content"]
+
+
+def _zero_counters(value, names):
+    return value is None or (type(value) is dict and set(value) <= names
+                             and all(type(count) is int and count == 0 for count in value.values()))
+
+
+def _claude_text(data):
+    _require(type(data) is dict and set(data) <= {"id", "type", "role", "content", "model", "container", "usage",
+             "diagnostics", "stop_details", "stop_reason", "stop_sequence"}
+             and data.get("type") == "message" and data.get("role") == "assistant"
+             and data.get("stop_reason") == "end_turn"
+             and all(data.get(key) is None for key in ("container", "diagnostics", "stop_details", "stop_sequence")),
+             "MODEL_REPLY_INVALID")
+    usage = data.get("usage")
+    _require(usage is None or (type(usage) is dict
+             and set(usage) <= {"cache_creation", "cache_creation_input_tokens", "cache_read_input_tokens",
+                                "inference_geo", "input_tokens", "output_tokens", "output_tokens_details",
+                                "server_tool_use", "service_tier", "speed"}
+             and _zero_counters(usage.get("server_tool_use"), {"web_fetch_requests", "web_search_requests"})
+             and _zero_counters(usage.get("output_tokens_details"), {"thinking_tokens"})), "MODEL_REPLY_INVALID")
+    blocks = data.get("content")
+    _require(type(blocks) is list and len(blocks) == 1, "MODEL_REPLY_INVALID")
+    block = blocks[0]
+    _require(type(block) is dict and set(block) <= {"type", "text", "citations"}
+             and block.get("type") == "text" and type(block.get("text")) is str
+             and block.get("citations") in (None, []), "MODEL_REPLY_INVALID")
+    return block["text"]
+
+
+@dataclass(frozen=True, slots=True)
+class _Protocol:
+    body: Callable[[str, str], dict]
+    text: Callable[[object], str]
+    headers: tuple[tuple[str, str], ...] = ()
+    fixed_origin: tuple[str, str] | None = None
+
+
+_PROTOCOLS = MappingProxyType({
+    PROTOCOL: _Protocol(_chat_body, _chat_text),
+    CLAUDE_PROTOCOL: _Protocol(_claude_body, _claude_text, (("anthropic-version", CLAUDE_VERSION),),
+                               ("api.anthropic.com", "/v1/messages")),
+})
+
+
+def _adapter(protocol):
+    if type(protocol) is not str or protocol not in _PROTOCOLS:
+        raise error("MODEL_PROTOCOL_INVALID")
+    return _PROTOCOLS[protocol]
+
+
+def _suggestion(reply, allowed, token, protocol=PROTOCOL):
     try:
         _require(type(reply) is Reply and type(reply.status) is int, "MODEL_REPLY_INVALID")
         _check_status(reply.status)
@@ -181,20 +271,7 @@ def _suggestion(reply, allowed, token):
                  and reply.content_encoding.lower() in ("", "identity")
                  and type(reply.body) is bytes and 0 < len(reply.body) <= REPLY_BYTES, "MODEL_REPLY_INVALID")
         data = _json(reply.body.decode("utf-8"))
-        _require(type(data) is dict and set(data) <= {"id", "object", "created", "model", "choices", "usage",
-                 "system_fingerprint", "service_tier"} and data.get("object") == "chat.completion", "MODEL_REPLY_INVALID")
-        choices = data.get("choices")
-        _require(type(choices) is list and len(choices) == 1, "MODEL_REPLY_INVALID")
-        choice = choices[0]
-        _require(type(choice) is dict and set(choice) <= {"index", "finish_reason", "message", "logprobs"}
-                 and type(choice.get("index")) is int and choice["index"] == 0 and choice.get("finish_reason") == "stop"
-                 and choice.get("logprobs") is None, "MODEL_REPLY_INVALID")
-        message = choice.get("message")
-        _require(type(message) is dict and set(message) <= {"role", "content", "refusal", "annotations", "tool_calls",
-                 "function_call"} and message.get("role") == "assistant" and type(message.get("content")) is str
-                 and all(message.get(key) is None for key in ("refusal", "tool_calls", "function_call"))
-                 and message.get("annotations") in (None, []), "MODEL_REPLY_INVALID")
-        offered = _json(message["content"])
+        offered = _json(_PROTOCOLS[protocol].text(data))
         _require(type(offered) is dict and set(offered) == {"task"}, "MODEL_REPLY_INVALID")
         task = offered["task"]
         _require(task is not None, "MODEL_NO_SUGGESTION")
@@ -403,9 +480,10 @@ class Exchange:
     def _work(self, token):
         try:
             self._budget.remaining()
-            response = self._transport(self._outbound, {"Authorization": "Bearer " + token}, self._budget)
+            headers = dict(self._outbound.headers) | {"Authorization": "Bearer " + token}
+            response = self._transport(self._outbound, headers, self._budget)
             self._budget.remaining()
-            answer = (_suggestion(response, self._references, token), None)
+            answer = (_suggestion(response, self._references, token, self._outbound.protocol), None)
         except _Stopped as refused:
             code = refused.code
             answer = (None, code if type(code) is str and code in ERRORS else "MODEL_NETWORK_FAILURE")
@@ -478,14 +556,15 @@ class Workflow:
             if review is not None and not review.stamp.matches(doc):
                 self._stop("MODEL_CONTEXT_STALE")
 
-    def prepare(self, doc, prompt, destination, model):
+    def prepare(self, doc, prompt, destination, model, protocol=PROTOCOL):
         with self._lock:
             self._stop("MODEL_TICKET_UNAVAILABLE")
             stamp = DocumentStamp(chinese_edit_task.Context.capture(doc), doc.id)
-            outbound = _outbound(prompt, destination, model)
+            outbound = _outbound(prompt, destination, model, protocol)
             payload = {
-                "scope": "model_suggestion_transfer_review", "protocol": PROTOCOL, "schema_version": 1,
+                "scope": "model_suggestion_transfer_review", "protocol": outbound.protocol, "schema_version": 1,
                 "endpoint": outbound.endpoint.url, "model": model, "method": "POST",
+                "headers": dict(outbound.headers),
                 "body_utf8": outbound.body.decode("utf-8"), "body_sha256": sha256(outbound.body).hexdigest(),
                 **stamp.report(), "requires_send_approval": True, "expires_in_seconds": REVIEW_SECONDS,
             }
@@ -532,8 +611,7 @@ class Workflow:
                 raise error("MODEL_SEND_NOT_APPROVED")
             if self._transport is None:
                 raise error("MODEL_TRANSPORT_DISABLED")
-            if (type(token) is not str or not TOKEN.fullmatch(token) or token.encode("ascii") in review.outbound.body
-                    or token in review.outbound.endpoint.url):
+            if type(token) is not str or not TOKEN.fullmatch(token) or review.outbound.contains_token(token):
                 raise error("MODEL_TOKEN_INVALID")
             if self._occupied is not None and not self._occupied.done:
                 raise error("MODEL_BUSY")

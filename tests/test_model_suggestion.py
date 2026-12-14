@@ -349,3 +349,167 @@ class TransportBoundaryTests(unittest.TestCase):
                 suggestion.HTTPSChatTransport()(outbound, {}, suggestion.Budget(1))
             self.assertEqual(refusal.exception.code, "MODEL_TIMEOUT")
             allocate.assert_not_called()
+
+
+# Independent synthetic response shaped like the public native Messages protocol.
+CLAUDE_URL = "https://api.anthropic.com/v1/messages"
+CLAUDE_PROTOCOL = "claude-messages"
+CLAUDE_MODEL = "fixture-claude-plain-text"
+
+
+def messages(value, *, status=200, envelope=None, block=None):
+    content = {"type": "text", "text": json.dumps(value, ensure_ascii=False), "citations": None}
+    content.update(block or {})
+    data = {"id": "msg_fixture", "type": "message", "role": "assistant", "model": CLAUDE_MODEL,
+            "content": [content], "container": None, "diagnostics": None,
+            "stop_details": None, "stop_reason": "end_turn", "stop_sequence": None,
+            "usage": {"input_tokens": 17, "output_tokens": 12,
+                      "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0},
+                      "output_tokens_details": {"thinking_tokens": 0}}}
+    data.update(envelope or {})
+    return suggestion.Reply(status, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False).encode())
+
+
+class ClaudeMessagesTests(unittest.TestCase):
+    at = staticmethod(ModelSuggestionTests.at)
+    fixture = staticmethod(ModelSuggestionTests.fixture)
+    state = staticmethod(ModelSuggestionTests.state)
+    refuse = ModelSuggestionTests.refuse
+
+    def prepare(self, c, *, protocol=CLAUDE_PROTOCOL, destination=CLAUDE_URL, prompt=PROMPT):
+        return c.prepare_model_suggestion(prompt, endpoint=destination, model=CLAUDE_MODEL, protocol=protocol, **self.at(c))
+
+    def test_native_review_frozen_digest_auth_and_manual_s30(self):
+        offline = Mock(return_value=messages({"task": OFFER}))
+        c = Commands(model_suggestion_transport=offline)
+        a, b = self.fixture(c)
+        before = self.state(c)
+        first = self.prepare(c)
+        self.refuse("MODEL_SEND_NOT_APPROVED", c.send_model_suggestion, **approve(first, authorized=False))
+        offline.assert_not_called()
+        reviewed = self.prepare(c, destination="https://API.ANTHROPIC.COM:443/v1/messages")
+        wire = reviewed["body_utf8"].encode("utf-8")
+        self.assertEqual(reviewed["endpoint"], CLAUDE_URL)
+        self.assertEqual(reviewed["protocol"], CLAUDE_PROTOCOL)
+        self.assertEqual(reviewed["headers"], {"anthropic-version": "2026-10-21"})
+        self.assertEqual(reviewed["body_sha256"], sha256(wire).hexdigest())
+        self.assertEqual(json.loads(wire), {"model": CLAUDE_MODEL, "max_tokens": 512, "stream": False,
+                                            "system": suggestion.NOTICE, "messages": [{"role": "user", "content": PROMPT}]})
+        for forbidden in (TOKEN, "工程", a, b, c.document.id, reviewed["review_id"], "436001", "只存在 CAD 的秘密"):
+            self.assertNotIn(forbidden.encode(), wire)
+        tampered = {key: value for key, value in reviewed.items() if key not in ("review_hash", "review_id")}
+        tampered["headers"] = {"anthropic-version": "2099-01-01"}
+        self.refuse("MODEL_TICKET_UNAVAILABLE", c.send_model_suggestion,
+                    **(approve(reviewed) | {"review_hash": suggestion.canonical_digest(tampered)}))
+        exchange = c.begin_model_suggestion(**approve(reviewed))
+        offline.assert_not_called()
+        reviewed["headers"]["anthropic-version"] = "2099-01-01"
+        reviewed["body_utf8"] = "{}"
+        exchange.run()
+        task = c.finish_model_suggestion(exchange)["task"]
+        request, headers, _ = offline.call_args.args
+        self.assertEqual((request.endpoint.url, request.protocol, request.body), (CLAUDE_URL, CLAUDE_PROTOCOL, wire))
+        self.assertEqual(headers, {"Authorization": "Bearer "+TOKEN, "anthropic-version": "2026-10-21"})
+        self.assertEqual(self.state(c), before)
+        self.refuse("MODEL_TICKET_UNAVAILABLE", c.send_model_suggestion, **approve(reviewed))
+        offline.assert_called_once()
+        resolution = c.resolve_chinese_edit_task(task, **c.guard())
+        actual = c.preview_chinese_edit_task(task, resolution["resolution_hash"], choices=[], **self.at(c))
+        self.assertEqual(c.get_entity(c.document.id, a)["start"], [436_001.625, -723_411.125])
+        c.confirm_chinese_edit_task(**confirmed(actual))
+        self.assertEqual(c.get_entity(c.document.id, a)["start"], [436_002.875, -723_411.125])
+        self.assertEqual(c.document.selection, (b,))
+
+    def test_no_service_discovery_fallback_or_alias_destinations(self):
+        offline = Mock()
+        c = Commands(model_suggestion_transport=offline)
+        for protocol in ("Claude", "chat", None, [], False):
+            with self.subTest(protocol=protocol):
+                self.refuse("MODEL_PROTOCOL_INVALID", self.prepare, c, protocol=protocol)
+        for address in (ENDPOINT, "https://mirror.example/v1/messages", "https://api.anthropic.com.evil.example/v1/messages",
+                        "https://api.anthropic.com:444/v1/messages", "https://proxy@api.anthropic.com/v1/messages",
+                        CLAUDE_URL+"?key=none", CLAUDE_URL+"#frag", CLAUDE_URL+"/", "https://api.anthropic.com/v1/%6dessages",
+                        "http://api.anthropic.com/v1/messages", "https://api.anthropic.com/v1/messages/../messages"):
+            with self.subTest(address=address):
+                self.refuse("MODEL_ENDPOINT_INVALID", self.prepare, c, destination=address)
+        self.refuse("MODEL_ENDPOINT_INVALID", c.prepare_model_suggestion, PROMPT, endpoint=CLAUDE_URL, model=MODEL, **self.at(c))
+        for secret in ("2026-10-21", "anthropic-version"):
+            self.refuse("MODEL_TOKEN_INVALID", c.send_model_suggestion, **approve(self.prepare(c), key=secret))
+        offline.assert_not_called()
+
+    def test_response_is_single_plain_end_turn_and_protocol_never_falls_back(self):
+        offline = Mock()
+        c = Commands(model_suggestion_transport=offline)
+        self.fixture(c)
+        expected = {"task": OFFER}
+        for response, code in (
+            (messages(expected), None),
+            (messages({"task": None}), "MODEL_NO_SUGGESTION"),
+            (completion(expected), "MODEL_REPLY_INVALID"),
+            (messages(expected, status=302), "MODEL_STATUS_REFUSED"),
+            (messages(expected, status=401), "MODEL_AUTH_REFUSED"),
+            (messages(expected, status=429), "MODEL_RATE_LIMITED"),
+            (messages(expected, envelope={"stop_reason": "max_tokens"}), "MODEL_REPLY_INVALID"),
+            (messages(expected, envelope={"stop_reason": "tool_use"}), "MODEL_REPLY_INVALID"),
+            (messages(expected, envelope={"stop_sequence": "secret provider detail"}), "MODEL_REPLY_INVALID"),
+            (messages(expected, envelope={"stop_details": {"message": "secret provider detail"}}), "MODEL_REPLY_INVALID"),
+            (messages(expected, envelope={"container": {"id": "container_fixture"}}), "MODEL_REPLY_INVALID"),
+            (messages(expected, envelope={"usage": {"server_tool_use": {"web_fetch_requests": 1}}}), "MODEL_REPLY_INVALID"),
+            (messages(expected, envelope={"usage": {"output_tokens_details": {"thinking_tokens": False}}}), "MODEL_REPLY_INVALID"),
+            (messages(expected, envelope={"usage": {"output_tokens_details": {"thinking_tokens": 2}}}), "MODEL_REPLY_INVALID"),
+            (messages(expected, envelope={"usage": {"new_tool_field": {}}}), "MODEL_REPLY_INVALID"),
+            (messages(expected, envelope={"content": [{"type": "thinking"}, {"type": "text", "text": "{}"}]}), "MODEL_REPLY_INVALID"),
+            (messages(expected, block={"type": "tool_use", "name": "local_file"}), "MODEL_REPLY_INVALID"),
+            (messages(expected, block={"text": ' {"task":null,"task":null} '}), "MODEL_REPLY_INVALID"),
+            (messages(expected, block={"citations": [{"type": "unsupported"}]}), "MODEL_REPLY_INVALID"),
+            (messages({"task": "把图层「凭空编造」的直线平移 X0毫米，Y-2毫米"}), "MODEL_TARGET_UNGROUNDED"),
+        ):
+            with self.subTest(response=response, expected=code):
+                offline.reset_mock(return_value=True)
+                offline.return_value = response
+                review = self.prepare(c)
+                before = self.state(c)
+                if code is None:
+                    self.assertEqual(c.send_model_suggestion(**approve(review))["task"], OFFER)
+                else:
+                    status = self.refuse(code, c.send_model_suggestion, **approve(review))
+                    self.assertNotIn("secret provider detail", status)
+                    self.assertNotIn(TOKEN, status)
+                self.assertEqual(self.state(c), before)
+                self.refuse("MODEL_TICKET_UNAVAILABLE", c.send_model_suggestion, **approve(review))
+                offline.assert_called_once()
+        offline.return_value = messages(expected)
+        old = c.prepare_model_suggestion(PROMPT, endpoint=ENDPOINT, model=MODEL, **self.at(c))
+        self.assertEqual(old["protocol"], "chat-completions")
+        self.assertEqual(old["headers"], {})
+        self.refuse("MODEL_REPLY_INVALID", c.send_model_suggestion, **approve(old))
+
+    def test_actual_shared_https_writes_one_native_request_with_tls_doubles(self):
+        c = Commands(model_suggestion_transport=suggestion.HTTPSChatTransport())
+        reviewed = self.prepare(c)
+        raw, encrypted, link, tls_context = Mock(), Mock(), Mock(), Mock()
+        tls_context.wrap_socket.return_value = encrypted
+        response = Mock(status=200, headers=Message())
+        wire_reply = messages({"task": OFFER}).body
+        response.headers.add_header("Content-Type", "application/json")
+        response.headers.add_header("Content-Length", str(len(wire_reply)))
+        response.read1.side_effect = [wire_reply, b""]
+        link.getresponse.return_value.__enter__ = Mock(return_value=response)
+        link.getresponse.return_value.__exit__ = Mock(return_value=False)
+        sock = suggestion.socket
+        dns_record = (sock.AF_INET, sock.SOCK_STREAM, sock.IPPROTO_TCP, "", ("8.8.4.4", 443))
+        with (patch.object(sock, "getaddrinfo", return_value=[dns_record]) as resolve,
+              patch.object(sock, "socket", return_value=raw),
+              patch.object(suggestion.ssl, "SSLContext", return_value=tls_context),
+              patch.object(suggestion.http.client, "HTTPConnection", return_value=link) as make_connection):
+            answer = c.send_model_suggestion(**approve(reviewed))
+        self.assertEqual(answer["task"], OFFER)
+        resolve.assert_called_once()
+        self.assertEqual(resolve.call_args.args[:2], ("api.anthropic.com", 443))
+        tls_context.wrap_socket.assert_called_once_with(raw, server_hostname="api.anthropic.com", do_handshake_on_connect=False)
+        make_connection.assert_called_once_with("api.anthropic.com", 443)
+        raw.connect.assert_called_once_with(("8.8.4.4", 443))
+        link.request.assert_called_once_with("POST", "/v1/messages", body=reviewed["body_utf8"].encode(), headers={
+            "Authorization": "Bearer "+TOKEN, "anthropic-version": "2026-10-21", "Content-Type": "application/json",
+            "Accept": "application/json", "Accept-Encoding": "identity", "Connection": "close",
+        })

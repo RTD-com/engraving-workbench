@@ -3,15 +3,16 @@
 from threading import Thread
 
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer
-from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
 from .document import WorkbenchError
-from .model_suggestion import ERRORS
+from .model_suggestion import CLAUDE_ENDPOINT, CLAUDE_PROTOCOL, ERRORS, PROTOCOL
 from .relief_finishing_panel import _text
 
 _PREFIX = "chineseTaskModel"
 _FAILURE = "本次模型建议无法完成；未执行编辑。"
 _ENTER = (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+_PROTOCOL_LABELS = {PROTOCOL: "OpenAI-compatible Chat Completions", CLAUDE_PROTOCOL: "Claude Messages"}
 
 
 class _ParameterLine(QLineEdit):
@@ -66,6 +67,9 @@ class ModelSuggestionPanel(QWidget):
         self._timer.setInterval(45)
         self._timer.timeout.connect(self.poll)
 
+        self.protocol = QComboBox(objectName=_PREFIX + "Protocol")
+        for key, label in _PROTOCOL_LABELS.items():
+            self.protocol.addItem(label, key)
         self.endpoint = _ParameterLine(objectName=_PREFIX + "Endpoint")
         self.endpoint.setPlaceholderText("填写你的完整 HTTPS Chat Completions 地址")
         self.model = _ParameterLine(objectName=_PREFIX + "Name")
@@ -102,11 +106,11 @@ class ModelSuggestionPanel(QWidget):
         self._replace_controls.hide()
 
         form = QFormLayout()
+        form.addRow("协议", self.protocol)
         form.addRow("服务地址", self.endpoint)
         form.addRow("模型", self.model)
-        form.addRow("协议", _text(_PREFIX + "Protocol", "HTTPS Chat Completions · 非流式单条建议"))
         form.addRow("本次认证令牌", self.token)
-        for field in (self.endpoint, self.model, self.token):
+        for field in (self.protocol, self.endpoint, self.model, self.token):
             label = form.labelForField(field)
             label.setBuddy(field)
             field.setAccessibleName(label.text())
@@ -124,6 +128,7 @@ class ModelSuggestionPanel(QWidget):
         layout.addWidget(self._replace_controls)
         layout.addWidget(self.status)
 
+        self.protocol.currentIndexChanged.connect(self._protocol_changed)
         self.endpoint.textChanged.connect(self._address_changed)
         self.model.textChanged.connect(self._input_changed)
         self.prompt.textChanged.connect(self._input_changed)
@@ -159,7 +164,8 @@ class ModelSuggestionPanel(QWidget):
                 and not self.host.edit_running and not self.host.dxf.running)
 
     def _fields_complete(self):
-        return all(field.strip() for field in (self.endpoint.text(), self.model.text(), self.prompt.toPlainText()))
+        return (self.protocol.currentData() in _PROTOCOL_LABELS
+                and all(field.strip() for field in (self.endpoint.text(), self.model.text(), self.prompt.toPlainText())))
 
     def update_controls(self):
         if not self.host.owned():
@@ -175,7 +181,7 @@ class ModelSuggestionPanel(QWidget):
         replace = ready and self._replacement is not None and self.response is not None
         self.replace_button.setEnabled(replace)
         self.keep_button.setEnabled(replace)
-        for field in (self.endpoint, self.model, self.prompt, self.token):
+        for field in (self.protocol, self.endpoint, self.model, self.prompt, self.token):
             field.setEnabled(ready)
         if ready and (has_review or self._exchange is not None or self.response is not None):
             if not self._timer.isActive():
@@ -212,6 +218,16 @@ class ModelSuggestionPanel(QWidget):
         self.status.setText(message)
         self.update_controls()
 
+    def _protocol_changed(self, *_):
+        with QSignalBlocker(self.endpoint), QSignalBlocker(self.model):
+            self.endpoint.setText("")
+            self.model.setText("")
+        claude = self.protocol.currentData() == CLAUDE_PROTOCOL
+        self.endpoint.setPlaceholderText(f"手填 {CLAUDE_ENDPOINT}" if claude
+                                         else "填写你的完整 HTTPS Chat Completions 地址")
+        self.token.setPlaceholderText("本次 Claude Developer API key，不保存" if claude else "本次凭据，不保存")
+        self.retire(message="协议已改变，原审阅与建议已清除。请重新填写地址、模型和本次凭据。")
+
     def _address_changed(self, *_):
         prior = self.review or self.response
         self.retire(message="服务地址已改变，请重新填写本次凭据并审阅。" if prior else "")
@@ -244,6 +260,7 @@ class ModelSuggestionPanel(QWidget):
             return
         self.retire(forget_token=False)
         stamp = self._generation
+        protocol = self.protocol.currentData()
         address, model, prompt = self.endpoint.text(), self.model.text(), self.prompt.toPlainText()
         if self._secret_in((address, model, prompt)):
             self.retire(message="凭据值出现在服务地址、模型或手填文字里；请移除后再审阅。")
@@ -251,7 +268,7 @@ class ModelSuggestionPanel(QWidget):
         doc, revision, epoch = self.host.window._context_stamp()
         try:
             review = self.commands.prepare_model_suggestion(prompt, endpoint=address, model=model, document_id=doc,
-                                expected_revision=revision, expected_selection_epoch=epoch)
+                                expected_revision=revision, expected_selection_epoch=epoch, protocol=protocol)
         except WorkbenchError as fault:
             if self._active() and stamp == self._generation:
                 self._report_failure(fault)
@@ -263,12 +280,15 @@ class ModelSuggestionPanel(QWidget):
         if not self._active() or stamp != self._generation or not self._current_report(review):
             self._dismiss(review)
             return
-        if self._secret_in((review["endpoint"], review["model"], review["body_utf8"])):
+        headers = tuple(f"{name}: {value}" for name, value in review["headers"].items())
+        if self._secret_in((review["endpoint"], review["model"], review["body_utf8"], *headers)):
             self._dismiss(review)
             self.retire(message="实际预览内出现本次凭据，未显示或发送。")
             return
         self.review = review
-        self.destination.setText(f"{review['method']} {review['endpoint']}\n模型：{review['model']} · 实际正文 SHA-256：{review['body_sha256']}")
+        purpose = (f"{review['method']} {review['endpoint']}\n"
+                   f"协议：{_PROTOCOL_LABELS[review['protocol']]} · 模型：{review['model']}")
+        self.destination.setText("\n".join((purpose, *headers, f"实际正文 SHA-256：{review['body_sha256']}")))
         self.body.setPlainText(review["body_utf8"])
         self.status.setText("这是实际外发正文，尚未请求。核对后可明确同意一次。")
         self.update_controls()
@@ -277,7 +297,8 @@ class ModelSuggestionPanel(QWidget):
         if not self._active() or not self.send_button.isEnabled() or self.review is None or self._starting:
             return
         pending, stamp = self.review, self._generation
-        if not self._current_report(pending) or not self.commands.model_suggestion_review_is_current(*_identity(pending)):
+        if (pending["protocol"] != self.protocol.currentData() or not self._current_report(pending)
+                or not self.commands.model_suggestion_review_is_current(*_identity(pending))):
             self.retire(message="本次外发审阅已过期或被替换，请重新审阅。")
             return
         self._starting = self._sent = True
