@@ -1182,6 +1182,15 @@ class Commands:
     def _chinese_edit_result_is_current(self, result_id: str, result_hash: str) -> bool:
         return self._chinese_edit_tasks.result_is_current(self, result_id, result_hash)
 
+    def _dismiss_chinese_edit_dxf_preview(self, preview_id: str, export_hash: str) -> None:
+        self._chinese_edit_exports.dismiss_preview(preview_id, export_hash)
+
+    def _chinese_edit_dxf_preview_is_current(self, preview_id: str, export_hash: str) -> bool:
+        return self._chinese_edit_exports.preview_is_current(self, preview_id, export_hash)
+
+    def _chinese_edit_dxf_receipt_is_current(self, export_id: str, file_sha256: str) -> bool:
+        return self._chinese_edit_exports.receipt_is_current(self, export_id, file_sha256)
+
     def preview_chinese_edit_dxf(self, result_id: str, result_hash: str, filename: str, entity_ids: list[str],
                                  format: str, document_id: str, expected_revision: int, expected_selection_epoch: int,
                                  *, workspace: Path) -> dict:

@@ -268,7 +268,7 @@ def _publish(directory, name, payload, guard):
         staged = _read_file(directory, temporary)
         if staged.path_state[:3] != owner or staged.raw != payload:
             raise _error("DXF_EXPORT_IO", "本次导出临时文件不再是已确认字节。")
-        guard()
+        guard()  # Validate approval at the boundary, before the final identity check and atomic install.
         directory.absent(name)
         check = directory.stat(temporary)
         if not _plain(check) or _state(check) != staged.path_state:
@@ -408,14 +408,41 @@ class Receipt:
 class Workflow:
     def __init__(self):
         self.draft: Draft | None = None
+        self._confirming: Draft | None = None
         self.receipt: Receipt | None = None
         self._generation = 0
 
     def invalidate(self, doc):
         if self.draft is not None and not self.draft.context.matches(doc):
             self.draft = None
+        if self._confirming is not None and not self._confirming.context.matches(doc):
+            self._confirming = None
         if self.receipt is not None and not self.receipt.draft.context.matches(doc):
             self.receipt = None
+
+    @staticmethod
+    def _same_draft(draft, preview_id, digest):
+        return draft is not None and draft.id == preview_id and draft.digest == digest
+
+    def dismiss_preview(self, preview_id, digest):
+        # A desktop view owns its exact ticket, not the most recent global preview.
+        if self._same_draft(self.draft, preview_id, digest):
+            self.draft = None
+        if self._same_draft(self._confirming, preview_id, digest):
+            self._confirming = None
+
+    def preview_is_current(self, commands, preview_id, digest):
+        draft = self.draft
+        return bool(self._same_draft(draft, preview_id, digest)
+                    and monotonic() < draft.expires and draft.context.matches(commands.document)
+                    and commands._chinese_edit_result_is_current(draft.result_id, draft.result_hash))
+
+    def receipt_is_current(self, commands, export_id, file_hash):
+        # This is only receipt authority, not a claim about current on-disk bytes.
+        entry = self.receipt
+        return bool(entry is not None and entry.id == export_id and entry.draft.file_hash == file_hash
+                    and entry.draft.context.matches(commands.document)
+                    and commands._chinese_edit_result_is_current(entry.draft.result_id, entry.draft.result_hash))
 
     @staticmethod
     def _current(commands, context, result_id, result_hash):
@@ -483,7 +510,15 @@ class Workflow:
             raise _error("DXF_PREVIEW_MISMATCH", "工作区、文件名、图纸结果或预检摘要与已审阅内容不同。")
         self.draft = None
         self._generation += 1
-        generation = self._generation
+        self._confirming = draft
+        try:
+            return self._confirm(commands, draft, self._generation)
+        finally:
+            if self._confirming is draft:
+                self._confirming = None
+
+    def _confirm(self, commands, draft, generation):
+        name, result_id, result_hash = draft.filename, draft.result_id, draft.result_hash
         original = self._current(commands, draft.context, result_id, result_hash)
         expected = _subset(commands, original, list(draft.entity_ids))
         verified = _file_report(draft.raw, name, expected)
@@ -495,11 +530,16 @@ class Workflow:
             if generation != self._generation or monotonic() >= draft.expires:
                 raise _error("DXF_PREVIEW_UNAVAILABLE", "已有新的交接预检或本次授权已过期。")
 
+        def publish_guard():
+            guard()
+            if self._confirming is not draft:
+                raise _error("DXF_PREVIEW_UNAVAILABLE", "本次交接确认在文件发布前被取消。")
+
         owner = None
         written = False
         try:
             with _open_workspace(draft.workspace) as directory:
-                owner, written, cleaned = _publish(directory, name, draft.raw, guard)
+                owner, written, cleaned = _publish(directory, name, draft.raw, publish_guard)
                 if not cleaned:
                     raise _error("DXF_EXPORT_IO", "已发布但不能确认本次临时物已安全清理。")
                 evidence = _read_file(directory, name)

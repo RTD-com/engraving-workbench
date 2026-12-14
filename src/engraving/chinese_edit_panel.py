@@ -5,10 +5,11 @@ import json
 
 from PySide6.QtCore import QEvent, QTimer
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDialogButtonBox, QHeaderView, QHBoxLayout,
-                               QPlainTextEdit, QPushButton, QRadioButton, QTableWidget, QTableWidgetItem,
+                               QPlainTextEdit, QPushButton, QRadioButton, QTabWidget, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 from shiboken6 import isValid
 
+from .chinese_edit_dxf_panel import ChineseDxfPanel
 from .document import WorkbenchError
 from .edit_transaction_panel import EditReview, _REASONS
 from .relief_finishing_panel import _FormVisibility, _text
@@ -143,7 +144,8 @@ class ChineseTaskPanel(QWidget):
         for button in (self.resolve_button, self.preview_button, self.confirm_button, self.read_button):
             row.addWidget(button)
         row.addStretch()
-        layout = QVBoxLayout(self)
+        edit = QWidget()
+        layout = QVBoxLayout(edit)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(_text(_PREFIX + "Intro", "明确对象、动作和毫米量或角色。查找不会改变原生选区；编辑确认不会保存文件。"))
         layout.addWidget(self.task)
@@ -153,6 +155,14 @@ class ChineseTaskPanel(QWidget):
         layout.addWidget(self.edit_review, 1)
         layout.addWidget(self.result_text, 1)
         layout.addWidget(self.error)
+        self.tabs = QTabWidget(objectName=_PREFIX + "Tabs")
+        self.dxf = ChineseDxfPanel(self)
+        self.tabs.addTab(edit, "1. 中文编辑")
+        self.tabs.addTab(self.dxf, "2. 另行交接 DXF")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.tabs)
+        self.tabs.currentChanged.connect(self._tab_changed)
         self.task.textChanged.connect(self.retire)
         self.resolve_button.clicked.connect(self._resolve)
         self.preview_button.clicked.connect(self._preview)
@@ -179,21 +189,34 @@ class ChineseTaskPanel(QWidget):
                 and self._context_matches(self.result) and self.commands._chinese_edit_result_is_current(
                     self.result["result_id"], self.result["result_hash"]))
 
+    @property
+    def edit_running(self):
+        return self._running or self._in_flight is not None
+
+    def _tab_changed(self, _):
+        if self.tabs.currentWidget() is self.dxf:
+            self.retire()  # A completed edit survives; an edit still awaiting review does not.
+        else:
+            self.dxf.retire()
+            self._update()
+
     def _update(self):
         if not self.owned():
             return
-        ready = (not self._running and self._in_flight is None
+        ready = (not self.edit_running and not self.dxf.running
                  and self.window._operation_context == self.window._context_stamp())
-        self.resolve_button.setEnabled(ready and bool(self.task.toPlainText().strip()))
-        self.preview_button.setEnabled(ready and self.resolution is not None and self.resolution["status"] != "blocked"
+        edit_ready = ready and self.tabs.currentWidget() is not self.dxf
+        self.resolve_button.setEnabled(edit_ready and bool(self.task.toPlainText().strip()))
+        self.preview_button.setEnabled(edit_ready and self.resolution is not None and self.resolution["status"] != "blocked"
                                        and self.candidates.choices() is not None)
-        self.confirm_button.setEnabled(ready and self.preview is not None)
-        self.read_button.setEnabled(ready and self._live_result)
+        self.confirm_button.setEnabled(edit_ready and self.preview is not None)
+        self.read_button.setEnabled(edit_ready and self._live_result)
         if ready and self.visible() and (self.resolution is not None or self.preview is not None or self._live_result):
             if not self._watch.isActive():
                 self._watch.start()
         else:
             self._watch.stop()
+        self.dxf.sync(self.result if self._live_result else None)
 
     def _show_result(self):
         if self.result is None:
@@ -233,6 +256,7 @@ class ChineseTaskPanel(QWidget):
 
     def retire(self, *_):
         self._generation += 1
+        self.dxf.retire(reset_inputs=True)
         self._dismiss(self._in_flight)
         self._clear_preview()
         self.resolution = None
@@ -277,6 +301,7 @@ class ChineseTaskPanel(QWidget):
         if self._live_result and not self.result_is_current():
             self._show_result()
         self._update()
+        self.dxf.poll()
 
     def _resolve(self):
         if not self.active() or not self.resolve_button.isEnabled():
