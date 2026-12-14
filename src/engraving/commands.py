@@ -439,7 +439,7 @@ class Commands:
 
     def preview_relief_finishing(self, grid_id: str, spec: dict, document_id: str, expected_revision: int, *,
                                  offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
-        doc = self._write_guard(document_id, expected_revision)
+        self._write_guard(document_id, expected_revision)
         if (type(grid_id) is not str or not 1 <= len(grid_id) <= 128
                 or type(offset) is not int or not 0 <= offset <= relief_finishing.MAX_CUTS + 3 * relief_finishing.MAX_ROWS
                 or type(limit) is not int or not 1 <= limit <= 100):
@@ -450,33 +450,36 @@ class Commands:
                                       or any(c not in "0123456789abcdef" for c in plan_hash)):
             raise WorkbenchError("INVALID_ARGUMENT", "需要有效的精加工预览摘要。")
 
+        snapshot = self._relief_finishing_snapshot(grid_id, spec, document_id, expected_revision)
+        if offset > len(snapshot.steps):
+            raise WorkbenchError("INVALID_ARGUMENT", "精加工分页偏移超过动作总数。")
+        if plan_hash is not None and plan_hash != snapshot.plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "网格、加工边界、声明或动作已变化，请重新读首屏。")
+        return snapshot.page(offset, limit)
+
+    def _relief_finishing_snapshot(self, grid_id: str, spec: dict, document_id: str,
+                                   expected_revision: int) -> relief_finishing.ReliefSnapshot:
+        """Single shared validated S19 calculation, independently of any viewer."""
+        doc = self._write_guard(document_id, expected_revision)
+        if type(grid_id) is not str or not 1 <= len(grid_id) <= 128:
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定单个有效的高度网格。")
         grid = self._height_grid(doc, grid_id)
         params = relief_finishing.parameters(spec)
         boundary_id = "rect:" + cam.canonical_digest({"bounds_work_mm": params["bounds_work_mm"],
                                                        "frame": params["frame"]})
         steps = relief_finishing.generate(grid, params)
-        if offset > len(steps):
-            raise WorkbenchError("INVALID_ARGUMENT", "精加工分页偏移超过动作总数。")
-
         context = {"schema_version": 1, "scope": relief_finishing.SCOPE, "units": "mm",
                    "document_id": doc.id, "revision": doc.revision, "grid_id": grid.id,
                    "boundary_id": boundary_id, "parameters": params}
-        rows = [step.report(i, grid.id, boundary_id) for i, step in enumerate(steps)]
         digest = cam.canonical_digest({
             "context": context, "grid": grid.summary(), "elevations_sha256": sha256(grid.elevations).hexdigest(),
-            "steps": rows,
+            "steps": [step.report(i, grid.id, boundary_id) for i, step in enumerate(steps)],
         })
-        if plan_hash is not None and plan_hash != digest:
-            raise WorkbenchError("PREVIEW_MISMATCH", "网格、加工边界、声明或动作已变化，请重新读首屏。")
+        cuts = tuple(step for step in steps if step.motion == "cut")
         self._write_guard(document_id, expected_revision)
-        end = offset + limit
-        return {**context, "plan_hash": digest, "offset": offset,
-                "next_offset": end if end < len(rows) else None,
-                "step_count": len(rows), "cut_span_count": sum(step.motion == "cut" for step in steps),
-                "residual": {"basis": "conservative_swept_square_upper_bound",
-                             "max_upper_mm": max(step.residual_upper_mm for step in steps if step.motion == "cut"),
-                             "coverage_verified": False},
-                "steps": rows[offset:end]}
+        return relief_finishing.ReliefSnapshot(doc.id, doc.revision, grid.id, boundary_id,
+                                                json.dumps(params, allow_nan=False), digest, steps, len(cuts),
+                                                max(step.residual_upper_mm for step in cuts))
 
     def height_grid_section(self, grid_id: str, document_id: str, start_mm, end_mm, sample_count=51) -> dict:
         from .height_design import grid_section

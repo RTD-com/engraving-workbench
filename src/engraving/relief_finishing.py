@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from fractions import Fraction
+import json
 from math import ceil, floor, inf, nextafter
 from struct import Struct
 from typing import Literal
@@ -37,6 +38,40 @@ class ReliefStep:
                 "span_index": self.span_index, "grid_id": grid_id, "boundary_id": boundary_id,
                 "surface_z_bounds_mm": list(self.surface_z_bounds_mm) if self.surface_z_bounds_mm else None,
                 "residual_upper_mm": self.residual_upper_mm}
+
+
+@dataclass(frozen=True, slots=True)
+class ReliefSnapshot:
+    """Whole, read-only preview sealed before rendering or serving any page."""
+
+    document_id: str
+    revision: int
+    grid_id: str
+    boundary_id: str
+    parameters_json: str
+    plan_hash: str
+    steps: tuple[ReliefStep, ...]
+    cut_span_count: int
+    residual_max_upper_mm: float
+
+    @property
+    def parameters(self) -> dict:
+        # Never return mutable references to the sealed provenance.
+        return json.loads(self.parameters_json)
+
+    def page(self, offset: int, limit: int) -> dict:
+        end = offset + limit
+        return {"schema_version": 1, "scope": SCOPE, "units": "mm",
+                "document_id": self.document_id, "revision": self.revision, "grid_id": self.grid_id,
+                "boundary_id": self.boundary_id, "parameters": self.parameters,
+                "plan_hash": self.plan_hash, "offset": offset,
+                "next_offset": end if end < len(self.steps) else None,
+                "step_count": len(self.steps), "cut_span_count": self.cut_span_count,
+                "residual": {"basis": "conservative_swept_square_upper_bound",
+                             "max_upper_mm": self.residual_max_upper_mm,
+                             "coverage_verified": False},
+                "steps": [step.report(i, self.grid_id, self.boundary_id)
+                          for i, step in enumerate(self.steps[offset:end], start=offset)]}
 
 
 def _bounded(value):
