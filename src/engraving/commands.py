@@ -8,6 +8,7 @@ import json
 from itertools import islice
 from math import cos, dist, fsum, radians, sin
 from pathlib import Path, PureWindowsPath
+from time import monotonic
 from typing import TYPE_CHECKING, Callable
 from uuid import uuid4
 
@@ -21,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, eng_reference_compare, eng_write_preflight, machining_setup, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, machining_setup, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -63,6 +64,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "query_selection_candidates", "read_selection_candidates", "confirm_selection_candidates",
+    "preview_edit_transaction", "confirm_edit_transaction",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
     "preview_relief_finishing", "preview_relief_process", "cam_commit_relief_process", "cam_read_relief_process",
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
@@ -110,8 +112,16 @@ class Commands:
         self._snap_candidates: tuple[SnapCandidate, ...] = ()
         self._intersection_drawing = None
         self._intersection_segments = ()
+        self._edit_transaction_ticket: edit_transaction.Ticket | None = None
+        self._edit_transaction_generation = 0
 
     def _changed(self) -> None:
+        ticket = self._edit_transaction_ticket
+        doc = self.document
+        if ticket is not None and (ticket.document is not doc or ticket.drawing is not doc.drawing
+                                   or ticket.revision != doc.revision or ticket.selection_epoch != doc.selection_epoch
+                                   or monotonic() >= ticket.expires_at):
+            self._edit_transaction_ticket = None
         if self.on_change is not None:
             self.on_change()
 
@@ -1033,6 +1043,82 @@ class Commands:
             self.select_entities(list(requested))
         return {"document_id": doc.id, "revision": doc.revision, "selection_epoch": doc.selection_epoch,
                 "entity_ids": list(doc.selection), "changed": changed}
+
+    def _build_edit_transaction(self, drawing: Drawing, steps: tuple[edit_transaction.Step, ...],
+                                document_id: str, revision: int, selection_epoch: int) -> edit_transaction.Review:
+        stage = Commands()
+        stage.document = Document(drawing)
+        context = {"document_id": document_id, "revision": revision, "selection_epoch": selection_epoch}
+        return edit_transaction.build(stage, steps, context, self._cam_entry)
+
+    def _edit_transaction_context(self, doc: Document, drawing: Drawing, revision: int,
+                                  selection_epoch: int, generation: int) -> None:
+        current = self._candidate_context(doc.id, revision, selection_epoch)
+        if current is not doc or current.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "原图已不在当前工程，请重新预览编辑。")
+        if generation != self._edit_transaction_generation:
+            raise WorkbenchError("EDIT_PREVIEW_UNAVAILABLE", "编辑预览已被另一份请求替代。")
+
+    def preview_edit_transaction(self, steps: list[dict], document_id: str, expected_revision: int) -> dict:
+        """Return a bounded, read-only edit review with one live confirmation ticket."""
+        doc = self._candidate_context(document_id, expected_revision)
+        drawing, epoch = doc.drawing, doc.selection_epoch
+        self._edit_transaction_generation += 1
+        generation = self._edit_transaction_generation
+        self._edit_transaction_ticket = None
+        if doc.selection:
+            visible_layers = {layer.name.casefold() for layer in drawing.layers if layer.visible}
+            selected = set(doc.selection)
+            if selected != {entity.id for entity in drawing.entities
+                            if entity.id in selected and entity.layer.casefold() in visible_layers}:
+                raise WorkbenchError("INVALID_EDIT_SOURCE", "当前选区与图纸不一致，无法保证原样保留选区。")
+        normalized = edit_transaction.parameters(steps)
+        review = self._build_edit_transaction(drawing, normalized, document_id, expected_revision, epoch)
+        self._edit_transaction_context(doc, drawing, expected_revision, epoch, generation)
+        ticket = edit_transaction.Ticket(uuid4().hex, doc, drawing, expected_revision, epoch, normalized,
+                                         review.plan_hash, monotonic() + edit_transaction.TICKET_SECONDS)
+        self._edit_transaction_ticket = ticket
+        return {**review.report, "preview_id": ticket.id, "plan_hash": ticket.plan_hash,
+                "confirmation_required": True, "expires_in_seconds": edit_transaction.TICKET_SECONDS}
+
+    def confirm_edit_transaction(self, preview_id: str, plan_hash: str, document_id: str, expected_revision: int,
+                                 expected_selection_epoch: int, confirmed: bool) -> dict:
+        """Independently rebuild a confirmed local draft; write one undoable Drawing or nothing."""
+        if type(confirmed) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "confirmed 必须是布尔值。")
+        if not confirmed:
+            raise WorkbenchError("CONFIRMATION_REQUIRED", "请先审阅整批明确计划，再单独明确确认。")
+        if (type(expected_selection_epoch) is not int or expected_selection_epoch < 0
+                or type(preview_id) is not str or len(preview_id) != 32
+                or any(char not in "0123456789abcdef" for char in preview_id)
+                or not selection_candidates.valid_hash(plan_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "确认需要有效的预览标识、摘要和选区代数。")
+        doc = self._candidate_context(document_id, expected_revision, expected_selection_epoch)
+        ticket = self._edit_transaction_ticket
+        if ticket is None or ticket.id != preview_id or monotonic() >= ticket.expires_at:
+            raise WorkbenchError("EDIT_PREVIEW_UNAVAILABLE", "编辑预览不存在、已过期、已替换或已经用过。")
+        if (ticket.document is not doc or ticket.drawing is not doc.drawing or ticket.revision != expected_revision
+                or ticket.selection_epoch != expected_selection_epoch or ticket.plan_hash != plan_hash):
+            raise WorkbenchError("PREVIEW_MISMATCH", "确认与原预览的工程、版本、选区或摘要不一致。")
+        # Consume before staging again; a failed/queued duplicate cannot apply this ticket twice.
+        self._edit_transaction_ticket = None
+        self._edit_transaction_generation += 1
+        generation = self._edit_transaction_generation
+        review = self._build_edit_transaction(ticket.drawing, ticket.steps, document_id,
+                                              expected_revision, expected_selection_epoch)
+        if review.plan_hash != ticket.plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "重核后的编辑摘要与已审阅计划不同。")
+        if monotonic() >= ticket.expires_at:
+            raise WorkbenchError("EDIT_PREVIEW_UNAVAILABLE", "编辑预览在重核时过期，请再次预览。")
+        self._edit_transaction_context(doc, ticket.drawing, expected_revision, expected_selection_epoch, generation)
+        if review.report["changed"]:
+            doc.edit(review.drawing)  # Only live edit: one revision and one ordinary undo/redo step.
+        response = {"document_id": doc.id, "revision": doc.revision, "selection_epoch": doc.selection_epoch,
+                    "plan_hash": ticket.plan_hash, **{key: review.report[key] for key in (
+                        "changed", "affected_entity_ids", "newly_stale_operations")}}
+        if response["changed"]:
+            self._changed()
+        return response
 
     def list_entities(self, document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50,
                       layer: str | None = None) -> dict:

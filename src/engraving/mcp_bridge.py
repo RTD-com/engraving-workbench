@@ -13,6 +13,7 @@ from PySide6.QtCore import QCoreApplication
 from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
 from .eng_reference import ENG_MAX_BLOCKS, ENG_MAX_MOTION_OFFSET, ENG_PAGE
+from .edit_transaction import MAX_STEPS as MAX_EDIT_STEPS, MAX_STEP_TARGETS, MAX_XY_MM as MAX_TRANSACTION_XY_MM
 from .geometry import MAX_EDIT_VERTICES
 from .selection_candidates import MAX_CANDIDATES, MAX_CHOICES, MAX_LAYER_CHARS, EntityType, LayerState, Role, SourceScope
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
@@ -68,6 +69,32 @@ class SelectionCandidateQuery(BaseModel):
     role: Role | None = None
     group_id: DraftingId | None = None
     entity_id: DraftingId | None = None
+
+
+type TransactionXY = Annotated[list[Annotated[StrictFloat, Field(ge=-MAX_TRANSACTION_XY_MM, le=MAX_TRANSACTION_XY_MM,
+                                                                  allow_inf_nan=False)]], Field(min_length=2, max_length=2)]
+
+
+class TransactionMoveInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["move_entities"]
+    entity_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_STEP_TARGETS)]
+    delta_mm: TransactionXY
+
+
+class TransactionRoleInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entity_id: DraftingId
+    role: Literal["on_line", "region", "outline", "ignore"] | None
+
+
+class TransactionAssignInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["set_contour_roles"]
+    assignments: Annotated[list[TransactionRoleInput], Field(min_length=1, max_length=MAX_STEP_TARGETS)]
+
+
+type TransactionStepInput = Annotated[TransactionMoveInput | TransactionAssignInput, Field(discriminator="operation")]
 
 
 class LineEditInput(BaseModel):
@@ -882,6 +909,23 @@ def make_server(workspace: Path) -> MCPServer:
         return call("confirm_selection_candidates", query=query.model_dump(exclude_none=True, exclude_unset=True),
                     entity_ids=entity_ids, candidate_hash=candidate_hash, document_id=document_id,
                     expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
+    def preview_edit_transaction(steps: Annotated[list[TransactionStepInput], Field(min_length=1, max_length=MAX_EDIT_STEPS)],
+                                 document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """仅预览明确 ID 的毫米平移与轮廓角色。只读显示前后和实际将过期工序。"""
+        return call("preview_edit_transaction", steps=[row.model_dump() for row in steps],
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_edit_transaction(preview_id: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{32}$")],
+                                 plan_hash: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")],
+                                 document_id: StrictStr, expected_revision: NonNegativeInt,
+                                 expected_selection_epoch: NonNegativeInt, confirmed: StrictBool) -> dict[str, Any]:
+        """用户已审阅同一预览并明确确认后调用。凭当前一次性票据应用一笔可撤销的编辑。"""
+        return call("confirm_edit_transaction", preview_id=preview_id, plan_hash=plan_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch,
+                    confirmed=confirmed)
 
     @server.strict_tool
     def list_entities(document_id: str, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
