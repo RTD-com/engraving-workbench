@@ -116,13 +116,18 @@ def _literal(value):
     return Path(literal)
 
 
-def _directory(path):
+def _directory_keys(path):
     # Check each *visible* ancestor independently; never follow a reparse point.
-    result = None
+    result = []
     for item in (*reversed(path.parents), path):
-        result = item.lstat()
-        need(_regular(result, directory=True), "UNSAFE_PATH", "目录路径必须全部是普通目录。")
-    return _identity(result)
+        info = item.lstat()
+        need(_regular(info, directory=True), "UNSAFE_PATH", "目录路径必须全部是普通目录。")
+        result.append(_identity(info))
+    return result
+
+
+def _directory(path):
+    return _directory_keys(path)[-1]
 
 
 @dataclass(frozen=True)
@@ -141,6 +146,12 @@ class Directory:
 
 def _separate(first, second):
     return not first.is_relative_to(second) and not second.is_relative_to(first)
+
+
+def _independent(first, second):
+    # Check actual lineage as well as spelling (e.g. Windows short-name aliases).
+    return (_separate(first.path, second.path) and first.key not in _directory_keys(second.path)
+            and second.key not in _directory_keys(first.path))
 
 
 def _read(path, limit, *, empty=False):
@@ -391,8 +402,7 @@ def _local_user_root(path):
 class InstallRoot:
     def __init__(self, root, workspace):
         self.root, self.workspace = Directory.capture(root), Directory.capture(workspace)
-        need(_local_user_root(self.root.path) and _separate(self.root.path, self.workspace.path)
-             and self.root.key != self.workspace.key, "UNSAFE_INSTALL_ROOT",
+        need(_local_user_root(self.root.path) and _independent(self.root, self.workspace), "UNSAFE_INSTALL_ROOT",
              "安装根必须位于每用户存储或临时目录内，且不得是工作区、其祖先或子目录。")
         self.versions = self.root.path / VERSIONS
         self.metadata = self.root.path / STATE
@@ -437,13 +447,15 @@ class InstallRoot:
         row = _read(self.metadata, MAX_META)
         return _state(row[0], self.root.key), row, versions
 
-    def _save(self, state, old, versions):
+    def _save(self, state, old, versions, *, before_activation=None):
         def guard():
             self.guard()
             versions.check()
             need(_read(self.metadata, MAX_META) == old, "INSTALL_STATE_CHANGED", "安装状态改变，拒绝更新活动版本。")
             if (selected := state["active"]) is not None:
                 self._verify_version(versions, selected, state["versions"][selected])
+                if before_activation is not None:
+                    before_activation()
         _atomic(self.metadata, _json(state), guard, replace=True)
 
     @staticmethod
@@ -493,7 +505,7 @@ class InstallRoot:
                 "active_verified": any(row["version"] == active and row["verified"] for row in rows),
                 "versions": rows, "unmanaged_versions": unmanaged, "workspace_preserved": True}
 
-    def install(self, package, expected):
+    def install(self, package, expected, *, before_activation=None):
         path = _literal(package)
         need(not path.is_relative_to(self.root.path), "UNSAFE_PATH", "候选输入必须独立于可变安装根。")
         candidate = verify_package(path, expected)
@@ -509,12 +521,15 @@ class InstallRoot:
                 need(known == record, "VERSION_CONFLICT", "相同版本已登记不同字节，不覆盖。")
                 self._verify_version(versions, name, record)
                 if previous == name:
+                    if before_activation is not None:
+                        before_activation()
                     return {"status": "unchanged", "active": name, "previous": previous, **record, "workspace_preserved": True}
-                self._save(state | {"active": name}, old, versions)
+                self._save(state | {"active": name}, old, versions, before_activation=before_activation)
             else:
                 need(len(state["versions"]) < MAX_VERSIONS, "INSTALL_LIMIT", "已登记版本超限，不清理或覆盖旧版本。")
                 with self._stage(versions, name, candidate):
-                    self._save(state | {"active": name, "versions": state["versions"] | {name: record}}, old, versions)
+                    self._save(state | {"active": name, "versions": state["versions"] | {name: record}}, old, versions,
+                               before_activation=before_activation)
         return {"status": "activated", "active": name, "previous": previous, **record, "workspace_preserved": True}
 
     @contextmanager
@@ -545,7 +560,7 @@ class InstallRoot:
                 _remove_owned(path, key, directory=is_dir)
             raise
 
-    def rollback(self, requested):
+    def rollback(self, requested, *, before_activation=None):
         need(version(requested), "INVALID_VERSION", "必须明确指定 X.Y.Z 的已登记版本。")
         with self.locked():
             state, old, versions = self.load()
@@ -554,7 +569,9 @@ class InstallRoot:
             need(record is not None, "UNKNOWN_VERSION", "所选回滚版本不在安装记录中。")
             self._verify_version(versions, requested, record)
             if requested != previous:
-                self._save(state | {"active": requested}, old, versions)
+                self._save(state | {"active": requested}, old, versions, before_activation=before_activation)
+            elif before_activation is not None:
+                before_activation()
         return {"status": "unchanged" if requested == previous else "rolled_back", "active": requested,
                 "previous": previous, **record, "workspace_preserved": True}
 
