@@ -21,7 +21,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, regions, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, pocket_nested, regions, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -2213,14 +2213,33 @@ class Commands:
             raise WorkbenchError("INVALID_ARGUMENT", "刀路选区不能包含重复对象。")
         return selected
 
+    @staticmethod
+    def _nested_role_conflict(doc: Document, mode: str, entities: list[Entity], windows) -> str | None:
+        if mode != pocket_nested.MODE:
+            return None
+        selected = {entity.id for entity in entities}
+        marked = {key for key in windows if type(key) is str} if type(windows) is list else set()
+        return next((key for key, role in doc.drawing.contour_roles if key in selected
+                     and (role in ("ignore", "on_line") or (key in marked and role == "outline"))), None)
+
+    @classmethod
+    def _require_nested_roles(cls, doc: Document, mode: str, entities: list[Entity], windows) -> None:
+        conflict = cls._nested_role_conflict(doc, mode, entities, windows)
+        if conflict is not None:
+            raise WorkbenchError("POCKET_ROLE_CONFLICT", f"对象 {conflict} 的已存轮廓角色与嵌套区域请求冲突。")
+
     def cam_inspect(self, entity_ids: list[str], document_id: str, expected_revision: int,
-                    mode: str = "closed_profile") -> dict:
+                    mode: str = "closed_profile", *, window_ids: list[str] | None = None) -> dict:
         doc = self._write_guard(document_id, expected_revision)
-        return cam.inspect(self._cam_entities(doc, entity_ids), mode)
+        entities = self._cam_entities(doc, entity_ids)
+        self._require_nested_roles(doc, mode, entities, window_ids)
+        return cam.inspect(entities, mode, window_ids=window_ids)
 
     def cam_preview(self, entity_ids: list[str], spec: dict, document_id: str, expected_revision: int) -> dict:
         doc = self._write_guard(document_id, expected_revision)
         entities = self._cam_entities(doc, entity_ids)
+        if isinstance(spec, dict):
+            self._require_nested_roles(doc, spec.get("mode"), entities, spec.get("window_ids"))
         result = cam.preview(entities, spec)
         source_hash = cam.geometry_fingerprint(entities)
         plan_hash = cam.canonical_digest({"document_id": doc.id, "revision": doc.revision,
@@ -2312,15 +2331,18 @@ class Commands:
         self._changed()
         return {"operation_id": operation.id, "revision": doc.revision, "replayed": False}
 
-    @staticmethod
-    def _cam_entry(doc: Document, operation: CamOperation, *,
+    @classmethod
+    def _cam_entry(cls, doc: Document, operation: CamOperation, *,
                    index: dict[str, Entity] | None = None) -> tuple[dict, list[Entity]]:
         if index is None:
             index = {e.id: e for e in doc.drawing.entities}
         entities = [index[e] for e in operation.entity_ids if e in index]
-        stale = len(entities) != len(operation.entity_ids) or cam.geometry_fingerprint(entities) != operation.source_hash
+        parameters = json.loads(operation.settings_json)
+        stale = (len(entities) != len(operation.entity_ids)
+                 or cam.geometry_fingerprint(entities) != operation.source_hash
+                 or cls._nested_role_conflict(doc, parameters.get("mode"), entities, parameters.get("window_ids")) is not None)
         return {"operation_id": operation.id, "entity_ids": list(operation.entity_ids),
-                "parameters": json.loads(operation.settings_json), "stale": stale}, entities
+                "parameters": parameters, "stale": stale}, entities
 
     def cam_list(self, document_id: str) -> dict:
         doc = self._check(document_id)
@@ -2602,9 +2624,11 @@ class Commands:
         info, entities = self._cam_entry(doc, operation)
         if len(entities) != len(operation.entity_ids):
             raise WorkbenchError("MISSING_OPERATION_GEOMETRY", "原工序引用的对象已删除，不能以其他对象替代。")
+        parameters = info["parameters"]
+        self._require_nested_roles(doc, parameters.get("mode"), entities, parameters.get("window_ids"))
         if operation.machining_setup_json is not None:
             machining_setup.check_geometry(json.loads(operation.machining_setup_json), entities)
-        preview = cam.preview(entities, info["parameters"])
+        preview = cam.preview(entities, parameters)
         source_hash = cam.geometry_fingerprint(entities)
         refresh_hash = cam.canonical_digest({
             "action": "refresh_saved_cam", "operation_id": operation.id,

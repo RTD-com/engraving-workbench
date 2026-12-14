@@ -8,7 +8,7 @@ from math import dist, hypot, inf
 import json
 
 from .document import Entity, WorkbenchError
-from . import pocket, pocket_cutout_islands
+from . import pocket, pocket_cutout_islands, pocket_nested
 from .geometry import (
     Arc, ArcSpan, BezierPath, Circle, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point,
     translate, validate_extents,
@@ -23,7 +23,7 @@ MAX_DEPTH_LEVELS = 100
 MAX_PATHS = 2_000
 MAX_OUTPUT_SEGMENTS = 20_000
 POCKET_MODES = ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket",
-                "convex_pocket", "notched_pocket", "corner_pocket", pocket_cutout_islands.MODE)
+                "convex_pocket", "notched_pocket", "corner_pocket", pocket_cutout_islands.MODE, pocket_nested.MODE)
 MODES = ("on_line", "closed_profile", *POCKET_MODES, "drill_points")
 
 
@@ -56,7 +56,7 @@ def parameters(spec: dict) -> dict:
     if not isinstance(spec, dict):
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数必须是对象。")
     required = {"mode", "tool_diameter_mm", "depth_mm", "max_stepdown_mm", "safety_z_mm", "stock_bounds_mm"}
-    if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm", "direction", "start_near_mm"}:
+    if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm", "direction", "start_near_mm", "window_ids"}:
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数缺失或包含未知字段。")
     mode = spec["mode"]
     if mode not in MODES:
@@ -101,6 +101,10 @@ def parameters(spec: dict) -> dict:
             result["start_near_mm"] = list(point(spec["start_near_mm"]))
         except (ValueError, OverflowError) as exc:
             raise WorkbenchError("INVALID_START_HINT", "起点参考需要有限的工件坐标 [X, Y]（毫米）。") from exc
+    if mode == pocket_nested.MODE:
+        result["window_ids"] = pocket_nested.window_ids(spec.get("window_ids"))
+    elif "window_ids" in spec:
+        raise WorkbenchError("POCKET_WINDOW_SELECTION", "只有显式嵌套口袋模式接受回开圆 ID。")
     return result
 
 
@@ -270,19 +274,30 @@ def _drill_paths(entities, spec):
     return coords
 
 
-def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
+def inspect(entities: list[Entity], mode: str = "closed_profile", *, window_ids=None) -> dict:
     if mode not in MODES:
         raise WorkbenchError("INVALID_ARGUMENT", "未知刀路模式。")
     if not entities or len({e.id for e in entities}) != len(entities):
         raise WorkbenchError("INVALID_ARGUMENT", "请选择非空且不重复的对象。")
     if len(entities) > MAX_SEGMENTS or sum(_segment_count(e.geometry) for e in entities) > MAX_SEGMENTS:
         raise WorkbenchError("TOO_COMPLEX", f"一次预览最多支持 {MAX_SEGMENTS} 个几何段。")
+    if window_ids is not None and mode != pocket_nested.MODE:
+        raise WorkbenchError("POCKET_WINDOW_SELECTION", "只有显式嵌套口袋模式接受回开圆 ID。")
     if mode == "drill_points":
         return {"units": "mm", "contours": [
             {"entity_id": e.id, "closed": True, "nesting_depth": None,
              "role": "drill_target", "center_mm": list(e.geometry.center),
              "diameter_mm": e.geometry.radius * 2}
             for e in _drill_targets(entities)
+        ]}
+    if mode == pocket_nested.MODE:
+        border, islands, windows = pocket_nested.identify(entities, window_ids)
+        return {"units": "mm", "contours": [
+            {"entity_id": border.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
+            *({"entity_id": island.id, "closed": True, "nesting_depth": 1, "role": "pocket_island"}
+              for island in islands),
+            *({"entity_id": window.id, "closed": True, "nesting_depth": 2, "role": "pocket_window",
+               "parent_island_id": parent.id} for parent, window in windows),
         ]}
     if mode == pocket_cutout_islands.MODE:
         border, islands, _, _ = pocket_cutout_islands.identify(entities)
@@ -349,6 +364,23 @@ def preview(entities: list[Entity], spec: dict) -> dict:
     if mode == "drill_points":
         verification = "analytic_2d_drill_footprint_bounds"
         coords = _drill_paths(entities, spec)
+    elif mode == pocket_nested.MODE:
+        border, islands, outside, inside = pocket_nested.raster_lines(
+            entities, spec["window_ids"], spec["tool_diameter_mm"] / 2, spec["stepover_mm"],
+            tuple(spec["work_origin_mm"]), spec["stock_bounds_mm"])
+        verification = pocket_nested.VERIFICATION
+        island_ids = [island.id for island in islands]
+        coords = [
+            ({"entity_id": border.id, "region_id": border.id, "role": "pocket_scan",
+              "nesting_depth": 0, "scan_row": row, "closed": False, "island_entity_ids": island_ids},
+             line, "keep_island", bounds_of(line)) for row, line in outside
+        ]
+        for parent, window, runs in inside:
+            coords.extend(
+                ({"entity_id": window.id, "region_id": window.id, "parent_island_id": parent.id,
+                  "role": "pocket_window_scan", "nesting_depth": 2, "scan_row": row, "closed": False},
+                 line, "inside", bounds_of(line)) for row, line in runs
+            )
     elif mode == pocket_cutout_islands.MODE:
         border, islands, lines = pocket_cutout_islands.raster_lines(
             entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]),

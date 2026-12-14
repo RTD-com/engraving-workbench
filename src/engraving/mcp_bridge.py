@@ -42,7 +42,7 @@ type JdpIndex = Annotated[StrictInt, Field(ge=0, le=JDP_PAGE_INDEX)]
 type JdpLimit = Annotated[StrictInt, Field(ge=1, le=JDP_PAGE_LIMIT)]
 type CamMode = Literal["on_line", "closed_profile", "pocket_raster", "round_pocket",
                        "annular_pocket", "eccentric_pocket", "convex_pocket", "notched_pocket",
-                       "corner_pocket", "drill_points", "cutout_island_pocket"]
+                       "corner_pocket", "drill_points", "cutout_island_pocket", "nested_cutout_pocket"]
 
 
 type DepthFraction = Annotated[StrictFloat, Field(ge=0, le=1, allow_inf_nan=False)]
@@ -176,6 +176,7 @@ class CamPreviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     mode: CamMode
+    window_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=8)] | None = None
     compensation: Literal["auto", "inside", "outside", "none"] | None = None
     direction: Literal["preserve", "clockwise", "counterclockwise"] = "preserve"
     start_near_mm: TracePixelPoint = Field(
@@ -1328,10 +1329,13 @@ def make_server(workspace: Path) -> MCPServer:
 
     @server.strict_tool
     def cam_inspect(entity_ids: list[str], document_id: str, expected_revision: NonNegativeInt,
-                    mode: CamMode = "closed_profile") -> dict[str, Any]:
-        """只读预检刀路选区；闭环区分孔与外框，口袋识别明确选中的外框及可用的圆岛（包含带圆岛的已支持凹区域），钻孔列出圆心和直径。"""
+                    mode: CamMode = "closed_profile",
+                    window_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=8)] | None = None,
+                    ) -> dict[str, Any]:
+        """只读预检刀路选区；嵌套凹口袋须明确给出已选中的回开圆 window_ids，不会从套叠关系猜测。"""
+        selection = {} if window_ids is None else {"window_ids": window_ids}
         return call("cam_inspect", entity_ids=entity_ids, document_id=document_id,
-                    expected_revision=expected_revision, mode=mode)
+                    expected_revision=expected_revision, mode=mode, **selection)
 
     @server.strict_tool
     def cam_preview(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
