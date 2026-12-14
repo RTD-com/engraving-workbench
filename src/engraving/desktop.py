@@ -39,7 +39,8 @@ from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_c
 from .relief_finishing_panel import MENU_TITLE as RELIEF_FINISHING_TITLE, open_relief_finishing
 from .relief_job import KIND as RELIEF_OPERATION_KIND
 from .relief_panel import open_relief_batch, open_relief_crop, open_relief_preview
-from .relief_playback_panel import MENU_TITLE as RELIEF_PLAYBACK_TITLE, open_relief_playback
+from .relief_playback_panel import (MENU_TITLE as RELIEF_PLAYBACK_TITLE, PLANAR_MENU_TITLE as PLANAR_PLAYBACK_TITLE,
+                                    open_planar_playback, open_relief_playback)
 from .relief_process_panel import MENU_TITLE as RELIEF_PROCESS_TITLE, open_relief_process, open_saved_relief_process
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .toolpath_panel import MENU_TITLE as TOOLPATH_TITLE, open_toolpath_panel
@@ -302,6 +303,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, RELIEF_FINISHING_TITLE, lambda: open_relief_finishing(self))
         self._action(cam_menu, RELIEF_PROCESS_TITLE, lambda: open_relief_process(self))
         self._action(cam_menu, RELIEF_PLAYBACK_TITLE, lambda: open_relief_playback(self))
+        self._action(cam_menu, PLANAR_PLAYBACK_TITLE, lambda: open_planar_playback(self))
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
         self._action(cam_menu, MACHINING_SETUP_TITLE, lambda: open_machining_setup(self))
         self._action(cam_menu, TOOLPATH_TITLE, lambda: open_toolpath_panel(self))
