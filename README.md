@@ -144,7 +144,7 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 [S24：ENG 参考只读对照](docs/s24-eng-reference-compare.md)可在「加工 → 对照 ENG 参考记录…」按明确工件坐标和顺序逐条核对参考块的实际字节、位置、真弧与刀具观测；Commands/MCP 共用比较，不写出或推定设备动作。
 
-[S28：对象候选与明确确认](docs/s28-selection-candidates.md)通过 Commands/MCP 按稳定 ID、图层、类型、角色或分组筛选，保留桌面的同一选区。唯一项也不会自动选；工程、选区或筛选变化使旧候选失效。
+[S28：对象候选与明确确认](docs/s28-selection-candidates.md)可从「编辑 → 查找和确认候选对象…」按稳定 ID、图层、类型、用途或分组筛选。画布用橙色外框标出当前页可选项，只有勾选并确认才更新与 Commands/MCP 共用的原生选区。唯一项也不自选；改条件、工程或选区会清除旧候选。
 
 [S13：工序毛坯、刀具与坐标](docs/s13-machining-setup.md)明示每道原有工序的边界、刀具、XY 原点、材料上表面和参数来源。预览确认后存工程，未声明的旧工序明确显示未知。
 
