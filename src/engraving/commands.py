@@ -21,7 +21,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, eng_write_preflight, machining_setup, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, eng_reference_compare, eng_write_preflight, machining_setup, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -48,6 +48,7 @@ FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_re
                "inspect_jdp_reference_path", "inspect_eng_reference", "inspect_eng_block_motion", "import_jdp_height_grid", "import_gray_height_grid"}
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
+    "compare_eng_reference", "read_eng_comparison_rows",
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
     "verify_extended_trace_offline_audit", "compare_jdp_dxf_extended_open_chain",
     "verify_extended_trace_offline_depth_schedule",
@@ -2939,6 +2940,34 @@ class Commands:
         if snapshot.preflight_hash != preflight_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "工序选区、工程版本或来源已变化，请重新读预检摘要。")
         return snapshot.page(operation_id, offset, limit)
+
+    def _eng_comparison(self, path: Path | str, spec: dict, document_id: str, expected_revision: int,
+                        *, workspace: Path) -> eng_reference_compare.Snapshot:
+        self._write_guard(document_id, expected_revision)
+        configuration = eng_reference_compare.parameters(spec)
+        reference = eng_reference_compare.read_reference(workspace, path)
+        source = self._eng_write_preflight(configuration.operation_ids, document_id, expected_revision)
+        comparison = eng_reference_compare.build(reference, source, configuration)
+        self._write_guard(document_id, expected_revision)
+        return comparison
+
+    def compare_eng_reference(self, path: Path | str, spec: dict, document_id: str, expected_revision: int,
+                              *, workspace: Path) -> dict:
+        """Only read explicitly ordered S15 reference and saved path observations."""
+        return self._eng_comparison(path, spec, document_id, expected_revision, workspace=workspace).summary()
+
+    def read_eng_comparison_rows(self, path: Path | str, spec: dict, comparison_hash: str,
+                                 document_id: str, expected_revision: int, *, workspace: Path,
+                                 offset: int = 0, limit: int = 50) -> dict:
+        self._write_guard(document_id, expected_revision)
+        if (not eng_reference_compare.hash_value(comparison_hash)
+                or type(offset) is not int or not 0 <= offset <= eng_reference_compare.MAX_ROWS
+                or type(limit) is not int or not 1 <= limit <= eng_reference_compare.MAX_PAGE):
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定有效比较摘要、行偏移和每页行数（1 至 100）。")
+        comparison = self._eng_comparison(path, spec, document_id, expected_revision, workspace=workspace)
+        if comparison.comparison_hash != comparison_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "参考文件、工序/工程或明确映射已变化，请重新读取摘要。")
+        return comparison.page(offset, limit)
 
     def cam_check_setup(self, *, document_id: str, expected_revision: int) -> dict:
         doc = self._write_guard(document_id, expected_revision)

@@ -142,6 +142,8 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 [S23：ENG 写出前置检查](docs/s23-eng-write-preflight.md)通过 Commands/MCP 复核明确选定的已存二维或浮雕工序，按真实来源列出未证实的格式、运动和设备兼容要求。本阶段不写出 ENG。
 
+[S24：ENG 参考只读对照](docs/s24-eng-reference-compare.md)在 Commands/MCP 按明确工件坐标和顺序逐条比较已存刀路与参考块位置、真弧和刀径证据；不导入、写出或推定设备动作。
+
 [S13：工序毛坯、刀具与坐标](docs/s13-machining-setup.md)明示每道原有工序的边界、刀具、XY 原点、材料上表面和参数来源。预览确认后存工程，未声明的旧工序明确显示未知。
 
 偏心圆岛口袋要求两个严格嵌套且不同心的圆。工件和图纸坐标都检查外边和岛的余量；远原点不能保留岛心时拒绝预览。

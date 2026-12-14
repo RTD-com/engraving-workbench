@@ -1760,6 +1760,23 @@ def make_server(workspace: Path) -> MCPServer:
                     offset=offset, limit=limit)
 
     @server.strict_tool
+    def compare_eng_reference(path: StrictStr, spec: dict[str, Any], document_id: StrictStr,
+                              expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读比较明确按序配对的 ENG 参考位置/真弧和已存工序，不推定设备运动。"""
+        return call("compare_eng_reference", path=path, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_eng_comparison_rows(
+        path: StrictStr, spec: dict[str, Any], comparison_hash: StrictStr, document_id: StrictStr,
+        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """按同一文件/工程/映射摘要读原序比较行，不跳过不匹配项或生成文件。"""
+        return call("read_eng_comparison_rows", path=path, spec=spec, comparison_hash=comparison_hash,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit)
+
+    @server.strict_tool
     def get_machining_setup(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """读逐工序的毛坯、刀具、工件坐标与声明来源；历史记录未声明时返回 unknown。"""
         return call("get_machining_setup", operation_id=operation_id, document_id=document_id,
