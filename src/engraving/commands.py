@@ -21,7 +21,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, pocket_nested, regions, relief_finishing, relief_job, relief_process, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -64,6 +64,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
     "preview_relief_finishing", "preview_relief_process", "cam_commit_relief_process", "cam_read_relief_process",
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
+    "inspect_relief_playback", "read_relief_playback_frame",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
@@ -652,6 +653,34 @@ class Commands:
                 updated if row.id == operation.id else row for row in doc.drawing.cam_operations)))
             self._changed()
         return {"operation_id": operation.id, "revision": doc.revision, "changed": changed}
+
+    def _relief_playback_snapshot(self, operation_id: str, spec: dict, document_id: str,
+                                  expected_revision: int) -> relief_playback.PlaybackSnapshot:
+        self._write_guard(document_id, expected_revision)
+        spacing = relief_playback.parameters(spec)
+        source = self._read_saved_relief_snapshot(operation_id, document_id, expected_revision)
+        playback = relief_playback.build(source, spacing)
+        self._write_guard(document_id, expected_revision)
+        return playback
+
+    def inspect_relief_playback(self, operation_id: str, spec: dict, document_id: str,
+                               expected_revision: int) -> dict:
+        return self._relief_playback_snapshot(operation_id, spec, document_id, expected_revision).summary()
+
+    def read_relief_playback_frame(self, operation_id: str, spec: dict, frame_index: int, playback_hash: str,
+                                  document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50) -> dict:
+        self._write_guard(document_id, expected_revision)
+        if (type(frame_index) is not int or not 0 <= frame_index <= relief_process.MAX_LAYERS
+                or type(offset) is not int or not 0 <= offset <= relief_playback.MAX_POINTS
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定有效的浮雕播放帧、分页偏移和每页点数（1 至 100）。")
+        self._require_relief_hash(playback_hash)
+        snapshot = self._relief_playback_snapshot(operation_id, spec, document_id, expected_revision)
+        if snapshot.playback_hash != playback_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "工序、工程版本或采样设置已变化，请重新读取播放摘要。")
+        if frame_index >= len(snapshot.frames) or offset > len(snapshot.frames[frame_index].points):
+            raise WorkbenchError("INVALID_ARGUMENT", "帧序号或点偏移超出此播放模型。")
+        return snapshot.page(frame_index, offset, limit)
 
     def height_grid_section(self, grid_id: str, document_id: str, start_mm, end_mm, sample_count=51) -> dict:
         from .height_design import grid_section

@@ -490,6 +490,24 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, spec=spec, refresh_hash=refresh_hash)
 
     @server.strict_tool
+    def inspect_relief_playback(operation_id: StrictStr, spec: dict[str, Any], document_id: StrictStr,
+                                expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读计算有效保存浮雕工序的名义圆刀采样点逐层播放，不模拟实物或运行设备。"""
+        return call("inspect_relief_playback", operation_id=operation_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_relief_playback_frame(
+        operation_id: StrictStr, spec: dict[str, Any], frame_index: NonNegativeInt, playback_hash: StrictStr,
+        document_id: StrictStr, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """按同工序、工程版本及采样摘要只读某层名义播放帧；帧 0 为原始料顶样点。"""
+        return call("read_relief_playback_frame", operation_id=operation_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision, frame_index=frame_index, playback_hash=playback_hash,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
     def height_grid_section(grid_id: DraftingId, document_id: StrictStr, start_mm: DraftingXY,
                             end_mm: DraftingXY, sample_count: Annotated[StrictInt, Field(ge=2, le=512)] = 51) -> dict[str, Any]:
         """只读在明确 XY 毫米坐标之间取浮雕剖面。"""
