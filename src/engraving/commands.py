@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, machining_setup, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, machining_setup, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -65,6 +65,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "query_selection_candidates", "read_selection_candidates", "confirm_selection_candidates",
     "preview_edit_transaction", "confirm_edit_transaction",
+    "resolve_chinese_edit_task", "preview_chinese_edit_task", "confirm_chinese_edit_task", "read_chinese_edit_result",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
     "preview_relief_finishing", "preview_relief_process", "cam_commit_relief_process", "cam_read_relief_process",
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
@@ -115,6 +116,7 @@ class Commands:
         self._edit_transaction_ticket: edit_transaction.Ticket | None = None
         self._edit_transaction_confirming: edit_transaction.Ticket | None = None
         self._edit_transaction_generation = 0
+        self._chinese_edit_tasks = chinese_edit_task.Workflow()
 
     def _changed(self) -> None:
         ticket = self._edit_transaction_ticket
@@ -123,6 +125,7 @@ class Commands:
                                    or ticket.revision != doc.revision or ticket.selection_epoch != doc.selection_epoch
                                    or monotonic() >= ticket.expires_at):
             self._edit_transaction_ticket = None
+        self._chinese_edit_tasks.invalidate(doc)
         if self.on_change is not None:
             self.on_change()
 
@@ -1145,6 +1148,24 @@ class Commands:
         if response["changed"]:
             self._changed()
         return response
+
+    def resolve_chinese_edit_task(self, task: str, document_id: str, expected_revision: int) -> dict:
+        return self._chinese_edit_tasks.resolve(self, task, document_id, expected_revision)
+
+    def preview_chinese_edit_task(self, task: str, resolution_hash: str, document_id: str, expected_revision: int,
+                                  expected_selection_epoch: int, choices: list[dict]) -> dict:
+        return self._chinese_edit_tasks.prepare(self, task, resolution_hash, document_id, expected_revision,
+                                                expected_selection_epoch, choices)
+
+    def confirm_chinese_edit_task(self, task_preview_id: str, task_hash: str, document_id: str, expected_revision: int,
+                                  expected_selection_epoch: int, confirmed: bool) -> dict:
+        return self._chinese_edit_tasks.confirm(self, task_preview_id, task_hash, document_id, expected_revision,
+                                                expected_selection_epoch, confirmed)
+
+    def read_chinese_edit_result(self, result_id: str, result_hash: str, document_id: str, expected_revision: int,
+                                 expected_selection_epoch: int) -> dict:
+        return self._chinese_edit_tasks.read(self, result_id, result_hash, document_id, expected_revision,
+                                             expected_selection_epoch)
 
     def list_entities(self, document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50,
                       layer: str | None = None) -> dict:

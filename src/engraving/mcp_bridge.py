@@ -12,6 +12,7 @@ from PySide6.QtCore import QCoreApplication
 
 from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
+from .chinese_edit_task import MAX_CLAUSES, TASK_MAX_CHARS
 from .eng_reference import ENG_MAX_BLOCKS, ENG_MAX_MOTION_OFFSET, ENG_PAGE
 from .edit_transaction import MAX_STEPS as MAX_EDIT_STEPS, MAX_STEP_TARGETS, MAX_XY_MM as MAX_TRANSACTION_XY_MM
 from .geometry import MAX_EDIT_VERTICES
@@ -95,6 +96,17 @@ class TransactionAssignInput(BaseModel):
 
 
 type TransactionStepInput = Annotated[TransactionMoveInput | TransactionAssignInput, Field(discriminator="operation")]
+
+
+type ChineseEditText = Annotated[StrictStr, Field(min_length=1, max_length=TASK_MAX_CHARS)]
+type ChineseEditId = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{32}$")]
+type ChineseEditHash = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class ChineseTargetChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    clause_index: Annotated[StrictInt, Field(ge=0, lt=MAX_CLAUSES)]
+    entity_id: DraftingId
 
 
 class LineEditInput(BaseModel):
@@ -926,6 +938,37 @@ def make_server(workspace: Path) -> MCPServer:
         return call("confirm_edit_transaction", preview_id=preview_id, plan_hash=plan_hash, document_id=document_id,
                     expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch,
                     confirmed=confirmed)
+
+    @server.strict_tool
+    def resolve_chinese_edit_task(task: ChineseEditText, document_id: StrictStr,
+                                  expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """核对固定中文句式和本图精确候选，不自动选择、编辑或输出。"""
+        return call("resolve_chinese_edit_task", task=task, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def preview_chinese_edit_task(task: ChineseEditText, resolution_hash: ChineseEditHash, document_id: StrictStr,
+                                  expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+                                  choices: Annotated[list[ChineseTargetChoice], Field(max_length=MAX_CLAUSES)]) -> dict[str, Any]:
+        """仅为歧义步骤传已展示的明确 ID；在同一选区代数试算整批，必须另行确认。"""
+        return call("preview_chinese_edit_task", task=task, resolution_hash=resolution_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch,
+                    choices=[row.model_dump() for row in choices])
+
+    @server.strict_tool
+    def confirm_chinese_edit_task(task_preview_id: ChineseEditId, task_hash: ChineseEditHash, document_id: StrictStr,
+                                  expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+                                  confirmed: StrictBool) -> dict[str, Any]:
+        """操作者明确同意后，提交同一个仅限图纸编辑的任务一次并检查真实结果。"""
+        return call("confirm_chinese_edit_task", task_preview_id=task_preview_id, task_hash=task_hash,
+                    document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch, confirmed=confirmed)
+
+    @server.strict_tool
+    def read_chinese_edit_result(result_id: ChineseEditId, result_hash: ChineseEditHash, document_id: StrictStr,
+                                 expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt) -> dict[str, Any]:
+        """用定稿版本核对已有实际结果；不重放编辑、推定设备动作或导出。"""
+        return call("read_chinese_edit_result", result_id=result_id, result_hash=result_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
 
     @server.strict_tool
     def list_entities(document_id: str, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
