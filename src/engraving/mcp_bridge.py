@@ -1742,6 +1742,24 @@ def make_server(workspace: Path) -> MCPServer:
                     offset=offset, limit=limit)
 
     @server.strict_tool
+    def inspect_eng_write_preflight(operation_ids: list[StrictStr], document_id: StrictStr,
+                                    expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读列出已存当前工序尚缺的 ENG 写出证据，保持工程顺序。该入口不能写出文件。"""
+        return call("inspect_eng_write_preflight", operation_ids=operation_ids, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_eng_write_preflight_steps(
+        operation_ids: list[StrictStr], operation_id: StrictStr, preflight_hash: StrictStr,
+        document_id: StrictStr, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """按同一预检摘要查看单一工序的原始中立动作证据，不写文件或接受写出承诺。"""
+        return call("read_eng_write_preflight_steps", operation_ids=operation_ids, operation_id=operation_id,
+                    preflight_hash=preflight_hash, document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
     def get_machining_setup(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """读逐工序的毛坯、刀具、工件坐标与声明来源；历史记录未声明时返回 unknown。"""
         return call("get_machining_setup", operation_id=operation_id, document_id=document_id,

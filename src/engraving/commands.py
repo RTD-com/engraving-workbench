@@ -21,7 +21,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, eng_write_preflight, machining_setup, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -64,6 +64,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
     "preview_relief_finishing", "preview_relief_process", "cam_commit_relief_process", "cam_read_relief_process",
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
+    "inspect_eng_write_preflight", "read_eng_write_preflight_steps",
     "inspect_relief_playback", "read_relief_playback_frame", "inspect_planar_playback", "read_planar_playback_frame",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
@@ -2879,6 +2880,65 @@ class Commands:
         return {**context, "operation_id": op.operation_id, "offset": offset, "step_count": len(op.steps),
                 "next_offset": end if end < len(op.steps) else None,
                 "steps": [{"index": i, **row.as_dict()} for i, row in enumerate(op.steps[offset:end], offset)]}
+
+    def _eng_write_preflight(self, operation_ids: list[str], document_id: str,
+                              expected_revision: int) -> eng_write_preflight.Snapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        wanted = eng_write_preflight.selection(operation_ids)
+        ordered = [(i, op) for i, op in enumerate(doc.drawing.cam_operations) if op.id in wanted]
+        found = {op.id for _, op in ordered}
+        for key in operation_ids:
+            if key not in found:
+                raise eng_write_preflight.EngPreflightError("UNKNOWN_OPERATION", "已选工序不存在，整次拒绝。",
+                                                           eng_write_preflight.Location(key, None))
+        if len(ordered) != len(found):
+            raise WorkbenchError("INVALID_ENG_PREFLIGHT_SOURCE", "工程工序 ID 重复，不能分配唯一来源位置。")
+
+        def sources():
+            for index, op in ordered:
+                location = eng_write_preflight.Location(op.id, index)
+                try:
+                    if isinstance(op, CamOperation):
+                        # Use the actual singleton S14 model; never unify
+                        # work frames or give the whole selection a tool ID.
+                        model, context = self._offline_toolpath_model([op.id], document_id, expected_revision)
+                        row, = model.operations
+                        yield eng_write_preflight.planar(index, op.id, row, context,
+                                                        json.loads(op.machining_setup_json), json.loads(op.settings_json))
+                    elif isinstance(op, ReliefOperation):
+                        saved = self._read_saved_relief_snapshot(op.id, document_id, expected_revision)
+                        yield eng_write_preflight.relief(index, op.id, saved)
+                    else:
+                        raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "此工序不是 S14 或已保存的 S20 浮雕。")
+                except eng_write_preflight.EngPreflightError:
+                    raise
+                except WorkbenchError as error:
+                    raise eng_write_preflight.EngPreflightError(error.code, str(error), location) from error
+                except (TypeError, ValueError, AttributeError, KeyError, OverflowError) as error:
+                    raise eng_write_preflight.EngPreflightError(
+                        "INVALID_ENG_PREFLIGHT_SOURCE", "工序不包含可核的原生路径和声明设置。", location) from error
+
+        report = eng_write_preflight.build(document_id, expected_revision, sources())
+        self._write_guard(document_id, expected_revision)
+        return report
+
+    def inspect_eng_write_preflight(self, operation_ids: list[str], document_id: str, expected_revision: int) -> dict:
+        """Report unresolved ENG write requirements. Cannot write or approve a machine program."""
+        return self._eng_write_preflight(operation_ids, document_id, expected_revision).summary()
+
+    def read_eng_write_preflight_steps(self, operation_ids: list[str], operation_id: str, preflight_hash: str,
+                                       document_id: str, expected_revision: int, *, offset=0, limit=50) -> dict:
+        self._write_guard(document_id, expected_revision)
+        if (not eng_write_preflight.valid_id(operation_id)
+                or type(preflight_hash) is not str or len(preflight_hash) != 64
+                or any(c not in "0123456789abcdef" for c in preflight_hash)
+                or type(offset) is not int or not 0 <= offset <= eng_write_preflight.MAX_ACTIONS
+                or type(limit) is not int or not 1 <= limit <= eng_write_preflight.MAX_PAGE):
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定有效工序、预检摘要和每页动作数（1 至 100）。")
+        snapshot = self._eng_write_preflight(operation_ids, document_id, expected_revision)
+        if snapshot.preflight_hash != preflight_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "工序选区、工程版本或来源已变化，请重新读预检摘要。")
+        return snapshot.page(operation_id, offset, limit)
 
     def cam_check_setup(self, *, document_id: str, expected_revision: int) -> dict:
         doc = self._write_guard(document_id, expected_revision)
