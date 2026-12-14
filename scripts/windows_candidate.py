@@ -43,17 +43,24 @@ ROOT_FILE = re.compile(r"(?i)(?:pythonw?\.exe|python3(?:12)?\.dll|python312\._pt
                        r"[a-zA-Z_][a-zA-Z_0-9]*\.pyd|vcruntime[0-9_]*\.dll|lib(?:crypto|ssl)-[a-zA-Z_0-9-]+\.dll|"
                        r"sqlite3\.dll|libffi-[0-9]+\.dll)")
 DIST_METADATA = re.compile(r"Lib/site-packages/([A-Za-z0-9_.+-]+)\.dist-info/METADATA")
+PYWIN32_LAYOUT = {"pywin32.pth", "win32/lib/pywin32_bootstrap.py", "pywin32_system32/pythoncom312.dll",
+                  "pywin32_system32/pywintypes312.dll"}
 ENV_NAMES = {"SYSTEMROOT", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "HOMEDRIVE", "HOMEPATH",
              "TEMP", "TMP", "USERNAME", "COMPUTERNAME", "OS", "SYSTEMDRIVE", "NUMBER_OF_PROCESSORS",
              "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER"}
-LAUNCH_CODE = """from importlib.util import module_from_spec, spec_from_file_location
+LAUNCH_CODE = r"""from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-import runpy, sys
+import os, runpy, sys
 app, deps, work = sys.argv[1:]
 package = Path(app) / "engraving"
 spec = spec_from_file_location("engraving", package / "__init__.py", submodule_search_locations=[str(package)])
 application = module_from_spec(spec)
 sys.path.append(deps)
+# The launcher verified this fixed b312 layout. Never interpret .pth or run its bootstrap.
+wheel_root = Path(deps)
+if (wheel_root / "pywin32.pth").is_file():
+    sys.path.extend(str(wheel_root / folder) for folder in ("win32", "win32/lib", "pythonwin"))
+    pywin32_dlls = os.add_dll_directory(wheel_root / "pywin32_system32")
 sys.modules["engraving"] = application
 spec.loader.exec_module(application)
 sys.argv = ["engraving.desktop", "--workspace", work]
@@ -182,6 +189,29 @@ def _windows_x64(raw):
             and struct.unpack_from("<H", raw, pe+24)[0] == 0x20B)
 
 
+def _pywin32_paths(files):
+    return PYWIN32_LAYOUT <= set(files) and all(
+        any(re.fullmatch(rf"{stem}(?:\.cp312-win_amd64)?\.pyd", path) for path in files)
+        for stem in ("win32/win32api", "pythonwin/win32ui"))
+
+
+def _verify_pywin32(directory, files):
+    marker = f"{SITE}/pywin32.pth"
+    if marker not in files:
+        return  # Earlier explicit runtime manifests may not expose optional native pywin32 paths.
+    relative = [name[len(SITE)+1:] for name in files if name.startswith(SITE + "/")]
+    _need(_pywin32_paths(relative), "UNSUPPORTED_PYWIN32_LAYOUT", "pywin32 b312 便携文件布局不完整。")
+    raw = _known_bytes(directory, files, marker, 4096)
+    actions = [line.strip() for line in raw.splitlines() if line.strip() and not line.lstrip().startswith(b"#")]
+    _need(actions == [b"win32", br"win32\lib", b"pythonwin", b"import pywin32_bootstrap"],
+          "UNSUPPORTED_PYWIN32_LAYOUT", "不执行 PyWin32 .pth；它必须与所支持的 b312 固定路径声明一致。")
+    for member in relative:
+        if member in {"pywin32_system32/pythoncom312.dll", "pywin32_system32/pywintypes312.dll"} or re.fullmatch(
+                r"(?:win32/win32api|pythonwin/win32ui)(?:\.cp312-win_amd64)?\.pyd", member):
+            _need(_windows_x64(_known_bytes(directory, files, f"{SITE}/{member}", 32 * 1024**2)),
+                  "INVALID_RUNTIME_ABI", "pywin32 便携组件不是相同目标的 Windows x64。")
+
+
 def _python_layout(directory, files, lock):
     for name in (PYTHON, "python312.dll", f"{SITE}/PySide6/QtCore.pyd"):
         _need(_windows_x64(_known_bytes(directory, files, name, 32 * 1024**2)), "INVALID_RUNTIME_ABI",
@@ -226,6 +256,9 @@ def _python_layout(directory, files, lock):
               "RUNTIME_DEPENDENCIES_CHANGED", f"运行包重复或目录与包元数据不同：{name}。")
         actual[key] = value
     _need(actual == expected, "RUNTIME_DEPENDENCIES_CHANGED", "实际 site-packages 包名和版本与完整锁不一致。")
+    if f"{SITE}/pywin32.pth" in files:
+        _need(actual.get("pywin32") == "312", "UNSUPPORTED_PYWIN32_LAYOUT", "固定 PyWin32 布局只接受锁定的 b312。")
+        _verify_pywin32(directory, files)
     return len(actual)
 
 
