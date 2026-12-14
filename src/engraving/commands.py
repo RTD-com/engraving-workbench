@@ -91,7 +91,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_export_audit_json", "cam_commit", "cam_get", "cam_list", "cam_check_setup", "cam_reorder", "cam_delete",
     "cam_refresh_preview", "cam_refresh_commit",
     "get_machining_setup", "preview_machining_setup", "commit_machining_setup",
-    "inspect_toolpath_model", "read_toolpath_model_steps",
+    "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath",
 } | TRACE_TOOLS
 
 
@@ -2395,6 +2395,73 @@ class Commands:
             self._changed()
         return {**self.get_machining_setup(operation_id, **self.guard()), "changed": changed}
 
+
+    def preview_design_toolpath(self, entity_ids: list[str], spec: dict, setup: dict, intent: str,
+                                document_id: str, expected_revision: int, *,
+                                offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Generate one bounded S14 preview from current design geometry, without saving an operation."""
+        doc = self._write_guard(document_id, expected_revision)
+        if (type(offset) is not int or not 0 <= offset <= toolpath_model.MAX_STEPS
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise WorkbenchError("INVALID_ARGUMENT", "统一刀路每页需要 1 至 100 个动作及有效偏移。")
+        if model_hash is None and offset:
+            raise WorkbenchError("PREVIEW_MISMATCH", "后续页需要首屏生成的模型摘要。")
+        if model_hash is not None and (type(model_hash) is not str or len(model_hash) != 64
+                                       or any(c not in "0123456789abcdef" for c in model_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "需要有效的模型摘要。")
+        if (type(entity_ids) is not list or not 1 <= len(entity_ids) <= cam.MAX_SEGMENTS
+                or any(type(key) is not str or not key for key in entity_ids)):
+            raise WorkbenchError("INVALID_ARGUMENT", "请明确给出非空的设计对象 ID 列表。")
+        entities = self._cam_entities(doc, entity_ids)
+        parameters = cam.parameters(spec)
+        mode = parameters["mode"]
+        if mode not in ("on_line", "closed_profile"):
+            raise WorkbenchError("UNSUPPORTED_TOOLPATH_SOURCE", "独立设计刀路预览只接受沿线或闭环轮廓。")
+        if (type(intent) is not str or intent not in ("trace", "profile", "through_cut")
+                or (mode == "on_line") != (intent == "trace")):
+            raise WorkbenchError("INVALID_CONTOUR_INTENT", "沿线只接受 trace；闭环轮廓用 profile 或 through_cut。")
+        try:
+            declaration = machining_setup.normalize(setup, parameters)
+        except (KeyError, TypeError, ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_MACHINING_SETUP", str(error)) from error
+        if declaration["tool"]["kind"] != "flat_end":
+            raise WorkbenchError("UNSUPPORTED_TOOLPATH_TOOL", "独立轮廓预览暂只接受声明的平底刀。")
+        depth, bottom = parameters["depth_mm"], declaration["stock"]["thickness_mm"]
+        if intent == "through_cut":
+            if depth != bottom:
+                raise WorkbenchError("INVALID_CONTOUR_DEPTH", "切穿意图的深度须正好等于声明的毛坯厚度，不补过切。")
+        elif not depth < bottom:
+            raise WorkbenchError("INVALID_CONTOUR_DEPTH", "沿线或普通轮廓的深度必须小于声明的毛坯厚度。")
+
+        preview = cam.preview(entities, parameters)
+        machining_setup.check_geometry(declaration, entities)
+        request_id = cam.canonical_digest({
+            "scope": "offline_design_toolpath_preview_v1", "document_id": doc.id, "revision": doc.revision,
+            "geometry_hash": cam.geometry_fingerprint(entities), "parameters": parameters,
+            "machining_setup": declaration, "intent": intent,
+        })
+        operation_id = f"preview:{request_id}"
+        model = toolpath_preview.from_previews(((operation_id, entity_ids, declaration, preview),))
+        encoded = model.to_json().encode("utf-8")
+        if len(encoded) > toolpath_model.MAX_JSON_BYTES:
+            raise WorkbenchError("TOOLPATH_LIMIT", "统一模型超过 16 MiB，请减少选区或分层。")
+        bound_hash = sha256(encoded).hexdigest()
+        if model_hash is not None and model_hash != bound_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "预览、选区、设置或意图已变化，请重新读首屏。")
+        operation, = model.operations
+        if offset > len(operation.steps):
+            raise WorkbenchError("INVALID_ARGUMENT", "预览偏移超过该模型的动作总数。")
+        end = offset + limit
+        return {
+            "document_id": doc.id, "revision": doc.revision, "scope": "offline_design_toolpath_preview",
+            "model_scope": toolpath_model.SCOPE, "schema_version": toolpath_model.VERSION, "units": "mm",
+            "model_hash": bound_hash, "operation_id": operation_id, "entity_ids": list(entity_ids),
+            "intent": intent, "parameters": parameters, "stock": declaration["stock"],
+            "tool": operation.tool.as_dict(), "frame": operation.frame.as_dict(), "source": operation.source.as_dict(),
+            "step_count": len(operation.steps), "offset": offset,
+            "next_offset": end if end < len(operation.steps) else None,
+            "steps": [{"index": index, **step.as_dict()} for index, step in enumerate(operation.steps[offset:end], offset)],
+        }
 
     def _offline_toolpath_model(self, operation_ids: list[str], document_id: str, expected_revision: int):
         doc = self._write_guard(document_id, expected_revision)

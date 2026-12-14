@@ -1621,6 +1621,19 @@ def make_server(workspace: Path) -> MCPServer:
         return call("verify_part_measurement_report", path=path, expected_sha256=expected_sha256)
 
     @server.strict_tool
+    def preview_design_toolpath(
+        entity_ids: list[str], spec: CamPreviewInput, setup: dict[str, Any],
+        intent: Literal["trace", "profile", "through_cut"], document_id: str, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        model_hash: str | None = None,
+    ) -> dict[str, Any]:
+        """从明确选中的设计和声明设置生成有序的只读 S14 线弧。续页需要同一 model_hash；不保存工序或生成机床文件。"""
+        return call("preview_design_toolpath", entity_ids=entity_ids,
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    model_hash=model_hash)
+
+    @server.strict_tool
     def inspect_toolpath_model(operation_ids: list[str], document_id: str,
                                expected_revision: NonNegativeInt) -> dict[str, Any]:
         """读取已声明设置的若干工序的统一离线路径摘要，采用工程中的工序顺序，不生成设备程序。"""
