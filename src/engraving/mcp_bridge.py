@@ -42,7 +42,7 @@ type JdpIndex = Annotated[StrictInt, Field(ge=0, le=JDP_PAGE_INDEX)]
 type JdpLimit = Annotated[StrictInt, Field(ge=1, le=JDP_PAGE_LIMIT)]
 type CamMode = Literal["on_line", "closed_profile", "pocket_raster", "round_pocket",
                        "annular_pocket", "eccentric_pocket", "convex_pocket", "notched_pocket",
-                       "corner_pocket", "drill_points"]
+                       "corner_pocket", "drill_points", "cutout_island_pocket"]
 
 
 type DepthFraction = Annotated[StrictFloat, Field(ge=0, le=1, allow_inf_nan=False)]
@@ -1329,7 +1329,7 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def cam_inspect(entity_ids: list[str], document_id: str, expected_revision: NonNegativeInt,
                     mode: CamMode = "closed_profile") -> dict[str, Any]:
-        """只读预检刀路选区；闭环区分孔与外框，口袋识别明确选中的外框及可用的圆岛（包含偏心单圆岛），钻孔列出圆心和直径。"""
+        """只读预检刀路选区；闭环区分孔与外框，口袋识别明确选中的外框及可用的圆岛（包含带圆岛的已支持凹区域），钻孔列出圆心和直径。"""
         return call("cam_inspect", entity_ids=entity_ids, document_id=document_id,
                     expected_revision=expected_revision, mode=mode)
 

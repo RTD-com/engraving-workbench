@@ -1273,6 +1273,7 @@ class WorkbenchWindow(QMainWindow):
             ("口袋：单矩形凹口（无岛）", ("notched_pocket", "none")),
             ("口袋：L 形角缺口（无岛）", ("corner_pocket", "none")),
             ("钻孔：等直径圆心", ("drill_points", "none")),
+            ("口袋：L 形 / 单凹口（指定圆岛）", ("cutout_island_pocket", "none")),
         ):
             mode.addItem(title, value)
         form.addRow("方式", mode)
@@ -1542,7 +1543,8 @@ class WorkbenchWindow(QMainWindow):
         operations.setAccessibleName("工序顺序")
         modes = {"on_line": "线上", "closed_profile": "闭环", "pocket_raster": "口袋",
                  "round_pocket": "圆形口袋", "annular_pocket": "圆环口袋",
-                 "eccentric_pocket": "偏心圆岛", "convex_pocket": "凸多边形口袋", "drill_points": "钻孔"}
+                 "eccentric_pocket": "偏心圆岛", "convex_pocket": "凸多边形口袋", "drill_points": "钻孔",
+                 "cutout_island_pocket": "凹区域圆岛口袋"}
         for original, row in enumerate(entries, 1):
             operation_id = row["operation_id"]
             mode = row["parameters"]["mode"]

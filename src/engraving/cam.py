@@ -8,7 +8,7 @@ from math import dist, hypot, inf
 import json
 
 from .document import Entity, WorkbenchError
-from . import pocket
+from . import pocket, pocket_cutout_islands
 from .geometry import (
     Arc, ArcSpan, BezierPath, Circle, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point,
     translate, validate_extents,
@@ -23,7 +23,7 @@ MAX_DEPTH_LEVELS = 100
 MAX_PATHS = 2_000
 MAX_OUTPUT_SEGMENTS = 20_000
 POCKET_MODES = ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket",
-                "convex_pocket", "notched_pocket", "corner_pocket")
+                "convex_pocket", "notched_pocket", "corner_pocket", pocket_cutout_islands.MODE)
 MODES = ("on_line", "closed_profile", *POCKET_MODES, "drill_points")
 
 
@@ -284,6 +284,13 @@ def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
              "diameter_mm": e.geometry.radius * 2}
             for e in _drill_targets(entities)
         ]}
+    if mode == pocket_cutout_islands.MODE:
+        border, islands, _, _ = pocket_cutout_islands.identify(entities)
+        return {"units": "mm", "contours": [
+            {"entity_id": border.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
+            *({"entity_id": island.id, "closed": True, "nesting_depth": 1, "role": "pocket_island"}
+              for island in islands),
+        ]}
     if mode in ("convex_pocket", "notched_pocket", "corner_pocket"):
         identify = {"convex_pocket": pocket.identify_convex, "notched_pocket": pocket.identify_notched,
                     "corner_pocket": pocket.identify_corner}[mode]
@@ -342,6 +349,17 @@ def preview(entities: list[Entity], spec: dict) -> dict:
     if mode == "drill_points":
         verification = "analytic_2d_drill_footprint_bounds"
         coords = _drill_paths(entities, spec)
+    elif mode == pocket_cutout_islands.MODE:
+        border, islands, lines = pocket_cutout_islands.raster_lines(
+            entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]),
+            spec["stock_bounds_mm"])
+        verification = pocket_cutout_islands.VERIFICATION
+        island_ids = [island.id for island in islands]
+        coords = [
+            ({"entity_id": border.id, "island_entity_ids": island_ids, "scan_row": row, "closed": False,
+              "nesting_depth": None, "role": "pocket_scan"}, line, "keep_island", bounds_of(line))
+            for row, line in lines
+        ]
     elif mode in ("notched_pocket", "corner_pocket"):
         identify = pocket.identify_notched if mode == "notched_pocket" else pocket.identify_corner
         border, outer, notch = identify(entities)
