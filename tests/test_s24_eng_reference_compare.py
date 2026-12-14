@@ -1,6 +1,7 @@
 """Independently authored public ENG bytes and real saved-path comparison."""
 
 import asyncio
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
@@ -329,18 +330,39 @@ class S24EngCompareTests(unittest.TestCase):
         self.assertEqual(after["reference_sha256"], result["reference_sha256"])
         self.assertNotEqual(after["comparison_hash"], h)
 
+        # Exercise a changed live name while the descriptor still names the
+        # original. Windows may refuse an actual rename with the read handle
+        # open. Keep the real handle and normal guard, but model the second
+        # path observation using a distinct, same-byte file's real metadata.
         replacement.write_bytes(raw)
-        base_open = eng_reference_compare._opened
-        def opened_then_replaced(*args):
-            fd = base_open(*args)
-            replacement.replace(self.file)
-            return fd
-        document = self.c.get_document()
-        with (patch("engraving.eng_reference_compare._opened", side_effect=opened_then_replaced),
-              self.assertRaises(WorkbenchError) as race):
-            self.report(spec)
-        self.assertEqual(race.exception.code, "ENG_REFERENCE_CHANGED")
-        self.assertEqual(self.c.get_document(), document)
+        os.utime(replacement, ns=(saved.st_atime_ns, saved.st_mtime_ns))
+        other_name = replacement.lstat()
+        self.assertNotEqual(eng_reference_compare._state(other_name),
+                            eng_reference_compare._state(self.file.lstat()))
+        real_path_guard = eng_reference_compare._unguarded_paths
+        real_fdopen = os.fdopen
+        opened = []
+        with ExitStack() as fixture:
+            def track_stream(*args, **kwargs):
+                stream = real_fdopen(*args, **kwargs)
+                fixture.callback(stream.close)
+                opened.append(stream)
+                return stream
+
+            def observe_name(*args):
+                original = real_path_guard(*args)
+                if not opened:
+                    return original
+                self.assertEqual(len(opened), 1)
+                self.assertFalse(opened[0].closed)
+                return other_name
+
+            with (patch.object(eng_reference_compare, "_unguarded_paths", side_effect=observe_name) as observed,
+                  patch.object(os, "fdopen", side_effect=track_stream)):
+                self.reject("ENG_REFERENCE_CHANGED", self.report, spec)
+            self.assertEqual(observed.call_count, 2)
+            self.assertEqual(len(opened), 1)
+            self.assertTrue(opened[0].closed)
         self.assertEqual(self.file.read_bytes(), raw)
 
         for name in (str(self.file), "../outside.eng", "C:/outside.eng", "reference/synthetic.eng:stream", "NUL"):
@@ -366,6 +388,31 @@ class S24EngCompareTests(unittest.TestCase):
             else:
                 self.reject("INVALID_ENG_REFERENCE_FILE", self.report, spec, alias.relative_to(self.root))
             self.assertEqual(external.read_bytes(), raw)
+
+    def test_stream_creation_failure_closes_the_untransferred_reference_descriptor(self):
+        _, _, raw, _, _, _, spec = self.prepare()
+        real_open, real_close = eng_reference_compare._opened, os.close
+        reference_fds, closed = [], []
+        with ExitStack() as fixture:
+            def track_open(*args):
+                fd = real_open(*args)
+                reference_fds.append(fd)
+                # Keep the test self-cleaning even if the production close regresses.
+                fixture.callback(lambda: real_close(fd) if fd not in closed else None)
+                return fd
+
+            def track_close(fd):
+                real_close(fd)
+                closed.append(fd)
+
+            with (patch.object(eng_reference_compare, "_opened", side_effect=track_open),
+                  patch.object(os, "fdopen", side_effect=OSError("synthetic stream creation failure")) as stream,
+                  patch.object(os, "close", side_effect=track_close)):
+                self.reject("ENG_REFERENCE_READ_FAILED", self.report, spec)
+            fd, = reference_fds
+            stream.assert_called_once_with(fd, "rb")
+            self.assertEqual(closed.count(fd), 1)
+        self.assertEqual(self.report(spec)["reference_sha256"], sha256(raw).hexdigest())
 
     def test_portable_paths_refuse_alias_syntax_before_stat_or_open(self):
         _, _, raw, _, _, _, spec = self.prepare()
