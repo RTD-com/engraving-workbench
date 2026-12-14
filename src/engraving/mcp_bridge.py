@@ -438,6 +438,16 @@ def make_server(workspace: Path) -> MCPServer:
                     strength=strength, mask_path=mask_path, preview=preview, plan_hash=plan_hash)
 
     @server.strict_tool
+    def preview_relief_finishing(
+        grid_id: DraftingId, spec: dict[str, Any], document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """从单个原生网格及显式矩形、刀具和工件声明计算三维平行预览。只读分页，不生成机器文件。"""
+        return call("preview_relief_finishing", grid_id=grid_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
     def height_grid_section(grid_id: DraftingId, document_id: StrictStr, start_mm: DraftingXY,
                             end_mm: DraftingXY, sample_count: Annotated[StrictInt, Field(ge=2, le=512)] = 51) -> dict[str, Any]:
         """只读在明确 XY 毫米坐标之间取浮雕剖面。"""

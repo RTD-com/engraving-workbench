@@ -21,7 +21,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, pocket_nested, regions, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, pocket_nested, regions, relief_finishing, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -62,6 +62,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
+    "preview_relief_finishing",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
@@ -435,6 +436,47 @@ class Commands:
             self._changed()
         return {"document_id": doc.id, "revision": doc.revision, "scope": "design_height_edit",
                 "preview": preview, "plan_hash": digest, **data}
+
+    def preview_relief_finishing(self, grid_id: str, spec: dict, document_id: str, expected_revision: int, *,
+                                 offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        if (type(grid_id) is not str or not 1 <= len(grid_id) <= 128
+                or type(offset) is not int or not 0 <= offset <= relief_finishing.MAX_CUTS + 3 * relief_finishing.MAX_ROWS
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定单个高度网格及有效分页偏移与每页步数（1 至 100）。")
+        if plan_hash is None and offset:
+            raise WorkbenchError("PREVIEW_MISMATCH", "后续页须使用首屏浮雕精加工预览的摘要。")
+        if plan_hash is not None and (type(plan_hash) is not str or len(plan_hash) != 64
+                                      or any(c not in "0123456789abcdef" for c in plan_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "需要有效的精加工预览摘要。")
+
+        grid = self._height_grid(doc, grid_id)
+        params = relief_finishing.parameters(spec)
+        boundary_id = "rect:" + cam.canonical_digest({"bounds_work_mm": params["bounds_work_mm"],
+                                                       "frame": params["frame"]})
+        steps = relief_finishing.generate(grid, params)
+        if offset > len(steps):
+            raise WorkbenchError("INVALID_ARGUMENT", "精加工分页偏移超过动作总数。")
+
+        context = {"schema_version": 1, "scope": relief_finishing.SCOPE, "units": "mm",
+                   "document_id": doc.id, "revision": doc.revision, "grid_id": grid.id,
+                   "boundary_id": boundary_id, "parameters": params}
+        rows = [step.report(i, grid.id, boundary_id) for i, step in enumerate(steps)]
+        digest = cam.canonical_digest({
+            "context": context, "grid": grid.summary(), "elevations_sha256": sha256(grid.elevations).hexdigest(),
+            "steps": rows,
+        })
+        if plan_hash is not None and plan_hash != digest:
+            raise WorkbenchError("PREVIEW_MISMATCH", "网格、加工边界、声明或动作已变化，请重新读首屏。")
+        self._write_guard(document_id, expected_revision)
+        end = offset + limit
+        return {**context, "plan_hash": digest, "offset": offset,
+                "next_offset": end if end < len(rows) else None,
+                "step_count": len(rows), "cut_span_count": sum(step.motion == "cut" for step in steps),
+                "residual": {"basis": "conservative_swept_square_upper_bound",
+                             "max_upper_mm": max(step.residual_upper_mm for step in steps if step.motion == "cut"),
+                             "coverage_verified": False},
+                "steps": rows[offset:end]}
 
     def height_grid_section(self, grid_id: str, document_id: str, start_mm, end_mm, sample_count=51) -> dict:
         from .height_design import grid_section
