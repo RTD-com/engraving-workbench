@@ -31,12 +31,16 @@ class PointState:
     first_contact_action_index: int | None = None
     last_lowering_action_index: int | None = None
 
+    @property
+    def status(self):
+        return ("lowered" if self.z_mm < 0 else "contact_only"
+                if self.first_contact_action_index is not None else "unreached")
+
     def report(self, index, x_axis, y_axis):
         iy, ix = divmod(index, len(x_axis))
         return {"index": index, "x_index": ix, "y_index": iy, "xy_mm": [float(x_axis[ix]), float(y_axis[iy])],
                 "z_mm": self.z_mm,
-                "status": ("lowered" if self.z_mm < 0 else "contact_only"
-                           if self.first_contact_action_index is not None else "unreached"),
+                "status": self.status,
                 "first_contact_action_index": self.first_contact_action_index,
                 "last_lowering_action_index": self.last_lowering_action_index}
 
@@ -127,11 +131,38 @@ def _xyz(raw):
     return tuple(map(F, raw))
 
 
-def _path_error(saved, stage, layer, index, raw, reason):
-    phase_name = "未知" if stage is None else stage.stage_id
-    return WorkbenchError("INVALID_RELIEF_PLAYBACK_PATH",
-                          f"工序 {saved.operation_id} · 阶段 {phase_name} · 层 {layer} · 动作 {index}"
-                          f" · 工件 XYZ {raw}：{reason}")
+@dataclass(frozen=True, slots=True)
+class PlaybackLocation:
+    operation_id: str
+    stage_id: str | None
+    layer_index: int | None
+    action_index: int | None
+    start_mm: tuple[float, float, float] | None
+    end_mm: tuple[float, float, float] | None
+
+
+class PlaybackError(WorkbenchError):
+    """Keep the established readable error and give viewers typed provenance."""
+
+    def __init__(self, code: str, message: str, location: PlaybackLocation, reason: str):
+        super().__init__(code, message)
+        self.location = location
+        self.reason = reason
+
+
+def _locate(raw):
+    try:
+        return tuple(map(float, _xyz(raw)))
+    except ValueError:
+        return None
+
+
+def _path_error(saved, stage, layer, index, raw, reason, *, code="INVALID_RELIEF_PLAYBACK_PATH"):
+    stage_id = None if stage is None else stage.stage_id
+    a, b = (None, None) if raw is None else map(_locate, raw)
+    location = PlaybackLocation(saved.operation_id, stage_id, layer, index, a, b)
+    return PlaybackError(code, f"工序 {saved.operation_id} · 阶段 {stage_id or '未知'} · 层 {layer} · 动作 {index}"
+                         f" · 工件 XYZ {raw}：{reason}", location, reason)
 
 
 def _validate(saved: SavedReliefSnapshot, bounds, radius, bottom, safe) -> tuple[_Layer, ...]:
@@ -293,10 +324,9 @@ def build(saved: SavedReliefSnapshot, spacing: tuple[float, float]) -> PlaybackS
             ys = (bisect_left(y_axis, a[1] - radius), bisect_right(y_axis, a[1] + radius))
             checks += (xs[1] - xs[0]) * (ys[1] - ys[0])
             if checks > MAX_POINT_TESTS:
-                raise WorkbenchError("RELIEF_PLAYBACK_LIMIT",
-                                     f"工序 {saved.operation_id} · 阶段 {layer.stage.stage_id}"
-                                     f" · 层 {layer.layer.layer_index} · 动作 {i}"
-                                     f" · 工件 XYZ {(tuple(map(float, a)), tuple(map(float, b)))}：候选点检查工作量超限。")
+                raise _path_error(saved, layer.stage, layer.layer.layer_index, i,
+                                  (tuple(map(float, a)), tuple(map(float, b))), "候选点检查工作量超限。",
+                                  code="RELIEF_PLAYBACK_LIMIT")
             for iy in range(*ys):
                 y = y_axis[iy]
                 for ix in range(*xs):
