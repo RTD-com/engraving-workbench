@@ -186,6 +186,8 @@ MCP `cam_export_audit_json` 可把同一份固定深度预览（含等刀径钻�
 [双真弧原图与审核串验](docs/two-arc-trace-source-handoff.md)把独立 JDP、R12、当前线稿和已有审核对到一起，防止各自合格但拿错工程。
 [原图到审核的贯通核对](docs/extended-trace-source-handoff.md)把两份来源、当前四段线稿和已存离线审核对到一起，防止两边各自合格却拿错工程。
 [直弧混合深度审图](docs/mixed-depth-review-svg.md)可把同一线稿的平面真弧和累计深度放在一张静态 SVG 中，仅供离线核对。
+[木雕工艺草案](docs/engraving-intent.md)可用 MCP 明确标注定位框、忽略、保留、线刻、口袋边界和岛，单独复核自身首尾；只按明确的毫米上限显示闭合示意，不改图、不自动钻孔或生成刀路。
+
 [离线深度配方](docs/mixed-depth-recipe.md)可另存直弧线稿的工件原点和深度锚点；重开相同工程，核对原图形后再复算。
 [理想 V 槽理论宽度](docs/mixed-v-groove-width.md)可顺同一条直弧线稿复核深度与截面宽度，不推断实际切削。
 [按目标槽宽反算深度](docs/mixed-v-groove-target-width.md)可先指定设计宽度，再用同一模型正算对照，不修改图纸。

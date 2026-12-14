@@ -15,6 +15,7 @@ from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
 from .chinese_edit_task import MAX_CLAUSES, TASK_MAX_CHARS
 from .chinese_edit_dxf import MAX_ENTITY_IDS as MAX_CHINESE_DXF_IDS, MAX_FILENAME_CHARS
 from .eng_reference import ENG_MAX_BLOCKS, ENG_MAX_MOTION_OFFSET, ENG_PAGE
+from .engraving_intent import EndpointIntent, IntentRole, MAX_ASSIGNMENTS, MAX_PAGE as MAX_INTENT_PAGE
 from .edit_transaction import MAX_STEPS as MAX_EDIT_STEPS, MAX_STEP_TARGETS, MAX_XY_MM as MAX_TRANSACTION_XY_MM
 from .geometry import MAX_EDIT_VERTICES
 from .selection_candidates import MAX_CANDIDATES, MAX_CHOICES, MAX_LAYER_CHARS, EntityType, LayerState, Role, SourceScope
@@ -60,6 +61,14 @@ type GroupPageLimit = Annotated[StrictInt, Field(ge=1, le=ENTITY_PAGE_LIMIT)]
 type FiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
 type DraftingXY = Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)]
 type PolylineVertexInput = Annotated[list[FiniteFloat], Field(min_length=2, max_length=3)]
+
+
+class EngravingIntentInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entity_id: DraftingId
+    role: IntentRole
+    endpoint_intent: EndpointIntent = "keep"
+    max_gap_mm: PositiveFiniteFloat | None = None
 
 
 class SelectionCandidateQuery(BaseModel):
@@ -1548,6 +1557,17 @@ def make_server(workspace: Path) -> MCPServer:
                          tolerance_mm: StrictFloat = 0.01) -> dict[str, Any]:
         """只读定位断口、分叉和不相连的端点，以及有限线弧的交叉、重复、重叠和重合端点。"""
         return call("inspect_contours", entity_ids=entity_ids, document_id=document_id, tolerance_mm=tolerance_mm)
+
+    @server.strict_tool
+    def preview_engraving_intent(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        document_id: str, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50, draft_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """逐对象复核离线工艺意图及自身端点，不修改图纸，不生成刀路。续页需要相同草案摘要。"""
+        return call("preview_engraving_intent", assignments=[row.model_dump(exclude_unset=True) for row in assignments],
+                    document_id=document_id, expected_revision=expected_revision, offset=offset,
+                    limit=limit, draft_hash=draft_hash)
 
     @server.strict_tool
     def preview_contour_repair(spec: dict[str, Any], document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:

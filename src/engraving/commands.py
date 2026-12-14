@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -92,7 +92,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "render_capsule_plate_layer_review", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
-    "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours",
+    "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours", "preview_engraving_intent",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
@@ -2662,6 +2662,13 @@ class Commands:
         items = self._entities(doc, entity_ids)
         result = self._calculate(lambda: contour_diagnostics.inspect(items, number(tolerance_mm)))
         return {"document_id": doc.id, "revision": doc.revision, **result}
+
+    def preview_engraving_intent(self, assignments: list[dict], document_id: str, expected_revision: int,
+                                 *, offset=0, limit=50, draft_hash: str | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        result = engraving_intent.preview(doc, assignments, offset, limit, draft_hash)
+        self._write_guard(document_id, expected_revision)
+        return result
 
     def list_contour_roles(self, document_id: str, expected_revision: int, *, offset=0, limit=50) -> dict:
         doc = self._write_guard(document_id, expected_revision)
