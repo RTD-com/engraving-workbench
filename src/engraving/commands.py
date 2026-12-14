@@ -113,6 +113,7 @@ class Commands:
         self._intersection_drawing = None
         self._intersection_segments = ()
         self._edit_transaction_ticket: edit_transaction.Ticket | None = None
+        self._edit_transaction_confirming: edit_transaction.Ticket | None = None
         self._edit_transaction_generation = 0
 
     def _changed(self) -> None:
@@ -1081,6 +1082,24 @@ class Commands:
         return {**review.report, "preview_id": ticket.id, "plan_hash": ticket.plan_hash,
                 "confirmation_required": True, "expires_in_seconds": edit_transaction.TICKET_SECONDS}
 
+    def _edit_transaction_preview_is_current(self, preview_id: str, plan_hash: str, document_id: str,
+                                             revision: int, selection_epoch: int) -> bool:
+        """Lightweight desktop guard; never refresh or recreate an approval."""
+        ticket = self._edit_transaction_ticket
+        doc = self.document
+        return (ticket is not None and (ticket.id, ticket.plan_hash) == (preview_id, plan_hash)
+                and ticket.document is doc and ticket.drawing is doc.drawing
+                and doc.id == document_id and ticket.revision == doc.revision == revision
+                and ticket.selection_epoch == doc.selection_epoch == selection_epoch
+                and monotonic() < ticket.expires_at)
+
+    def _dismiss_edit_transaction_preview(self, preview_id: str, plan_hash: str) -> None:
+        """Retire only the exact ticket a desktop form owns, including reentrant cancellation."""
+        for attr in ("_edit_transaction_ticket", "_edit_transaction_confirming"):
+            ticket = getattr(self, attr)
+            if ticket is not None and (ticket.id, ticket.plan_hash) == (preview_id, plan_hash):
+                setattr(self, attr, None)
+
     def confirm_edit_transaction(self, preview_id: str, plan_hash: str, document_id: str, expected_revision: int,
                                  expected_selection_epoch: int, confirmed: bool) -> dict:
         """Independently rebuild a confirmed local draft; write one undoable Drawing or nothing."""
@@ -1104,18 +1123,25 @@ class Commands:
         self._edit_transaction_ticket = None
         self._edit_transaction_generation += 1
         generation = self._edit_transaction_generation
-        review = self._build_edit_transaction(ticket.drawing, ticket.steps, document_id,
-                                              expected_revision, expected_selection_epoch)
-        if review.plan_hash != ticket.plan_hash:
-            raise WorkbenchError("PREVIEW_MISMATCH", "重核后的编辑摘要与已审阅计划不同。")
-        if monotonic() >= ticket.expires_at:
-            raise WorkbenchError("EDIT_PREVIEW_UNAVAILABLE", "编辑预览在重核时过期，请再次预览。")
-        self._edit_transaction_context(doc, ticket.drawing, expected_revision, expected_selection_epoch, generation)
-        if review.report["changed"]:
-            doc.edit(review.drawing)  # Only live edit: one revision and one ordinary undo/redo step.
-        response = {"document_id": doc.id, "revision": doc.revision, "selection_epoch": doc.selection_epoch,
-                    "plan_hash": ticket.plan_hash, **{key: review.report[key] for key in (
-                        "changed", "affected_entity_ids", "newly_stale_operations")}}
+        self._edit_transaction_confirming = ticket
+        try:
+            review = self._build_edit_transaction(ticket.drawing, ticket.steps, document_id,
+                                                  expected_revision, expected_selection_epoch)
+            if review.plan_hash != ticket.plan_hash:
+                raise WorkbenchError("PREVIEW_MISMATCH", "重核后的编辑摘要与已审阅计划不同。")
+            if monotonic() >= ticket.expires_at:
+                raise WorkbenchError("EDIT_PREVIEW_UNAVAILABLE", "编辑预览在重核时过期，请再次预览。")
+            self._edit_transaction_context(doc, ticket.drawing, expected_revision, expected_selection_epoch, generation)
+            if self._edit_transaction_confirming is not ticket:
+                raise WorkbenchError("EDIT_PREVIEW_UNAVAILABLE", "编辑确认已撤回，请重新预览。")
+            if review.report["changed"]:
+                doc.edit(review.drawing)  # Only live edit: one revision and one ordinary undo/redo step.
+            response = {"document_id": doc.id, "revision": doc.revision, "selection_epoch": doc.selection_epoch,
+                        "plan_hash": ticket.plan_hash, **{key: review.report[key] for key in (
+                            "changed", "affected_entity_ids", "newly_stale_operations")}}
+        finally:
+            if self._edit_transaction_confirming is ticket:
+                self._edit_transaction_confirming = None
         if response["changed"]:
             self._changed()
         return response

@@ -29,6 +29,7 @@ from .document import WorkbenchError
 from .eng_comparison_panel import MENU_TITLE as ENG_COMPARISON_TITLE, open_eng_comparison
 from .eng_reference import ENG_PAGE
 from .editor_tools import EditorTools
+from .edit_transaction_panel import MENU_TITLE as EDIT_TRANSACTION_TITLE, open_edit_transaction
 from .geometry import Line, geometry_from_dict, translate
 from .machining_setup_panel import MENU_TITLE as MACHINING_SETUP_TITLE, open_machining_setup
 from .height_design_panel import EDIT_TITLE as HEIGHT_EDIT_TITLE, GRAY_TITLE as HEIGHT_GRAY_TITLE, VIEW_TITLE as HEIGHT_VIEW_TITLE
@@ -337,6 +338,7 @@ class WorkbenchWindow(QMainWindow):
         select_all = self._action(edit_menu, "全选", self.canvas.select_all, "Ctrl+A", switch=False)
         clear = self._action(edit_menu, "清空选区", self._cancel_pick_or_clear, "Esc", switch=False)
         candidates = self._action(edit_menu, SELECTION_CANDIDATES_TITLE, lambda: open_selection_candidates(self))
+        self._action(edit_menu, EDIT_TRANSACTION_TITLE, lambda: open_edit_transaction(self))
         self.move_action = self._action(self.transform_menu, "移动所选", self.move)
         copy = self._action(self.transform_menu, "定距复制", self.copy_selection)
         self.align_action = self._action(self.transform_menu, "对齐", self.align_selection)
