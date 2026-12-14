@@ -8,7 +8,7 @@ from math import dist, hypot, inf
 import json
 
 from .document import Entity, WorkbenchError
-from . import pocket, pocket_cutout_islands, pocket_nested, pocket_slanted
+from . import pocket, pocket_cutout_islands, pocket_nested, pocket_slanted, pocket_slanted_islands
 from .geometry import (
     Arc, ArcSpan, BezierPath, Circle, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point,
     translate, validate_extents,
@@ -23,7 +23,7 @@ MAX_DEPTH_LEVELS = 100
 MAX_PATHS = 2_000
 MAX_OUTPUT_SEGMENTS = 20_000
 POCKET_MODES = ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket",
-                "convex_pocket", "notched_pocket", "corner_pocket", pocket_cutout_islands.MODE, pocket_nested.MODE, pocket_slanted.MODE)
+                "convex_pocket", "notched_pocket", "corner_pocket", pocket_cutout_islands.MODE, pocket_nested.MODE, pocket_slanted.MODE, pocket_slanted_islands.MODE)
 MODES = ("on_line", "closed_profile", *POCKET_MODES, "drill_points")
 
 
@@ -290,6 +290,13 @@ def inspect(entities: list[Entity], mode: str = "closed_profile", *, window_ids=
              "diameter_mm": e.geometry.radius * 2}
             for e in _drill_targets(entities)
         ]}
+    if mode == pocket_slanted_islands.MODE:
+        border, islands, _, _, _ = pocket_slanted_islands.identify(entities)
+        return {"units": "mm", "contours": [
+            {"entity_id": border.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
+            *({"entity_id": island.id, "closed": True, "nesting_depth": 1, "role": "pocket_island"}
+              for island in islands),
+        ]}
     if mode == pocket_slanted.MODE:
         border, _, _, _ = pocket_slanted.identify(entities)
         return {"units": "mm", "contours": [
@@ -369,6 +376,17 @@ def preview(entities: list[Entity], spec: dict) -> dict:
     if mode == "drill_points":
         verification = "analytic_2d_drill_footprint_bounds"
         coords = _drill_paths(entities, spec)
+    elif mode == pocket_slanted_islands.MODE:
+        border, islands, lines = pocket_slanted_islands.raster_lines(
+            entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]),
+            spec["stock_bounds_mm"])
+        verification = pocket_slanted_islands.VERIFICATION
+        island_ids = [island.id for island in islands]
+        coords = [
+            ({"entity_id": border.id, "island_entity_ids": island_ids, "scan_row": row, "closed": False,
+              "nesting_depth": None, "role": "pocket_scan"}, line, "keep_island", bounds_of(line))
+            for row, line in lines
+        ]
     elif mode == pocket_slanted.MODE:
         border, lines = pocket_slanted.raster_lines(
             entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]),

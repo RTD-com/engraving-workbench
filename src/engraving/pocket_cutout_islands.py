@@ -67,6 +67,17 @@ def identify(entities: list[Entity]) -> tuple[Entity, list[Entity], Bounds, Boun
     return border, islands, outer, notch
 
 
+def _forbidden_intervals(y, work_origin_x, protected):
+    """Shared disk projection in work X, using the original drawing-coordinate centers."""
+    intervals = []
+    for cx, cy, radius, _ in protected:
+        dy = abs(y - cy)
+        if dy < radius:
+            dx = Fraction(sqrt(float((radius - dy) * (radius + dy))))
+            intervals.append((cx - work_origin_x - dx, cx - work_origin_x + dx))
+    return sorted(intervals)
+
+
 def _allowed_intervals(lo, hi, forbidden):
     """Subtract the union of the forbidden intervals, clamped to the original parent span."""
     cursor = lo
@@ -119,13 +130,7 @@ def raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
             if previous_draw_y is not None and not 0 < draw_y - previous_draw_y <= step:
                 raise WorkbenchError("DEGENERATE_GEOMETRY", "映回图纸后不能保持凹区域的最大步距。")
             last_row, previous_draw_y = row, draw_y
-            forbidden = []
-            for cx, cy, rr, _ in protected:
-                dy = abs(y + oy - cy)
-                if dy < rr:
-                    dx = Fraction(sqrt(float((rr - dy) * (rr + dy))))
-                    forbidden.append((cx - ox - dx, cx - ox + dx))
-            forbidden.sort()
+            forbidden = _forbidden_intervals(y + oy, ox, protected)
 
         lo, hi = sorted(map(Fraction, (ax, bx)))
         pieces = list(_allowed_intervals(lo, hi, forbidden))
