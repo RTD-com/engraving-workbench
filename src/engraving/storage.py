@@ -582,8 +582,10 @@ def read_project(path: Path) -> Drawing:
             raise WorkbenchError("PROJECT_FILE_LIMIT", "工作台工程文件超过 128 MiB。")
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object)
         version = data["schema_version"]
-        if type(version) is not int or version not in (1, 2, 3, 4, 5, 6, 7, 8) or data["units"] != PROJECT_UNITS:
+        if type(version) is not int or version not in (1, 2, 3, 4, 5, 6, 7, 8, 9) or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
+        if version < 3 and "cam_operations" in data:
+            raise ValueError("保存的加工工序需要工程格式 v3。")
         if version < 6 and "height_grids" in data:
             raise ValueError("原生高度网格需要工程格式 v6。")
         if version < 7 and "contour_roles" in data:
@@ -635,11 +637,17 @@ def read_project(path: Path) -> Drawing:
                 raise ValueError("工序列表不可读或数量超限。")
             operation_ids, requests = set(), set()
             for row in rows:
+                if type(row) is not dict:
+                    raise ValueError("工序记录必须是 JSON 对象。")
                 if version >= 4:
                     row_fields = {"id", "request_id", "entity_ids", "plan_hash", "source_hash", "parameters"}
-                    _require_fields(row, row_fields | ({"machining_setup"} if version == 8 else set()))
-                elif "machining_setup" in row:
-                    raise ValueError("已声明工序设置需要工程格式 v8。")
+                    if version >= 8:
+                        row_fields.add("machining_setup")
+                    if version >= 9:
+                        row_fields.update(("enabled", "dependency_hash"))
+                    _require_fields(row, row_fields)
+                elif {"machining_setup", "enabled", "dependency_hash"} & row.keys():
+                    raise ValueError("此历史工程版本不支持工序设置或依赖状态。")
                 oid, request = row["id"], row["request_id"]
                 refs = row["entity_ids"]
                 if (not isinstance(oid, str) or not 1 <= len(oid) <= 64 or oid in operation_ids
@@ -656,14 +664,18 @@ def read_project(path: Path) -> Drawing:
                 except WorkbenchError as error:
                     raise ValueError(str(error)) from error
                 setup_json = None
-                if version == 8 and row["machining_setup"] is not None:
+                if version >= 8 and row["machining_setup"] is not None:
                     setup = normalize_machining_setup(row["machining_setup"], settings)
                     setup_json = json.dumps(setup, sort_keys=True, allow_nan=False)
+                enabled = row["enabled"] if version >= 9 else True
+                dependency = row["dependency_hash"] if version >= 9 else None
+                _validate_cam_state(enabled, dependency)
                 operations.append(CamOperation(oid, request, row["plan_hash"], row["source_hash"],
-                                               tuple(refs), json.dumps(settings, sort_keys=True), setup_json))
+                                               tuple(refs), json.dumps(settings, sort_keys=True),
+                                               setup_json, enabled, dependency))
                 operation_ids.add(oid)
                 requests.add(request)
-        if version == 8:
+        if version >= 8:
             check_shared_identities(json.loads(row.machining_setup_json) for row in operations
                                     if row.machining_setup_json is not None)
         groups, sources = _project_metadata(data) if version >= 4 else ((), ())
@@ -810,19 +822,30 @@ def write_capsule_review_svg(review: dict, target: Path, workspace: Path) -> Pat
     return path
 
 
+def _validate_cam_state(enabled, dependency) -> None:
+    if type(enabled) is not bool:
+        raise ValueError("工序启用状态必须是布尔值。")
+    if dependency is not None and (type(dependency) is not str or len(dependency) != 64
+                                   or any(c not in "0123456789abcdef" for c in dependency)):
+        raise ValueError("工序依赖摘要必须是有效哈希或 null（未知）。")
+
+
 def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> int:
     if not path.name.lower().endswith(".cad.json"):
         raise WorkbenchError("INVALID_FILE", "工程文件名应以 .cad.json 结尾。")
     try:
         validate_project_metadata(drawing)
+        for operation in drawing.cam_operations:
+            _validate_cam_state(operation.enabled, operation.dependency_hash)
     except (TypeError, ValueError, OverflowError) as error:
         raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
     has_beziers = any(isinstance(item.geometry, BezierPath) for item in drawing.entities)
     has_grids = bool(drawing.height_grids)
     has_roles = bool(drawing.contour_roles)
     has_setup = any(row.machining_setup_json is not None for row in drawing.cam_operations)
-    metadata = has_setup or has_roles or has_grids or has_beziers or bool(drawing.groups or drawing.sources)
-    version = (8 if has_setup else 7 if has_roles else 6 if has_grids else 5 if has_beziers
+    has_cam_state = any(not operation.enabled or operation.dependency_hash is not None for operation in drawing.cam_operations)
+    metadata = has_cam_state or has_setup or has_roles or has_grids or has_beziers or bool(drawing.groups or drawing.sources)
+    version = (9 if has_cam_state else 8 if has_setup else 7 if has_roles else 6 if has_grids else 5 if has_beziers
                else 4 if metadata else 3 if drawing.cam_operations else 2)
     data = {"schema_version": version,
             "units": PROJECT_UNITS, "layers": [layer.as_dict() for layer in drawing.layers],
@@ -844,7 +867,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
             row = {"id": operation.id, "request_id": operation.request_id, "plan_hash": operation.plan_hash,
                    "source_hash": operation.source_hash, "entity_ids": list(operation.entity_ids),
                    "parameters": parameters}
-            if has_setup:
+            if version >= 9:
+                row.update(enabled=operation.enabled, dependency_hash=operation.dependency_hash)
+            if version >= 8:
                 row["machining_setup"] = None
                 if operation.machining_setup_json is not None:
                     try:

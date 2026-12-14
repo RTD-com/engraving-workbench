@@ -54,6 +54,8 @@ class CamOperation:
     entity_ids: tuple[str, ...]
     settings_json: str
     machining_setup_json: str | None = None
+    enabled: bool = True
+    dependency_hash: str | None = None
 
 
 type AffineXY = tuple[float, float, float, float, float, float]

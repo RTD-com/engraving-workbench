@@ -89,7 +89,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
     "offset_contours", "boolean_contours", "list_layers", "create_layer", "update_layer", "delete_layer",
     "set_entity_style", "measure_geometry", "create_text_outlines", "create_arc_text_outlines", "array_polar", "distribute_entities",
-    "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_export_audit_json", "cam_commit", "cam_get", "cam_list", "cam_check_setup", "cam_reorder", "cam_delete",
+    "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_export_audit_json", "cam_commit", "cam_get", "cam_list", "cam_check_setup", "cam_reorder", "cam_set_enabled", "cam_delete",
     "cam_refresh_preview", "cam_refresh_commit",
     "get_machining_setup", "preview_machining_setup", "commit_machining_setup",
     "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath",
@@ -2400,27 +2400,54 @@ class Commands:
         entities = self._entities(doc, entity_ids)
         operation = CamOperation(uuid4().hex, request_id, plan_hash, cam.geometry_fingerprint(entities),
                                  tuple(entity_ids), settings)
+        operation = replace(operation, dependency_hash=self._cam_dependency_hash(doc, operation))
         doc.edit(replace(doc.drawing, cam_operations=doc.drawing.cam_operations + (operation,)))
         self._changed()
         return {"operation_id": operation.id, "revision": doc.revision, "replayed": False}
 
+    @staticmethod
+    def _cam_dependency_hash(doc: Document, operation: CamOperation, roles=None) -> str:
+        if roles is None:
+            roles = dict(doc.drawing.contour_roles)
+        return cam.canonical_digest({
+            "schema": 1, "operation_id": operation.id,
+            "selected_roles": [[key, roles.get(key)] for key in operation.entity_ids],
+            "parameters": json.loads(operation.settings_json),
+            "machining_setup": json.loads(operation.machining_setup_json) if operation.machining_setup_json else None,
+        })
+
     @classmethod
     def _cam_entry(cls, doc: Document, operation: CamOperation, *,
-                   index: dict[str, Entity] | None = None) -> tuple[dict, list[Entity]]:
+                   index: dict[str, Entity] | None = None, roles=None) -> tuple[dict, list[Entity]]:
         if index is None:
             index = {e.id: e for e in doc.drawing.entities}
         entities = [index[e] for e in operation.entity_ids if e in index]
         parameters = json.loads(operation.settings_json)
-        stale = (len(entities) != len(operation.entity_ids)
-                 or cam.geometry_fingerprint(entities) != operation.source_hash
-                 or cls._nested_role_conflict(doc, parameters.get("mode"), entities, parameters.get("window_ids")) is not None)
+        reasons = []
+        if len(entities) != len(operation.entity_ids):
+            reasons.append("MISSING_OPERATION_GEOMETRY")
+        elif cam.geometry_fingerprint(entities) != operation.source_hash:
+            reasons.append("OPERATION_GEOMETRY_CHANGED")
+        if cls._nested_role_conflict(doc, parameters.get("mode"), entities, parameters.get("window_ids")) is not None:
+            reasons.append("POCKET_ROLE_CONFLICT")
+        dependency_status = "unknown"
+        if operation.dependency_hash is not None:
+            if cls._cam_dependency_hash(doc, operation, roles=roles) == operation.dependency_hash:
+                dependency_status = "current"
+            else:
+                dependency_status = "changed"
+                reasons.append("OPERATION_DEPENDENCIES_CHANGED")
         return {"operation_id": operation.id, "entity_ids": list(operation.entity_ids),
-                "parameters": parameters, "stale": stale}, entities
+                "parameters": parameters, "enabled": operation.enabled, "stale": bool(reasons),
+                "stale_reasons": reasons, "dependency_status": dependency_status}, entities
 
     def cam_list(self, document_id: str) -> dict:
         doc = self._check(document_id)
+        index = {item.id: item for item in doc.drawing.entities}
+        roles = dict(doc.drawing.contour_roles)
         return {"revision": doc.revision,
-                "operations": [self._cam_entry(doc, o)[0] for o in doc.drawing.cam_operations]}
+                "operations": [self._cam_entry(doc, o, index=index, roles=roles)[0]
+                               for o in doc.drawing.cam_operations]}
 
     def _machining_setup_operation(self, operation_id, document_id, expected_revision):
         doc = self._write_guard(document_id, expected_revision)
@@ -2435,7 +2462,8 @@ class Commands:
     def get_machining_setup(self, operation_id: str, *, document_id: str, expected_revision: int) -> dict:
         doc, entry, info, _ = self._machining_setup_operation(operation_id, document_id, expected_revision)
         result = {"document_id": doc.id, "revision": doc.revision, "operation_id": entry.id,
-                  "scope": "offline_setup_record_only", "stale": info["stale"], "parameters": info["parameters"]}
+                  "scope": "offline_setup_record_only", "parameters": info["parameters"],
+                  **{key: info[key] for key in ("enabled", "stale", "stale_reasons", "dependency_status")}}
         result["required_source_fields"] = sorted({"tool", "frame", "stock", *info["parameters"]})
         if entry.machining_setup_json is None:
             return {**result, "status": "unknown", "setup": None,
@@ -2448,8 +2476,8 @@ class Commands:
     def preview_machining_setup(self, operation_id: str, spec: dict, *,
                                 document_id: str, expected_revision: int) -> dict:
         doc, entry, info, entities = self._machining_setup_operation(operation_id, document_id, expected_revision)
-        if info["stale"]:
-            raise WorkbenchError("STALE_OPERATION", "原工序的几何已变化；请先检查或重算，不附加旧设置。")
+        if any(reason != "OPERATION_DEPENDENCIES_CHANGED" for reason in info["stale_reasons"]):
+            raise WorkbenchError("STALE_OPERATION", "原工序的几何或必需角色已变化；请先检查或重算。")
         try:
             setup = machining_setup.normalize(spec, info["parameters"])
         except (KeyError, ValueError, TypeError, OverflowError) as error:
@@ -2484,8 +2512,14 @@ class Commands:
         current = next(entry for entry in doc.drawing.cam_operations if entry.id == operation_id)
         changed = current.machining_setup_json != text
         if changed:
-            ops = tuple(replace(item, machining_setup_json=text) if item.id == operation_id else item
-                        for item in doc.drawing.cam_operations)
+            updated = replace(current, machining_setup_json=text)
+            # A first explicit declaration may add verified setup to a
+            # currently bound operation. Replacement or legacy setup does
+            # not silently bless older roles/geometry or recalculate a path.
+            if (current.machining_setup_json is None and current.dependency_hash is not None
+                    and current.dependency_hash == self._cam_dependency_hash(doc, current)):
+                updated = replace(updated, dependency_hash=self._cam_dependency_hash(doc, updated))
+            ops = tuple(updated if item.id == operation_id else item for item in doc.drawing.cam_operations)
             doc.edit(replace(doc.drawing, cam_operations=ops))
             self._changed()
         return {**self.get_machining_setup(operation_id, **self.guard()), "changed": changed}
@@ -2569,13 +2603,19 @@ class Commands:
         if len(ordered) != len(wanted):
             raise WorkbenchError("UNKNOWN_OPERATION", "有工序 ID 不存在，不返回部分路径。")
         index = {item.id: item for item in doc.drawing.entities}
+        roles = dict(doc.drawing.contour_roles)
         entries = []
         for op in ordered:
-            info, entities = self._cam_entry(doc, op, index=index)
+            info, entities = self._cam_entry(doc, op, index=index, roles=roles)
+            if not info["enabled"]:
+                raise WorkbenchError("DISABLED_OPERATION", f"工序 {op.id} 已停用；不返回部分刀路。")
             if info["stale"]:
                 raise WorkbenchError("STALE_OPERATION", f"工序 {op.id} 已过期；不能使用保存的旧结果。")
             if op.machining_setup_json is None:
                 raise WorkbenchError("TOOLPATH_SETUP_REQUIRED", f"工序 {op.id} 尚未声明 S13 刀具与工件坐标。")
+            if info["dependency_status"] == "unknown":
+                raise WorkbenchError("UNKNOWN_OPERATION_DEPENDENCIES",
+                                     f"工序 {op.id} 未绑定历史依赖；请明确重算预览并确认。")
             setup = json.loads(op.machining_setup_json)
             machining_setup.check_geometry(setup, entities)
             entries.append((op, entities, setup, info["parameters"]))
@@ -2587,7 +2627,9 @@ class Commands:
         encoded = content.encode("utf-8")
         if len(encoded) > toolpath_model.MAX_JSON_BYTES:
             raise WorkbenchError("TOOLPATH_LIMIT", "统一模型超过 16 MiB，请减少工序。")
-        request = {"document_id": doc.id, "revision": doc.revision, "model_hash": sha256(encoded).hexdigest(),
+        model_hash = cam.canonical_digest({"document_id": doc.id, "revision": doc.revision,
+                                           "content_sha256": sha256(encoded).hexdigest()})
+        request = {"document_id": doc.id, "revision": doc.revision, "model_hash": model_hash,
                    "scope": toolpath_model.SCOPE, "units": "mm", "schema_version": toolpath_model.VERSION}
         return model, request
 
@@ -2632,8 +2674,9 @@ class Commands:
         )
         index = {e.id: e for e in doc.drawing.entities} if operations else {}
         entries = []
+        roles = dict(doc.drawing.contour_roles)
         for operation in operations:
-            info, _ = self._cam_entry(doc, operation, index=index)
+            info, _ = self._cam_entry(doc, operation, index=index, roles=roles)
             parameters = info["parameters"]
             setup = {key: parameters[key] for key, _ in fields}
             setup["tool_diameter_mm"] = parameters["tool_diameter_mm"]
@@ -2644,8 +2687,8 @@ class Commands:
             warning_codes = (["TOOL_DIAMETER_DIFFERS"]
                              if setup["tool_diameter_mm"] != reference["tool_diameter_mm"] else [])
             entries.append({"operation_id": operation.id, "mode": parameters["mode"],
-                            "setup": setup, "stale": info["stale"], "mismatch_codes": mismatch_codes,
-                            "warning_codes": warning_codes})
+                            "setup": setup, "mismatch_codes": mismatch_codes, "warning_codes": warning_codes,
+                            **{key: info[key] for key in ("enabled", "stale", "stale_reasons", "dependency_status")}})
 
         # Fixed order, independent of which operation first exhibits an issue.
         blockers = []
@@ -2653,6 +2696,10 @@ class Commands:
             blockers.append("NO_SAVED_OPERATIONS")
         if any(row["stale"] for row in entries):
             blockers.append("STALE_OPERATION")
+        if any(not row["enabled"] for row in entries):
+            blockers.append("DISABLED_OPERATION")
+        if any(row["dependency_status"] == "unknown" for row in entries):
+            blockers.append("UNKNOWN_OPERATION_DEPENDENCIES")
         blockers.extend(code for _, code in fields if any(code in row["mismatch_codes"] for row in entries))
         warnings = ["TOOL_DIAMETER_DIFFERS"] if any(row["warning_codes"] for row in entries) else []
         return {"scope": "offline_setup_check_only", "document_id": doc.id, "revision": doc.revision,
@@ -2675,6 +2722,22 @@ class Commands:
             self._changed()
         return {"revision": doc.revision, "operation_ids": list(operation_ids), "changed": changed}
 
+    def cam_set_enabled(self, operation_id: str, enabled: bool, *,
+                        document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        if type(operation_id) is not str or not operation_id or type(enabled) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "请输入完整工序 ID 以及明确的启用布尔值。")
+        rows = doc.drawing.cam_operations
+        old = next((operation for operation in rows if operation.id == operation_id), None)
+        if old is None:
+            raise WorkbenchError("UNKNOWN_OPERATION", "找不到加工预览工序。")
+        changed = old.enabled != enabled
+        if changed:
+            doc.edit(replace(doc.drawing, cam_operations=tuple(
+                replace(row, enabled=enabled) if row.id == operation_id else row for row in rows)))
+            self._changed()
+        return {"operation_id": operation_id, "revision": doc.revision, "changed": changed, "enabled": enabled}
+
     def cam_delete(self, operation_id: str, *, document_id: str, expected_revision: int) -> dict:
         doc = self._write_guard(document_id, expected_revision)
         if not isinstance(operation_id, str) or not operation_id:
@@ -2695,6 +2758,8 @@ class Commands:
         if operation is None:
             raise WorkbenchError("UNKNOWN_OPERATION", "找不到加工预览工序。")
         info, entities = self._cam_entry(doc, operation)
+        if not info["enabled"]:
+            raise WorkbenchError("DISABLED_OPERATION", "工序已停用；请先明确重新启用再重算。")
         if len(entities) != len(operation.entity_ids):
             raise WorkbenchError("MISSING_OPERATION_GEOMETRY", "原工序引用的对象已删除，不能以其他对象替代。")
         parameters = info["parameters"]
@@ -2703,30 +2768,31 @@ class Commands:
             machining_setup.check_geometry(json.loads(operation.machining_setup_json), entities)
         preview = cam.preview(entities, parameters)
         source_hash = cam.geometry_fingerprint(entities)
+        dependency_hash = self._cam_dependency_hash(doc, operation)
         refresh_hash = cam.canonical_digest({
             "action": "refresh_saved_cam", "operation_id": operation.id,
             "document_id": doc.id, "revision": doc.revision,
-            "source_hash": source_hash, "preview": preview,
+            "source_hash": source_hash, "dependency_hash": dependency_hash, "preview": preview,
         })
-        return doc, operation, source_hash, {
+        return doc, operation, source_hash, dependency_hash, {
             **info, "document_id": doc.id, "revision": doc.revision,
             "refresh_hash": refresh_hash, "preview": preview,
         }
 
     def cam_refresh_preview(self, operation_id: str, *, document_id: str, expected_revision: int) -> dict:
-        return self._cam_refresh(operation_id, document_id, expected_revision)[3]
+        return self._cam_refresh(operation_id, document_id, expected_revision)[4]
 
     def cam_refresh_commit(self, operation_id: str, *, document_id: str, expected_revision: int,
                            refresh_hash: str) -> dict:
         if not isinstance(refresh_hash, str) or len(refresh_hash) != 64:
             raise WorkbenchError("INVALID_ARGUMENT", "需要当前重算预览的哈希。")
-        doc, operation, source_hash, result = self._cam_refresh(operation_id, document_id, expected_revision)
+        doc, operation, source_hash, dependency_hash, result = self._cam_refresh(operation_id, document_id, expected_revision)
         if result["refresh_hash"] != refresh_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "工序或重算预览已变化，请重新计算。")
-        changed = operation.source_hash != source_hash
+        changed = operation.source_hash != source_hash or operation.dependency_hash != dependency_hash
         if changed:
             # The original plan and request ID still identify its creation for replay.
-            refreshed = replace(operation, source_hash=source_hash)
+            refreshed = replace(operation, source_hash=source_hash, dependency_hash=dependency_hash)
             operations = tuple(refreshed if item.id == operation.id else item for item in doc.drawing.cam_operations)
             doc.edit(replace(doc.drawing, cam_operations=operations))
             self._changed()
@@ -2737,7 +2803,8 @@ class Commands:
         for operation in doc.drawing.cam_operations:
             if operation.id == operation_id:
                 info, entities = self._cam_entry(doc, operation)
-                result = None if info["stale"] else cam.preview(entities, info["parameters"])
+                reviewable = info["enabled"] and not info["stale"] and info["dependency_status"] == "current"
+                result = cam.preview(entities, info["parameters"]) if reviewable else None
                 return {**info, "revision": doc.revision, "preview": result}
         raise WorkbenchError("UNKNOWN_OPERATION", "找不到加工预览工序。")
 

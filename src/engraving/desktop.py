@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 from . import storage
 from .cam import POCKET_MODES
 from .cam_display import depth_text
+from .cam_operation_panel import MENU_TITLE as CAM_OPERATION_TITLE, open_cam_operation_state, operation_status_text
 from .canvas import Canvas
 from .rounded_board_panel import (
     ENGRAVE_MENU_TITLE as ROUNDED_BOARD_ENGRAVE_TITLE, MENU_TITLE as ROUNDED_BOARD_TITLE,
@@ -302,6 +303,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, MACHINING_SETUP_TITLE, lambda: open_machining_setup(self))
         self._action(cam_menu, TOOLPATH_TITLE, lambda: open_toolpath_panel(self))
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
+        self._action(cam_menu, CAM_OPERATION_TITLE, lambda: open_cam_operation_state(self))
         self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)
         open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open")
         save = self._action(file_menu, "保存", self.save, "Ctrl+S", icon="save", switch=False)
@@ -1420,10 +1422,10 @@ class WorkbenchWindow(QMainWindow):
         if not entries:
             self.status.setText("当前工程没有保存的加工工序。")
             return
-        choices = {f"{i}. {row['operation_id'][:8]}" + (" · 已过期" if row["stale"] else ""):
+        choices = {f"{i}. {row['operation_id'][:8]} · {operation_status_text(row)}":
                    row["operation_id"] for i, row in enumerate(entries, 1)}
         chosen, accepted = QInputDialog.getItem(self, "保存的加工工序", "选择工序", list(choices), editable=False)
-        if not accepted or serial != self._command_serial or self.commands.guard() != guard:
+        if not accepted or chosen not in choices or serial != self._command_serial or self.commands.guard() != guard:
             return
         try:
             row = self.commands.cam_get(doc.id, choices[chosen])
@@ -1437,7 +1439,9 @@ class WorkbenchWindow(QMainWindow):
         form.addRow("预览深度", depth)
         layout.addWidget(self._cam_status)
         layout.addStretch(1)
-        if row["stale"]:
+        if not row["enabled"]:
+            self._cam_status.setText(operation_status_text(row) + "。先明确启用，停用期间不显示刀路。")
+        elif row["preview"] is None:
             self._add_cam_refresh_controls(row["operation_id"], doc.id, dock, layout, depth)
         else:
             self._render_cam_level(row["preview"], depth)
@@ -1449,7 +1453,7 @@ class WorkbenchWindow(QMainWindow):
 
     def _add_cam_refresh_controls(self, operation_id, document_id, dock, layout, depth):
         status = self._cam_status
-        status.setText("引用几何已变化或被删除。可使用原参数重算，预览不会修改工程。")
+        status.setText("几何、角色或设置已变化，或历史依赖未知。重算只预览，确认后才更新。")
         calculate = QPushButton("重算预览")
         apply = QPushButton("确认更新原工序")
         layout.insertWidget(1, calculate)
@@ -1485,8 +1489,9 @@ class WorkbenchWindow(QMainWindow):
                 return
             self._render_cam_level(result["preview"], depth)
             pending = (guard, result)
-            apply.setEnabled(result["stale"])
-            status.setText("预览已重算，确认后才会更新原工序。" if result["stale"] else "工序已是最新。")
+            requires_confirmation = result["stale"] or result["dependency_status"] == "unknown"
+            apply.setEnabled(requires_confirmation)
+            status.setText("预览已重算，确认后才会更新原工序。" if requires_confirmation else "工序已是最新。")
 
         def commit():
             if pending is None or self._cam_dock is not dock or dock.isHidden():
@@ -1514,8 +1519,8 @@ class WorkbenchWindow(QMainWindow):
         if not entries:
             self.status.setText("当前工程没有保存的加工工序。")
             return
-        choices = {f"{i}. {row['parameters']['mode']} · {row['operation_id']}"
-                   + (" · 已过期" if row["stale"] else ""): row["operation_id"]
+        choices = {f"{i}. {row['parameters']['mode']} · {row['operation_id']} · {operation_status_text(row)}":
+                   row["operation_id"]
                    for i, row in enumerate(entries, 1)}
         choice, selected = QInputDialog.getItem(self, "删除加工工序", "选择工序", list(choices), editable=False)
         if not selected or serial != self._command_serial or self.commands.guard() != guard:
@@ -1554,8 +1559,8 @@ class WorkbenchWindow(QMainWindow):
         for original, row in enumerate(entries, 1):
             operation_id = row["operation_id"]
             mode = row["parameters"]["mode"]
-            stale = " · 已过期" if row["stale"] else ""
-            item = QListWidgetItem(f"原第 {original} 道 · {modes.get(mode, mode)} · {operation_id[:8]}{stale}")
+            state = operation_status_text(row)
+            item = QListWidgetItem(f"原第 {original} 道 · {modes.get(mode, mode)} · {operation_id[:8]} · {state}")
             item.setToolTip(operation_id)
             item.setData(Qt.ItemDataRole.UserRole, operation_id)
             operations.addItem(item)

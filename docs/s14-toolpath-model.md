@@ -1,8 +1,8 @@
 # S14 · 通用离线刀路对象
 
-「加工 → 查看统一离线刀路…」勾选已保存且明确声明 [S13 设置](s13-machining-setup.md)的工序，点「查看摘要」。按工程保存的顺序列出各工序、刀具和坐标系，不按勾选顺序改排。过期几何、缺少设置、动作断开或圆弧无法正确表示时拒绝整次读取，不会跳过某道工序或自动补连接。界面只读。
+「加工 → 查看统一离线刀路…」勾选已保存且明确声明 [S13 设置](s13-machining-setup.md)的工序，点「查看摘要」。按工程保存的顺序列出各工序、刀具和坐标系，不按勾选顺序改排。工序停用、[依赖已过期或未知](s21-cam-operation-state.md)、缺少设置、动作断开或圆弧无法正确表示时拒绝整次读取，不会跳过某道工序或自动补连接。界面只读。
 
-MCP `inspect_toolpath_model(operation_ids, document_id, expected_revision)` 返回摘要和 `model_hash`。用相同工序列表、当前版本、摘要及指定 `operation_id` 调用 `read_toolpath_model_steps`，按 `offset` 和 `limit`（最多 100）浏览动作。两道不同工件坐标的工序总是解读为各自独立的工作，不存在隐式跨工件移动，也不为预览编造换刀或停顿。钻孔的圆形投影不是闭合切削段。
+MCP `inspect_toolpath_model(operation_ids, document_id, expected_revision)` 返回摘要和绑定工程版本的 `model_hash`。用相同工序列表、当前版本、摘要及指定 `operation_id` 调用 `read_toolpath_model_steps`，按 `offset` 和 `limit`（最多 100）浏览动作。两道不同工件坐标的工序总是解读为各自独立的工作，不存在隐式跨工件移动，也不为预览编造换刀或停顿。钻孔的圆形投影不是闭合切削段。
 
 ## 格式约定
 

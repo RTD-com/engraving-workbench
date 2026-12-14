@@ -187,7 +187,7 @@ class CamSetupTests(unittest.TestCase):
         result = commands.cam_check_setup(**commands.guard())
         self.assertEqual(result["operation_count"], MAX_SAVED_CAM_OPERATIONS)
         self.assertEqual([op["operation_id"] for op in result["operations"]], [op.id for op in ops[:-1]])
-        self.assertEqual(result["blocker_codes"], ["STALE_OPERATION"])
+        self.assertEqual(result["blocker_codes"], ["STALE_OPERATION", "UNKNOWN_OPERATION_DEPENDENCIES"])
         commands.document = Document(Drawing(cam_operations=ops))
         with self.assertRaises(WorkbenchError) as caught:
             commands.cam_check_setup(**commands.guard())

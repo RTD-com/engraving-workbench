@@ -1706,6 +1706,13 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision)
 
     @server.strict_tool
+    def cam_set_enabled(operation_id: DraftingId, enabled: StrictBool,
+                        document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """明确启用或停用已存二维工序；不自动重算，不改排序，支持撤销。"""
+        return call("cam_set_enabled", operation_id=operation_id, enabled=enabled,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def cam_delete(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """删除一条已保存的离线预览工序；可撤销，不删除图形或文件。"""
         return call("cam_delete", operation_id=operation_id, document_id=document_id,
