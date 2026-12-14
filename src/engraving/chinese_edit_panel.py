@@ -12,6 +12,7 @@ from shiboken6 import isValid
 from .chinese_edit_dxf_panel import ChineseDxfPanel
 from .document import WorkbenchError
 from .edit_transaction_panel import EditReview, _REASONS
+from .model_suggestion_panel import ModelSuggestionPanel
 from .relief_finishing_panel import _FormVisibility, _text
 
 MENU_TITLE = "中文任务向导…"
@@ -144,8 +145,8 @@ class ChineseTaskPanel(QWidget):
         for button in (self.resolve_button, self.preview_button, self.confirm_button, self.read_button):
             row.addWidget(button)
         row.addStretch()
-        edit = QWidget()
-        layout = QVBoxLayout(edit)
+        self.edit_page = QWidget(objectName=_PREFIX + "EditorPage")
+        layout = QVBoxLayout(self.edit_page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(_text(_PREFIX + "Intro", "明确对象、动作和毫米量或角色。查找不会改变原生选区；编辑确认不会保存文件。"))
         layout.addWidget(self.task)
@@ -157,8 +158,10 @@ class ChineseTaskPanel(QWidget):
         layout.addWidget(self.error)
         self.tabs = QTabWidget(objectName=_PREFIX + "Tabs")
         self.dxf = ChineseDxfPanel(self)
-        self.tabs.addTab(edit, "1. 中文编辑")
+        self.suggestion = ModelSuggestionPanel(self)
+        self.tabs.addTab(self.edit_page, "1. 中文编辑")
         self.tabs.addTab(self.dxf, "2. 另行交接 DXF")
+        self.tabs.addTab(self.suggestion, "3. 可选模型建议")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.tabs)
@@ -194,18 +197,23 @@ class ChineseTaskPanel(QWidget):
         return self._running or self._in_flight is not None
 
     def _tab_changed(self, _):
-        if self.tabs.currentWidget() is self.dxf:
+        current = self.tabs.currentWidget()
+        if current is self.dxf:
             self.retire()  # A completed edit survives; an edit still awaiting review does not.
         else:
+            if current is not self.suggestion:
+                self.suggestion.retire()
             self.dxf.retire()
             self._update()
+            if current is self.edit_page:
+                self._poll()
 
     def _update(self):
         if not self.owned():
             return
         ready = (not self.edit_running and not self.dxf.running
                  and self.window._operation_context == self.window._context_stamp())
-        edit_ready = ready and self.tabs.currentWidget() is not self.dxf
+        edit_ready = ready and self.tabs.currentWidget() is self.edit_page
         self.resolve_button.setEnabled(edit_ready and bool(self.task.toPlainText().strip()))
         self.preview_button.setEnabled(edit_ready and self.resolution is not None and self.resolution["status"] != "blocked"
                                        and self.candidates.choices() is not None)
@@ -217,6 +225,7 @@ class ChineseTaskPanel(QWidget):
         else:
             self._watch.stop()
         self.dxf.sync(self.result if self._live_result else None)
+        self.suggestion.update_controls()
 
     def _show_result(self):
         if self.result is None:
@@ -257,6 +266,7 @@ class ChineseTaskPanel(QWidget):
     def retire(self, *_):
         self._generation += 1
         self.dxf.retire(reset_inputs=True)
+        self.suggestion.retire()
         self._dismiss(self._in_flight)
         self._clear_preview()
         self.resolution = None
@@ -291,13 +301,14 @@ class ChineseTaskPanel(QWidget):
     def _poll(self):
         if not self.active():
             return
-        if self.resolution is not None and not self.commands._chinese_edit_resolution_is_current(self.resolution["resolution_hash"]):
-            self.retire()
-            self.error.setText("候选报告已过期或被替换，请重新查找。")
-        elif self.preview is not None and not self.commands._chinese_edit_task_preview_is_current(
-                self.preview["task_preview_id"], self.preview["task_hash"]):
-            self._choice_changed()
-            self.error.setText("编辑预览已过期、被替换或已使用，请重新预览。")
+        if self.tabs.currentWidget() is self.edit_page:
+            if self.resolution is not None and not self.commands._chinese_edit_resolution_is_current(self.resolution["resolution_hash"]):
+                self.retire()
+                self.error.setText("候选报告已过期或被替换，请重新查找。")
+            elif self.preview is not None and not self.commands._chinese_edit_task_preview_is_current(
+                    self.preview["task_preview_id"], self.preview["task_hash"]):
+                self._choice_changed()
+                self.error.setText("编辑预览已过期、被替换或已使用，请重新预览。")
         if self._live_result and not self.result_is_current():
             self._show_result()
         self._update()
@@ -433,7 +444,10 @@ def open_chinese_edit_task(window):
     panel = ChineseTaskPanel(window, dialog)
     layout.addWidget(panel, 1)
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-    buttons.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
+    close = buttons.button(QDialogButtonBox.StandardButton.Close)
+    close.setText("关闭")
+    close.setAutoDefault(False)
+    close.setDefault(False)
     buttons.rejected.connect(dialog.reject)
     layout.addWidget(buttons)
     dialog._repair_reset = panel.model_reset

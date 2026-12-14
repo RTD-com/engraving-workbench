@@ -33,6 +33,7 @@ from .editor_tools import EditorTools
 from .edit_transaction_panel import MENU_TITLE as EDIT_TRANSACTION_TITLE, open_edit_transaction
 from .geometry import Line, geometry_from_dict, translate
 from .machining_setup_panel import MENU_TITLE as MACHINING_SETUP_TITLE, open_machining_setup
+from .model_suggestion import HTTPSChatTransport
 from .height_design_panel import EDIT_TITLE as HEIGHT_EDIT_TITLE, GRAY_TITLE as HEIGHT_GRAY_TITLE, VIEW_TITLE as HEIGHT_VIEW_TITLE
 from .height_design_panel import open_gray_grid, open_grid_edit, open_grid_view
 from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open_paired_plaque_author
@@ -50,6 +51,8 @@ from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .toolpath_panel import MENU_TITLE as TOOLPATH_TITLE, open_toolpath_panel
 from .trace_panel import TracePanel
 from .trace_session import TraceSession
+
+_DEFAULT_MODEL_TRANSPORT = object()
 
 
 def label(text: str, style: str = "") -> QLabel:
@@ -207,10 +210,12 @@ def _jdp_preflight_text(data: dict) -> str:
 class WorkbenchWindow(QMainWindow):
     _document_refreshed = Signal()
 
-    def __init__(self, workspace: Path):
+    def __init__(self, workspace: Path, *, model_suggestion_transport=_DEFAULT_MODEL_TRANSPORT):
         super().__init__()
         self.workspace = workspace.resolve()
-        self.commands = Commands(self.refresh)
+        if model_suggestion_transport is _DEFAULT_MODEL_TRANSPORT:
+            model_suggestion_transport = HTTPSChatTransport()  # No I/O before explicit, one-time local approval.
+        self.commands = Commands(self.refresh, model_suggestion_transport=model_suggestion_transport)
         self.canvas = Canvas()
         self.canvas.selection_updated.connect(self.commands.select_entities)
         self.canvas.position_updated.connect(self.show_position)
