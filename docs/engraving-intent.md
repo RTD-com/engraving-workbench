@@ -30,3 +30,24 @@
 首次请求从 `offset=0` 开始，`limit` 为 1 至 100。传回相同标注、工程版本及 `draft_hash` 才可继续读取 `next_offset`。摘要绑定工程、版本、明确标注和每行来源；任何标注改动或编辑后重新计算，不能混用旧页。由于源 ID 都是显式参数，单独改变画布选区不影响已定义草案。缺失对象、无效标注或超限返回整个请求的错误，不交付一个看似完整的前缀。
 
 CLI/桌面没有新增绘制或保存入口。Commands 与已注册 MCP 共用上述只读实现；公开测试用合成 R12、多个毫米位置的真线弧及注册 MCP，无需外部样件或控制器。Windows 原生、现场参数、设备、实物独立留待本地。
+
+## 用明确配方试算一项沿线工序
+
+当前可从草案里手工列出一组明确的 `on_line` 对象，使用现有 S17 计算一项离线刀路。它只用原图线弧，不使用首尾示意线，也不执行未列出的任务。选到未标注、定位框、保留对象、口袋、岛、隐藏或锁定对象，或和现有 S11 非沿线角色冲突，整次拒绝。闭合的沿线笔画不会改成挖空。复合口袋、岛归属、其他加工方式及区域核验不在此入口范围。
+
+1. 在 `inspect_engraving_recipe(assignments, draft_hash, recipe, document_id, expected_revision)` 填写以下配置。未知项可留空或给 `null`。返回全部几何必需缺项 `missing_fields` 和配置摘要 `recipe_hash`；不会运行 CAM。只有显式的 `[0,0]` 才表示图纸上的工件原点在零点，缺省并不表示同一个位置。
+2. 核对或补齐后，传相同输入及 `recipe_hash` 至 `preview_engraving_recipe_toolpath`。无缺项只表示配置齐备，不保证几何合法；实际重新验证每个明确对象、刀具边界、真实坐标和路径层。任一项不成立，连首屏也不交付部分动作。用相同草案、配方和版本，以及返回的 `model_hash`、`next_offset` 分页。改变本次配方，即使几何动作未变，也不能继续使用旧页。
+3. 结果只供离线查看，保留原线、解析的带方向圆弧、深度层和虚拟空移；不写工序或文件，也不发换刀或设备事件。`source.kind` 为 `offline_recipe_preview`，不是 S21 已存工序，不能用于 S23 写出前置检查或机床。
+
+| `recipe` 字段 | 声明内容 |
+|---|---|
+| `entity_ids` | 当前草案中明确且有序的非空沿线 ID 列表，不重复。 |
+| `mode` / `compensation` / `units` | 显式填写 `on_line` / `none` / `mm`；本入口不推断或替代别的工序。 |
+| `stock` | `stock_id`、`bounds_work_mm: [左,下,右,上]`、`thickness_mm`，均为明确工件声明。 |
+| `tool` | `tool_id`、`kind: "flat_end"`、`diameter_mm`；第一版仅平底刀。 |
+| `frame` | `frame_id`、`origin_drawing_xy_mm: [X,Y]`、`xy_axes: "drawing_xy_aligned"`、`z_zero: "stock_top"`，不涉及设备坐标或旋转。 |
+| `depth_mm` / `max_stepdown_mm` / `safety_z_mm` | 明确的几何深度及分层上限、虚拟安全平面。沿线深度应小于毛坯厚度，不是切穿。 |
+| `sources` | 对 `mode`、`compensation`、`stock`、`tool`、`frame`、`depth_mm`、`max_stepdown_mm`、`safety_z_mm` 逐项声明来源。无现场证据的临时假设明确写 `offline_trial_value`，不是人工确认或已批准工艺，不会进入普通 S13 保存或普通 S17。其它来源词只在确有相应依据时使用。 |
+| `feed_mm_min` / `spindle_rpm` | 可选的独立记录项。缺省或 `null` 时仍是未知，只读显示；即使填写也不参与几何、不作为设备动作、不代表机床可用。 |
+
+未读取或采用真实机床、控制器或参考刀路的配置。不论是否补齐进给和转速，`machine_ready` 始终为 `false`。注册 MCP 和 Commands 共用这一流程，真实 Windows、JDSimu、控制器或现场工艺验收仍在本地。

@@ -51,7 +51,7 @@ def _steps(preview, remaining):
                                start_mm=item["from_mm"], end_mm=item["to_mm"], **source)
 
 
-def from_previews(records):
+def from_previews(records, *, source_kind="computed_offline_preview"):
     """Adapt (operation id, entity IDs, declared S13 setup, existing preview) in supplied order."""
     rows = []
     remaining = MAX_STEPS
@@ -61,7 +61,7 @@ def from_previews(records):
         steps = list(_steps(preview, remaining))
         remaining -= len(steps)
         rows.append({"operation_id": operation_id, "tool": setup["tool"], "frame": setup["frame"],
-                     "source": {"kind": "computed_offline_preview", "record_id": operation_id,
+                     "source": {"kind": source_kind, "record_id": operation_id,
                                 "entity_ids": list(entities), "parameter_sources": setup["sources"]},
                      "steps": steps})
     return parse_toolpath({"schema_version": VERSION, "scope": SCOPE, "units": "mm", "operations": rows})

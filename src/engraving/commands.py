@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -93,6 +93,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours", "preview_engraving_intent",
+    "inspect_engraving_recipe", "preview_engraving_recipe_toolpath",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
@@ -3038,6 +3039,13 @@ class Commands:
                                 offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
         """Generate one bounded S14 preview from current design geometry, without saving an operation."""
         doc = self._write_guard(document_id, expected_revision)
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        operation, report = self._design_toolpath_model(doc, entity_ids, spec, setup, intent)
+        self._write_guard(document_id, expected_revision)
+        return self._page_design_toolpath(operation, report, offset, limit, model_hash)
+
+    @staticmethod
+    def _guard_design_toolpath_page(offset, limit, model_hash):
         if (type(offset) is not int or not 0 <= offset <= toolpath_model.MAX_STEPS
                 or type(limit) is not int or not 1 <= limit <= 100):
             raise WorkbenchError("INVALID_ARGUMENT", "统一刀路每页需要 1 至 100 个动作及有效偏移。")
@@ -3046,6 +3054,8 @@ class Commands:
         if model_hash is not None and (type(model_hash) is not str or len(model_hash) != 64
                                        or any(c not in "0123456789abcdef" for c in model_hash)):
             raise WorkbenchError("INVALID_ARGUMENT", "需要有效的模型摘要。")
+
+    def _design_toolpath_model(self, doc, entity_ids, spec, setup, intent, *, source_kind="computed_offline_preview"):
         if (type(entity_ids) is not list or not 1 <= len(entity_ids) <= cam.MAX_SEGMENTS
                 or any(type(key) is not str or not key for key in entity_ids)):
             raise WorkbenchError("INVALID_ARGUMENT", "请明确给出非空的设计对象 ID 列表。")
@@ -3058,7 +3068,8 @@ class Commands:
                 or (mode == "on_line") != (intent == "trace")):
             raise WorkbenchError("INVALID_CONTOUR_INTENT", "沿线只接受 trace；闭环轮廓用 profile 或 through_cut。")
         try:
-            declaration = machining_setup.normalize(setup, parameters)
+            declaration = machining_setup.normalize(setup, parameters,
+                                                    allow_offline_trial=source_kind == toolpath_model.OFFLINE_RECIPE_SOURCE)
         except (KeyError, TypeError, ValueError, OverflowError) as error:
             raise WorkbenchError("INVALID_MACHINING_SETUP", str(error)) from error
         if declaration["tool"]["kind"] != "flat_end":
@@ -3076,29 +3087,62 @@ class Commands:
             "scope": "offline_design_toolpath_preview_v1", "document_id": doc.id, "revision": doc.revision,
             "geometry_hash": cam.geometry_fingerprint(entities), "parameters": parameters,
             "machining_setup": declaration, "intent": intent,
+            **({"source_kind": source_kind} if source_kind != "computed_offline_preview" else {}),
         })
         operation_id = f"preview:{request_id}"
-        model = toolpath_preview.from_previews(((operation_id, entity_ids, declaration, preview),))
+        model = toolpath_preview.from_previews(((operation_id, entity_ids, declaration, preview),), source_kind=source_kind)
         encoded = model.to_json().encode("utf-8")
         if len(encoded) > toolpath_model.MAX_JSON_BYTES:
             raise WorkbenchError("TOOLPATH_LIMIT", "统一模型超过 16 MiB，请减少选区或分层。")
         bound_hash = sha256(encoded).hexdigest()
-        if model_hash is not None and model_hash != bound_hash:
-            raise WorkbenchError("PREVIEW_MISMATCH", "预览、选区、设置或意图已变化，请重新读首屏。")
         operation, = model.operations
-        if offset > len(operation.steps):
-            raise WorkbenchError("INVALID_ARGUMENT", "预览偏移超过该模型的动作总数。")
-        end = offset + limit
-        return {
+        return operation, {
             "document_id": doc.id, "revision": doc.revision, "scope": "offline_design_toolpath_preview",
             "model_scope": toolpath_model.SCOPE, "schema_version": toolpath_model.VERSION, "units": "mm",
             "model_hash": bound_hash, "operation_id": operation_id, "entity_ids": list(entity_ids),
             "intent": intent, "parameters": parameters, "stock": declaration["stock"],
             "tool": operation.tool.as_dict(), "frame": operation.frame.as_dict(), "source": operation.source.as_dict(),
-            "step_count": len(operation.steps), "offset": offset,
-            "next_offset": end if end < len(operation.steps) else None,
+            "step_count": len(operation.steps),
+        }
+
+    @staticmethod
+    def _page_design_toolpath(operation, report, offset, limit, model_hash):
+        if model_hash is not None and model_hash != report["model_hash"]:
+            raise WorkbenchError("PREVIEW_MISMATCH", "预览、选区、设置或意图已变化，请重新读首屏。")
+        if offset > len(operation.steps):
+            raise WorkbenchError("INVALID_ARGUMENT", "预览偏移超过该模型的动作总数。")
+        end = offset + limit
+        return report | {
+            "offset": offset, "next_offset": end if end < len(operation.steps) else None,
             "steps": [{"index": index, **step.as_dict()} for index, step in enumerate(operation.steps[offset:end], offset)],
         }
+
+    def inspect_engraving_recipe(self, assignments: list[dict], draft_hash: str, recipe: dict,
+                                 document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        report, _, _ = engraving_recipe.review(doc, assignments, draft_hash, recipe)
+        self._write_guard(document_id, expected_revision)
+        return report
+
+    def preview_engraving_recipe_toolpath(self, assignments: list[dict], draft_hash: str, recipe: dict,
+                                         recipe_hash: str, document_id: str, expected_revision: int, *,
+                                         offset=0, limit=50, model_hash: str | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        review, spec, setup = engraving_recipe.review(doc, assignments, draft_hash, recipe)
+        if type(recipe_hash) is not str or recipe_hash != review["recipe_hash"]:
+            raise WorkbenchError("STALE_ENGRAVING_RECIPE", "配置已改变，请重新核对全部字段。")
+        if review["missing_fields"]:
+            raise WorkbenchError("ENGRAVING_RECIPE_INCOMPLETE", "几何试算必需字段尚缺：" + "、".join(review["missing_fields"]))
+        operation, report = self._design_toolpath_model(doc, review["entity_ids"], spec, setup, "trace",
+                                                         source_kind=toolpath_model.OFFLINE_RECIPE_SOURCE)
+        self._write_guard(document_id, expected_revision)
+        context = {"draft_hash": draft_hash, "recipe_hash": recipe_hash, "machine_parameters": review["machine_parameters"]}
+        bound_hash = cam.canonical_digest(context | {"s14_model_hash": report["model_hash"]})
+        return self._page_design_toolpath(operation, report | context | {
+            "scope": "offline_engraving_recipe_toolpath", "model_hash": bound_hash,
+            "s14_model_hash": report["model_hash"], "machine_ready": False,
+        }, offset, limit, model_hash)
 
     def _offline_toolpath_model(self, operation_ids: list[str], document_id: str, expected_revision: int):
         doc = self._write_guard(document_id, expected_revision)

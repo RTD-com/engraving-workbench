@@ -14,7 +14,9 @@ VERSION = 1
 MAX_OPERATIONS = 100
 MAX_STEPS = 32_000
 MAX_JSON_BYTES = 16 * 1024 * 1024
-SOURCE_KINDS = ("computed_offline_preview", "explicit_design_review", "reference_read_only")
+OFFLINE_RECIPE_SOURCE = "offline_recipe_preview"
+_COMPUTED_SOURCES = ("computed_offline_preview", OFFLINE_RECIPE_SOURCE)
+SOURCE_KINDS = (*_COMPUTED_SOURCES, "explicit_design_review", "reference_read_only")
 MOTIONS = ("cut", "connect", "approach", "retract", "drill")
 EVENTS = ("pause", "tool_change")
 type XYZ = tuple[float, float, float]
@@ -164,10 +166,12 @@ def _read_source(source, where):
     _require(len(entities) == len(set(entities)), where, "来源对象重复。")
     fields = source["parameter_sources"]
     _require(type(fields) is dict and len(fields) <= 32, where, "参数来源格式无效。")
+    allowed = machining_setup.PARAMETER_SOURCES + (
+        (machining_setup.OFFLINE_TRIAL_SOURCE,) if kind == OFFLINE_RECIPE_SOURCE else ())
     for key, value in fields.items():
         _id(key, where)
-        _require(value in machining_setup.PARAMETER_SOURCES, where, "未支持的参数来源。")
-    if kind == "computed_offline_preview":
+        _require(type(value) is str and value in allowed, where, "未支持的参数来源。")
+    if kind in _COMPUTED_SOURCES:
         _require(entities and {"stock", "tool", "frame"} <= fields.keys(), where,
                  "计算预览必须关联设计实体并记录毛坯、刀具和坐标来源。")
     return PathSource(kind, _id(source["record_id"], where), entities, tuple(sorted(fields.items())))
@@ -202,6 +206,7 @@ def _read_motion(row, source, where, entity_set):
     _fields(row, required + (" center_mm radius_mm start_angle_deg sweep_deg" if typ == "arc" else ""), where)
     motion = row["motion"]
     _require(motion in MOTIONS, where, "未知运动语义。")
+    _require(source.kind != OFFLINE_RECIPE_SOURCE or motion != "drill", where, "离线沿线配方不接收钻孔动作。")
     a, b = (_point(row[key], 3, where) for key in ("start_mm", "end_mm"))
     entity = row["entity_id"]
     if entity is not None:
@@ -214,7 +219,7 @@ def _read_motion(row, source, where, entity_set):
     closed = row["path_closed"]
     _require((closed is None if ref is None else type(closed) is bool), where,
              "声明路径索引时必须同时声明原路径开闭；无索引时不能猜测。")
-    if source.kind == "computed_offline_preview":
+    if source.kind in _COMPUTED_SOURCES:
         _require(entity is not None and ref is not None, where, "计算动作缺少路径来源。")
     if motion in ("approach", "retract", "drill"):
         downward = motion != "retract"
@@ -236,7 +241,7 @@ def _read_operation(row, where, budget):
              "v1 工件坐标需显式声明同向 XY 和材料顶面 Z=0。")
     frame = WorkFrame(_id(frame["frame_id"], where), _point(frame["origin_drawing_xy_mm"], 2, where))
     source = _read_source(row["source"], f"{where}.source")
-    if source.kind == "computed_offline_preview":
+    if source.kind in _COMPUTED_SOURCES:
         _require(source.record_id == op_id, where, "保存工序来源与工序标识不同。")
     _require(type(row["steps"]) is list and 1 <= len(row["steps"]) <= budget, where, "动作列表为空或合计超限。")
     steps, cursor, last_ref = [], None, None
@@ -248,6 +253,7 @@ def _read_operation(row, where, budget):
         if type(item) is dict and item.get("type") == "event":
             kind = item.get("event")
             _require(kind in EVENTS, loc, "未知辅助事件。")
+            _require(source.kind != OFFLINE_RECIPE_SOURCE, loc, "离线配方不接收辅助事件。")
             fields = "type event at_mm" + (" tool_id" if kind == "tool_change" else "")
             _fields(item, fields, loc)
             at = _point(item["at_mm"], 3, loc)

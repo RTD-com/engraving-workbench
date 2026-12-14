@@ -9,6 +9,7 @@ from .segments import EPSILON, segments_of
 
 
 PARAMETER_SOURCES = ("operator_confirmed", "drawing_reviewed", "approved_process_sheet")
+OFFLINE_TRIAL_SOURCE = "offline_trial_value"
 TOOL_KINDS = ("flat_end", "ball_end", "v_bit")
 _ROLE_KEYS = {"stock", "tool", "frame"}
 _F = Fraction
@@ -57,7 +58,7 @@ def normalize_tool(tool):
     return tool_data
 
 
-def normalize(spec, parameters):
+def normalize(spec, parameters, *, allow_offline_trial=False):
     """Validate declared values against the unchanged normalized operation settings."""
     _fields(spec, ("units", "stock", "tool", "frame", "sources"))
     if spec["units"] != "mm":
@@ -81,7 +82,8 @@ def normalize(spec, parameters):
     frame = {"frame_id": _identifier(frame["frame_id"]), "origin_drawing_xy_mm": origin,
              "xy_axes": "drawing_xy_aligned", "z_zero": "stock_top"}
     _fields(sources, _ROLE_KEYS | parameters.keys())
-    if any(type(value) is not str or value not in PARAMETER_SOURCES for value in sources.values()):
+    allowed = PARAMETER_SOURCES + ((OFFLINE_TRIAL_SOURCE,) if allow_offline_trial else ())
+    if any(type(value) is not str or value not in allowed for value in sources.values()):
         raise ValueError("须给毛坯、刀具、坐标系及每项工序参数声明有效的来源。")
     return {"units": "mm", "stock": stock, "tool": tool_data, "frame": frame,
             "sources": {key: sources[key] for key in sorted(sources)}}

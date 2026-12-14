@@ -125,14 +125,21 @@ def preview(doc, assignments, offset, limit, draft_hash):
             or draft_hash is not None and (type(draft_hash) is not str or len(draft_hash) != 64
                 or any(c not in "0123456789abcdef" for c in draft_hash)) or offset > 0 and draft_hash is None):
         raise _invalid("分页须提供有效偏移、条数，以及续页的当前草案摘要。")
+    result = snapshot(doc, assignments, draft_hash)
+    if offset > result["total"]:
+        raise _invalid("草案分页偏移超过标注数量。")
+    end = offset + limit
+    return result | {"rows": result["rows"][offset:end], "offset": offset,
+                     "next_offset": end if end < result["total"] else None}
+
+
+def snapshot(doc, assignments, draft_hash=None):
     annotations = _normalized(assignments)
     drawing = doc.drawing
     guard = {"document_id": doc.id, "revision": doc.revision}
     by_id = {entity.id: entity for entity in drawing.entities if entity.id in annotations}
     if len(by_id) != len(annotations):
         raise WorkbenchError("UNKNOWN_ENTITY", "有明确标注的对象已不在当前工程中；不返回部分草案。")
-    if offset > len(by_id):
-        raise _invalid("草案分页偏移超过标注数量。")
     layers = {layer.name.casefold(): layer for layer in drawing.layers}
     stored = dict(drawing.contour_roles)
     points_used = 0
@@ -157,5 +164,4 @@ def preview(doc, assignments, offset, limit, draft_hash):
             "draft_hash": digest, "total": len(rows), "unassigned_count": len(drawing.entities) - len(rows),
             "role_counts": dict(Counter(row["role"] for row in rows)),
             "endpoint_counts": dict(Counter(row["endpoint_state"] for row in rows)),
-            "topology_verified": False, "toolpath_generated": False, "rows": rows[offset:offset + limit],
-            "offset": offset, "next_offset": offset + limit if offset + limit < len(rows) else None}
+            "topology_verified": False, "toolpath_generated": False, "rows": rows}

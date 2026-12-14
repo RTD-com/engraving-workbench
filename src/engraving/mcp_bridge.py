@@ -1570,6 +1570,28 @@ def make_server(workspace: Path) -> MCPServer:
                     limit=limit, draft_hash=draft_hash)
 
     @server.strict_tool
+    def inspect_engraving_recipe(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, recipe: dict[str, Any], document_id: str, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """审查一组明确沿线对象和离线配方，列齐空缺的几何参数；从不试算或写入。"""
+        return call("inspect_engraving_recipe", assignments=[row.model_dump(exclude_unset=True) for row in assignments],
+                    draft_hash=draft_hash, recipe=recipe, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def preview_engraving_recipe_toolpath(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, recipe: dict[str, Any], recipe_hash: StrictStr, document_id: str,
+        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50, model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """用已核对的明确配方计算原始沿线的 S17 离线动作，不保存、不输出文件。"""
+        return call("preview_engraving_recipe_toolpath",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments],
+                    draft_hash=draft_hash, recipe=recipe, recipe_hash=recipe_hash, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, model_hash=model_hash)
+
+    @server.strict_tool
     def preview_contour_repair(spec: dict[str, Any], document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """预览拼接、修剪或偏移，不写工程；返回与参数、几何、文档版本及桌面选区绑定的确认令牌。"""
         return call("preview_contour_repair", spec=spec, document_id=document_id, expected_revision=expected_revision)
