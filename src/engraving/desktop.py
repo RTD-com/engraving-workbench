@@ -39,7 +39,7 @@ from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_c
 from .relief_finishing_panel import MENU_TITLE as RELIEF_FINISHING_TITLE, open_relief_finishing
 from .relief_job import KIND as RELIEF_OPERATION_KIND
 from .relief_panel import open_relief_batch, open_relief_crop, open_relief_preview
-from .relief_process_panel import MENU_TITLE as RELIEF_PROCESS_TITLE, open_relief_process
+from .relief_process_panel import MENU_TITLE as RELIEF_PROCESS_TITLE, open_relief_process, open_saved_relief_process
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .toolpath_panel import MENU_TITLE as TOOLPATH_TITLE, open_toolpath_panel
 from .trace_panel import TracePanel
@@ -1434,8 +1434,7 @@ class WorkbenchWindow(QMainWindow):
             self.show_error(error)
             return
         if row["kind"] == RELIEF_OPERATION_KIND:
-            self.status.setText(operation_mode_text(row) + " · " + operation_status_text(row)
-                                + "。当前通过浮雕专用 MCP 命令读取和重算。")
+            open_saved_relief_process(self, row, guard)
             return
         panel = self._make_cam_panel()
         if panel is None:

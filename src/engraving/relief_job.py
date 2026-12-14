@@ -1,5 +1,6 @@
 """Revision-independent definitions for saved S20 relief recipes."""
 
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 import re
@@ -10,6 +11,24 @@ from .height_grid import HeightGrid
 
 KIND = "relief_process"
 PLANAR = "planar"
+SAVED_SCOPE = "offline_saved_relief_process_preview"
+
+
+@dataclass(frozen=True, slots=True)
+class SavedReliefSnapshot:
+    preview: relief_process.ProcessSnapshot
+    operation_id: str
+    plan_hash: str
+
+    @property
+    def steps(self):
+        return self.preview.steps
+
+    def page(self, offset: int, limit: int) -> dict:
+        return self.preview.page(offset, limit) | {
+            "scope": SAVED_SCOPE, "operation_id": self.operation_id,
+            "preview_plan_hash": self.preview.plan_hash, "plan_hash": self.plan_hash,
+        }
 
 
 def require_grid_id(grid_id: str) -> None:

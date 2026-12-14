@@ -596,20 +596,24 @@ class Commands:
             raise WorkbenchError("PREVIEW_MISMATCH", "后页必须使用保存工序预览的摘要。")
         if plan_hash is not None:
             self._require_relief_hash(plan_hash)
+        snapshot = self._read_saved_relief_snapshot(operation_id, document_id, expected_revision)
+        if offset > len(snapshot.steps):
+            raise WorkbenchError("INVALID_ARGUMENT", "保存浮雕工序的分页偏移超过动作总数。")
+        if plan_hash is not None and plan_hash != snapshot.plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "保存工序、版本或预览已变化，请重新读首屏。")
+        return snapshot.page(offset, limit)
+
+    def _read_saved_relief_snapshot(self, operation_id: str, document_id: str,
+                                   expected_revision: int) -> relief_job.SavedReliefSnapshot:
+        """Desktop and MCP share the exact saved-ID guard and page digest."""
         doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision)
         if info["stale"]:
             raise WorkbenchError("STALE_OPERATION", "浮雕工序已过期；请重算预览并确认。")
         snapshot = self._relief_process_snapshot(grid.id, info["parameters"], doc.id, expected_revision)
-        digest = cam.canonical_digest({"scope": "offline_saved_relief_process_preview", "operation_id": operation.id,
+        digest = cam.canonical_digest({"scope": relief_job.SAVED_SCOPE, "operation_id": operation.id,
                                        "source_hash": operation.source_hash, "dependency_hash": operation.dependency_hash,
                                        "preview_plan_hash": snapshot.plan_hash})
-        if offset > len(snapshot.steps):
-            raise WorkbenchError("INVALID_ARGUMENT", "保存浮雕工序的分页偏移超过动作总数。")
-        if plan_hash is not None and plan_hash != digest:
-            raise WorkbenchError("PREVIEW_MISMATCH", "保存工序、版本或预览已变化，请重新读首屏。")
-        return snapshot.page(offset, limit) | {"scope": "offline_saved_relief_process_preview",
-                                               "operation_id": operation.id, "preview_plan_hash": snapshot.plan_hash,
-                                               "plan_hash": digest}
+        return relief_job.SavedReliefSnapshot(snapshot, operation.id, digest)
 
     def _refresh_saved_relief(self, operation_id, spec, document_id, expected_revision):
         doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision)
