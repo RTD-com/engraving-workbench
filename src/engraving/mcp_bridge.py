@@ -16,6 +16,7 @@ from .chinese_edit_task import MAX_CLAUSES, TASK_MAX_CHARS
 from .chinese_edit_dxf import MAX_ENTITY_IDS as MAX_CHINESE_DXF_IDS, MAX_FILENAME_CHARS
 from .eng_reference import ENG_MAX_BLOCKS, ENG_MAX_MOTION_OFFSET, ENG_PAGE
 from .engraving_intent import EndpointIntent, IntentRole, MAX_ASSIGNMENTS, MAX_PAGE as MAX_INTENT_PAGE
+from .engraving_region import MAX_ISLANDS as MAX_REGION_ISLANDS
 from .edit_transaction import MAX_STEPS as MAX_EDIT_STEPS, MAX_STEP_TARGETS, MAX_XY_MM as MAX_TRANSACTION_XY_MM
 from .geometry import MAX_EDIT_VERTICES
 from .selection_candidates import MAX_CANDIDATES, MAX_CHOICES, MAX_LAYER_CHARS, EntityType, LayerState, Role, SourceScope
@@ -1568,6 +1569,18 @@ def make_server(workspace: Path) -> MCPServer:
         return call("preview_engraving_intent", assignments=[row.model_dump(exclude_unset=True) for row in assignments],
                     document_id=document_id, expected_revision=expected_revision, offset=offset,
                     limit=limit, draft_hash=draft_hash)
+
+    @server.strict_tool
+    def inspect_engraving_region(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId,
+        island_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_REGION_ISLANDS)],
+        document_id: str, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只读核对一个显式闭合外框和圆岛的拓扑，不补线、不生成刀路。"""
+        return call("inspect_engraving_region", assignments=[row.model_dump(exclude_unset=True) for row in assignments],
+                    draft_hash=draft_hash, pocket_id=pocket_id, island_ids=island_ids,
+                    document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
     def inspect_engraving_recipe(

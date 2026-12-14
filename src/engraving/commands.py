@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_region, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -93,7 +93,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours", "preview_engraving_intent",
-    "inspect_engraving_recipe", "preview_engraving_recipe_toolpath",
+    "inspect_engraving_recipe", "preview_engraving_recipe_toolpath", "inspect_engraving_region",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
@@ -2668,6 +2668,13 @@ class Commands:
                                  *, offset=0, limit=50, draft_hash: str | None = None) -> dict:
         doc = self._write_guard(document_id, expected_revision)
         result = engraving_intent.preview(doc, assignments, offset, limit, draft_hash)
+        self._write_guard(document_id, expected_revision)
+        return result
+
+    def inspect_engraving_region(self, assignments: list[dict], draft_hash: str, pocket_id: str,
+                                 island_ids: list[str], document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        result = engraving_region.inspect(doc, assignments, draft_hash, pocket_id, island_ids)
         self._write_guard(document_id, expected_revision)
         return result
 
