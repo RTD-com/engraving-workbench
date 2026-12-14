@@ -1,11 +1,12 @@
 """Read-only region checking on explicit native rims and supported keepouts."""
 
+from decimal import Context, Decimal, ROUND_HALF_EVEN
 from fractions import Fraction
 from itertools import combinations
 
 from . import cam, engraving_intent, pocket, pocket_cutout_islands, pocket_slanted, pocket_slanted_islands, regions
 from .document import WorkbenchError
-from .geometry import Circle, Polyline
+from .geometry import Circle, Polyline, positive_radius
 from .segments import EPSILON
 
 MAX_ISLANDS = pocket.MAX_ISLANDS
@@ -176,7 +177,7 @@ def _shape_candidate(entities):
     return None
 
 
-def inspect(doc, assignments, draft_hash, pocket_id, island_ids):
+def _inspect(doc, assignments, draft_hash, pocket_id, island_ids):
     if (type(draft_hash) is not str or len(draft_hash) != 64 or any(c not in "0123456789abcdef" for c in draft_hash)):
         raise _error("INVALID_ARGUMENT", "需要当前明确标注的草案摘要。")
     ids = _object_ids(pocket_id, island_ids)
@@ -254,4 +255,52 @@ def inspect(doc, assignments, draft_hash, pocket_id, island_ids):
         "pairs": pairs, "diagnostics": diagnostics, "s18_candidate_mode": mode,
         "toolpath_generated": False, "machine_ready": False,
     }
-    return output | {"region_hash": cam.canonical_digest(output)}
+
+    linear_edges = (edges, child_edges) if linear_pair and valid is True else None
+    return output | {"region_hash": cam.canonical_digest(output)}, linear_edges
+
+
+def inspect(doc, assignments, draft_hash, pocket_id, island_ids):
+    return _inspect(doc, assignments, draft_hash, pocket_id, island_ids)[0]
+
+
+def inspect_linear_island_clearance(doc, assignments, draft_hash, pocket_id, island_id, region_hash,
+                                    cutter_diameter_mm):
+    region, rings = _inspect(doc, assignments, draft_hash, pocket_id, [island_id])
+    if type(region_hash) is not str or region_hash != region["region_hash"]:
+        raise _error("STALE_ENGRAVING_REGION", "当前外框或保留岛复核已变化，请重新核对本区域。")
+    if rings is None:
+        raise _error("ENGRAVING_REGION_NOT_ELIGIBLE", "只测量已核实严格包含的一对原生闭合直边环。")
+
+    try:
+        diameter = None if cutter_diameter_mm is None else positive_radius(cutter_diameter_mm)
+    except (TypeError, ValueError, OverflowError):
+        raise _error("INVALID_ARGUMENT", "声明刀径须为有限正毫米数；不比较时可省略或填 null。") from None
+
+    perimeter, island = rings
+    # Compare whole finite segments. Exact ties use original edge order, not winding or drawing position.
+    gap_sq, rim_index, island_index = min(
+        (pocket_slanted._segment_distance_sq(*rim_edge, *island_edge), i, j)
+        for i, rim_edge in enumerate(perimeter) for j, island_edge in enumerate(island)
+    )
+    relation = None
+    if diameter is not None:
+        diameter_sq = Fraction(diameter) ** 2
+        relation = "less" if gap_sq < diameter_sq else "greater" if gap_sq > diameter_sq else "equal"
+
+    # Presentation only: squaring a valid tiny drawing gap need not fit in binary64.
+    # Keep the comparison and returned squared evidence rational.
+    calc = Context(prec=34, rounding=ROUND_HALF_EVEN)
+    display = Context(prec=18, rounding=ROUND_HALF_EVEN)
+    approx = calc.sqrt(calc.divide(Decimal(gap_sq.numerator), Decimal(gap_sq.denominator)))
+    return {
+        "scope": "offline_engraving_linear_island_clearance", "schema_version": 1, "units": "mm",
+        "document_id": region["document_id"], "revision": region["revision"],
+        "draft_hash": draft_hash, "region_hash": region_hash, "pocket_id": pocket_id, "island_id": island_id,
+        "perimeter_edge_index": rim_index, "island_edge_index": island_index,
+        "minimum_gap_squared_mm2": {"numerator": str(gap_sq.numerator), "denominator": str(gap_sq.denominator)},
+        "minimum_gap_mm_approx": str(display.normalize(approx)),
+        "cutter_diameter_mm": diameter, "gap_vs_cutter": relation,
+        "cutter_reach_verified": False, "s18_candidate_mode": None,
+        "toolpath_generated": False, "machine_ready": False,
+    }

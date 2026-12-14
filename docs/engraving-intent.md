@@ -82,7 +82,17 @@ CLI/桌面没有新增绘制或保存入口。Commands 与已注册 MCP 共用�
 | `outside` | 两条边界不接触，且任何一条都不包含另一条。 |
 | `encloses_perimeter` | 角色反转：所谓岛反而包住了外框。 |
 
-交叉或接触可定位 `perimeter_edge_index`、`island_edge_index`（按原图顶点顺序，从零开始）；其它关系这两项为空。直边岛即使严格通过，`s18_candidate_mode` 仍是 `null`：此功能没有直边岛的刀具间隙核验或路径计算，不能转交区域配方，不另存工序或导出。已有圆岛识别和试算行为不变。
+交叉或接触可定位 `perimeter_edge_index`、`island_edge_index`（按原图顶点顺序，从零开始）；其它关系这两项为空。直边岛即使严格通过，`s18_candidate_mode` 仍是 `null`：此结果只说明拓扑，不代表能靠刀或清料，不能转交区域配方，不另存工序或导出。已有圆岛识别和试算行为不变。
+
+### 测量单个直边岛的最小间距
+
+在实际 Commands/MCP 先用 `inspect_engraving_region` 核实一对原生闭合直边环，得到 `region_hash`，再调用 `inspect_engraving_linear_island_clearance(assignments, draft_hash, pocket_id, island_id, region_hash, document_id, expected_revision, cutter_diameter_mm=None)`。本项只传一个明确的 `island_id`，须沿用同一工程、修订、角色、草案和区域摘要。严格位于外框内才测量；交叉、接触、无效、开口、曲边、圆岛或旧摘要全部拒绝。不应用闭合示意线。这一步目前没有桌面入口。
+
+- 在图纸原位毫米中比较所有原始有限边段，不只比较边端点彼此的距离，也不把线段当作无限延长线。返回距离最近的 `perimeter_edge_index` 和 `island_edge_index`（按原顶点顺序从零开始）；最小值并列时按外框边号、再按岛边号取最先一对。
+- `minimum_gap_squared_mm2` 是按实际已表示坐标计算的精确有理平方，`numerator`、`denominator` 以十进制整数字符串返回，避免客户端丢精度；`minimum_gap_mm_approx` 为只供显示的约 18 位有效数字的十进制字符串，可带指数。即使平方小到普通浮点下溢，也不把正间距显示为零。
+- `cutter_diameter_mm` 可省略或填 `null`；此时 `gap_vs_cutter` 为 `null`。明确给出有限正毫米数时，用精确平方比较图纸最小间距与该已表示刀径，返回 `less`（间距小于刀径）、`equal` 或 `greater`，不按屏幕取整或放宽相等边界。
+
+即使间距大于刀径，也只表明这一条二维原边距离比较，不证明刀具可沿这对边移动、能进入每个局部或能完整去料。仍无 S18 形状候选，不采用毛坯、工件变换、刀具补偿、切深或机床参数；不生成/保存工序、刀路或设备文件，不改图或选区。正式 Windows、原版或试切留本地。
 
 ### 只对已核且受支持的区域试算清料
 

@@ -1583,6 +1583,19 @@ def make_server(workspace: Path) -> MCPServer:
                     document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def inspect_engraving_linear_island_clearance(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId, island_id: DraftingId,
+        region_hash: StrictStr, document_id: str, expected_revision: NonNegativeInt,
+        cutter_diameter_mm: PositiveFiniteFloat | None = None,
+    ) -> dict[str, Any]:
+        """只测量一对严格包含的原生直边环的最小有限边净距；可比较声明刀径，不核可达性或出刀路。"""
+        return call("inspect_engraving_linear_island_clearance",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    pocket_id=pocket_id, island_id=island_id, region_hash=region_hash,
+                    document_id=document_id, expected_revision=expected_revision, cutter_diameter_mm=cutter_diameter_mm)
+
+    @server.strict_tool
     def inspect_engraving_region_recipe(
         assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
         draft_hash: StrictStr, pocket_id: DraftingId,
