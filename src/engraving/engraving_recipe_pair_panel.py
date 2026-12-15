@@ -1,10 +1,10 @@
-"""Review an explicit offline recipe pair on desktop, with no edit or output action."""
+"""Review or carry over two offline recipes, with no project or file output."""
 
 import json
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QHBoxLayout, QPlainTextEdit, QPushButton, QTabWidget,
+    QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QPlainTextEdit, QPushButton, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
@@ -46,6 +46,19 @@ def _button(name, text):
     item.setAutoDefault(False)
     item.setDefault(False)
     return item
+
+
+def _preset_report_text(report):
+    lines = []
+    for row in report["operations"]:
+        prefix = f"第 {row['operation_index']+1} 道（{_NAMES[row['kind']]}）"
+        if row["missing_fields"]:
+            lines.append(prefix + "缺少：" + "、".join(row["missing_fields"]))
+        for issue in row["issues"]:
+            lines.append(prefix + f" [{issue['code']}]：{issue['message']}")
+        if row["status"] == "ready_for_preview":
+            lines.append(prefix + "当前原对象及参数已核对。")
+    return "\n".join(lines)
 
 
 def _eng_report_text(report, pair):
@@ -236,7 +249,7 @@ class _PairReview(QWidget):
 def open_engraving_recipe_pair(window):
     commands = window.commands
     doc, guard = commands.document, commands.guard()
-    drawing = doc.drawing
+    drawing, selection_epoch = doc.drawing, doc.selection_epoch
     widgets = window._command_form("两道离线配方复核（只读）")
     if widgets is None:
         return
@@ -269,16 +282,20 @@ def open_engraving_recipe_pair(window):
     calculate = _button("Calculate", "试算并查看两道刀路")
     buttons.addWidget(inspect)
     buttons.addWidget(calculate)
+    copy_preset = _button("CopyPreset", "复制配方预设")
+    copy_preset.setToolTip("仅复制当前已核对的两道参数和原对象摘要，不复制刀路或设备参数。")
+    buttons.addWidget(copy_preset)
     buttons.addStretch(1)
     fields.addLayout(buttons)
     tabs.addTab(intake, "配方交接")
     close = _button("Close", "关闭")
     layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
-    generation, prepared, running = 0, None, False
+    generation, tab_epoch, prepared, rebound, running = 0, 0, None, None, False
 
     def owned():
         return (isValid(window) and isValid(dialog) and window._form_is_current(dialog)
-                and commands.document is doc and doc.drawing is drawing and commands.guard() == guard)
+                and commands.document is doc and doc.drawing is drawing
+                and commands.guard() == guard and doc.selection_epoch == selection_epoch)
 
     def current():
         return (owned() and dialog.isVisible() and window.isVisible()
@@ -297,6 +314,30 @@ def open_engraving_recipe_pair(window):
     eng_layout.addWidget(eng_report, 1)
     tabs.addTab(eng_view, "ENG 缺项（只读）")
 
+    preset_view = QWidget()
+    preset_layout = QVBoxLayout(preset_view)
+    preset_layout.addWidget(_text(_PREFIX + "PresetInstructions",
+        "手工粘贴曾复制的预设文本。先按当前工程重新绑定原对象和几何，再选择是否替换交接框；"
+        "之后仍须另点核对和试算。不会读取文件、替换对象或应用角色。"))
+    preset_input = QPlainTextEdit(objectName=_PREFIX + "PresetInput")
+    preset_input.setAccessibleName("两道离线配方预设文本")
+    preset_input.setPlaceholderText("在此手工粘贴配方预设 JSON，不粘贴文件路径或既有交接 JSON。")
+    preset_layout.addWidget(preset_input, 1)
+    preset_status = _text(_PREFIX + "PresetStatus")
+    preset_layout.addWidget(preset_status)
+    preset_report = QPlainTextEdit(objectName=_PREFIX + "PresetReport", readOnly=True)
+    preset_report.setAccessibleName("重绑后每道配方的核对结果及缺项")
+    preset_report.setMaximumHeight(140)
+    preset_layout.addWidget(preset_report)
+    preset_actions = QHBoxLayout()
+    rebind_preset = _button("RebindPreset", "重新绑定预设")
+    load_rebound = _button("LoadRebound", "载入新交接（替换原文本）")
+    preset_actions.addWidget(rebind_preset)
+    preset_actions.addWidget(load_rebound)
+    preset_actions.addStretch(1)
+    preset_layout.addLayout(preset_actions)
+    preset_tab = tabs.addTab(preset_view, "配方预设")
+
     def clear_eng():
         check_eng.setEnabled(False)
         eng_status.clear()
@@ -304,27 +345,38 @@ def open_engraving_recipe_pair(window):
         tabs.setTabEnabled(2, False)
 
     def invalidate(*_):
-        nonlocal generation, prepared
+        nonlocal generation, prepared, rebound
         generation += 1
-        prepared = None
+        prepared = rebound = None
         if isValid(dialog):
             clear_eng()
             review.clear()
             tabs.setTabEnabled(1, False)
             status.clear()
+            preset_status.clear()
+            preset_report.clear()
+            preset_report.hide()
             calculate.setEnabled(False)
+            copy_preset.setEnabled(False)
+            load_rebound.setEnabled(False)
 
     def retire():
         invalidate()
         if isValid(inspect):
             inspect.setEnabled(False)
-            status.setText("当前工程、修订或选区已变化。请关闭并重新打开此命令。")
+            rebind_preset.setEnabled(False)
+            notice = "当前工程、修订或选区已变化。请关闭并重新打开此命令。"
+            status.setText(notice)
+            preset_status.setText(notice)
 
     def refresh():
         if isValid(dialog):
             enabled = owned() and not running
             inspect.setEnabled(enabled)
             calculate.setEnabled(enabled and prepared is not None)
+            copy_preset.setEnabled(enabled and prepared is not None)
+            rebind_preset.setEnabled(enabled and bool(preset_input.toPlainText().strip()))
+            load_rebound.setEnabled(enabled and rebound is not None)
             check_eng.setEnabled(enabled and prepared is not None and review.snapshot is not None)
 
     def inspect_request():
@@ -375,6 +427,110 @@ def open_engraving_recipe_pair(window):
         finally:
             running = False
             refresh()
+
+    def copy_checked_preset():
+        nonlocal running
+        settings = prepared
+        if running or settings is None or not current() or tabs.currentIndex() != 0:
+            return
+        ticket = generation, tab_epoch
+
+        def still_checked():
+            return ticket == (generation, tab_epoch) and prepared is settings and current() and tabs.currentIndex() == 0
+
+        running = True
+        refresh()
+        try:
+            if not still_checked():
+                return
+            preset = commands.capture_engraving_recipe_pair_preset(settings, **guard)
+            if not still_checked():
+                return
+            clipboard = QApplication.clipboard()
+            if not still_checked():
+                return
+            if clipboard is None:
+                status.setText("未能复制预设：剪贴板不可用。")
+            else:
+                clipboard.setText(preset["preset_json"])
+                if still_checked():
+                    status.setText("已复制配方预设。仅有核对参数及原对象摘要，不包含刀路、进给或转速。")
+        except WorkbenchError as error:
+            if still_checked():
+                invalidate()
+                status.setText(f"未复制预设 [{error.code}]：{error}")
+        finally:
+            running = False
+            refresh()
+
+    def rebind_from_text():
+        nonlocal rebound, running
+        if running or not current() or tabs.currentIndex() != preset_tab:
+            return
+        text = preset_input.toPlainText()
+        if not text.strip():
+            return
+        invalidate()
+        ticket = generation, tab_epoch
+
+        def still_rebinding():
+            return ticket == (generation, tab_epoch) and current() and tabs.currentIndex() == preset_tab
+
+        running = True
+        refresh()
+        try:
+            if not still_rebinding():
+                return
+            report = commands.rebind_engraving_recipe_pair_preset(text, **guard)
+            if not still_rebinding():
+                return
+            preset_report.setPlainText(_preset_report_text(report))
+            preset_report.show()
+            if not still_rebinding():
+                return
+            if report["status"] == "ready_for_preview":
+                rebound = report["handoff_json"]
+                preset_status.setText("已匹配当前图纸并生成新交接。可另点载入；尚未核对交接或计算刀路。")
+            else:
+                preset_status.setText("当前有缺项或核对未通过，未生成可载入的交接，未计算刀路。")
+        except WorkbenchError as error:
+            if still_rebinding():
+                preset_status.setText(f"未重新绑定预设 [{error.code}]：{error}")
+        finally:
+            running = False
+            refresh()
+
+    def load_new_handoff():
+        nonlocal running
+        text = rebound
+        if running or text is None or not current() or tabs.currentIndex() != preset_tab:
+            return
+        running = True
+        try:
+            invalidate()
+            ticket = generation, tab_epoch
+            if not current() or tabs.currentIndex() != preset_tab:
+                return
+            # This explicitly replaces the handoff text; no auto-inspect or calculation.
+            with QSignalBlocker(payload):
+                payload.setPlainText(text)
+            if ticket != (generation, tab_epoch) or not current() or tabs.currentIndex() != preset_tab:
+                return
+            tabs.setCurrentIndex(0)
+            if current() and tabs.currentIndex() == 0 and generation == ticket[0]:
+                payload.setFocus()
+                status.setText("已载入新交接。请先点「核对交接」，再另点试算。")
+        finally:
+            running = False
+            refresh()
+
+    def input_changed():
+        invalidate()
+        refresh()
+
+    def tab_changed(_):
+        nonlocal tab_epoch
+        tab_epoch += 1
 
     def compute():
         nonlocal running, prepared
@@ -452,7 +608,12 @@ def open_engraving_recipe_pair(window):
             dialog.removeEventFilter(watcher)
 
     dialog.finished.connect(detach)
-    payload.textChanged.connect(invalidate)
+    payload.textChanged.connect(input_changed)
+    preset_input.textChanged.connect(input_changed)
+    tabs.currentChanged.connect(tab_changed)
+    copy_preset.clicked.connect(copy_checked_preset)
+    rebind_preset.clicked.connect(rebind_from_text)
+    load_rebound.clicked.connect(load_new_handoff)
     inspect.clicked.connect(inspect_request)
     calculate.clicked.connect(compute)
     check_eng.clicked.connect(diagnose_eng)
