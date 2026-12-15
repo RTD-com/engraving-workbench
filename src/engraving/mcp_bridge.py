@@ -39,7 +39,7 @@ from .mixed_v_groove_width_check import MAX_WIDTH_CHECKS, MAX_WIDTH_TOLERANCE_MM
 from .part_measurements import (
     MAX_ENTITY_ID_LENGTH, MAX_LENGTH_MM, MAX_MEASUREMENT_CHECKS, MAX_TOLERANCE_MM, MIN_LENGTH_MM, MeasurementKind,
 )
-from .planar_playback import MAX_PROBE_POINTS
+from .planar_playback import MAX_PROBE_CELLS, MAX_PROBE_POINTS
 from .precision import AlignMode, SnapKind
 from .relief import MAX_BATCH_LEVELS
 
@@ -66,6 +66,7 @@ type GroupName = Annotated[StrictStr, Field(min_length=1, max_length=160)]
 type GroupPageLimit = Annotated[StrictInt, Field(ge=1, le=ENTITY_PAGE_LIMIT)]
 type FiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
 type DraftingXY = Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)]
+type WorkCellBounds = Annotated[list[StrictInt | FiniteFloat], Field(min_length=4, max_length=4)]
 type PolylineVertexInput = Annotated[list[FiniteFloat], Field(min_length=2, max_length=3)]
 
 
@@ -1739,6 +1740,22 @@ def make_server(workspace: Path) -> MCPServer:
                     assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
                     pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,
                     recipe_hash=recipe_hash, model_hash=model_hash, points_work_xy_mm=points_work_xy_mm,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_engraving_region_preview_cells(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId,
+        island_ids: Annotated[list[DraftingId], Field(min_length=2, max_length=2)],
+        region_hash: StrictStr, recipe: dict[str, Any], recipe_hash: StrictStr, model_hash: StrictStr,
+        cells_work_xy_mm: Annotated[list[WorkCellBounds], Field(min_length=1, max_length=MAX_PROBE_CELLS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只证明当前正交 L 外框双矩形岛单道预览中的一条真实切线足迹包住整格；未知不等于未切。"""
+        return call("inspect_engraving_region_preview_cells",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,
+                    recipe_hash=recipe_hash, model_hash=model_hash, cells_work_xy_mm=cells_work_xy_mm,
                     document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool

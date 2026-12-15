@@ -11,6 +11,7 @@ from .document import WorkbenchError
 SCOPE = "offline_saved_planar_point_playback"
 MAX_LAYERS = shared._MAX_LAYER_FRAMES
 MAX_PROBE_POINTS = 64
+MAX_PROBE_CELLS = 32
 type Box = tuple[F, F, F, F]
 
 
@@ -290,3 +291,75 @@ def probe_recipe(source: Source, points):
                     states[index] = states[index].after_contact(depth, move.index)
         record(i, motions[0].index, motions[-1].index)
     return {"point_action_checks": checks, "frame_count": len(frames), "frames": frames}
+
+
+def probe_cells(raw):
+    """Require explicit, distinct, representable positive workpiece rectangles."""
+    if type(raw) is not list or not 1 <= len(raw) <= MAX_PROBE_CELLS:
+        raise WorkbenchError("INVALID_ARGUMENT", f"须明确给出 1 至 {MAX_PROBE_CELLS} 个不重复工件 XY 矩形。")
+    cells = []
+    for index, cell in enumerate(raw):
+        try:
+            if (type(cell) is not list or len(cell) != 4
+                    or any(type(n) not in (int, float) or not isfinite(n) for n in cell)):
+                raise ValueError
+            box = tuple(float(n) if n else 0.0 for n in cell)
+            if any(a != b for a, b in zip(box, cell, strict=True)):
+                raise ValueError
+        except (ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", f"第 {index+1} 格须为四个可表示的有限毫米值。") from error
+        if not (box[0] < box[2] and box[1] < box[3]):
+            raise WorkbenchError("INVALID_ARGUMENT", f"第 {index+1} 格须按左下、右上的顺序给出正宽和正高。")
+        cells.append(box)
+    if len(set(cells)) != len(cells):
+        raise WorkbenchError("INVALID_ARGUMENT", "复核格的实际工件坐标不能重复。")
+    return tuple(cells)
+
+
+def probe_recipe_cells(source: Source, cells):
+    """Prove a closed workpiece rectangle lies in one exact finite cut capsule."""
+    bounds, radius, bottom, safe = _setup(source, saved=False)
+    left, low, right, high = bounds
+    corners = []
+    for index, cell in enumerate(cells):
+        x0, y0, x1, y1 = map(F, cell)
+        if not (left <= x0 < x1 <= right and low <= y0 < y1 <= high):
+            raise WorkbenchError("PLANAR_PROBE_OUTSIDE_STOCK", f"第 {index+1} 格不完全在声明的毛坯边界内。")
+        corners.append(((x0, y0), (x0, y1), (x1, y0), (x1, y1)))
+
+    layers = _validate(source, _allowance(bounds, radius), bottom, safe, source_kind=toolpath_model.OFFLINE_RECIPE_SOURCE)
+    cuts = []
+    for layer in layers:
+        straight = []
+        for move in layer:
+            if move.step.motion != "cut":
+                continue
+            if move.arc is not None or move.a[2] >= 0:
+                _reject(source, move.index, move.step, "整格复核只接受料顶以下的定深直线切段。")
+            straight.append(move)
+        cuts.append(straight)
+    cut_count = sum(map(len, cuts))
+    max_checks = 4 * len(cells) * cut_count
+    if max_checks > shared.MAX_POINT_TESTS:
+        raise WorkbenchError("RELIEF_PLAYBACK_LIMIT", "离线整格与切段的检查量超限；请减少明确矩形。")
+
+    rr = radius * radius
+    deepest_first = tuple(move for layer in reversed(cuts) for move in layer)
+    report = []
+    for index, (cell, vertices) in enumerate(zip(cells, corners, strict=True)):
+        # A capsule is the Minkowski sum of a finite segment and a closed disk
+        # and is convex. Its containment of all four corners proves containment
+        # of the entire closed rectangle; different moves may not share corners.
+        (x0, y0), *_, (x1, y1) = vertices
+        move = next((m for m in deepest_first
+                     if (m.box[0]-radius <= x0 and m.box[1]-radius <= y0
+                         and x1 <= m.box[2]+radius and y1 <= m.box[3]+radius
+                         and all(m.depth_at(x, y, rr, radius) is not None for x, y in vertices))), None)
+        report.append({
+            "index": index, "bounds_work_xy_mm": list(cell),
+            "status": "proven_nominal" if move else "unknown",
+            "z_mm": float(move.a[2]) if move else None,
+            "witness": ({"layer_index": move.step.path_ref[0], "path_ref": list(move.step.path_ref),
+                         "action_index": move.index} if move else None),
+        })
+    return {"cell_count": len(report), "cut_action_count": cut_count, "max_corner_action_checks": max_checks, "cells": report}
