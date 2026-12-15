@@ -106,6 +106,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "capture_engraving_recipe_pair_preset", "rebind_engraving_recipe_pair_preset",
     "inspect_project_recipe_pair_draft", "store_project_recipe_pair_draft",
     "remove_project_recipe_pair_draft", "rebind_project_recipe_pair_draft",
+    "inspect_project_recipe_pair_plan", "confirm_project_recipe_pair_plan",
+    "read_project_recipe_pair_plan", "remove_project_recipe_pair_plan",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
@@ -4008,6 +4010,192 @@ class Commands:
         return rebound | {"scope": "offline_project_recipe_pair_draft_rebind", "draft_id": draft.id,
                           "record_hash": draft.record_hash, "requires_manual_review": True,
                           "active_cam_operation": False}
+
+    @staticmethod
+    def _project_recipe_pair_plan_metadata(doc, row=None, *, issues=(), count=0):
+        return {
+            "scope": engraving_recipe_pair_preset.PROJECT_PLAN_SCOPE, "schema_version": 1,
+            "document_id": doc.id, "revision": doc.revision, "plan": row,
+            "status": "empty" if row is None else "stale" if count else "ready_to_recalculate",
+            "source_issues": list(issues), "source_issue_count": count, "toolpath_generated": False,
+            "machine_ready": False, "writes_files": False, "active_cam_operation": False,
+            "supports_export": False,
+        }
+
+    def inspect_project_recipe_pair_plan(self, document_id: str, expected_revision: int) -> dict:
+        """Inspect the separately named, verified offline plan and source status without calculating."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        row, issues, count = None, [], 0
+        if drawing.recipe_pair_plan is not None:
+            row = engraving_recipe_pair_preset.project_plan_row(drawing.recipe_pair_plan)
+            issues, count = engraving_recipe_pair_preset.project_plan_source_issues(doc, row)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "核对已存离线方案期间图纸已变化。")
+        return self._project_recipe_pair_plan_metadata(doc, row, issues=issues, count=count)
+
+    @staticmethod
+    def _require_project_recipe_pair_plan(drawing, plan_id, record_hash, *, name=None):
+        if (not engraving_recipe_pair_preset.valid_draft_id(plan_id)
+                or not engraving_recipe_pair_preset.valid_record_hash(record_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供原离线方案 ID 和记录摘要。")
+        plan = drawing.recipe_pair_plan
+        if plan is None or plan.id != plan_id or plan.record_hash != record_hash or (name is not None and plan.name != name):
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN", "当前方案与已核对的身份、名称或记录摘要不符。")
+        return plan
+
+    @staticmethod
+    def _require_project_pair_paths(snapshot, handoff):
+        """Bind both real S14 models to their exact ordered current handoff, before any page."""
+        paths, report = snapshot
+        requests = handoff["operations"]
+        summaries = report["operations"]
+        if (len(paths) != len(summaries) or len(paths) != len(requests)
+                or report["draft_hash"] != handoff["draft_hash"]
+                or report["document_id"] != handoff["document_id"]
+                or report["revision"] != handoff["expected_revision"]):
+            raise WorkbenchError("PREVIEW_MISMATCH", "并列预览的两道来源不对应当前整组交接。")
+        total_bytes = 0
+        for index, (request, path, row) in enumerate(zip(requests, paths, summaries)):
+            kind = request["kind"]
+            ids = (request["recipe"]["entity_ids"] if kind == "on_line"
+                   else [request["pocket_id"], request["island_id"]])
+            hashes = {"draft_hash": handoff["draft_hash"], "recipe_hash": request["recipe_hash"],
+                      "machine_parameters": {"feed_mm_min": None, "spindle_rpm": None}}
+            if kind != "on_line":
+                hashes["region_hash"] = request["region_hash"]
+            recipe = request["recipe"]
+            try:
+                wire = toolpath_model.Toolpath((path,)).as_dict()
+                toolpath_model.parse_toolpath(wire)
+                payload = json.dumps(wire, sort_keys=True, allow_nan=False, separators=(",", ":")).encode("utf-8")
+            except (WorkbenchError, TypeError, ValueError, OverflowError) as error:
+                raise WorkbenchError("INVALID_TOOLPATH", f"第 {index+1} 道离线动作无效：{error}") from error
+            total_bytes += len(payload)
+            if total_bytes > toolpath_model.MAX_JSON_BYTES:
+                raise WorkbenchError("TOOLPATH_LIMIT", "已核方案两道动作合计超过 16 MiB。")
+            s14_hash = sha256(payload).hexdigest()
+            if (not path.steps or path.source.kind != toolpath_model.OFFLINE_RECIPE_SOURCE
+                    or tuple(ids) != path.source.entity_ids or row["source"] != path.source.as_dict()
+                    or row["operation_index"] != index or row["kind"] != kind or row["entity_ids"] != ids
+                    or row["operation_id"] != path.operation_id or row["step_count"] != len(path.steps)
+                    or row["tool"] != path.tool.as_dict() or row["tool"] != recipe["tool"]
+                    or row["frame"] != path.frame.as_dict() or row["frame"] != recipe["frame"]
+                    or row["stock"] != recipe["stock"]
+                    or any(row.get(key) != value for key, value in hashes.items())
+                    or row["s14_model_hash"] != s14_hash
+                    or row["model_hash"] != cam.canonical_digest(hashes | {"s14_model_hash": s14_hash})):
+                raise WorkbenchError("PREVIEW_MISMATCH", f"第 {index+1} 道离线动作与实际原对象、声明或模型摘要不匹配。")
+        identity = {key: report[key] for key in ("scope", "schema_version", "document_id", "revision", "draft_hash")}
+        actual = cam.canonical_digest(identity | {
+            "models": [{"kind": row["kind"], "model_hash": row["model_hash"]} for row in summaries]})
+        if (actual != report["batch_hash"] or report["step_count"] != sum(len(path.steps) for path in paths)
+                or report["machine_ready"] is not False or report["inter_operation_motions_generated"] is not False):
+            raise WorkbenchError("PREVIEW_MISMATCH", "整组离线预览的有序摘要或动作总数不匹配。")
+
+    def confirm_project_recipe_pair_plan(
+        self, name: str, handoff: dict, batch_hash: str, document_id: str, expected_revision: int, *,
+        confirmed: bool, expected_plan_id: str | None = None, expected_record_hash: str | None = None,
+    ) -> dict:
+        """Confirm the actual current two-lane preview into one undoable, non-CAM project slot."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if confirmed is not True:
+            raise WorkbenchError("PROJECT_RECIPE_PLAN_CONFIRMATION_REQUIRED", "保存已核离线方案前须明确确认，不会自行存入。")
+        engraving_recipe_pair_preset.project_plan_name(name)
+        if not engraving_recipe_pair_preset.valid_record_hash(batch_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前实际两道预览的完整整组摘要。")
+        if expected_plan_id is None and expected_record_hash is None:
+            if drawing.recipe_pair_plan is not None:
+                raise WorkbenchError("PROJECT_RECIPE_PLAN_EXISTS", "已有已核离线方案；替换须明确提供原方案 ID 和摘要。")
+            old = None
+        else:
+            old = self._require_project_recipe_pair_plan(drawing, expected_plan_id, expected_record_hash)
+        if type(handoff) is not dict:
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前两道预览的五字段交接。")
+        frozen = json.loads(self._engraving_recipe_pair_handoff_json(handoff))
+        operations = frozen.get("operations")
+        self._check_engraving_recipe_pair_requests(operations)
+        engraving_recipe_pair_preset.check_project_plan_trial(operations)
+        captured = self.capture_engraving_recipe_pair_preset(frozen, document_id, expected_revision)["preset"]
+        candidate = engraving_recipe_pair_preset.new_project_plan(
+            uuid4().hex if old is None else old.id, name, captured, dict(drawing.contour_roles),
+        )
+        row = engraving_recipe_pair_preset.project_plan_row(candidate)
+        issues, count = engraving_recipe_pair_preset.project_plan_source_issues(doc, row)
+        if count:
+            error = issues[0]
+            raise WorkbenchError("UNSUPPORTED_PROJECT_RECIPE_PLAN",
+                                 f"已核方案不能存入该原对象：{error['code']}，{error['entity_id']!r}。")
+        snapshot = self._engraving_recipe_pair_snapshot(
+            frozen["assignments"], frozen["draft_hash"], operations, document_id, expected_revision,
+        )
+        self._require_project_pair_paths(snapshot, frozen)
+        if snapshot[1]["batch_hash"] != batch_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "当前两道刀路与明确复核的整组摘要不同，未存入方案。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "存入已核方案期间图纸已变化。")
+        changed = candidate != old
+        if changed:
+            doc.edit(replace(drawing, recipe_pair_plan=candidate))
+        result = self._project_recipe_pair_plan_metadata(doc, row) | {"changed": changed}
+        if changed:
+            self._changed()
+        return result
+
+    def read_project_recipe_pair_plan(
+        self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+        operation_index=0, offset=0, limit=50, review_hash: str | None = None,
+    ) -> dict:
+        """Recalculate both original lanes, including after reopen, before returning either page."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_engraving_recipe_pair_page(operation_index, offset, limit, review_hash)
+        engraving_recipe_pair_preset.project_plan_name(name)
+        plan = self._require_project_recipe_pair_plan(drawing, plan_id, record_hash, name=name)
+        row = engraving_recipe_pair_preset.project_plan_row(plan)
+        issues, count = engraving_recipe_pair_preset.project_plan_source_issues(doc, row)
+        if count:
+            reason = issues[0]
+            source = "" if reason["entity_id"] is None else f" 原对象 {reason['entity_id']!r}"
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE", f"已核方案来源已变化：{reason['code']}。{source}")
+        rebound = self.rebind_engraving_recipe_pair_preset(plan.preset_json, document_id, expected_revision)
+        handoff = rebound["handoff"]
+        if handoff is None:
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE", "原两道声明当前无法绑定，不返回任何动作。")
+        snapshot = self._engraving_recipe_pair_snapshot(
+            handoff["assignments"], handoff["draft_hash"], handoff["operations"], document_id, expected_revision,
+        )
+        self._require_project_pair_paths(snapshot, handoff)
+        identity = {
+            "scope": "offline_project_recipe_pair_plan_review", "schema_version": 1,
+            "document_id": doc.id, "revision": doc.revision, "plan_id": plan.id, "name": plan.name,
+            "record_hash": plan.record_hash, "current_batch_hash": snapshot[1]["batch_hash"],
+        }
+        digest = cam.canonical_digest(identity)
+        if review_hash is not None and review_hash != digest:
+            raise WorkbenchError("PREVIEW_MISMATCH", "旧页的方案、工程修订或两道动作已变化，请重新读首屏。")
+        page = self._page_engraving_recipe_pair(snapshot, operation_index, offset, limit, snapshot[1]["batch_hash"])
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "重算已核方案期间图纸已变化，不返回部分动作。")
+        return identity | {
+            "review_hash": digest, "status": "recalculated", "units": "mm", "toolpath_generated": True,
+            "operations": page["operations"], "page": page["page"], "step_count": page["step_count"],
+            "same_declared_context": page["same_declared_context"], "inter_operation_motions_generated": False,
+            "machine_ready": False, "writes_files": False, "active_cam_operation": False, "supports_export": False,
+        }
+
+    def remove_project_recipe_pair_plan(self, plan_id: str, name: str, record_hash: str,
+                                        document_id: str, expected_revision: int) -> dict:
+        """Remove only the explicitly verified current plan slot, not its sources or draft."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        engraving_recipe_pair_preset.project_plan_name(name)
+        self._require_project_recipe_pair_plan(drawing, plan_id, record_hash, name=name)
+        doc.edit(replace(drawing, recipe_pair_plan=None))
+        result = self._project_recipe_pair_plan_metadata(doc) | {"changed": True}
+        self._changed()
+        return result
 
     def preview_engraving_recipe_pair(self, assignments: list[dict], draft_hash: str, operations: list[dict],
                                       document_id: str, expected_revision: int, *, operation_index=0,

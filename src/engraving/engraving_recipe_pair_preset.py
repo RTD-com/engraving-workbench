@@ -2,8 +2,9 @@
 
 import json
 
-from . import cam, engraving_intent, engraving_recipe
-from .document import SavedRecipePairDraft, WorkbenchError
+from . import cam, engraving_intent, engraving_recipe, pocket_rectangular_island
+from .document import SavedRecipePairDraft, SavedRecipePairPlan, WorkbenchError
+from .geometry import Arc, Line, Polyline
 
 _FORMAT = "engraving_offline_recipe_pair"
 _VERSION = 1
@@ -153,7 +154,7 @@ def project_draft_row(draft):
     return row
 
 
-def project_source_issues(doc, preset):
+def project_source_issues(doc, preset, *, expected_roles=None):
     """Return bounded stale explanations without a fresh handoff or any CAM work."""
     sources = preset["source_geometry"]
     live = {item.id for item in doc.drawing.entities}
@@ -176,8 +177,86 @@ def project_source_issues(doc, preset):
                         code = "PROJECT_RECIPE_SOURCE_HIDDEN"
                     elif row["layer_locked"]:
                         code = "PROJECT_RECIPE_SOURCE_LOCKED"
-                    elif row["stored_contour_role"] not in _STORED_ROLE[active[key]]:
+                    elif (row["stored_contour_role"] not in _STORED_ROLE[active[key]]
+                          or expected_roles is not None and row["stored_contour_role"] != expected_roles[key]):
                         code = "PROJECT_RECIPE_SOURCE_ROLE_CHANGED"
                 if code is not None:
                     issues.append({"code": code, "entity_id": key})
+    return issues[:_SOURCE_ISSUE_LIMIT], len(issues)
+
+
+_PLAN_FIELDS = {"id", "name", "preset", "stored_roles", "record_hash"}
+PROJECT_PLAN_SCOPE = "offline_project_recipe_pair_plan"
+_PLAN_KINDS = {"on_line", pocket_rectangular_island.MODE}
+
+
+def project_plan_name(value):
+    try:
+        return project_draft_name(value)
+    except WorkbenchError:
+        raise WorkbenchError("INVALID_ARGUMENT", "已核离线方案须有 1 至 80 字的明确名称，不得带路径字符或首尾空格。") from None
+
+
+def check_project_plan_trial(operations):
+    """Do not turn a qualified or observed trial into differently described evidence."""
+    if {row["kind"] for row in operations} != _PLAN_KINDS:
+        raise WorkbenchError("UNSUPPORTED_PROJECT_RECIPE_PLAN",
+                             "已核方案仅接收一道沿线和一道矩形外框单矩形岛清料。")
+    if any(row["recipe"].get(key) is not None for row in operations for key in _MACHINING_OBSERVATIONS):
+        raise WorkbenchError("PROJECT_RECIPE_PLAN_MACHINE_PARAMETERS",
+                             "预览含进给或主轴记录；必须明确清空后重新核对并试算，不能直接存为已核方案。")
+
+
+def _plan_digest(body):
+    return cam.canonical_digest({"scope": PROJECT_PLAN_SCOPE, "schema_version": 1, **body})
+
+
+def new_project_plan(plan_id, name, preset, contour_roles):
+    roles = {key: contour_roles.get(key) for key in preset["source_geometry"]}
+    body = {"id": plan_id, "name": name, "preset": preset, "stored_roles": roles}
+    return read_project_plan(body | {"record_hash": _plan_digest(body)})
+
+
+def read_project_plan(row):
+    if (type(row) is not dict or row.keys() != _PLAN_FIELDS
+            or not valid_draft_id(row["id"]) or not valid_record_hash(row["record_hash"])):
+        raise _invalid("工程已核离线方案的字段或身份摘要无效。")
+    name = project_plan_name(row["name"])
+    text = _compact(row["preset"])
+    preset = read(text)
+    _project_preset(preset)
+    check_project_plan_trial(preset["operations"])
+    declarations = engraving_intent._normalized(preset["assignments"])
+    targets = _active_targets(preset)
+    # No unrelated reference or merely suggested repair can become an accepted source.
+    if declarations.keys() != targets.keys() or any(row[1] == "preview_close" for row in declarations.values()):
+        raise _invalid("已核方案须仅包含两道明确使用的原对象，不能有其他角色或闭合建议。")
+    role_map = row["stored_roles"]
+    if (type(role_map) is not dict or role_map.keys() != targets.keys()
+            or any(value not in _STORED_ROLE[targets[key]] for key, value in role_map.items())):
+        raise _invalid("已核方案须保存每个原对象确切且相容的原轮廓角色。")
+    body = {key: row[key] for key in ("id", "name", "preset", "stored_roles")}
+    if _plan_digest(body) != row["record_hash"]:
+        raise _invalid("已核方案的名称、原对象角色或声明摘要不匹配。")
+    return SavedRecipePairPlan(row["id"], name, text, tuple(sorted(role_map.items())), row["record_hash"])
+
+
+def project_plan_row(plan):
+    if not isinstance(plan, SavedRecipePairPlan):
+        raise _invalid("工程已核离线方案记录无效。")
+    row = {"id": plan.id, "name": plan.name, "preset": read(plan.preset_json),
+           "stored_roles": dict(plan.stored_roles), "record_hash": plan.record_hash}
+    if read_project_plan(row) != plan:
+        raise _invalid("工程已核离线方案不是规范声明。")
+    return row
+
+
+def project_plan_source_issues(doc, row):
+    preset = row["preset"]
+    issues, count = project_source_issues(doc, preset, expected_roles=row["stored_roles"])
+    if count:
+        return issues, count
+    trace = next(set(op["recipe"]["entity_ids"]) for op in preset["operations"] if op["kind"] == "on_line")
+    issues = [{"code": "PROJECT_RECIPE_PLAN_UNSUPPORTED_TRACE", "entity_id": item.id}
+              for item in doc.drawing.entities if item.id in trace and not isinstance(item.geometry, (Line, Arc, Polyline))]
     return issues[:_SOURCE_ISSUE_LIMIT], len(issues)

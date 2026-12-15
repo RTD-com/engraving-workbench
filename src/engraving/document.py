@@ -93,6 +93,17 @@ class SavedRecipePairDraft:
     record_hash: str
 
 
+@dataclass(frozen=True, slots=True)
+class SavedRecipePairPlan:
+    """One explicitly reviewed offline process; recipes, never cached motion."""
+
+    id: str
+    name: str
+    preset_json: str
+    stored_roles: tuple[tuple[str, str | None], ...]
+    record_hash: str
+
+
 
 type AffineXY = tuple[float, float, float, float, float, float]
 IDENTITY_XY: AffineXY = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
@@ -140,6 +151,7 @@ class Drawing:
     height_grids: tuple[HeightGrid, ...] = ()
     contour_roles: tuple[tuple[str, str], ...] = ()
     recipe_pair_draft: SavedRecipePairDraft | None = None
+    recipe_pair_plan: SavedRecipePairPlan | None = None
 
     def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
                            to_project_mm: AffineXY = IDENTITY_XY) -> "Drawing":
@@ -180,6 +192,8 @@ def validate_project_metadata(drawing: Drawing) -> None:
     validate_grids(drawing.height_grids, (item.id for item in drawing.entities))
     if drawing.recipe_pair_draft is not None and not isinstance(drawing.recipe_pair_draft, SavedRecipePairDraft):
         raise ValueError("工程离线配方草稿记录无效。")
+    if drawing.recipe_pair_plan is not None and not isinstance(drawing.recipe_pair_plan, SavedRecipePairPlan):
+        raise ValueError("工程已核离线方案记录无效。")
     if (type(drawing.groups) is not tuple or type(drawing.sources) is not tuple
             or max(len(drawing.groups), len(drawing.sources)) > MAX_PROJECT_METADATA_ROWS):
         raise ValueError("分组或来源列表无效或超出数量限制。")
@@ -240,7 +254,7 @@ def validate_project_metadata(drawing: Drawing) -> None:
 def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
     # Prune inherited metadata when commands remove geometry. A caller
     # replacing metadata must supply valid new refs rather than losing them
-    # silently. Historical CAM and inactive recipe draft refs are intentionally not pruned.
+    # silently. Historical CAM, recipe draft and reviewed plan refs are intentionally not pruned.
     inherited_groups = bool(previous.groups) and previous.groups is edited.groups
     inherited_sources = bool(previous.sources) and previous.sources is edited.sources
     inherited_roles = bool(previous.contour_roles) and previous.contour_roles is edited.contour_roles
@@ -258,6 +272,7 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
     if (edited.groups is not previous.groups or edited.sources is not previous.sources
             or edited.height_grids is not previous.height_grids or edited.contour_roles is not previous.contour_roles
             or edited.recipe_pair_draft is not previous.recipe_pair_draft
+            or edited.recipe_pair_plan is not previous.recipe_pair_plan
             or ((edited.height_grids or edited.contour_roles) and edited.entities is not previous.entities)):
         validate_project_metadata(edited)
     return edited
