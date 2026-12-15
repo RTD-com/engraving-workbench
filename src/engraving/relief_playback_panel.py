@@ -3,7 +3,7 @@
 from math import hypot
 
 from PySide6.QtCore import QRectF, QSize, QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QComboBox, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
@@ -12,9 +12,9 @@ from shiboken6 import isValid
 from .cam_operation_panel import operation_status_text
 from .document import WorkbenchError
 from .planar_playback import SAVED_CELL_SCOPE
-from .relief_finishing_panel import _FormVisibility, _View, _text
-from .relief_job import KIND, PLANAR
-from .relief_playback import PlaybackError, PlaybackFrames, PlaybackLocation
+from .relief_finishing_panel import _FormVisibility, _View, _strict_mm, _text
+from .relief_job import KIND, L_KIND, PLANAR
+from .relief_playback import LPlaybackSnapshot, PlaybackError, PlaybackFrames, PlaybackLocation, PointState
 from .relief_process import ProcessStep
 from .toolpath_model import Motion
 
@@ -27,6 +27,9 @@ _PHASES = {"rough": "粗加工", "finish": "精加工"}
 _MOTIONS = {"approach": "垂直进入", "cut": "切削预览"}
 _STYLES = {"unreached": ("未到达", "#637586"), "contact_only": ("仅接触", "#cc780c"),
            "lowered": ("已降低", "#007d68")}
+_LEGEND = "工件 XY 等比：灰点未到达，橙点仅接触，绿点已降低；无点的背景未采样。"
+_CUTOUT_COLOR = "#e9edf0"
+_CUTOUT_CLICK = -2
 
 
 def _location_text(location):
@@ -114,6 +117,12 @@ class PlaybackPlot(QWidget):
         x = tuple(float(value) for value in snapshot.x_axis)
         return (view.to_pixels(xx, float(yy)) for yy in snapshot.y_axis for xx in x)
 
+    def _cutout_rect(self, view):
+        if isinstance(self.snapshot, LPlaybackSnapshot):
+            a, b, c, d = self.snapshot.corner
+            return QRectF(view.to_pixels(a, d), view.to_pixels(c, b))
+        return None
+
     def paintEvent(self, event):
         painter = QPainter(self)
         try:
@@ -124,13 +133,25 @@ class PlaybackPlot(QWidget):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setPen(QPen(QColor("#5e6b76"), 1.))
             painter.drawRect(view.frame)
-            painter.setClipRect(view.frame)
+            absent = self._cutout_rect(view)
+            painter.save()
+            if absent is None:
+                painter.setClipRect(view.frame)
+            else:
+                painter.fillRect(absent, QColor(_CUTOUT_COLOR))
+                clip = QPainterPath()
+                clip.addRect(view.frame)
+                clip.addRect(absent)
+                clip.setFillRule(Qt.FillRule.OddEvenFill)
+                painter.setClipPath(clip)
             painter.setPen(Qt.PenStyle.NoPen)
             colors = {status: QColor(color) for status, (_, color) in _STYLES.items()}
             radius = self._dot_radius(view)
             marked = None
             points = self.snapshot.frames[self.frame_index].points
             for i, (center, point) in enumerate(zip(self._projected(view), points, strict=True)):
+                if not isinstance(point, PointState):
+                    continue
                 painter.setBrush(colors[point.status])
                 painter.drawEllipse(center, radius, radius)
                 if i == self.selected_index:
@@ -139,6 +160,11 @@ class PlaybackPlot(QWidget):
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.setPen(QPen(QColor("#202d38"), 1.))
                 painter.drawEllipse(marked, radius + 2, radius + 2)
+            painter.restore()
+            if absent is not None:
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(QColor("#68737d"), 1., Qt.PenStyle.DashLine))
+                painter.drawRect(absent)
         finally:
             painter.end()
 
@@ -150,7 +176,15 @@ class PlaybackPlot(QWidget):
         x, y = event.position().x(), event.position().y()
         preferred = min(((hypot(p.x() - x, p.y() - y), i) for i, p in enumerate(self._projected(view))),
                         default=(float("inf"), -1))
-        self.probed.emit(preferred[1] if preferred[0] <= self._dot_radius(view) + .35 else -1)
+        index = preferred[1] if preferred[0] <= self._dot_radius(view) + .35 else -1
+        absent = self._cutout_rect(view)
+        if absent is not None and absent.contains(event.position()):
+            point = self.snapshot.frames[self.frame_index].points[index] if index >= 0 else None
+            # A rounded display position cannot select a nearby evaluated dot
+            # from the closed missing corner. Exact excluded slots remain addressable.
+            if point is None or isinstance(point, PointState):
+                index = _CUTOUT_CLICK
+        self.probed.emit(index)
 
 
 def _push(name, title):
@@ -171,6 +205,7 @@ class PlaybackReview(QWidget):
         self.frames = QComboBox(objectName=f"{name}Frames")
         self.frames.setAccessibleName("跳至已计算的工序层")
         self.summary = _text(f"{name}Summary")
+        self.legend = _text(f"{name}Legend", _LEGEND)
         self.detail = _text(f"{name}Detail")
         self.action_detail = _text(f"{name}Action")
         self.previous = _push(f"{name}Previous", "上一帧")
@@ -199,8 +234,7 @@ class PlaybackReview(QWidget):
             navigation.addWidget(button)
         layout.addLayout(navigation)
         layout.addWidget(self.summary)
-        layout.addWidget(_text(f"{name}Legend",
-                               "工件 XY 等比：灰点未到达，橙点仅接触，绿点已降低；无点的背景未采样。"))
+        layout.addWidget(self.legend)
         layout.addWidget(self.plot, 1)
         layout.addWidget(self.detail)
         link = QHBoxLayout()
@@ -212,7 +246,7 @@ class PlaybackReview(QWidget):
         self.clear()
 
     def controls(self):
-        return (self, self.frames, self.summary, self.detail, self.action_detail, self.plot, self.timer,
+        return (self, self.frames, self.summary, self.legend, self.detail, self.action_detail, self.plot, self.timer,
                 self.previous, self.next, self.play, self.pause, self.first, self.last)
 
     def clear(self):
@@ -220,6 +254,8 @@ class PlaybackReview(QWidget):
         self.snapshot, self.frame_index = None, None
         self.plot.set_frame(None, None)
         self.summary.clear()
+        self.summary.setToolTip("")
+        self.legend.setText(_LEGEND)
         with QSignalBlocker(self.frames):
             self.frames.clear()
         self.frames.setEnabled(False)
@@ -229,6 +265,14 @@ class PlaybackReview(QWidget):
     def show_snapshot(self, snapshot):
         self.clear()
         self.snapshot = snapshot
+        if isinstance(snapshot, LPlaybackSnapshot):
+            self.legend.setText(_LEGEND + " 虚线内的闭缺角不评估，不绘制样点。")
+            source = snapshot.source
+            native = source.preview.source
+            self.summary.setToolTip(f"工序 {source.operation_id} · 修订 {native.revision} · 网格 {native.grid_id}\n"
+                                    f"边界 {native.boundary_id}\n"
+                                    f"S19 来源摘要 {native.plan_hash}\nS20 分层摘要 {source.preview.plan_hash}\n"
+                                    f"已存来源摘要 {source.plan_hash}\n播放摘要 {snapshot.playback_hash}")
         with QSignalBlocker(self.frames):
             for frame in snapshot.frames:
                 label = f"帧 {frame.frame_index} · 原料顶"
@@ -269,8 +313,14 @@ class PlaybackReview(QWidget):
         stage = f"{frame.stage_id} · " if frame.stage_id is not None else ""
         progress = (f"{stage}层 {frame.layer_index} · 动作 {frame.first_action_index}–{frame.last_action_index}"
                     if frame.layer_index is not None else "原料顶 · 未播放动作")
-        self.summary.setText(f"{progress} | 未到达 {info['unreached_count']}，仅接触 {info['contact_only_count']}，"
-                             f"已降低 {info['lowered_count']} · 最低样点 Z {info['min_z_mm']} mm")
+        counts = f"未到达 {info['unreached_count']}，仅接触 {info['contact_only_count']}，已降低 {info['lowered_count']}"
+        minimum = f"最低样点 Z {info['min_z_mm']} mm"
+        if isinstance(self.snapshot, LPlaybackSnapshot):
+            progress = "L 形工件 · " + progress
+            counts += f"，闭缺角未评估 {info['excluded_count']}"
+            if info["min_z_mm"] is None:
+                minimum = "无已评估样点"
+        self.summary.setText(f"{progress} | {counts} · {minimum}")
         self._update_navigation()
 
     def _jump(self, index):
@@ -311,14 +361,20 @@ class PlaybackReview(QWidget):
         frame = self.snapshot.frames[self.frame_index]
         self.plot.selected_index = None
         self.plot.update()
+        if index == _CUTOUT_CLICK:
+            self.detail.setText("闭缺角未评估：没有名义高度或对应动作。")
+            return
         if not 0 <= index < len(frame.points):
             self.detail.setText("未采样背景：没有此处的名义高度或对应动作。")
             return
-        self.point_index = self.plot.selected_index = index
-        self.plot.update()
         point = frame.points[index]
         report = point.report(index, self.snapshot.x_axis, self.snapshot.y_axis)
         x, y = report["xy_mm"]
+        if not isinstance(point, PointState):
+            self.detail.setText(f"工件 XY (mm) ({x}, {y}) · 闭缺角未评估：没有名义高度或对应动作。")
+            return
+        self.point_index = self.plot.selected_index = index
+        self.plot.update()
         self.detail.setText(f"样点 {index} · {_STYLES[report['status']][0]} · 工件 "
                             f"XYZ (mm) ({x}, {y}, {point.z_mm})。")
         self.first.setEnabled(point.first_contact_action_index is not None)
@@ -332,6 +388,8 @@ class PlaybackReview(QWidget):
         self.action_detail.clear()
         frame = self.snapshot.frames[self.frame_index]
         point = frame.points[self.point_index]
+        if not isinstance(point, PointState):
+            return
         index = point.last_lowering_action_index if lower else point.first_contact_action_index
         source = self.snapshot.source
         if (index is None or frame.last_action_index is None or not 0 <= index < len(source.steps)
@@ -355,9 +413,9 @@ def _open_playback(window, *, planar):
     commands = window.commands
     guard = commands.guard()
     name = "planarPlayback" if planar else "reliefPlayback"
-    kind = PLANAR if planar else KIND
+    kinds = (PLANAR,) if planar else (KIND, L_KIND)
     scope_name = "二维" if planar else "浮雕"
-    rows = [row for row in commands.cam_list(guard["document_id"])["operations"] if row["kind"] == kind]
+    rows = [row for row in commands.cam_list(guard["document_id"])["operations"] if row["kind"] in kinds]
     if not rows:
         window.status.setText(f"请先确认保存一个{scope_name}工序。")
         return
@@ -372,6 +430,8 @@ def _open_playback(window, *, planar):
         operation = row["operation_id"]
         detail = (f"{operation} · {row['parameters']['mode']}" if planar
                   else f"{operation[:8]} · {row['grid_id']}")
+        if row["kind"] == L_KIND:
+            detail += " · L 形浮雕"
         picked.addItem(f"{detail} · {operation_status_text(row)}", row)
         picked.setItemData(picked.count() - 1, operation, Qt.ItemDataRole.ToolTipRole)
     form.addRow(f"已存{scope_name}工序", picked)
@@ -396,7 +456,7 @@ def _open_playback(window, *, planar):
 
     def active():
         return (isValid(window) and isValid(dialog) and window._form_is_current(dialog) and dialog.isVisible()
-                and not dialog.isMinimized() and not window.isMinimized())
+                and window.isVisible() and not dialog.isMinimized() and not window.isMinimized())
 
     def point_active():
         return active() and (tabs is None or tabs.currentIndex() == 0)
@@ -441,6 +501,7 @@ def _open_playback(window, *, planar):
     form_controls = (dialog, diagnostic, error, prepare, *review.controls())
     cell_generation = point_generation = 0
     cell_loading = False
+    point_loading = False
     blocked, selected_setup = None, None
 
     def clear_points():
@@ -491,7 +552,7 @@ def _open_playback(window, *, planar):
         if usable and row is not None and blocked is not None:
             diagnostic.setText(f"工序 {row['operation_id']} · {blocked}")
         prepare.setVisible(tabs is None or tabs.currentIndex() == 0)
-        prepare.setEnabled(usable and row is not None and blocked is None)
+        prepare.setEnabled(usable and row is not None and blocked is None and not point_loading)
 
     def inputs(*_):
         clear_points()
@@ -503,7 +564,7 @@ def _open_playback(window, *, planar):
         clear_cells()
         row = picked.currentData()
         if active() and row is not None:
-            if row["kind"] != kind:
+            if row["kind"] not in kinds:
                 blocked = "工序类型与当前播放不符。"
             elif not row["enabled"] or row["stale"]:
                 reasons = row["stale_reasons"]
@@ -589,35 +650,59 @@ def _open_playback(window, *, planar):
             sync_cells()
 
     def calculate():
-        if not point_active():
+        nonlocal point_loading
+        if point_loading or not point_active():
             return
         row = picked.currentData()
         if row is None or blocked is not None:
             inputs()
             return
-        clear_points()
-        ticket = point_generation
+        ticket = point_generation + 1
+        point_loading = True
+        is_l = row["kind"] == L_KIND
+
+        def may_show():
+            return ticket == point_generation and point_active()
+
         try:
+            clear_points()
+            if not may_show():
+                return
+            sync_points()
             if not sx.text().strip() or not sy.text().strip():
                 raise ValueError("请明确填写 X、Y 采样间距。")
-            spec = {"sample_spacing_mm": [float(sx.text().strip()), float(sy.text().strip())]}
-            build = commands._planar_playback_snapshot if planar else commands._relief_playback_snapshot
+            if is_l:
+                spec = {"sample_spacing_mm": [_strict_mm(sx.text().strip(), "X 采样间距"),
+                                              _strict_mm(sy.text().strip(), "Y 采样间距")]}
+                build = commands._relief_playback_l_boundary_snapshot
+            else:
+                spec = {"sample_spacing_mm": [float(sx.text().strip()), float(sy.text().strip())]}
+                build = commands._planar_playback_snapshot if planar else commands._relief_playback_snapshot
             snapshot = build(row["operation_id"], spec, **guard)
+            if not may_show():
+                return
+            if is_l:
+                commands._require_l_playback_view(snapshot, row["operation_id"], spec, **guard)
+            elif isinstance(snapshot, LPlaybackSnapshot):
+                raise WorkbenchError("PREVIEW_MISMATCH", "原矩形或二维工序不能显示 L 形浮雕播放。")
+            if may_show():
+                review.show_snapshot(snapshot)
+                if not may_show() and isValid(review):
+                    review.clear()
         except PlaybackError as issue:
-            if ticket == point_generation and point_active():
+            if may_show():
                 error.setText(f"{issue.code}：未生成任何帧。")
                 diagnostic.setText(_location_text(issue.location) + "\n" + issue.reason)
-            return
         except WorkbenchError as issue:
-            if ticket == point_generation and point_active():
+            if may_show():
                 diagnostic.setText(f"{issue.code}：{issue}")
-            return
         except (ValueError, OverflowError) as issue:
-            if ticket == point_generation and point_active():
+            if may_show():
                 error.setText(str(issue))
-            return
-        if ticket == point_generation and point_active():
-            review.show_snapshot(snapshot)
+        finally:
+            point_loading = False
+            if isValid(prepare) and isValid(picked) and isValid(diagnostic):
+                sync_points()
 
     dialog._repair_reset = retire
     dialog.preview_hidden.connect(clear_live)

@@ -857,8 +857,18 @@ class Commands:
             raise WorkbenchError("STALE_OPERATION", "L 浮雕工序已过期；请重算预览并确认。")
         saved = self._read_saved_relief_snapshot(operation_id, document_id, expected_revision,
                                                 expected_type=LReliefOperation)
+        self._require_l_playback_source(saved, operation, grid, info, document_id, expected_revision)
+        playback = relief_playback.build_l(saved, spacing)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "L 浮雕样点计算期间工程已变化。")
+        if (not isinstance(playback, relief_playback.LPlaybackSnapshot) or playback.source is not saved
+                or playback.corner != operation.corner_cutout_work_mm or playback.spacing != spacing):
+            raise WorkbenchError("PREVIEW_MISMATCH", "L 浮雕样点模型不属于本次已存工序、原缺角和采样间距。")
+        return playback
+
+    def _require_l_playback_source(self, saved, operation, grid, info, document_id, expected_revision):
         if (not isinstance(saved, relief_job.SavedReliefSnapshot) or saved.scope != relief_job.L_SAVED_SCOPE
-                or saved.operation_id != operation_id or not isinstance(saved.preview, relief_process.ProcessSnapshot)):
+                or saved.operation_id != operation.id or not isinstance(saved.preview, relief_process.ProcessSnapshot)):
             raise WorkbenchError("PREVIEW_MISMATCH", "L 播放必须来自同一已存 L 浮雕工序。")
         source = saved.preview.source
         params = info["parameters"]["setup"] | {"corner_cutout_work_mm": info["corner_cutout_work_mm"]}
@@ -870,13 +880,25 @@ class Commands:
                 or saved.plan_hash != relief_job.saved_plan_identity(operation, saved.preview.plan_hash, saved.scope)):
             raise WorkbenchError("PREVIEW_MISMATCH", "L 播放的工件、网格、原缺角或已存动作来源不符。")
         self._require_relief_l_view_plan(source, document_id, expected_revision)
-        playback = relief_playback.build_l(saved, spacing)
+
+    def _require_l_playback_view(self, snapshot, operation_id, spec, document_id, expected_revision):
+        doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                  expected_type=LReliefOperation)
+        drawing = doc.drawing
+        spacing = relief_playback.parameters(spec)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "L 浮雕工序已过期；请重算预览并确认。")
+        if (not isinstance(snapshot, relief_playback.LPlaybackSnapshot) or snapshot.spacing != spacing
+                or snapshot.corner != operation.corner_cutout_work_mm
+                or snapshot.bounds != tuple(info["parameters"]["setup"]["bounds_work_mm"])):
+            raise WorkbenchError("PREVIEW_MISMATCH", "冻结 L 播放不属于当前原边界或采样声明。")
+        saved = snapshot.source
+        self._require_l_playback_source(saved, operation, grid, info, document_id, expected_revision)
+        if saved.preview.plan_hash != relief_process.plan_identity(saved.preview.source, saved.preview.stages, saved.steps):
+            raise WorkbenchError("PREVIEW_MISMATCH", "冻结 L 播放的原分层动作和摘要不一致。")
+        relief_playback.require_l_view_identity(snapshot)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
-            raise WorkbenchError("STALE_DOCUMENT", "L 浮雕样点计算期间工程已变化。")
-        if (not isinstance(playback, relief_playback.LPlaybackSnapshot) or playback.source is not saved
-                or playback.corner != operation.corner_cutout_work_mm or playback.spacing != spacing):
-            raise WorkbenchError("PREVIEW_MISMATCH", "L 浮雕样点模型不属于本次已存工序、原缺角和采样间距。")
-        return playback
+            raise WorkbenchError("STALE_DOCUMENT", "L 浮雕样点显示期间工程已变化。")
 
     def inspect_relief_playback_l_boundary(self, operation_id: str, spec: dict, document_id: str,
                                            expected_revision: int) -> dict:

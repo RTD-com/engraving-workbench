@@ -166,6 +166,11 @@ class LPlaybackSnapshot(PlaybackSnapshot):
                                                   "sample_state_sha256": self.sample_state_sha256}
 
 
+def _closed_cutout_mask(x_axis, y_axis, closed_cutout):
+    a, b, c, d = closed_cutout
+    return tuple(a <= x <= c and b <= y <= d for y in y_axis for x in x_axis)
+
+
 def parameters(spec, *, error_code="INVALID_RELIEF_PLAYBACK_SETUP"):
     try:
         if type(spec) is not dict or spec.keys() != {"sample_spacing_mm"}:
@@ -384,8 +389,7 @@ class _Raster:
             states = [original] * (nx * ny)
             frame_type = Frame
         else:
-            a, b, c, d = closed_cutout
-            states = [_EXCLUDED if a <= x <= c and b <= y <= d else original for y in y_axis for x in x_axis]
+            states = [_EXCLUDED if masked else original for masked in _closed_cutout_mask(x_axis, y_axis, closed_cutout)]
             frame_type = _MaskedFrame
         return cls(x_axis, y_axis, states, [frame_type(0, None, None, None, None, None, tuple(states))])
 
@@ -437,6 +441,58 @@ def _masked_state_digest(frames):
                 first, last = point.first_contact_action_index, point.last_lowering_action_index
                 checksum.update(_SAMPLE_STATE.pack(point.z_mm, -1 if first is None else first, -1 if last is None else last))
     return checksum.hexdigest()
+
+
+def _playback_identity(saved, spacing, x_axis, y_axis, frames, *, corner=None, state_hash=None):
+    declaration = {"schema": SCHEMA, "scope": L_SCOPE if corner is not None else SCOPE,
+                   "source_plan_hash": saved.plan_hash, "spacing": spacing,
+                   "axes": [list(map(float, x_axis)), list(map(float, y_axis))],
+                   "frames": [frame.report() for frame in frames]}
+    if corner is not None:
+        declaration.update(domain=L_DOMAIN, corner_cutout_work_mm=corner, sample_state_sha256=state_hash)
+    return cam.canonical_digest(declaration)
+
+
+def require_l_view_identity(snapshot: LPlaybackSnapshot):
+    """Verify the actual frozen values for presentation without rebuilding a sweep."""
+    count = len(snapshot.x_axis) * len(snapshot.y_axis)
+    layers = [(stage.stage, layer) for stage in snapshot.source.preview.stages for layer in stage.layers]
+    if (not 1 <= count <= MAX_POINTS or not 1 < len(snapshot.frames) <= _MAX_LAYER_FRAMES + 1
+            or len(snapshot.frames) != len(layers) + 1
+            or any(type(value) is not F for axis in (snapshot.x_axis, snapshot.y_axis) for value in axis)):
+        raise WorkbenchError("PREVIEW_MISMATCH", "冻结 L 样点网格或帧数量无效。")
+    mask = _closed_cutout_mask(snapshot.x_axis, snapshot.y_axis, tuple(map(F, snapshot.corner)))
+    material_actions = {i for i, step in enumerate(snapshot.source.steps) if step.line.motion in ("approach", "cut")}
+    bottom = -snapshot.source.preview.source.parameters["stock_thickness_mm"]
+    for i, frame in enumerate(snapshot.frames):
+        if i == 0:
+            expected = (None, None, None, None, None)
+        else:
+            stage, layer = layers[i-1]
+            start = layer.first_step_index
+            expected = (stage.stage_id, stage.kind, layer.layer_index, start, start + layer.step_count - 1)
+        if (not isinstance(frame, _MaskedFrame) or frame.frame_index != i or len(frame.points) != count
+                or (frame.stage_id, frame.stage_kind, frame.layer_index, frame.first_action_index,
+                    frame.last_action_index) != expected
+                or any((point is not _EXCLUDED if masked else not isinstance(point, PointState))
+                       for point, masked in zip(frame.points, mask, strict=True))):
+            raise WorkbenchError("PREVIEW_MISMATCH", "冻结 L 帧的原层、样点或原闭缺角排除状态不一致。")
+        for point in frame.points:
+            if point is _EXCLUDED:
+                continue
+            first, last = point.first_contact_action_index, point.last_lowering_action_index
+            refs = (index for index in (first, last) if index is not None)
+            if (type(point.z_mm) not in (int, float) or not isfinite(point.z_mm) or not bottom <= point.z_mm <= 0
+                    or any(type(index) is not int or frame.last_action_index is None
+                           or index > frame.last_action_index or index not in material_actions for index in refs)
+                    or (point.z_mm < 0) != (last is not None)
+                    or (last is not None and (first is None or first > last))):
+                raise WorkbenchError("PREVIEW_MISMATCH", "冻结 L 样点的名义高度或动作引用不属于已核切削。")
+    checksum = _masked_state_digest(snapshot.frames)
+    if (snapshot.sample_state_sha256 != checksum or snapshot.playback_hash != _playback_identity(
+            snapshot.source, snapshot.spacing, snapshot.x_axis, snapshot.y_axis, snapshot.frames,
+            corner=snapshot.corner, state_hash=checksum)):
+        raise WorkbenchError("PREVIEW_MISMATCH", "冻结 L 播放摘要与实际样点状态不一致。")
 
 
 def _validate_l_lineage(saved, layers, safe):
@@ -510,13 +566,9 @@ def _build(saved, spacing, *, use_l_boundary):
         raster.finish_layer(layer.stage.stage_id, layer.stage.kind, layer.layer.layer_index,
                             start, start + layer.layer.step_count - 1)
     x_axis, y_axis, frames = raster.x_axis, raster.y_axis, raster.frames
-    declaration = {"schema": SCHEMA, "scope": L_SCOPE if use_l_boundary else SCOPE, "source_plan_hash": saved.plan_hash,
-                   "spacing": spacing, "axes": [list(map(float, x_axis)), list(map(float, y_axis))],
-                   "frames": [frame.report() for frame in frames]}
     if use_l_boundary:
         checksum = _masked_state_digest(frames)
-        declaration.update(domain=L_DOMAIN, corner_cutout_work_mm=corner, sample_state_sha256=checksum)
-        return LPlaybackSnapshot(cam.canonical_digest(declaration), spacing, bounds, x_axis, y_axis,
-                                 tuple(frames), raster.checks, saved, corner, checksum)
-    digest = cam.canonical_digest(declaration)
+        digest = _playback_identity(saved, spacing, x_axis, y_axis, frames, corner=corner, state_hash=checksum)
+        return LPlaybackSnapshot(digest, spacing, bounds, x_axis, y_axis, tuple(frames), raster.checks, saved, corner, checksum)
+    digest = _playback_identity(saved, spacing, x_axis, y_axis, frames)
     return PlaybackSnapshot(digest, spacing, bounds, x_axis, y_axis, tuple(frames), raster.checks, saved)
