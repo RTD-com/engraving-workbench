@@ -47,3 +47,9 @@
 切换边界模式会清空旧结果和四个缺角值；改回原输入也不能复用旧结果。L 模式不显示矩形保存按钮；如果要保留当前 L 配方，另点 [S21 的「保存为 L 形浮雕工序」](s21-saved-relief.md#桌面确认和复核-l-形工序)才加入工程内存，不保存刀路。回到矩形仍须另算新的矩形预览才能为矩形确认。缺角和未扫掠域不是余量或覆盖报告，表格不证明实际去料或设备可运行。
 
 [测试台账](jdpaint-test-ledger.md)记录合成回归。原矩形的 [S21 确认](s21-saved-relief.md)同样只加入工程工序列表，不自动写盘。换刀、不同刀径间的前序扫掠证明、其他边界、去料模拟、ENG/NC、原版仿真和实物仍不属于此阶段。
+
+## 只读矩形保留框粗精试算
+
+`preview_relief_process_rectangular_keepout(grid_id, spec, keepout_work_mm, document_id, expected_revision, offset=0, limit=50, plan_hash=null)` 只接 [S19 严格核实的原生高度网格和明确内部矩形保留框](s19-relief-finishing.md#明确内部矩形保留框)。显式粗精阶段、留量及最大名义下切仍使用本页原 `spec` 合同。每启用阶段重用**相同原工件系、同一把刀、相同左右独立扫掠与完整有限 XY 段**；只调整粗层的 Z，精层沿用源的真实变 Z。跨同层两侧、跨扫描行与跨层横移仅在声明虚拟安全平面。晚阶段超料顶、超下切、来源动作失配或超预算，任何一页都不提供。
+
+`scope: "offline_relief_rectangular_keepout_rough_finish_preview"`，另列当前 `source_scope`、`source_plan_hash` 和同一 `boundary_id`；`source_keepout_witness_action_indices` 是 S19 原动作号，不是本报告的分层动作号。本报告的 `steps` 各有实际阶段/层/动作号。续页用本报告自己的 `plan_hash`；证明的是完全由指定设置生成的离线分层，不是实物加工、全域覆盖或机床适用性。暂只 Commands／登记 MCP；不会隐式接受原矩形或 L 存档，也不新建工序、输出或连接机器。

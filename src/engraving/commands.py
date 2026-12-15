@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, rectangle_contour_toolpath, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, rectangle_contour_toolpath, regions, relief_finishing, relief_job, relief_keepout, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -69,8 +69,9 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "preview_edit_transaction", "confirm_edit_transaction",
     "resolve_chinese_edit_task", "preview_chinese_edit_task", "confirm_chinese_edit_task", "read_chinese_edit_result",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
-    "preview_relief_finishing", "preview_relief_finishing_l_boundary",
-    "preview_relief_process", "preview_relief_process_l_boundary", "cam_commit_relief_process", "cam_read_relief_process",
+    "preview_relief_finishing", "preview_relief_finishing_l_boundary", "preview_relief_finishing_rectangular_keepout",
+    "preview_relief_process", "preview_relief_process_l_boundary", "preview_relief_process_rectangular_keepout",
+    "cam_commit_relief_process", "cam_read_relief_process",
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
     "cam_commit_relief_process_l_boundary", "cam_read_relief_process_l_boundary",
     "cam_refresh_relief_process_l_boundary_preview", "cam_refresh_relief_process_l_boundary_commit",
@@ -499,6 +500,44 @@ class Commands:
             return self._relief_finishing_l_snapshot(grid_id, spec, corner_cutout_work_mm, document_id, expected_revision)
         return self._page_relief_finishing(snapshot, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash)
 
+    def preview_relief_finishing_rectangular_keepout(
+            self, grid_id: str, spec: dict, keepout_work_mm: list[float], document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        """One expressly excluded internal rectangle in a single native relief grid."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+
+        def solve(grid_id, spec, document_id, expected_revision):
+            return self._relief_finishing_keepout_snapshot(grid_id, spec, keepout_work_mm, document_id, expected_revision)
+
+        page = self._page_relief_finishing(solve, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "矩形保留框试算期间原工程已变化，不返回旧页。")
+        return page
+
+    def _relief_finishing_keepout_snapshot(self, grid_id, spec, keepout_work_mm, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if type(grid_id) is not str or not 1 <= len(grid_id) <= 128:
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定单个有效的高度网格。")
+        grid = self._height_grid(doc, grid_id)
+        params = relief_finishing.parameters(spec)
+        keepout = relief_keepout.parameters(params, keepout_work_mm)
+        steps, witnesses = relief_keepout.generate(grid, params, keepout)
+        params["keepout_work_mm"] = keepout
+        scope = relief_finishing.KEEP_OUT_SCOPE
+        boundary_id = relief_finishing.boundary_identity(params)
+        count, residual = relief_keepout.cut_statistics(steps, params["stock_thickness_mm"])
+        snapshot = relief_finishing.ReliefSnapshot(doc.id, doc.revision, grid.id, boundary_id,
+                                                    json.dumps(params, allow_nan=False), "", steps, count,
+                                                    residual, scope, witnesses)
+        relief_keepout.validate_snapshot(snapshot)
+        digest = relief_finishing.plan_identity(doc.id, doc.revision, grid, scope, boundary_id, params, steps,
+                                                keepout_witnesses=witnesses)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "矩形保留框试算期间原网格或图纸已变化。")
+        return replace(snapshot, plan_hash=digest)
+
     def _relief_finishing_l_snapshot(self, grid_id, spec, corner_cutout_work_mm, document_id, expected_revision):
         """Sealed standalone L plan shared by desktop and registered pagination."""
         return self._relief_finishing_snapshot(grid_id, spec, document_id, expected_revision,
@@ -573,6 +612,43 @@ class Commands:
         def snapshot(grid_id, spec, document_id, expected_revision):
             return self._relief_process_l_snapshot(grid_id, spec, corner_cutout_work_mm, document_id, expected_revision)
         return self._page_relief_process(snapshot, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash)
+
+    def preview_relief_process_rectangular_keepout(
+            self, grid_id: str, spec: dict, keepout_work_mm: list[float], document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        """Layer the same already verified split runs with explicit rough/finish stages."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+
+        def solve(grid_id, spec, document_id, expected_revision):
+            return self._relief_process_keepout_snapshot(grid_id, spec, keepout_work_mm, document_id, expected_revision)
+
+        page = self._page_relief_process(solve, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "矩形保留框分层期间工程已变化，不返回旧页。")
+        return page
+
+    def _relief_process_keepout_snapshot(self, grid_id, spec, keepout_work_mm, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        setup, stages = relief_process.parameters(spec)
+        keepout = relief_keepout.parameters(setup, keepout_work_mm)
+        source = self._relief_finishing_keepout_snapshot(grid_id, setup, keepout, document_id, expected_revision)
+        params = setup | {"keepout_work_mm": keepout}
+        if (not isinstance(source, relief_finishing.ReliefSnapshot) or source.scope != relief_finishing.KEEP_OUT_SCOPE
+                or (source.document_id, source.revision, source.grid_id) != (document_id, expected_revision, grid_id)
+                or source.parameters != params or source.boundary_id != relief_finishing.boundary_identity(params)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "分层须来自同一网格、工件系及明确闭保留框的已核精加工。")
+        relief_keepout.validate_snapshot(source)
+        expected = relief_finishing.plan_identity(doc.id, doc.revision, self._height_grid(doc, grid_id),
+                                                   source.scope, source.boundary_id, params, source.steps,
+                                                   keepout_witnesses=source.keepout_witnesses)
+        if source.plan_hash != expected:
+            raise WorkbenchError("PREVIEW_MISMATCH", "保留框的原生网格、见证或实际切线不符合当前精加工摘要。")
+        snapshot = relief_process.generate(source, stages)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "矩形保留框分层期间原工程已变化。")
+        return snapshot
 
     def _page_relief_process(self, solve, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash):
         self._write_guard(document_id, expected_revision)

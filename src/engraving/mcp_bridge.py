@@ -682,6 +682,18 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
 
     @server.strict_tool
+    def preview_relief_finishing_rectangular_keepout(
+        grid_id: DraftingId, spec: dict[str, Any], keepout_work_mm: WorkCellBounds,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        plan_hash: str | None = None,
+    ) -> dict[str, Any]:
+        """从单个原生高度网格及明确内部闭保留矩形，做不触岛的离线三维精加工试算。"""
+        return call("preview_relief_finishing_rectangular_keepout", grid_id=grid_id, spec=spec,
+                    keepout_work_mm=keepout_work_mm, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
     def preview_relief_process(
         grid_id: DraftingId, spec: dict[str, Any], document_id: StrictStr, expected_revision: NonNegativeInt,
         offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
@@ -701,6 +713,18 @@ def make_server(workspace: Path) -> MCPServer:
         """共用同一已核 L 域精加工来源和显式粗精列表。只读分页，不保存工序或写设备文件。"""
         return call("preview_relief_process_l_boundary", grid_id=grid_id, spec=spec,
                     corner_cutout_work_mm=corner_cutout_work_mm, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
+    def preview_relief_process_rectangular_keepout(
+        grid_id: DraftingId, spec: dict[str, Any], keepout_work_mm: WorkCellBounds,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        plan_hash: str | None = None,
+    ) -> dict[str, Any]:
+        """同一矩形保留框精加工来源的显式粗精分层试算。只读，不保存工序或写文件。"""
+        return call("preview_relief_process_rectangular_keepout", grid_id=grid_id, spec=spec,
+                    keepout_work_mm=keepout_work_mm, document_id=document_id,
                     expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
 
     @server.strict_tool

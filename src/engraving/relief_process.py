@@ -10,6 +10,7 @@ from .relief_finishing import ReliefSnapshot, ReliefStep
 
 SCOPE = "offline_relief_rough_finish_preview"
 L_SCOPE = "offline_relief_l_boundary_rough_finish_preview"
+KEEP_OUT_SCOPE = "offline_relief_rectangular_keepout_rough_finish_preview"
 CONNECTION = "virtual_safe_plane"
 MAX_LAYERS = 64
 MAX_STEPS = 20_000
@@ -24,6 +25,8 @@ def _process_scope(source: ReliefSnapshot) -> str:
         return SCOPE
     if source.scope == relief_finishing.L_SCOPE:
         return L_SCOPE
+    if source.scope == relief_finishing.KEEP_OUT_SCOPE:
+        return KEEP_OUT_SCOPE
     raise WorkbenchError("PREVIEW_MISMATCH", "该精加工来源不属于受支持的粗精分层预览。")
 
 
@@ -104,6 +107,11 @@ class ProcessSnapshot:
         if scope == L_SCOPE:
             report.update(source_scope=source.scope, boundary_verification=relief_finishing.L_BOUNDARY_VERIFICATION,
                           both_outer_arms_scanned=True, coverage_verified=False, machine_ready=False)
+        if scope == KEEP_OUT_SCOPE:
+            report.update(source_scope=source.scope, boundary_verification=relief_finishing.KEEP_OUT_VERIFICATION,
+                          source_keepout_witness_action_indices=dict(zip(
+                              relief_finishing.KEEP_OUT_WITNESS_NAMES, source.keepout_witnesses, strict=True)),
+                          coverage_verified=False, machine_ready=False, writes_files=False)
         return report
 
 

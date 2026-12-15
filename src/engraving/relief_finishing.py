@@ -17,6 +17,9 @@ from .height_grid import DESIGN_Z, HeightGrid
 SCOPE = "offline_relief_parallel_finishing_preview"
 L_SCOPE = "offline_relief_l_boundary_finishing_preview"
 L_BOUNDARY_VERIFICATION = "orthogonal_l_conservative_sweep_square"
+KEEP_OUT_SCOPE = "offline_relief_rectangular_keepout_finishing_preview"
+KEEP_OUT_VERIFICATION = "rectangular_keepout_conservative_sweep_square"
+KEEP_OUT_WITNESS_NAMES = ("left", "right", "below", "above")
 MAX_ROWS = 200
 MAX_CUTS = 4_000
 _MAX_EVALUATIONS = 120_000
@@ -58,6 +61,7 @@ class ReliefSnapshot:
     cut_span_count: int
     residual_max_upper_mm: float
     scope: str = SCOPE
+    keepout_witnesses: tuple[int, ...] = ()
 
     @property
     def parameters(self) -> dict:
@@ -80,6 +84,10 @@ class ReliefSnapshot:
         if self.scope == L_SCOPE:
             report.update(boundary_verification=L_BOUNDARY_VERIFICATION,
                           both_outer_arms_scanned=True, machine_ready=False)
+        if self.scope == KEEP_OUT_SCOPE:
+            report.update(boundary_verification=KEEP_OUT_VERIFICATION,
+                          keepout_witness_action_indices=dict(zip(KEEP_OUT_WITNESS_NAMES, self.keepout_witnesses, strict=True)),
+                          physical_verified=False, machine_ready=False, writes_files=False)
         return report
 
 
@@ -89,13 +97,18 @@ def boundary_identity(params):
     if "corner_cutout_work_mm" in params:
         fields["corner_cutout_work_mm"] = params["corner_cutout_work_mm"]
         prefix = "l-corner:"
+    elif "keepout_work_mm" in params:
+        fields["keepout_work_mm"] = params["keepout_work_mm"]
+        prefix = "rect-keepout:"
     return prefix + canonical_digest(fields)
 
 
-def plan_identity(document_id, revision, grid, scope, boundary_id, params, steps):
+def plan_identity(document_id, revision, grid, scope, boundary_id, params, steps, *, keepout_witnesses=()):
     """Seal native grid samples, exact request context and actual typed actions."""
     context = {"schema_version": 1, "scope": scope, "units": "mm", "document_id": document_id,
                "revision": revision, "grid_id": grid.id, "boundary_id": boundary_id, "parameters": params}
+    if scope == KEEP_OUT_SCOPE:
+        context["keepout_witness_action_indices"] = dict(zip(KEEP_OUT_WITNESS_NAMES, keepout_witnesses, strict=True))
     return canonical_digest({
         "context": context, "grid": grid.summary(), "elevations_sha256": sha256(grid.elevations).hexdigest(),
         "steps": [step.report(i, grid.id, boundary_id) for i, step in enumerate(steps)],
@@ -346,24 +359,24 @@ def _positive_bounds(bounds):
     return a < c and b < d
 
 
-def _l_axis(value, origin):
+def _project_axis(value, origin, *, label="L 边界"):
     """Hull of canonical, displayed and retranslated endpoint coordinates."""
     shown = value + origin
     roundtrip = Fraction(shown - origin)
     work, shift = Fraction(value), Fraction(origin)
     lo, hi = _drawing_interval(value, origin)
     if abs(roundtrip - work) > _XY_TOL:
-        raise WorkbenchError("RELIEF_FINISHING_PRECISION", "浮雕 L 边界工件坐标往返失精。")
+        raise WorkbenchError("RELIEF_FINISHING_PRECISION", f"浮雕 {label}工件坐标往返失精。")
     return ((min(work, lo-shift, roundtrip), max(work, hi-shift, roundtrip)),
             (min(lo, roundtrip+shift), max(hi, roundtrip+shift)))
 
 
-def _l_spacing(projected, limit):
+def _projected_spacing(projected, limit, *, label="L 边界"):
     # All possible adjacent endpoints in both frames must remain distinct and within the declared pitch/span.
     if any(not 0 < following[0] - current[1] or following[1] - current[0] > limit
            for left, right in zip(projected, projected[1:])
            for current, following in zip(left, right, strict=True)):
-        raise WorkbenchError("RELIEF_FINISHING_PRECISION", "L 边界往返坐标不能保持声明的行距或段长。")
+        raise WorkbenchError("RELIEF_FINISHING_PRECISION", f"{label}往返坐标不能保持声明的行距或段长。")
 
 
 def _l_swept_box(left, right, y, radius, outer, corner):
@@ -378,7 +391,7 @@ def _l_swept_box(left, right, y, radius, outer, corner):
     return x0, y0, x1, y1
 
 
-def _l_witness(left, right, y, arm):
+def _band_witness(left, right, y, arm):
     a, b, c, d = arm
     return b < y[0] <= y[1] < d and max(a, left[1]) < min(c, right[0])
 
@@ -420,8 +433,8 @@ def generate_l_boundary(grid: HeightGrid, spec: dict, corner_cutout_work_mm: lis
     if len(ys) > MAX_ROWS:
         raise WorkbenchError("TOOLPATH_LIMIT", "L 边界的浮雕精加工扫描行超出上限。")
     ys = sorted(ys)
-    project_y = [_l_axis(y, oy) for y in ys]
-    _l_spacing(project_y, dy)
+    project_y = [_project_axis(y, oy) for y in ys]
+    _projected_spacing(project_y, dy)
     row_x = {}
     candidates = []
     cut_count = 0
@@ -431,8 +444,8 @@ def generate_l_boundary(grid: HeightGrid, spec: dict, corner_cutout_work_mm: lis
             span = (max(left, cx1), right) if opens_left else (left, min(right, cx0))
         if span not in row_x:
             xs = _positions(*span, dx, MAX_CUTS)
-            projected = [_l_axis(x, ox) for x in xs]
-            _l_spacing(projected, dx)
+            projected = [_project_axis(x, ox) for x in xs]
+            _projected_spacing(projected, dx)
             row_x[span] = xs, projected
         xs, projected = row_x[span]
         cut_count += len(xs)-1
@@ -457,7 +470,7 @@ def generate_l_boundary(grid: HeightGrid, spec: dict, corner_cutout_work_mm: lis
                 raise WorkbenchError("RELIEF_FINISHING_Z_RANGE", "该 L 边界扫掠区的浮雕高程超出毛坯上下表面。")
             roofs.append((low, high))
             for i in range(2):
-                witnessed[i] = witnessed[i] or all(_l_witness(*values, pair[i])
+                witnessed[i] = witnessed[i] or all(_band_witness(*values, pair[i])
                                                     for values, pair in zip(frames, arms, strict=True))
         cursor = _append_row(steps, cursor, row_index, y, xs, roofs, safe)
     if not all(witnessed):
