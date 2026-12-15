@@ -2,14 +2,15 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, QTimer, Qt
+from PySide6.QtCore import QEvent, QSignalBlocker, QTimer, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
+    QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem,
     QTabWidget, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
+from . import ordered_job_review
 from .cam_operation_panel import operation_mode_text, operation_status_text
 from .document import WorkbenchError
 from .eng_reference_compare import ALIGNMENT, MAX_PAIRS
@@ -18,6 +19,8 @@ from .relief_job import PLANAR
 
 MENU_TITLE = "对照 ENG 参考记录…"
 DIALOG_TITLE = "对照 ENG 参考记录（只读）"
+ORDERED_MENU_TITLE = "三道顺序复核 · 对照 ENG 参考…"
+ORDERED_DIALOG_TITLE = "三道顺序复核 · 对照 ENG 参考（只读）"
 _PREFIX = "engComparison"
 _PAGE = 12
 _WATCH_MS = 300
@@ -30,6 +33,8 @@ _TOOLS = {"diameter_mm": "刀径 (mm)", "tip_diameter_mm": "尖端直径 (mm)", 
 _INDEX_FIELDS = (("BlockIndex", "block_index"), ("RecordStart", "record_start"), ("RecordCount", "record_count"),
                  ("ActionStart", "action_start"), ("ActionCount", "action_count"))
 _AXES = ("TranslateX", "TranslateY", "TranslateZ")
+_TOLERANCES = (("PositionTolerance", "position_tolerance_mm"), ("AngleTolerance", "angle_tolerance_deg"))
+_ORDER_LABELS = {ordered_job_review.PLANAR: "已存二维", ordered_job_review.PAIR: "已核两道方案"}
 
 
 def _named(cls, name, *args, **kwargs):
@@ -90,6 +95,9 @@ def _pair_text(view):
         f"参考刀表 {ref['index']} · {ref['name']} · 字节 {_hex(ref['offset'])}；"
         f"计划刀具 {plan['tool_id']}（{plan['kind']}）",
     ]
+    if "source_kind" in view:
+        lines.append(f"来源 {_ORDER_LABELS[view['source_kind']]} · 原记录 {view['source_record_id']} · "
+                     f"本道容差 {view['position_tolerance_mm']} mm / {view['angle_tolerance_deg']}°")
     lines += [f"{_TOOLS[key]}：参考 {value['reference']}，计划 {value['plan']}，"
               f"差 {value['delta']} · {_grade(value)}" for key, value in tool["checks"].items()]
     lines.extend((_boundary_text("块起点", view["boundary_start"]),
@@ -146,15 +154,20 @@ def _row_text(row, pair):
 class PairForm(QWidget):
     """One explicitly filled comparison mapping; no automatic alignment."""
 
-    def __init__(self, operations, declaration, changed):
+    def __init__(self, operations, declaration, changed, *, lane=None):
         super().__init__()
         self.lines = {name: _named(QLineEdit, name) for name, _ in _INDEX_FIELDS}
         self.lines.update({name: _named(QLineEdit, name) for name in _AXES})
-        self.operation = _named(QComboBox, "Operation")
-        self.operation.addItem("请选择已存工序", None)
-        for row in operations:
-            self.operation.addItem(
-                f"{row['operation_id']} · {operation_mode_text(row)} · {operation_status_text(row)}", row)
+        self.lane = lane
+        self.operation = None
+        if lane is None:
+            self.operation = _named(QComboBox, "Operation")
+            self.operation.addItem("请选择已存工序", None)
+            for row in operations:
+                self.operation.addItem(
+                    f"{row['operation_id']} · {operation_mode_text(row)} · {operation_status_text(row)}", row)
+        else:
+            self.lines.update({name: _named(QLineEdit, name) for name, _ in _TOLERANCES})
         self.frame = _named(QComboBox, "WorkFrame")
         self.note = _text(_PREFIX + "OperationNote")
         self.aligned = _named(QCheckBox, "Aligned", "确认参考与这一工件同手性、同向 XYZ；只平移")
@@ -174,16 +187,28 @@ class PairForm(QWidget):
 
         form.addRow("参考区间（零基）", fields(
             (("BlockIndex", "块"), ("RecordStart", "首记录"), ("RecordCount", "条数"))))
-        form.addRow("已存工序", self.operation)
+        if lane is None:
+            form.addRow("已存工序", self.operation)
+        else:
+            form.addRow("原工序", _text(_PREFIX + "OperationId", lane["operation_id"]))
         form.addRow("工件坐标", self.frame)
         form.addRow(self.note)
         form.addRow("计划区间（零基）", fields((("ActionStart", "首动作"), ("ActionCount", "条数"))))
         form.addRow("参考→工件平移 (mm)", fields(tuple(zip(_AXES, "XYZ", strict=True))))
+        if lane is not None:
+            form.addRow("本道容差", fields((("PositionTolerance", "位置 (mm)"), ("AngleTolerance", "角度 (°)"))))
         form.addRow(self.aligned)
 
         def selected(*_):
-            row = self.operation.currentData()
-            frame, notice = declaration(row) if row is not None else (None, "")
+            row = lane if self.operation is None else self.operation.currentData()
+            if self.operation is None:
+                frame = lane["frame"]
+                notice = (f"坐标 {frame['frame_id']} · 图纸 XY 原点 (mm) {_coords(frame['origin_drawing_xy_mm'])}"
+                          f" · Z 零点 {frame['z_zero']}\n"
+                          f"{_ORDER_LABELS[lane['source_kind']]} · 原记录 {lane['source_record_id']} · "
+                          f"{lane['step_count']} 个原动作（零基）")
+            else:
+                frame, notice = declaration(row) if row is not None else (None, "")
             with QSignalBlocker(self.frame):
                 self.frame.clear()
                 self.frame.addItem("请明确选择这道工序的工件坐标", None)
@@ -193,22 +218,29 @@ class PairForm(QWidget):
             self.note.setText(notice)
             with QSignalBlocker(self.aligned):
                 self.aligned.setChecked(False)
-            changed()
+            if self.operation is not None:
+                changed()
 
+        # The fixed lane's construction must not re-enter the still-being-built mapping tab.
         selected()
-        self.operation.currentIndexChanged.connect(selected)
+        if self.operation is not None:
+            self.operation.currentIndexChanged.connect(selected)
         self.frame.currentIndexChanged.connect(changed)
         self.aligned.toggled.connect(changed)
 
     def ready(self):
-        return (self.operation.currentData() is not None and self.frame.currentData() is not None
+        return ((self.lane is not None or self.operation.currentData() is not None) and self.frame.currentData() is not None
                 and self.aligned.isChecked() and all(field.text().strip() for field in self.lines.values()))
 
     def spec(self):
-        return {key: int(self.lines[field].text()) for field, key in _INDEX_FIELDS} | {
-            "operation_id": self.operation.currentData()["operation_id"], "work_frame_id": self.frame.currentData(),
+        row = self.lane if self.operation is None else self.operation.currentData()
+        mapping = {key: int(self.lines[field].text()) for field, key in _INDEX_FIELDS} | {
+            "operation_id": row["operation_id"], "work_frame_id": self.frame.currentData(),
             "alignment": ALIGNMENT, "reference_to_work_mm": [float(self.lines[field].text()) for field in _AXES],
         }
+        if self.lane is not None:
+            mapping.update({key: float(self.lines[field].text()) for field, key in _TOLERANCES})
+        return mapping
 
 
 class EngComparisonReview(QWidget):
@@ -529,3 +561,225 @@ def open_eng_comparison(window):
     remove.clicked.connect(remove_mapping)
     add_mapping()
     dialog.open()
+
+
+class _OrderedComparisonVisibility(_FormVisibility):
+    def __init__(self, dialog, window, retire, resumed):
+        super().__init__(dialog, window, retire)
+        self._resumed = resumed
+
+    def eventFilter(self, watched, event):
+        super().eventFilter(watched, event)
+        if event.type() == QEvent.Type.Show or (
+            event.type() == QEvent.Type.WindowStateChange and not watched.isMinimized()
+        ):
+            QTimer.singleShot(0, self, self._resumed)
+        return False
+
+
+def open_ordered_eng_comparison(window):
+    """Bind authentic S14 lanes first; use exactly the registered S24 comparison."""
+    commands = window.commands
+    guard = commands.guard()
+    jobs = commands.cam_list(guard["document_id"])["operations"]
+    project = commands.inspect_project_recipe_pair_plan(**guard)
+    widgets = window._command_form(ORDERED_DIALOG_TITLE)
+    if widgets is None:
+        return
+    dialog, layout, _ = widgets
+    dialog.resize(990, 810)
+    panes = QSplitter(Qt.Orientation.Vertical)
+    layout.addWidget(panes, 1)
+    options = QWidget()
+    form = QFormLayout(options)
+    scroller = QScrollArea()
+    scroller.setWidgetResizable(True)
+    scroller.setWidget(options)
+    panes.addWidget(scroller)
+
+    planar = _named(QComboBox, "PlanarSource")
+    planar.addItem("请选择已存二维工序", None)
+    for row in jobs:
+        if row["kind"] == PLANAR:
+            planar.addItem(f"{row['operation_id']} · {operation_mode_text(row)} · {operation_status_text(row)}",
+                           row["operation_id"])
+    pair_source = _named(QComboBox, "PairSource")
+    pair_source.addItem("请选择当前工程的已核两道方案", None)
+    if plan := project["plan"]:
+        status = "来源已变化" if project["status"] == "stale" else "可明确申请复核"
+        pair_source.addItem(f"{plan['name']} · {plan['id']} · {status}", plan)
+    order = _named(QComboBox, "SourceOrder")
+    order.addItem("请选择两个来源的复核顺序", None)
+    for ordered_kinds in (list(ordered_job_review.SOURCE_KINDS), list(reversed(ordered_job_review.SOURCE_KINDS))):
+        order.addItem(" → ".join(_ORDER_LABELS[kind] for kind in ordered_kinds), ordered_kinds)
+    form.addRow("已存二维", planar)
+    form.addRow("已核两道", pair_source)
+    form.addRow("复核顺序", order)
+    bind = _button("BindSources", "核对并绑定三道原工序")
+    form.addRow(bind)
+    prompt = ("请先保存一道二维工序与一份已核两道方案。" if planar.count() < 2 or pair_source.count() < 2 else
+              "先明确选择两个来源和顺序；不调整已核两道方案内部顺序。")
+    source_text = _text(_PREFIX + "SourceSummary", prompt)
+    form.addRow(source_text)
+
+    path = _named(QLineEdit, "Path")
+    path.setPlaceholderText("例如 对照资料/参考.ENG")
+    browse = _button("Browse", "选择工作区文件…")
+    path_line = QHBoxLayout()
+    path_line.addWidget(path, 1)
+    path_line.addWidget(browse)
+    form.addRow("参考 ENG 相对路径", path_line)
+    mappings = _named(QTabWidget, "Mappings")
+    form.addRow(mappings)
+    form.addRow(_text(_PREFIX + "Scope", "三道各用一个不同参考块，按块原序；只核毫米位置与真弧，不写文件或推定道间动作。"))
+    error = _text("error")
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+    close = buttons.button(QDialogButtonBox.StandardButton.Close)
+    close.setText("关闭")
+    close.setAutoDefault(False)
+    close.setDefault(False)
+    prepare = _button("Prepare", "计算三道只读对照")
+    buttons.addButton(prepare, QDialogButtonBox.ButtonRole.ActionRole)
+    buttons.rejected.connect(dialog.reject)
+
+    generation = 0
+    binding = None
+    busy = False
+
+    def active():
+        return (isValid(window) and isValid(dialog) and window._form_is_current(dialog)
+                and dialog.isVisible() and not dialog.isMinimized() and not window.isMinimized())
+
+    def clear():
+        nonlocal generation
+        generation += 1
+        if isValid(review) and isValid(error):
+            review.clear()
+            error.clear()
+
+    def failed(issue):
+        clear()
+        if isValid(error):
+            error.setText(f"{issue.code}：{issue}")
+
+    review = EngComparisonReview(active, failed)
+    panes.addWidget(review)
+    panes.setSizes([400, 310])
+    layout.addWidget(error)
+    layout.addWidget(buttons)
+
+    def controls():
+        if not isValid(dialog):
+            return
+        current = active() and not busy
+        bind.setEnabled(current and all(control.currentData() is not None for control in (planar, pair_source, order)))
+        prepare.setEnabled(current and binding is not None and bool(path.text().strip()) and mappings.count() == 3
+                           and all(mappings.widget(i).ready() for i in range(3)))
+
+    def retire():
+        nonlocal binding
+        clear()
+        binding = None
+        if isValid(mappings):
+            with QSignalBlocker(mappings):
+                while mappings.count():
+                    page = mappings.widget(0)
+                    mappings.removeTab(0)
+                    page.deleteLater()
+            source_text.setText(prompt)
+
+    def reset():
+        retire()
+        if isValid(dialog):
+            bind.setEnabled(False)
+            prepare.setEnabled(False)
+
+    def source_changed(*_):
+        retire()
+        controls()
+
+    def mapping_changed(*_):
+        clear()
+        controls()
+
+    def bind_sources():
+        nonlocal binding, busy
+        if busy or not active() or not bind.isEnabled():
+            return
+        retire()
+        plan = pair_source.currentData()
+        scope = {"planar_operation_id": planar.currentData(), "plan_id": plan["id"], "name": plan["name"],
+                 "record_hash": plan["record_hash"], "source_order": order.currentData(), **guard}
+        stamp = generation
+        busy = True
+        controls()
+        try:
+            actual = commands.inspect_ordered_offline_job(**scope)
+            if active() and generation == stamp:
+                for lane in actual["operations"]:
+                    title = f"道 {lane['operation_index'] + 1} · {_ORDER_LABELS[lane['source_kind']]}"
+                    mappings.addTab(PairForm((), None, mapping_changed, lane=lane), title)
+                binding = scope | {"review_hash": actual["review_hash"]}
+                source_text.setText(f"已绑当前 S14 · 工程修订 {actual['revision']} · 摘要 {actual['review_hash']}")
+        except WorkbenchError as issue:
+            if active() and generation == stamp:
+                failed(issue)
+        finally:
+            busy = False
+            controls()
+
+    def run():
+        nonlocal busy
+        if busy or not active() or not prepare.isEnabled() or binding is None:
+            return
+        clear()
+        stamp = generation
+        try:
+            spec = {"units": "mm", "pairs": [mappings.widget(i).spec() for i in range(3)]}
+        except (ValueError, OverflowError):
+            error.setText("请填写有效数字；块/动作/记录请填整数，毫米和角度小数使用点号。")
+            return
+        busy = True
+        controls()
+        try:
+            snapshot = commands._ordered_job_eng_comparison(path.text(), spec, **binding, workspace=window.workspace)
+            if active() and generation == stamp:
+                review.show_snapshot(snapshot)
+        except WorkbenchError as issue:
+            if active() and generation == stamp:
+                failed(issue)
+        finally:
+            busy = False
+            controls()
+
+    def pick():
+        stamp = generation
+        selected, _ = QFileDialog.getOpenFileName(dialog, "选工作区参考 ENG", str(window.workspace), "ENG (*.eng *.ENG)")
+        if not selected or not active() or stamp != generation:
+            return
+        try:
+            path.setText(Path(selected).relative_to(window.workspace).as_posix())
+        except ValueError:
+            path.clear()
+            error.setText("所选参考不在当前工作区内。")
+
+    dialog._repair_reset = reset
+    dialog.preview_hidden.connect(reset)
+    watcher = _OrderedComparisonVisibility(dialog, window, reset, controls)
+    dialog._eng_comparison_visibility = watcher
+
+    def detach(_):
+        if isValid(window):
+            window.removeEventFilter(watcher)
+        if isValid(dialog):
+            dialog.removeEventFilter(watcher)
+
+    dialog.finished.connect(detach)
+    for selector in (planar, pair_source, order):
+        selector.currentIndexChanged.connect(source_changed)
+    path.textChanged.connect(mapping_changed)
+    browse.clicked.connect(pick)
+    bind.clicked.connect(bind_sources)
+    prepare.clicked.connect(run)
+    dialog.open()
+    controls()
