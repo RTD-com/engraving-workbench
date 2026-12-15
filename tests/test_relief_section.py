@@ -44,6 +44,13 @@ class ReliefSectionTests(unittest.TestCase):
         edge = c.relief_section(self.path, **(ARGS | {"start_mm": [0, 0], "end_mm": [40, 0], "sample_count": 3}))
         self.assertEqual([p["z_mm"] for p in edge["samples"]], [128, 96, 64])
 
+    def test_uniform_gray_stays_flat_with_auto_scaled_y_axis(self):
+        self.path.write_bytes(png(((128, 128), (128, 128))))
+        args = ARGS | {"sample_count": 51, "z_max_mm": 3}
+        result = Commands().relief_section(self.path, **args)
+        self.assertEqual(result["z_min_mm"], result["z_max_mm"])
+        self.assertEqual({p["z_mm"] for p in result["samples"]}, {3 * (128 / 255)})
+
     def test_invalid_sections_rejected_without_writes(self):
         c = Commands()
         c.create_line((0, 0), (10, 10), **c.guard())

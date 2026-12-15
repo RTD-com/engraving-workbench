@@ -118,6 +118,9 @@ def line_section(field: dict, start_mm, end_mm, sample_count: int) -> dict:
     grid = field["z_mm"]
 
     def lerp(a, b, t):
+        # Keep a flat section exact so the auto-scaled plot cannot amplify roundoff.
+        if a == b:
+            return a
         return a * (1 - t) + b * t
 
     def z_at(x, y):
