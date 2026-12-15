@@ -17,7 +17,7 @@
 
 ## 临时两道配方只读诊断
 
-此入口不接受已存工序 ID，也不会把临时配方变为已存工序。它回答：[一道沿线与一道单矩形岛、双矩形岛或单正交 L 岛清料](engraving-intent.md#并列复核一道沿线和一道矩形岛)已有可复核的离线动作时，离可验证写出还缺哪些证据。旧有已存预检及动作分页仍不接收临时来源。
+此入口不接受已存工序 ID，也不会把临时配方变为已存工序。它回答：[一道沿线与一道受支持的清料（含正交 L 外框与单矩形岛）](engraving-intent.md#并列复核一道沿线和一道矩形岛)已有可复核的离线动作时，离可验证写出还缺哪些证据。旧有已存预检及动作分页仍不接收临时来源。
 
 1. 先调用 `preview_engraving_recipe_pair`，取得同一当前工程修订、明确对象与声明顺序的 `batch_hash`。然后在 Commands/MCP 调用 `inspect_engraving_recipe_pair_eng_requirements(assignments, draft_hash, operations, document_id, expected_revision, batch_hash)`，传原两道预览的参数（不含页范围）和原 `batch_hash`。不接受任意动作、文件路径、目标控制器声明或「已验通过」断言。两道独立复核一致且完整才返回诊断；任一道有错误、图纸过期或配方/顺序改变时整组拒绝，不返回前一道的部分诊断。
 2. 每道的 `design_preview_available: true` 只表示当前真的算出了该道设计预览。它仍有 `eligible_eng_source: false` 和 `ENG_TEMPORARY_PREVIEW_NOT_ELIGIBLE`，不是已存、被批准或能写出的来源。`operation_index` 是声明的**复核顺序**（零基），不是已存工序序号、工序间设备动作或生产顺序。保留原道模型和动作摘要、各自工件坐标与刀具；`observational_machine_parameters` 若有填值也只是记录，不满足实机进给/主轴要求。

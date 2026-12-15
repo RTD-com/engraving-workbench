@@ -226,10 +226,16 @@ class S18OrthogonalLPerimeterTests(unittest.TestCase):
                       max_stepdown_mm=.75, stepover_mm=3.125, safety_z_mm=3.125)
         self.refuse("INVALID_ARGUMENT", self.c.cam_preview, [context["pocket_id"], *context["island_ids"]],
                     direct, **self.c.guard())
-        self.refuse("INVALID_ARGUMENT", self.c.prepare_engraving_recipe_pair, context["assignments"],
-                    [{"kind": "on_line", "recipe": {}},
-                     {"kind": MODE, "pocket_id": context["pocket_id"], "island_id": context["island_ids"][0],
-                      "recipe": recipe}], **self.c.guard())
+        pair = self.c.prepare_engraving_recipe_pair(context["assignments"], [
+            {"kind": "on_line", "recipe": {}},
+            {"kind": MODE, "pocket_id": context["pocket_id"], "island_id": context["island_ids"][0], "recipe": recipe},
+        ], **self.c.guard())
+        self.assertEqual(pair["status"], "incomplete")
+        self.assertIsNone(pair["handoff"])
+        self.assertIn("entity_ids", pair["operations"][0]["missing_fields"])
+        probe = {key: value for key, value in args.items() if key != "limit"}
+        self.refuse("UNSUPPORTED_PLANAR_PROBE_RECIPE", self.c.inspect_engraving_region_preview_points,
+                    **probe, model_hash=preview["model_hash"], points_work_xy_mm=[[13., 16.]])
         with patch.object(kernel, "_contains_cut", return_value=False):
             self.assertEqual(self.tool(PREVIEW, args, error=True)["code"], "POCKET_CLEARANCE")
         self.refuse("TOO_COMPLEX", self.read, recipe | {"stepover_mm": .001}, context, limit=1)

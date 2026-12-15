@@ -3491,8 +3491,8 @@ class Commands:
             selection.add("region_hash")
         single_island = fields | selection | {"island_id"}
         schemas = {"on_line": fields, rectangle: single_island, pocket_l_island.MODE: single_island,
-                   two_rectangles: fields | selection | {"island_ids"}}
-        requirement = "须按顺序明确声明一道沿线与一道受支持的清料（单矩形岛、双矩形岛或单正交 L 岛）。"
+                   pocket_l_perimeter.MODE: single_island, two_rectangles: fields | selection | {"island_ids"}}
+        requirement = "须按顺序明确声明一道沿线与一道受支持的清料（单矩形岛、双矩形岛、单正交 L 岛或正交 L 外框与单矩形岛）。"
         if type(operations) is not list or len(operations) != 2:
             raise WorkbenchError("INVALID_ARGUMENT", requirement)
         kinds = set()
@@ -3509,7 +3509,7 @@ class Commands:
                 if type(islands) is not list or len(islands) != 2:
                     raise WorkbenchError("INVALID_ARGUMENT", "双矩形岛工序须按核对顺序明确给出两个保留岛 ID。")
                 engraving_region._object_ids(request["pocket_id"], islands)
-            elif kind == pocket_l_island.MODE or prepare and kind == rectangle:
+            elif kind in (pocket_l_island.MODE, pocket_l_perimeter.MODE) or prepare and kind == rectangle:
                 engraving_region._object_ids(request["pocket_id"], [request["island_id"]])
             kinds.add(kind)
         if "on_line" not in kinds:
@@ -3546,6 +3546,18 @@ class Commands:
                     if kind == pocket_l_island.MODE and (report.get("concavity_scan_verified") is not True
                             or report.get("verification") != pocket_l_island.VERIFICATION):
                         raise WorkbenchError("INVALID_TOOLPATH", "未证实本次正交 L 岛切线进入原凹角。")
+                    if kind == pocket_l_perimeter.MODE:
+                        region_ids = [request["pocket_id"], request["island_id"]]
+                        if (report.get("region_hash") != request["region_hash"]
+                                or report.get("recipe_hash") != request["recipe_hash"] or report.get("draft_hash") != draft_hash
+                                or report.get("entity_ids") != region_ids
+                                or operation.source.entity_ids != tuple(region_ids)):
+                            raise WorkbenchError("PREVIEW_MISMATCH", "正交 L 外框清料的证据不属于本次原对象或区域。")
+                        if (report.get("both_outer_arms_scanned") is not True
+                                or report.get("verification") != pocket_l_perimeter.VERIFICATION
+                                or report.get("coverage_verified") is not False
+                                or report.get("residual_material_possible") is not True):
+                            raise WorkbenchError("INVALID_TOOLPATH", "未取得本次正交 L 外框两条原臂的可靠离线切线证据。")
             except WorkbenchError as error:
                 raise WorkbenchError(error.code, f"第 {index+1} 道（{kind}）：{error}") from error
             entity_ids = report["entity_ids"]

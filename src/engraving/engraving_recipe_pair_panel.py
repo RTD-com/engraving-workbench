@@ -12,6 +12,7 @@ from shiboken6 import isValid
 from .document import WorkbenchError
 from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES as MAX_INPUT_BYTES, load_pair_json
 from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
+from .pocket_l_perimeter import MODE as ORTHOGONAL_L_PERIMETER
 from .pocket_rectangular_island import MODE, PAIR_MODE
 from .relief_finishing_panel import _FormVisibility, _text
 
@@ -19,7 +20,8 @@ MENU_TITLE = "两道离线配方复核…"
 _PREFIX = "engravingRecipePair"
 PAGE_SIZE = 24
 _INPUT_FIELDS = ("assignments", "draft_hash", "operations", "document_id", "expected_revision")
-_NAMES = {"on_line": "沿线", MODE: "矩形岛清料", PAIR_MODE: "双矩形岛清料", ORTHOGONAL_L_ISLAND: "正交 L 岛清料"}
+_NAMES = {"on_line": "沿线", MODE: "矩形岛清料", PAIR_MODE: "双矩形岛清料",
+          ORTHOGONAL_L_ISLAND: "正交 L 岛清料", ORTHOGONAL_L_PERIMETER: "正交 L 外框与矩形岛清料"}
 _MOTIONS = {"approach": "垂直进入", "cut": "切削预览", "retract": "虚拟抬刀", "connect": "虚拟横移"}
 
 
@@ -197,8 +199,10 @@ class _PairReview(QWidget):
         feed, spindle = (summary["machine_parameters"][key] for key in ("feed_mm_min", "spindle_rpm"))
         feed = f"{feed} mm/min" if feed is not None else "未知"
         spindle = f"{spindle} r/min" if spindle is not None else "未知"
-        limits = ("\n有离线切线进入原凹角；方形外扩可能留余料，不代表完整覆盖。"
-                  if summary["kind"] == ORTHOGONAL_L_ISLAND else "")
+        limits = {
+            ORTHOGONAL_L_ISLAND: "\n有离线切线进入原凹角；方形外扩可能留余料，不代表完整覆盖。",
+            ORTHOGONAL_L_PERIMETER: "\n两条原臂延伸区都有离线切线；方角缓冲可能留余料，不代表完整覆盖。",
+        }.get(summary["kind"], "")
         self.info.setText(
             f"原对象：{ids}\n"
             f"坐标系 {_json(frame['frame_id'])}，原点在图纸 ({_coords(frame['origin_drawing_xy_mm'])}) mm；"
@@ -257,7 +261,7 @@ def open_engraving_recipe_pair(window):
     dialog.setObjectName(_PREFIX + "Dialog")
     dialog.resize(790, 610)
     scope = _text(_PREFIX + "Scope",
-                  "同一图纸中并列复核一道沿线与一道清料（单矩形岛、双矩形岛或单正交 L 岛）。"
+                  "同图并列一道沿线与一道清料：单矩形岛、双矩形岛、正交 L 岛，或正交 L 外框与单矩形岛。"
                   "每道独立坐标系；不拼接、不保存、不导出，未验证可加工。")
     layout.addWidget(scope)
     tabs = QTabWidget(objectName=_PREFIX + "Tabs")
