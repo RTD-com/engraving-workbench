@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_nested, pocket_rectangular_island, pocket_u_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_nested, pocket_rectangular_island, pocket_u_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -121,6 +121,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath", "preview_capsule_contour_toolpath",
     "inspect_project_capsule_contour_plan", "confirm_project_capsule_contour_plan",
     "read_project_capsule_contour_plan", "remove_project_capsule_contour_plan",
+    "inspect_project_capsule_contour_plan_points",
     "inspect_ordered_offline_job", "read_ordered_offline_job_steps",
     "inspect_ordered_offline_job_eng_requirements",
 } | TRACE_TOOLS
@@ -3573,6 +3574,23 @@ class Commands:
         if self._write_guard(summary["document_id"], summary["revision"]) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "读取已核长圆动作期间原工程变化，不返回旧页。")
         return {k: v for k, v in page.items() if k != "model_hash"} | summary
+
+    def inspect_project_capsule_contour_plan_points(
+            self, plan_id: str, name: str, record_hash: str, review_hash: str, points_work_xy_mm: list[list[float]],
+            document_id: str, expected_revision: int) -> dict:
+        """Nominal cut-only samples of the current complete S21 review, not an active CAM operation."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        capsule_contour_plan.plan_name(name)
+        plan = self._require_capsule_plan(drawing, plan_id, record_hash, name=name)
+        if not capsule_contour_plan.valid_hash(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供当前已核长圆完整复算摘要。")
+        points = planar_playback.probe_coordinates(points_work_xy_mm, max_count=capsule_contour_probe.MAX_POINTS, exact=True)
+        snapshot = self._project_capsule_contour_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        result = capsule_contour_probe.inspect(plan, snapshot, points, document_id, expected_revision, review_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "已核长圆样点复核期间工程变化，不返回任何帧。")
+        return result
 
     def remove_project_capsule_contour_plan(
             self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,

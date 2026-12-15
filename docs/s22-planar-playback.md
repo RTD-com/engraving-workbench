@@ -23,6 +23,16 @@
 - 二维桌面和 Commands/MCP 使用同一复核，已有浮雕桌面播放不变。不会更新工序/工程、写设备文件或运行设备。原版、真实 Windows 环境和实物核对仍由本地完成。见[顺序台账](jdpaint-test-ledger.md)。
 
 
+## 已核四件长圆的明确样点
+
+[工程四件长圆离线方案](s21-project-capsule-contour-plan.md)不属于普通加工工序，不用把它提升为已存二维工序才能复核。Commands／登记 MCP 的 `inspect_project_capsule_contour_plan_points` 只接受当前明确存入、仍有效并已完成本次完整复算的一份方案，不读别道、外部文件或临时长圆预览。当前没有新增桌面样点页。
+
+1. 打开或另存后，先用 `inspect_project_capsule_contour_plan` 核对原件，再通过 `read_project_capsule_contour_plan` 取得本次 `review_hash`。调用样点命令时，提供同一工程与修订、方案 `plan_id`、`name`、`record_hash` 和上述 `review_hash`；传 `points_work_xy_mm: [[X,Y], …]`，1–16 个有限、不同、可表示的工件毫米点，不能填整格、图纸坐标或默认点。料外任一点整次拒绝，不标成已验证未到达。旧工程、旧摘要或原件失效均不回帧。
+2. 从同一声明重算并核查整条真实 S14/S17 路径及四件来源；先证明原线、真弧和进退完整有效，连完整平底刀圆盘都在所声明矩形毛坯内，才给任何帧。这是比长圆预览的刀心在界更严格的几何复核；有一段越界，即使不经过已填样点或发生在末段，也不回初始帧。名义采样只用真正定深切段的有限直线或有向真半圆，进退刀和虚拟动作不计入。刀缘与点精确相切且切深低于料顶时可证明该点的名义深度，不能以弦、全圆或反半圆替代。
+3. 返回原料顶帧和每个实际深度层结束时的累计样点，最多 64 层，报告最多 256 KiB。`lowered` 是这条闭合刀具足迹证明的名义降低；`unreached` 是本次显式样点未获触达证据，不是实物未切或点间覆盖。这个方案没有料顶切段，不编造仅接触状态。点的 `first_contact_action_index`／`last_lowering_action_index` 可用报告的 `cut_sources` 查到原四件 ID 和原向／反向，再由原 `review_hash` 通过 `read_project_capsule_contour_plan` 查真实零基动作的工件 XYZ 或真弧参数。新 `probe_hash` 只对应这份样点报告，不能代替 S21 复算摘要。
+
+不更新工程、选区、历史或其它工序，不写文件、不生成设备输出，也不判断全幅覆盖、实际去料或安全性。原生 Windows、原版、JDSimu 和实物结果仍由本地核对。
+
 ## 已存二维工序的明确整格复核
 
 `inspect_planar_playback_cells(operation_id, model_hash, cells_work_xy_mm, document_id, expected_revision)` 是 Commands／登记 MCP 的只读入口。它复用已有 S13 工件声明、S14 统一路径及 S21 工序有效性检查，只接**一个**已存、启用、依赖已绑定且仍有效的二维平底刀工序。它不接临时配方或预设、浮雕、事件、钻孔、变深切削、真圆弧或材料几何声明不全的工序；真弧整次拒绝并指出原动作，不能靠弦替代。已有二维样点仍支持原真弧，整格在同一窗口的独立页。

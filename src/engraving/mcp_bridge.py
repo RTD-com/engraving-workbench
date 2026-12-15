@@ -13,6 +13,7 @@ from PySide6.QtCore import QCoreApplication
 from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
 from .capsule_contour_plan import NAME_LIMIT as CAPSULE_CONTOUR_NAME_LIMIT
+from .capsule_contour_probe import MAX_POINTS as MAX_CAPSULE_CONTOUR_PROBE_POINTS
 from .chinese_edit_task import MAX_CLAUSES, TASK_MAX_CHARS
 from .chinese_edit_dxf import MAX_ENTITY_IDS as MAX_CHINESE_DXF_IDS, MAX_FILENAME_CHARS
 from .eng_reference import ENG_MAX_BLOCKS, ENG_MAX_MOTION_OFFSET, ENG_PAGE
@@ -68,6 +69,7 @@ type GroupName = Annotated[StrictStr, Field(min_length=1, max_length=160)]
 type GroupPageLimit = Annotated[StrictInt, Field(ge=1, le=ENTITY_PAGE_LIMIT)]
 type FiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
 type DraftingXY = Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)]
+type ExactWorkXY = Annotated[list[StrictInt | FiniteFloat], Field(min_length=2, max_length=2)]
 type WorkCellBounds = Annotated[list[StrictInt | FiniteFloat], Field(min_length=4, max_length=4)]
 type PolylineVertexInput = Annotated[list[FiniteFloat], Field(min_length=2, max_length=3)]
 
@@ -2451,6 +2453,19 @@ def make_server(workspace: Path) -> MCPServer:
         return call("read_project_capsule_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
                     document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
                     review_hash=review_hash)
+
+    @server.strict_tool
+    def inspect_project_capsule_contour_plan_points(
+        plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=CAPSULE_CONTOUR_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, review_hash: ProjectRecipeDigest,
+        points_work_xy_mm: Annotated[list[ExactWorkXY], Field(min_length=1, max_length=MAX_CAPSULE_CONTOUR_PROBE_POINTS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """在当前已核长圆的实际四段线弧上检查明确工件毫米样点，不计进退、不保存或操作设备。"""
+        return call("inspect_project_capsule_contour_plan_points", plan_id=plan_id, name=name, record_hash=record_hash,
+                    review_hash=review_hash, points_work_xy_mm=points_work_xy_mm,
+                    document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
     def remove_project_capsule_contour_plan(

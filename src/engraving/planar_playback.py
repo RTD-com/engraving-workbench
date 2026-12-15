@@ -239,17 +239,20 @@ def build(source: Source, spacing: tuple[float, float]) -> PlanarPlaybackSnapsho
                                   tuple(raster.frames), raster.checks, source)
 
 
-def probe_coordinates(raw):
+def probe_coordinates(raw, *, max_count=MAX_PROBE_POINTS, exact=False):
     """Accept only literal distinct workpiece XY points; no automatic grid/origin."""
-    if type(raw) is not list or not 1 <= len(raw) <= MAX_PROBE_POINTS:
-        raise WorkbenchError("INVALID_ARGUMENT", f"须明确给出 1 至 {MAX_PROBE_POINTS} 个不重复工件 XY 样点。")
+    if type(raw) is not list or not 1 <= len(raw) <= max_count:
+        raise WorkbenchError("INVALID_ARGUMENT", f"须明确给出 1 至 {max_count} 个不重复工件 XY 样点。")
     points = []
     for index, pair in enumerate(raw):
         try:
             if (type(pair) is not list or len(pair) != 2
                     or any(type(n) not in (int, float) or not isfinite(n) for n in pair)):
                 raise ValueError
-            points.append(tuple(float(n) if n else 0.0 for n in pair))
+            xy = tuple(float(n) if n else 0.0 for n in pair)
+            if exact and any(a != b for a, b in zip(xy, pair, strict=True)):
+                raise ValueError
+            points.append(xy)
         except (ValueError, OverflowError) as error:
             raise WorkbenchError("INVALID_ARGUMENT", f"第 {index+1} 个样点须为两个可表示的有限毫米值。") from error
     if len(set(points)) != len(points):
@@ -259,17 +262,26 @@ def probe_coordinates(raw):
 
 def probe_recipe(source: Source, points):
     """Sample a digest-checked temporary recipe in work coordinates using S22."""
-    bounds, radius, bottom, safe = _setup(source, saved=False)
+    return _probe_points(source, points, source_kind=toolpath_model.OFFLINE_RECIPE_SOURCE,
+                         evaluated_motions=("approach", "cut"))
+
+
+def probe_capsule_cuts(source: Source, points):
+    """Only genuine cutting actions contribute to the separately bound capsule review."""
+    return _probe_points(source, points, source_kind="computed_offline_preview", evaluated_motions=("cut",))
+
+
+def _probe_points(source: Source, points, *, source_kind, evaluated_motions):
+    bounds, radius, bottom, safe = _setup(source, saved=source_kind == "computed_offline_preview")
     left, low, right, high = bounds
     actual = tuple(tuple(map(F, xy)) for xy in points)
     for index, (x, y) in enumerate(actual):
         if not (left <= x <= right and low <= y <= high):
             raise WorkbenchError("PLANAR_PROBE_OUTSIDE_STOCK", f"第 {index+1} 个样点不在声明的毛坯边界内。")
-    layers = _validate(source, _allowance(bounds, radius), bottom, safe, source_kind=toolpath_model.OFFLINE_RECIPE_SOURCE)
+    layers = _validate(source, _allowance(bounds, radius), bottom, safe, source_kind=source_kind)
     # This sparse check is bounded before producing frames, even if only a
     # small number of the requested points lie near a given cutting action.
-    occupied = tuple(tuple(move for move in layer if move.step.motion in ("approach", "cut"))
-                     for layer in layers)
+    occupied = tuple(tuple(move for move in layer if move.step.motion in evaluated_motions) for layer in layers)
     checks = len(points) * sum(map(len, occupied))
     if checks > shared.MAX_POINT_TESTS:
         raise WorkbenchError("RELIEF_PLAYBACK_LIMIT", "离线样点与切削动作的检查量超限；请减少明确样点。")
