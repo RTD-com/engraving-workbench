@@ -2417,6 +2417,19 @@ def make_server(workspace: Path) -> MCPServer:
                     offset=offset, limit=limit)
 
     @server.strict_tool
+    def inspect_ordered_offline_job_eng_requirements(
+        planar_operation_id: DraftingId, plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest,
+        source_order: Annotated[list[Literal["saved_planar", "reviewed_pair"]], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt, review_hash: ProjectRecipeDigest,
+    ) -> dict[str, Any]:
+        """只列当前三道独立原动作的 ENG 格式及转接缺证，不合并、不写出或授权设备。"""
+        return call("inspect_ordered_offline_job_eng_requirements", planar_operation_id=planar_operation_id,
+                    plan_id=plan_id, name=name, record_hash=record_hash, source_order=source_order,
+                    document_id=document_id, expected_revision=expected_revision, review_hash=review_hash)
+
+    @server.strict_tool
     def inspect_eng_write_preflight(operation_ids: list[StrictStr], document_id: StrictStr,
                                     expected_revision: NonNegativeInt) -> dict[str, Any]:
         """只读列出已存当前工序尚缺的 ENG 写出证据，保持工程顺序。该入口不能写出文件。"""

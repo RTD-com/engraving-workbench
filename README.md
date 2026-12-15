@@ -160,6 +160,8 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 [S23：ENG 写出前置检查](docs/s23-eng-write-preflight.md)通过 Commands/MCP 复核明确选定的已存二维或浮雕工序，按真实来源列出未证实的格式、运动和设备兼容要求。本阶段不写出 ENG。 [临时两道配方也可单独诊断缺项](docs/s23-eng-write-preflight.md#临时两道配方只读诊断)：区分已有离线预览、临时来源不可写，以及尚缺的文件和控制器证据。桌面在「加工 → 两道离线配方复核…」试算两道后，可点[「查看 ENG 写出缺项…」](docs/s23-eng-write-preflight.md#桌面查看两道配方的写出缺项)；该页不会保存工序或生成文件。
 
+[S23：三道顺序复核的格式与转接缺证](docs/s23-eng-write-preflight.md#已存二维与已核双道的顺序复核缺证)按当前 S14 摘要报告各道真正的真弧、深度、虚拟横移和相邻原动作位置。各道坐标仍独立，不把两处未知转接或相同声明当作机械验证；不会输出 ENG。
+
 [S24：ENG 参考只读对照](docs/s24-eng-reference-compare.md)可在「加工 → 对照 ENG 参考记录…」按明确工件坐标和顺序逐条核对参考块的实际字节、位置、真弧与刀具观测；Commands/MCP 共用比较，不写出或推定设备动作。
 
 [S28：对象候选与明确确认](docs/s28-selection-candidates.md)可从「编辑 → 查找和确认候选对象…」按稳定 ID、图层、类型、用途或分组筛选。画布用橙色外框标出当前页可选项，只有勾选并确认才更新与 Commands/MCP 共用的原生选区。唯一项也不自选；改条件、工程或选区会清除旧候选。

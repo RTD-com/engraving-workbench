@@ -118,6 +118,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "get_machining_setup", "preview_machining_setup", "commit_machining_setup",
     "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath",
     "inspect_ordered_offline_job", "read_ordered_offline_job_steps",
+    "inspect_ordered_offline_job_eng_requirements",
 } | TRACE_TOOLS
 
 
@@ -4594,6 +4595,22 @@ class Commands:
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "动作页形成期间原工程已变化，不返回旧页。")
         return page
+
+    def inspect_ordered_offline_job_eng_requirements(
+        self, planar_operation_id: str, plan_id: str, name: str, record_hash: str, source_order: list[str],
+        document_id: str, expected_revision: int, review_hash: str,
+    ) -> dict:
+        """Describe missing evidence for three real lanes, not a writable CAM or ENG selection."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if not ordered_job_review.valid_digest(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供当前 S14 三道顺序复核的完整摘要。")
+        frozen = self._ordered_offline_job(planar_operation_id, plan_id, name, record_hash, source_order,
+                                           document_id, expected_revision)
+        result = eng_write_preflight.describe_ordered_job(document_id, expected_revision, review_hash, frozen)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "三道证据诊断期间原工程已变化，不返回旧报告。")
+        return result
 
     def _eng_write_preflight(self, operation_ids: list[str], document_id: str,
                               expected_revision: int) -> eng_write_preflight.Snapshot:
