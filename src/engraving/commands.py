@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from .trace_session import TraceSession
 
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
-FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview"}
+FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "measure_bounds",
     "create_line", "create_circle", "create_polyline", "move_entities", "undo", "redo",
@@ -62,6 +62,13 @@ class Commands:
         from .relief import heightfield
 
         return heightfield(Path(path), width_mm, height_mm, z_min_mm, z_max_mm)
+
+    def relief_section(self, path: Path | str, width_mm, height_mm, z_min_mm, z_max_mm,
+                       start_mm, end_mm, sample_count: int = 51) -> dict:
+        from .relief import line_section
+
+        field = self.relief_preview(path, width_mm, height_mm, z_min_mm, z_max_mm)
+        return line_section(field, start_mm, end_mm, sample_count)
 
     def get_document(self) -> dict:
         doc = self.document
