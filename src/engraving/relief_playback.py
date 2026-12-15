@@ -36,6 +36,15 @@ class PointState:
         return ("lowered" if self.z_mm < 0 else "contact_only"
                 if self.first_contact_action_index is not None else "unreached")
 
+    def after_contact(self, depth, action_index):
+        contact = action_index if self.first_contact_action_index is None else self.first_contact_action_index
+        z = relief_finishing._up(depth)
+        if z < self.z_mm:
+            return PointState(z, contact, action_index)
+        if self.first_contact_action_index is None:
+            return PointState(self.z_mm, contact, self.last_lowering_action_index)
+        return self
+
     def report(self, index, x_axis, y_axis):
         iy, ix = divmod(index, len(x_axis))
         return {"index": index, "x_index": ix, "y_index": iy, "xy_mm": [float(x_axis[ix]), float(y_axis[iy])],
@@ -333,13 +342,7 @@ class _Raster:
                 if depth is None:
                     continue
                 index = iy * nx + ix
-                old = self.states[index]
-                contact = action_index if old.first_contact_action_index is None else old.first_contact_action_index
-                z = relief_finishing._up(depth)
-                if z < old.z_mm:
-                    self.states[index] = PointState(z, contact, action_index)
-                elif old.first_contact_action_index is None:
-                    self.states[index] = PointState(old.z_mm, contact, old.last_lowering_action_index)
+                self.states[index] = self.states[index].after_contact(depth, action_index)
         return True
 
     def finish_layer(self, stage_id, stage_kind, layer_index, first, last):

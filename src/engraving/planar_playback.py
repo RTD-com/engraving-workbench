@@ -1,4 +1,4 @@
-"""Nominal flat-end point playback for one saved S14 planar operation."""
+"""Nominal flat-end point playback for one explicit S14 planar path."""
 
 from dataclasses import dataclass
 from fractions import Fraction as F
@@ -6,9 +6,11 @@ from math import isfinite
 
 from . import cam, relief_playback as shared, toolpath_model
 from .arc_point_sweep import ArcSweep
+from .document import WorkbenchError
 
 SCOPE = "offline_saved_planar_point_playback"
 MAX_LAYERS = shared._MAX_LAYER_FRAMES
+MAX_PROBE_POINTS = 64
 type Box = tuple[F, F, F, F]
 
 
@@ -93,11 +95,11 @@ def _reject(source, index, step, reason, code="INVALID_PLANAR_PLAYBACK_PATH"):
                                      f" · 工件 XYZ {(a, b)}：{reason}", location, reason)
 
 
-def _validate(source, allowance, bottom, safe):
+def _validate(source, allowance, bottom, safe, *, source_kind="computed_offline_preview"):
     """Validate all actions before returning any frame, including frame zero."""
     if not 1 <= len(source.steps) <= toolpath_model.MAX_STEPS:
-        _reject(source, None, None, "保存动作数无效。")
-    if (source.operation.source.kind != "computed_offline_preview"
+        _reject(source, None, None, "保存动作数无效。" if source_kind == "computed_offline_preview" else "试算动作数无效。")
+    if (source.operation.source.kind != source_kind
             or source.operation.source.record_id != source.operation_id):
         _reject(source, None, None, "仅支持该工序计算的 S14 路径，不接受外部或未绑定来源。")
     left, low, right, high = allowance
@@ -187,11 +189,12 @@ def _validate(source, allowance, bottom, safe):
     return layers
 
 
-def build(source: Source, spacing: tuple[float, float]) -> PlanarPlaybackSnapshot:
+def _setup(source: Source, *, saved: bool):
     frame = source.operation.frame.as_dict()
+    label = "已保存" if saved else "离线试算"
     if (source.operation.tool.kind != "flat_end" or frame["z_zero"] != "stock_top"
             or frame["xy_axes"] != "drawing_xy_aligned"):
-        _reject(source, None, None, "只接受明确料顶和同向工件坐标的已保存平底刀工序。",
+        _reject(source, None, None, f"只接受明确料顶和同向工件坐标的{label}平底刀工序。",
                 "UNSUPPORTED_PLANAR_PLAYBACK_SETUP")
     try:
         values = (*source.bounds, source.stock_thickness_mm, source.safety_z_mm, source.operation.tool.diameter_mm)
@@ -199,13 +202,23 @@ def build(source: Source, spacing: tuple[float, float]) -> PlanarPlaybackSnapsho
             raise ValueError
         left, low, right, high, thickness, safe, diameter = map(F, values)
     except (TypeError, ValueError, OverflowError):
-        _reject(source, None, None, "已保存的毛坯边界、厚度、平底刀或虚拟安全高度无效。")
+        _reject(source, None, None, f"{label}的毛坯边界、厚度、平底刀或虚拟安全高度无效。")
     radius = diameter / 2
     if not (thickness > 0 and safe > 0 and radius > 0 and left + radius <= right - radius
             and low + radius <= high - radius):
-        _reject(source, None, None, "已保存的毛坯边界、厚度、平底刀或虚拟安全高度无效。")
-    raster = shared._Raster.create((left, low, right, high), spacing)
-    layers = _validate(source, (left + radius, low + radius, right - radius, high - radius), -thickness, safe)
+        _reject(source, None, None, f"{label}的毛坯边界、厚度、平底刀或虚拟安全高度无效。")
+    return (left, low, right, high), radius, -thickness, safe
+
+
+def _allowance(bounds, radius):
+    left, low, right, high = bounds
+    return left + radius, low + radius, right - radius, high - radius
+
+
+def build(source: Source, spacing: tuple[float, float]) -> PlanarPlaybackSnapshot:
+    bounds, radius, bottom, safe = _setup(source, saved=True)
+    raster = shared._Raster.create(bounds, spacing)
+    layers = _validate(source, _allowance(bounds, radius), bottom, safe)
     for index, layer in enumerate(layers):
         for move in layer:
             if move.step.motion not in ("approach", "cut"):
@@ -219,3 +232,61 @@ def build(source: Source, spacing: tuple[float, float]) -> PlanarPlaybackSnapsho
                                    "frames": [frame.report() for frame in raster.frames]})
     return PlanarPlaybackSnapshot(digest, spacing, source.bounds, raster.x_axis, raster.y_axis,
                                   tuple(raster.frames), raster.checks, source)
+
+
+def probe_coordinates(raw):
+    """Accept only literal distinct workpiece XY points; no automatic grid/origin."""
+    if type(raw) is not list or not 1 <= len(raw) <= MAX_PROBE_POINTS:
+        raise WorkbenchError("INVALID_ARGUMENT", f"须明确给出 1 至 {MAX_PROBE_POINTS} 个不重复工件 XY 样点。")
+    points = []
+    for index, pair in enumerate(raw):
+        try:
+            if (type(pair) is not list or len(pair) != 2
+                    or any(type(n) not in (int, float) or not isfinite(n) for n in pair)):
+                raise ValueError
+            points.append(tuple(float(n) if n else 0.0 for n in pair))
+        except (ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", f"第 {index+1} 个样点须为两个可表示的有限毫米值。") from error
+    if len(set(points)) != len(points):
+        raise WorkbenchError("INVALID_ARGUMENT", "样点的实际工件坐标不能重复。")
+    return tuple(points)
+
+
+def probe_recipe(source: Source, points):
+    """Sample a digest-checked temporary recipe in work coordinates using S22."""
+    bounds, radius, bottom, safe = _setup(source, saved=False)
+    left, low, right, high = bounds
+    actual = tuple(tuple(map(F, xy)) for xy in points)
+    for index, (x, y) in enumerate(actual):
+        if not (left <= x <= right and low <= y <= high):
+            raise WorkbenchError("PLANAR_PROBE_OUTSIDE_STOCK", f"第 {index+1} 个样点不在声明的毛坯边界内。")
+    layers = _validate(source, _allowance(bounds, radius), bottom, safe, source_kind=toolpath_model.OFFLINE_RECIPE_SOURCE)
+    # This sparse check is bounded before producing frames, even if only a
+    # small number of the requested points lie near a given cutting action.
+    occupied = tuple(tuple(move for move in layer if move.step.motion in ("approach", "cut"))
+                     for layer in layers)
+    checks = len(points) * sum(map(len, occupied))
+    if checks > shared.MAX_POINT_TESTS:
+        raise WorkbenchError("RELIEF_PLAYBACK_LIMIT", "离线样点与切削动作的检查量超限；请减少明确样点。")
+    states = [shared.PointState()] * len(points)
+    frames = []
+
+    def record(layer_index, first, last):
+        frame = shared.Frame(len(frames), None, None, layer_index, first, last, tuple(states))
+        frames.append(frame.report() | {
+            "samples": [{"index": i, "xy_mm": list(points[i]), "status": row.status, "z_mm": row.z_mm,
+                         "first_contact_action_index": row.first_contact_action_index,
+                         "last_lowering_action_index": row.last_lowering_action_index}
+                        for i, row in enumerate(frame.points)],
+        })
+
+    record(None, None, None)
+    rr = radius * radius
+    for i, (motions, cuts) in enumerate(zip(layers, occupied, strict=True)):
+        for move in cuts:
+            for index, (x, y) in enumerate(actual):
+                depth = move.depth_at(x, y, rr, radius)
+                if depth is not None:
+                    states[index] = states[index].after_contact(depth, move.index)
+        record(i, motions[0].index, motions[-1].index)
+    return {"point_action_checks": checks, "frame_count": len(frames), "frames": frames}

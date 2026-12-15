@@ -95,7 +95,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours", "preview_engraving_intent",
     "inspect_engraving_recipe", "preview_engraving_recipe_toolpath", "inspect_engraving_region",
     "inspect_engraving_linear_island_clearance", "inspect_engraving_round_island_clearance",
-    "inspect_engraving_region_recipe", "preview_engraving_region_toolpath",
+    "inspect_engraving_region_recipe", "preview_engraving_region_toolpath", "inspect_engraving_region_preview_points",
     "preview_engraving_recipe_pair",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
@@ -3241,6 +3241,49 @@ class Commands:
             "s14_model_hash": report["model_hash"], "verification": preview["verification"],
             "pocket_id": pocket_id, "island_ids": list(island_ids), "machine_ready": False,
         }
+
+    def inspect_engraving_region_preview_points(
+        self, assignments: list[dict], draft_hash: str, pocket_id: str, island_ids: list[str],
+        region_hash: str, recipe: dict, recipe_hash: str, model_hash: str, points_work_xy_mm: list[list[float]],
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Nominal S22 probes for a particular current dual-rectangle S18 preview, without saving it."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(0, 1, model_hash)
+        if model_hash is None:
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前双矩形岛刀路预览的模型摘要。")
+        if type(recipe) is not dict or recipe.get("mode") != pocket_rectangular_island.PAIR_MODE:
+            raise WorkbenchError("UNSUPPORTED_PLANAR_PROBE_RECIPE", "样点复核仅支持当前双矩形岛离线配方。")
+        if type(island_ids) is not list or len(island_ids) != 2:
+            raise WorkbenchError("INVALID_ARGUMENT", "样点复核须明确提供原有序的两个矩形岛 ID。")
+        points = planar_playback.probe_coordinates(points_work_xy_mm)
+        operation, report = self._engraving_region_toolpath_snapshot(
+            assignments, draft_hash, pocket_id, island_ids, region_hash, recipe, recipe_hash, document_id, expected_revision,
+        )
+        if model_hash != report["model_hash"]:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原工件坐标、配方或预览已变化，请先读取当前刀路摘要。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "样点复核期间图纸已变化，不返回任何帧。")
+        stock = report["stock"]
+        source = planar_playback.Source(document_id, expected_revision, model_hash, operation,
+                                        stock["stock_id"], tuple(stock["bounds_work_mm"]), stock["thickness_mm"],
+                                        report["parameters"]["safety_z_mm"])
+        result = {
+            "scope": "offline_engraving_region_point_probe", "schema_version": 1, "units": "mm",
+            "document_id": document_id, "revision": expected_revision, "operation_id": operation.operation_id,
+            "draft_hash": draft_hash, "region_hash": region_hash, "recipe_hash": recipe_hash,
+            "source_model_hash": model_hash, "source": report["source"], "verification": report["verification"],
+            "pocket_id": pocket_id, "island_ids": list(island_ids), "stock": source.stock(),
+            "tool": report["tool"], "frame": report["frame"],
+            "safety_z_mm": source.safety_z_mm, "point_count": len(points),
+            "model": "conservative_nominal_flat_end_point_samples", "coverage_verified": False,
+            "physical_verified": False, "machine_ready": False,
+            **planar_playback.probe_recipe(source, points),
+        }
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "样点复核期间图纸已变化，不返回任何帧。")
+        return result | {"probe_hash": cam.canonical_digest(result)}
 
     def preview_engraving_recipe_pair(self, assignments: list[dict], draft_hash: str, operations: list[dict],
                                       document_id: str, expected_revision: int, *, operation_index=0,

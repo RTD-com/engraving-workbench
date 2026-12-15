@@ -37,6 +37,7 @@ from .mixed_v_groove_width_check import MAX_WIDTH_CHECKS, MAX_WIDTH_TOLERANCE_MM
 from .part_measurements import (
     MAX_ENTITY_ID_LENGTH, MAX_LENGTH_MM, MAX_MEASUREMENT_CHECKS, MAX_TOLERANCE_MM, MIN_LENGTH_MM, MeasurementKind,
 )
+from .planar_playback import MAX_PROBE_POINTS
 from .precision import AlignMode, SnapKind
 from .relief import MAX_BATCH_LEVELS
 
@@ -1669,6 +1670,22 @@ def make_server(workspace: Path) -> MCPServer:
                     pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,
                     recipe_hash=recipe_hash, document_id=document_id, expected_revision=expected_revision,
                     offset=offset, limit=limit, model_hash=model_hash)
+
+    @server.strict_tool
+    def inspect_engraving_region_preview_points(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId,
+        island_ids: Annotated[list[DraftingId], Field(min_length=2, max_length=2)],
+        region_hash: StrictStr, recipe: dict[str, Any], recipe_hash: StrictStr, model_hash: StrictStr,
+        points_work_xy_mm: Annotated[list[DraftingXY], Field(min_length=1, max_length=MAX_PROBE_POINTS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """以当前双矩形岛刀路摘要复核明确的工件 XY 样点；逐层名义点，不保存或操作设备。"""
+        return call("inspect_engraving_region_preview_points",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,
+                    recipe_hash=recipe_hash, model_hash=model_hash, points_work_xy_mm=points_work_xy_mm,
+                    document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
     def inspect_engraving_recipe(
