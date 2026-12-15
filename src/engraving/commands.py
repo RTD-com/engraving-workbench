@@ -733,11 +733,18 @@ class Commands:
             self, grid_id: str, spec: dict, keepout_work_mm: list[float], document_id: str, expected_revision: int,
             plan_hash: str, request_id: str) -> dict:
         """Confirm this exact current S20 keep-out trial as declarations in project memory only."""
+        return self._confirm_keepout_relief_recipe(grid_id, spec, keepout_work_mm, document_id, expected_revision,
+                                                  plan_hash, request_id)
+
+    def _confirm_keepout_relief_recipe(self, grid_id, spec, keepout_work_mm, document_id, expected_revision,
+                                       plan_hash, request_id, *, still_current=None):
         return self._commit_relief_recipe(KeepoutReliefOperation, grid_id, spec, document_id, expected_revision,
-                                          plan_hash, request_id, keepout_work_mm=keepout_work_mm)
+                                          plan_hash, request_id, keepout_work_mm=keepout_work_mm,
+                                          still_current=still_current)
 
     def _commit_relief_recipe(self, operation_type, grid_id, spec, document_id, expected_revision,
-                               plan_hash, request_id, corner_cutout_work_mm=None, *, keepout_work_mm=None):
+                               plan_hash, request_id, corner_cutout_work_mm=None, *, keepout_work_mm=None,
+                               still_current=None):
         doc = self._check(document_id)
         if (type(request_id) is not str or not 1 <= len(request_id) <= 128 or not request_id.strip()
                 or type(expected_revision) is not int or expected_revision < 0):
@@ -779,7 +786,9 @@ class Commands:
             raise WorkbenchError("PREVIEW_MISMATCH", "网格或浮雕配方已变化，请重新预览并确认。")
         args = (uuid4().hex, request_id, plan_hash, relief_job.source_hash(grid), grid_id, settings, request_hash, request_hash)
         if keepout is not None:
-            if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            # The desktop can retire its own confirmation without editing the project (e.g. hide/show).
+            if ((still_current is not None and not still_current())
+                    or self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing):
                 raise WorkbenchError("STALE_DOCUMENT", "矩形保留框确认期间工程已变化。")
             operation = KeepoutReliefOperation(*args, keepout_work_mm=keepout)
         elif corner is not None:
@@ -1009,12 +1018,17 @@ class Commands:
 
     def cam_refresh_relief_process_rectangular_keepout_commit(
             self, operation_id: str, *, document_id: str, expected_revision: int, refresh_hash: str) -> dict:
+        return self._confirm_keepout_relief_refresh(operation_id, document_id, expected_revision, refresh_hash)
+
+    def _confirm_keepout_relief_refresh(self, operation_id, document_id, expected_revision, refresh_hash, *,
+                                        still_current=None):
         self._require_relief_hash(refresh_hash)
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         _, operation, updated, _, _, digest = self._refresh_saved_relief(
             operation_id, None, document_id, expected_revision, expected_type=KeepoutReliefOperation)
-        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+        if ((still_current is not None and not still_current())
+                or self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing):
             raise WorkbenchError("STALE_DOCUMENT", "保留框重算确认期间工程已变化。")
         return self._apply_relief_refresh(doc, operation, updated, digest, refresh_hash)
 

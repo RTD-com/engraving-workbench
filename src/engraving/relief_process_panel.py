@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 import json
 from uuid import uuid4
 
-from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -13,10 +13,10 @@ from shiboken6 import isValid
 
 from . import relief_job
 from .cam_operation_panel import operation_status_text
-from .document import LReliefOperation, WorkbenchError
+from .document import KeepoutReliefOperation, LReliefOperation, ReliefOperation, WorkbenchError
 from .relief_finishing import (
-    KEEP_OUT_SCOPE as KEEP_OUT_FINISHING_SCOPE, KEEP_OUT_WITNESS_NAMES, L_SCOPE as L_FINISHING_SCOPE,
-    SCOPE as RECTANGULAR_FINISHING_SCOPE,
+    KEEP_OUT_SCOPE as KEEP_OUT_FINISHING_SCOPE, KEEP_OUT_VERIFICATION, KEEP_OUT_WITNESS_NAMES,
+    L_SCOPE as L_FINISHING_SCOPE, SCOPE as RECTANGULAR_FINISHING_SCOPE,
 )
 from .relief_finishing_panel import (
     ResidualPlot, _CUTOUT_FIELDS, _FIELDS, _KEEPOUT_FIELDS, _KEEPOUT_HINT, _KEEPOUT_TITLE, _ORTHOGONAL_L, _RECTANGLE,
@@ -30,6 +30,7 @@ MENU_TITLE = "浮雕粗精分层预览…"
 DIALOG_TITLE = "浮雕粗精分层预览"
 SAVED_TITLE = "保存的浮雕工序（只读）"
 SAVED_L_TITLE = "保存的 L 形浮雕工序（只读）"
+SAVED_KEEPOUT_TITLE = "保存的矩形保留框浮雕工序（只读）"
 PAGE_SIZE = 25
 _PHASES = {"rough": "粗加工", "finish": "精加工"}
 _MOTIONS = {"approach": "垂直进入", "cut": "切削预览", "retract": "虚拟抬刀", "connect": "虚拟横移"}
@@ -40,6 +41,8 @@ def _xyz(values):
 
 
 class ProcessReview(QWidget):
+    keepout_invalidated = Signal()
+
     def __init__(self, is_current):
         super().__init__(objectName="reliefProcessReview")
         self._is_current = is_current
@@ -115,7 +118,8 @@ class ProcessReview(QWidget):
         for control in (self.layers, self.previous, self.next):
             control.setEnabled(False)
 
-    def show_snapshot(self, snapshot: ProcessSnapshot | SavedReliefSnapshot, *, keepout_layers=None):
+    def show_snapshot(self, snapshot: ProcessSnapshot | SavedReliefSnapshot, *, keepout_layers=None,
+                      keepout_refresh=False):
         if not self._is_current():
             return
         self.clear()
@@ -139,21 +143,24 @@ class ProcessReview(QWidget):
         self.layers.setEnabled(self.layers.count() > 1)
         l_trial = first["scope"] == L_SCOPE
         l_saved = first["scope"] == relief_job.L_SAVED_SCOPE
-        keepout_trial = bool(self._keepout_layers) and first["scope"] == KEEP_OUT_SCOPE
+        keepout_review = bool(self._keepout_layers) and first["scope"] in (KEEP_OUT_SCOPE, relief_job.KEEP_OUT_SAVED_SCOPE)
+        keepout_saved = first["scope"] == relief_job.KEEP_OUT_SAVED_SCOPE
         prefix = ("L 形加工域只读试算 · " if l_trial else "已存 L 形工序只读复核 · " if l_saved else "")
         if prefix:
             prefix += "两条原臂均有已核的实际切段。缺角未评估。"
-        if keepout_trial:
-            prefix = "矩形保留框已排除、未评估 · 无保存或刷新入口 · "
+        if keepout_review:
+            title = ("已存矩形保留框工序只读复核" if keepout_saved else "原矩形保留框重算候选（尚未更新）"
+                     if keepout_refresh else "矩形保留框粗精试算")
+            prefix = f"{title} · 保留框已排除、未评估 · "
         self.summary.setText(prefix + " → ".join(summaries) + f"。共 {first['step_count']} 个动作。")
-        if l_trial or l_saved or keepout_trial:
-            saved_identity = f"\n已存工序读取摘要 {first['plan_hash']}" if l_saved else ""
+        if l_trial or l_saved or keepout_review:
+            saved_identity = f"\n已存工序读取摘要 {first['plan_hash']}" if l_saved or keepout_saved else ""
             self.summary.setToolTip(f"修订 {first['revision']} · 网格 {first['grid_id']}\n"
                                     f"边界 {first['boundary_id']}\n"
                                     f"S19 来源摘要 {first['source_plan_hash']}\n"
                                     f"S20 分层摘要 {first.get('preview_plan_hash', first['plan_hash'])}{saved_identity}")
         self._draw(first)
-        if keepout_trial:
+        if keepout_review:
             self._show_keepout_layer()
             self.keepout_panel.show()
 
@@ -164,26 +171,37 @@ class ProcessReview(QWidget):
         if (not isValid(self) or generation != self._generation
                 or self.snapshot is not snapshot or not self._is_current()):
             return None
-        if isinstance(snapshot, ProcessSnapshot) and snapshot.source.scope == KEEP_OUT_FINISHING_SCOPE:
-            source = snapshot.source
+        process = snapshot.preview if isinstance(snapshot, SavedReliefSnapshot) else snapshot
+        if process.source.scope == KEEP_OUT_FINISHING_SCOPE:
+            source = process.source
             limit = offset + PAGE_SIZE
-            expected = {"scope": KEEP_OUT_SCOPE, "document_id": source.document_id, "revision": source.revision,
+            expected = {"scope": KEEP_OUT_SCOPE, "units": "mm", "document_id": source.document_id,
+                        "revision": source.revision,
                         "grid_id": source.grid_id, "boundary_id": source.boundary_id,
-                        "source_plan_hash": source.plan_hash, "plan_hash": snapshot.plan_hash, "offset": offset,
-                        "stages": [stage.report() for stage in snapshot.stages], "step_count": len(snapshot.steps),
+                        "source_plan_hash": source.plan_hash, "plan_hash": process.plan_hash, "offset": offset,
+                        "setup": source.parameters, "source_scope": source.scope, "connection": CONNECTION,
+                        "boundary_verification": KEEP_OUT_VERIFICATION, "physical_verified": False,
+                        "coverage_verified": False, "machine_ready": False, "writes_files": False,
+                        "source_keepout_witness_action_indices": dict(zip(
+                            KEEP_OUT_WITNESS_NAMES, source.keepout_witnesses, strict=True)),
+                        "stages": [stage.report() for stage in process.stages], "step_count": len(process.steps),
                         "next_offset": limit if limit < len(snapshot.steps) else None,
                         "steps": [row.report(i, source.grid_id, source.boundary_id)
-                                  for i, row in enumerate(snapshot.steps[offset:limit], offset)]}
+                                  for i, row in enumerate(process.steps[offset:limit], offset)]}
+            if isinstance(snapshot, SavedReliefSnapshot):
+                expected.update(scope=relief_job.KEEP_OUT_SAVED_SCOPE, operation_id=snapshot.operation_id,
+                                preview_plan_hash=process.plan_hash, plan_hash=snapshot.plan_hash)
             if not isinstance(page, dict) or any(page.get(key) != value for key, value in expected.items()):
                 self.clear()
                 self.summary.setText("PREVIEW_MISMATCH：保留框动作页不属于本次冻结的真实层与动作。")
+                self.keepout_invalidated.emit()
                 return None
         return page
 
     def _show_keepout_layer(self, start=None):
         if not self._keepout_layers or self.snapshot is None:
             return
-        snapshot = self.snapshot
+        snapshot = self.snapshot.preview if isinstance(self.snapshot, SavedReliefSnapshot) else self.snapshot
         self._keepout_actions = {}
         details = "淡紫色虚线框为保留区，已排除、未评估。明确选择工序层才绘制该层切段。"
         rows = ()
@@ -325,6 +343,7 @@ class _ReliefDraft:
     snapshot: ProcessSnapshot
     request_id: str
     corner: tuple[float, float, float, float] | None
+    keepout: tuple[float, float, float, float] | None
 
 
 def _ownership(window, dialog, clear, review, *controls):
@@ -478,18 +497,27 @@ def open_relief_process(window):
     save_l.setToolTip("仅确认当前 L 形配方，加入工程内存。可撤销；请另行保存工程文件。")
     save_l.setEnabled(False)
     save_l.hide()
+    save_keepout = _button(buttons, "reliefProcessSaveKeepout", "保存为矩形保留框浮雕工序")
+    save_keepout.setToolTip("仅确认当前保留框与粗精配方，加入工程内存。可撤销；请另行保存工程文件。")
+    save_keepout.setEnabled(False)
+    save_keepout.hide()
+    saves = {_RECTANGLE: save, _ORTHOGONAL_L: save_l, _RECTANGULAR_KEEPOUT: save_keepout}
     buttons.rejected.connect(dialog.reject)
     layout.addWidget(buttons)
     pending: _ReliefDraft | None = None
     generation = 0
     running = False
 
-    def clear(*_):
-        nonlocal pending, generation
-        generation += 1
+    def cancel_save():
+        nonlocal pending
         pending = None
-        save.setEnabled(False)
-        save_l.setEnabled(False)
+        for button in saves.values():
+            button.setEnabled(False)
+
+    def clear(*_):
+        nonlocal generation
+        generation += 1
+        cancel_save()
         review.clear()
         error.clear()
 
@@ -500,8 +528,8 @@ def open_relief_process(window):
                 entry.clear()
         cutout_widgets.setVisible(mode.currentData() == _ORTHOGONAL_L)
         keepout_widgets.setVisible(mode.currentData() == _RECTANGULAR_KEEPOUT)
-        save.setVisible(mode.currentData() == _RECTANGLE)
-        save_l.setVisible(mode.currentData() == _ORTHOGONAL_L)
+        for key, button in saves.items():
+            button.setVisible(mode.currentData() == key)
 
     def calculate():
         nonlocal pending, running
@@ -530,7 +558,7 @@ def open_relief_process(window):
             if not enabled:
                 raise ValueError("请明确勾选至少一道粗加工或精加工工序。")
             spec = {"setup": _settings(fields, strict_mm=domain != _RECTANGLE), "connection": CONNECTION, "stages": enabled}
-            corner = keepout_layers = None
+            corner = keepout = keepout_layers = None
             if keepout_trial:
                 keepout = _keepout_inputs(keepout_fields)
                 snapshot = commands._relief_process_keepout_snapshot(grid_id, spec, keepout, **guard)
@@ -550,12 +578,12 @@ def open_relief_process(window):
             if not may_show():
                 return
             review.show_snapshot(snapshot, keepout_layers=keepout_layers)
-            if may_show():
-                if not keepout_trial:
-                    pending = _ReliefDraft(grid_id, json.dumps(spec, allow_nan=False), snapshot, uuid4().hex,
-                                           None if corner is None else tuple(corner))
-                    (save_l if l_trial else save).setEnabled(True)
-            elif isValid(review):
+            if may_show() and review.snapshot is snapshot:
+                pending = _ReliefDraft(grid_id, json.dumps(spec, allow_nan=False), snapshot, uuid4().hex,
+                                       None if corner is None else tuple(corner),
+                                       None if keepout is None else tuple(keepout))
+                saves[domain].setEnabled(True)
+            elif not may_show() and isValid(review):
                 review.clear()
         except (WorkbenchError, ValueError, OverflowError) as issue:
             if may_show():
@@ -568,11 +596,14 @@ def open_relief_process(window):
     def save_confirmed(domain):
         nonlocal running
         is_l = domain == _ORTHOGONAL_L
-        button = save_l if is_l else save
-        source_scope = L_FINISHING_SCOPE if is_l else RECTANGULAR_FINISHING_SCOPE
+        is_keepout = domain == _RECTANGULAR_KEEPOUT
+        button = saves[domain]
+        source_scope = (KEEP_OUT_FINISHING_SCOPE if is_keepout else
+                        L_FINISHING_SCOPE if is_l else RECTANGULAR_FINISHING_SCOPE)
         if (running or not is_active() or mode.currentData() != domain or pending is None
                 or not button.isEnabled() or not button.isVisible() or review.snapshot is not pending.snapshot
-                or pending.snapshot.source.scope != source_scope or (pending.corner is not None) != is_l):
+                or pending.snapshot.source.scope != source_scope or (pending.corner is not None) != is_l
+                or (pending.keepout is not None) != is_keepout):
             return
         draft = pending
         ticket = generation + 1
@@ -587,7 +618,14 @@ def open_relief_process(window):
                 return
             spec = json.loads(draft.parameters_json)
             key = {"plan_hash": draft.snapshot.plan_hash, "request_id": draft.request_id}
-            if is_l:
+            if is_keepout:
+                keepout = list(draft.keepout)
+                _require_keepout_snapshot(commands, draft.snapshot, draft.grid_id, spec, keepout, guard)
+                if not may_confirm():
+                    return
+                commands._confirm_keepout_relief_recipe(draft.grid_id, spec, keepout, **guard, **key,
+                                                        still_current=may_confirm)
+            elif is_l:
                 corner = list(draft.corner)
                 _require_l_snapshot(commands, draft.snapshot, draft.grid_id, spec, corner, guard)
                 if not may_confirm():
@@ -603,10 +641,11 @@ def open_relief_process(window):
             running = False
         if window._operation_form is dialog:
             dialog.accept()
-            title = "L 形浮雕配方" if is_l else "浮雕配方"
+            title = "矩形保留框浮雕配方" if is_keepout else "L 形浮雕配方" if is_l else "浮雕配方"
             window.status.setText(f"已将{title}加入当前工程，可撤销；请另行保存工程文件。")
 
-    _ownership(window, dialog, clear, review, error, preview, save, save_l)
+    _ownership(window, dialog, clear, review, error, preview, *saves.values())
+    review.keepout_invalidated.connect(cancel_save)
     picker.currentIndexChanged.connect(clear)
     mode.currentIndexChanged.connect(change_boundary)
     for entry in (*fields.values(), *cutout.values(), *keepout_fields.values()):
@@ -617,8 +656,8 @@ def open_relief_process(window):
             if entry is not None:
                 entry.textChanged.connect(clear)
     preview.clicked.connect(calculate)
-    save.clicked.connect(lambda checked=False: save_confirmed(_RECTANGLE))
-    save_l.clicked.connect(lambda checked=False: save_confirmed(_ORTHOGONAL_L))
+    for key, button in saves.items():
+        button.clicked.connect(lambda checked=False, domain=key: save_confirmed(domain))
     dialog.open()
 
 _SAVED_REASONS = {
@@ -630,27 +669,39 @@ _SAVED_REASONS = {
 
 def open_saved_relief_process(window, row, guard):
     """Open the selected stored rectangular relief, never an L or planar overlay."""
-    return _open_saved_process(window, row, guard, l_boundary=False)
+    return _open_saved_process(window, row, guard, operation_type=ReliefOperation)
 
 
 def open_saved_l_relief_process(window, row, guard):
     """The explicit L action shares the table and the original typed S21 solver."""
-    return _open_saved_process(window, row, guard, l_boundary=True)
+    return _open_saved_process(window, row, guard, operation_type=LReliefOperation)
 
 
-def _open_saved_process(window, row, guard, *, l_boundary):
+def open_saved_keepout_relief_process(window, row, guard):
+    """Review a saved closed keepout with the same frozen process, not a planar preview."""
+    return _open_saved_process(window, row, guard, operation_type=KeepoutReliefOperation)
+
+
+def _open_saved_process(window, row, guard, *, operation_type):
     commands = window.commands
-    expected_kind = relief_job.L_KIND if l_boundary else KIND
+    l_boundary = operation_type is LReliefOperation
+    keepout = operation_type is KeepoutReliefOperation
+    expected_kind = relief_job.KEEP_OUT_KIND if keepout else relief_job.L_KIND if l_boundary else KIND
     if row["kind"] != expected_kind or commands.guard() != guard:
         return
     doc = commands.document
     drawing = doc.drawing
     operation_id = row["operation_id"]
     operation = next((item for item in drawing.cam_operations if item.id == operation_id), None)
-    if l_boundary and (type(operation) is not LReliefOperation or operation.grid_id != row["grid_id"]
-                       or list(operation.corner_cutout_work_mm) != row["corner_cutout_work_mm"]):
+    if type(operation) is not operation_type or operation.grid_id != row["grid_id"]:
         return
-    widgets = window._command_form(SAVED_L_TITLE if l_boundary else SAVED_TITLE)
+    if l_boundary and list(operation.corner_cutout_work_mm) != row["corner_cutout_work_mm"]:
+        return
+    if keepout and (list(operation.keepout_work_mm) != row["keepout_work_mm"]
+                    or json.loads(operation.settings_json) != row["parameters"] or operation.enabled != row["enabled"]):
+        return
+    title = SAVED_KEEPOUT_TITLE if keepout else SAVED_L_TITLE if l_boundary else SAVED_TITLE
+    widgets = window._command_form(title)
     if widgets is None:
         return
     dialog, layout, form = widgets
@@ -659,17 +710,21 @@ def _open_saved_process(window, row, guard, *, l_boundary):
     form.addRow("原高度网格 ID", _text("reliefProcessSavedGrid", row["grid_id"]))
     if l_boundary:
         form.addRow("原工件缺角 (mm)", _text("reliefProcessSavedCorner", _xyz(row["corner_cutout_work_mm"])))
+    if keepout:
+        form.addRow("原闭保留框 (左, 下, 右, 上 · 工件 mm)",
+                    _text("reliefProcessSavedKeepout", _xyz(row["keepout_work_mm"])))
     initial = operation_status_text(row)
     if not row["enabled"]:
         initial += "。请先在工序列表中明确启用；不会自动重算。"
     for reason in row["stale_reasons"]:
         initial += " " + _SAVED_REASONS.get(reason, "保存的工序依赖已变化。")
-    if l_boundary and row["dependency_status"] != "current":
+    if (l_boundary or keepout) and row["dependency_status"] != "current":
         initial += " 原配方绑定不一致，不能重算。"
     status = _text("reliefProcessSavedStatus", initial)
     layout.addWidget(status)
-    layout.addWidget(_text("reliefProcessScope", "只读分层复核。不模拟去料，不写设备文件。"
-                           + ("重算仅沿用原 L 边界和原配方；确认更新不写盘。" if l_boundary else "")))
+    boundary_note = ("重算只沿用原闭保留框、原网格和原阶段；保留区未评估。确认更新不写盘。"
+                     if keepout else "重算仅沿用原 L 边界和原配方；确认更新不写盘。" if l_boundary else "")
+    layout.addWidget(_text("reliefProcessScope", "只读分层复核。不模拟去料，不写设备文件。" + boundary_note))
 
     def is_current():
         return (isValid(window) and isValid(dialog) and window._form_is_current(dialog)
@@ -689,7 +744,7 @@ def _open_saved_process(window, row, guard, *, l_boundary):
     apply = _button(buttons, "reliefProcessApply", "确认更新原工序")
     can_load = row["enabled"] and not row["stale"]
     can_recalc = row["enabled"] and row["stale"] and "MISSING_OPERATION_GRID" not in row["stale_reasons"]
-    if l_boundary:
+    if l_boundary or keepout:
         can_recalc = can_recalc and row["dependency_status"] == "current"
     load.setEnabled(can_load)
     recalc.setEnabled(can_recalc)
@@ -699,7 +754,7 @@ def _open_saved_process(window, row, guard, *, l_boundary):
     pending: tuple[ProcessSnapshot, str] | None = None
     generation = 0
     running = False
-    l_kwargs = {"expected_type": LReliefOperation} if l_boundary else {}
+    typed = {"expected_type": operation_type} if l_boundary or keepout else {}
 
     def sync_read_buttons():
         if isValid(load) and isValid(recalc):
@@ -707,15 +762,19 @@ def _open_saved_process(window, row, guard, *, l_boundary):
             load.setEnabled(current and can_load)
             recalc.setEnabled(current and can_recalc)
 
-    def clear(*_):
-        nonlocal pending, generation
-        generation += 1
+    def cancel_refresh():
+        nonlocal pending
         pending = None
         apply.setEnabled(False)
-        review.clear()
-        error.clear()
         status.setText(initial)
         status.setToolTip("")
+
+    def clear(*_):
+        nonlocal generation
+        generation += 1
+        cancel_refresh()
+        review.clear()
+        error.clear()
         sync_read_buttons()
 
     def load_view(refreshing):
@@ -734,42 +793,52 @@ def _open_saved_process(window, row, guard, *, l_boundary):
                 return
             if refreshing:
                 resolved, old, updated, _, snapshot, digest = commands._refresh_saved_relief(
-                    operation_id, None, **guard, **l_kwargs)
+                    operation_id, None, **guard, **typed)
             else:
-                snapshot = commands._read_saved_relief_snapshot(operation_id, **guard, **l_kwargs)
+                snapshot = commands._read_saved_relief_snapshot(operation_id, **guard, **typed)
             if not may_show():
                 return
-            if l_boundary:
+            keepout_layers = None
+            if l_boundary or keepout:
+                saved_scope = relief_job.KEEP_OUT_SAVED_SCOPE if keepout else relief_job.L_SAVED_SCOPE
+                refresh_scope = relief_job.KEEP_OUT_REFRESH_SCOPE if keepout else relief_job.L_REFRESH_SCOPE
                 if refreshing:
                     grid = commands._height_grid(doc, operation.grid_id)
                     expected = replace(operation, source_hash=relief_job.source_hash(grid))
                     if (resolved is not doc or old is not operation or updated != expected
                             or not isinstance(snapshot, ProcessSnapshot)
                             or digest != relief_job.refresh_identity(operation, expected, doc.id, doc.revision,
-                                                                     snapshot.plan_hash, relief_job.L_REFRESH_SCOPE)):
-                        raise WorkbenchError("PREVIEW_MISMATCH", "L 工序的重算确认不属于当前原工序或当前来源。")
+                                                                     snapshot.plan_hash, refresh_scope)):
+                        raise WorkbenchError("PREVIEW_MISMATCH", "重算确认不属于当前原工序或当前来源。")
                     process = snapshot
                 else:
-                    if (not isinstance(snapshot, SavedReliefSnapshot) or snapshot.scope != relief_job.L_SAVED_SCOPE
+                    if (not isinstance(snapshot, SavedReliefSnapshot) or snapshot.scope != saved_scope
                             or snapshot.operation_id != operation_id or not isinstance(snapshot.preview, ProcessSnapshot)
                             or snapshot.plan_hash != relief_job.saved_plan_identity(
-                                operation, snapshot.preview.plan_hash, relief_job.L_SAVED_SCOPE)):
-                        raise WorkbenchError("PREVIEW_MISMATCH", "已存 L 分层摘要不属于当前所选工序。")
+                                operation, snapshot.preview.plan_hash, saved_scope)):
+                        raise WorkbenchError("PREVIEW_MISMATCH", "已存分层摘要不属于当前所选工序。")
                     process = snapshot.preview
-                _require_l_snapshot(commands, process, row["grid_id"], row["parameters"],
-                                    row["corner_cutout_work_mm"], guard)
+                if keepout:
+                    keepout_layers = _require_keepout_snapshot(commands, process, row["grid_id"], row["parameters"],
+                                                               row["keepout_work_mm"], guard)
+                else:
+                    _require_l_snapshot(commands, process, row["grid_id"], row["parameters"],
+                                        row["corner_cutout_work_mm"], guard)
             if not may_show():
                 return
-            review.show_snapshot(snapshot)
+            review.show_snapshot(snapshot, keepout_layers=keepout_layers, keepout_refresh=keepout and refreshing)
             if not may_show():
                 if isValid(review):
                     review.clear()
                 return
+            if review.snapshot is not snapshot:
+                return
             if refreshing and updated != old:
                 pending = snapshot, digest
                 apply.setEnabled(True)
-                if l_boundary:
-                    status.setText("原 L 配方已重算供核对，尚未更新工序。")
+                if l_boundary or keepout:
+                    status.setText("原矩形保留框配方已重算供核对，尚未更新工序。" if keepout
+                                   else "原 L 配方已重算供核对，尚未更新工序。")
                     status.setToolTip(f"工序 {operation_id}\n重算确认摘要 {digest}")
                 else:
                     status.setText("原配方已重算供核对，尚未更新工序。")
@@ -795,7 +864,14 @@ def _open_saved_process(window, row, guard, *, l_boundary):
             clear()
             if not may_confirm():
                 return
-            if l_boundary:
+            if keepout:
+                _require_keepout_snapshot(commands, snapshot, row["grid_id"], row["parameters"],
+                                          row["keepout_work_mm"], guard)
+                if not may_confirm():
+                    return
+                commands._confirm_keepout_relief_refresh(operation_id, **guard, refresh_hash=token,
+                                                         still_current=may_confirm)
+            elif l_boundary:
                 _require_l_snapshot(commands, snapshot, row["grid_id"], row["parameters"],
                                     row["corner_cutout_work_mm"], guard)
                 if not may_confirm():
@@ -812,12 +888,15 @@ def _open_saved_process(window, row, guard, *, l_boundary):
             sync_read_buttons()
         if window._operation_form is dialog:
             dialog.accept()
-            if l_boundary:
+            if keepout:
+                window.status.setText("已更新原矩形保留框浮雕工序，可撤销；请另行保存工程文件。")
+            elif l_boundary:
                 window.status.setText("已更新原 L 形浮雕工序，可撤销；请另行保存工程文件。")
             else:
                 window.status.setText("已更新原浮雕工序，可撤销；重新打开可查看已存预览。")
 
     _ownership(window, dialog, clear, review, error, status, load, recalc, apply)
+    review.keepout_invalidated.connect(cancel_refresh)
     load.clicked.connect(lambda checked=False: load_view(False))
     recalc.clicked.connect(lambda checked=False: load_view(True))
     apply.clicked.connect(confirm)

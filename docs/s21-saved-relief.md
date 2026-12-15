@@ -46,4 +46,10 @@
 3. 重开后调用 `cam_read_relief_process_rectangular_keepout(operation_id, document_id, expected_revision, offset=0, limit=50, plan_hash=null)`，明确按原配置重新核对并计算完整有序阶段，包含当前真实见证。停用、有误或失效时不给部分页。返回独立范围 `offline_saved_relief_rectangular_keepout_process_preview`；后页用本结果的已存复核摘要，不能用其 `preview_plan_hash`、旧修订或其他工序摘要。改显示名、颜色等不改变已存源指纹；改高度网格数据、原始网格尺寸或坐标基准则可见过期原因，网格缺失不能换用另一网格。
 4. 仅原网格内容变动且原配方仍绑定时，可先调 `cam_refresh_relief_process_rectangular_keepout_preview(operation_id, document_id, expected_revision)`，按旧参数和旧保留框给出候选、`would_change` 和明确的 `refresh_hash`。再经 `cam_refresh_relief_process_rectangular_keepout_commit(operation_id, document_id, expected_revision, refresh_hash)` 才允许重绑原来源；保留 ID、顺序与原创建请求，失败不替换，没有变化不增修订。两条重算命令都不接新框或新阶段；声明失配拒绝，若有意换设置，须另行完整试算和确认新配方。
 
-本项的存入、复核和重算当前通过专用 Commands／MCP；原桌面仅在既有工序列表标识这种类型，不在旧二维／矩形／L 入口误读。S14 二维、既有 S22 播放、S23/ENG 和设备输出不接这个类型。当前离线复核不证明完整覆盖、真实去料、Windows 原生或实机验收。
+### 桌面确认和复核矩形保留框工序
+
+1. 在「加工 → 浮雕粗精分层预览…」明确选矩形保留框，填原网格、工件设置、保留框四边及阶段，再计算。核对当前试算后，另点「保存为矩形保留框浮雕工序」。这只把原声明加入当前工程、可撤销；不保存分层动作或四侧见证，不写磁盘。要写入工程文件，另用普通「保存」或「另存为」。
+2. 打开「加工 → 查看保存的工序…」，选择标明矩形保留框的条目。有效且已启用时核对原网格 ID、原闭框、实际分层和已存复核摘要。仅在明确选层时画当前层实际切段，点选四侧可定位本层动作及对应 S19 原动作号；虚拟横移仅在表中。保留区始终排除、未评估。停用、缺失或过期时不显示旧切段。
+3. 若原网格数据变化且原声明仍匹配，先点「重算预览」。候选沿用原网格、闭框和阶段，仅供复核；另点「确认更新原工序」才按本次摘要更新来源，保留原工序 ID 和次序，仍不写盘。改参（包括改回原值）、工程或选区变化、关闭、隐藏、最小化和换命令均清除旧表、图、见证和未提交确认。
+
+桌面与专用 Commands／MCP 使用同一来源、分层和确认校验。S14 二维、既有 S22 播放、S23/ENG 和设备输出仍不接这个类型。当前离线复核不证明完整覆盖、真实去料、Windows 原生或实机验收。

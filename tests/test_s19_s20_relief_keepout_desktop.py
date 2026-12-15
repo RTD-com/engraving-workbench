@@ -113,7 +113,7 @@ class ReliefKeepoutDesktopTests(unittest.TestCase):
             review = self.control(dialog, ProcessReview, "Review")
             process_controls.S20ReliefDesktopTests.assert_cleared(self, review)
             self.assertTrue(review.keepout_panel.isHidden())
-            for name in ("Save", "SaveL"):
+            for name in ("Save", "SaveL", "SaveKeepout"):
                 self.assertFalse(self.control(dialog, QPushButton, name).isEnabled())
 
     def inspect_pixels(self, plot, keepout, cuts):
@@ -383,9 +383,10 @@ class ReliefKeepoutDesktopTests(unittest.TestCase):
         for stage in rect["stages"]:
             process_controls.S20ReliefDesktopTests.populate_stage(self,dialog,stage)
         calculate = self.control(dialog,QPushButton,"Preview")
-        save, save_l = (self.control(dialog,QPushButton,name) for name in ("Save","SaveL"))
+        save, save_l, save_keepout = (self.control(dialog,QPushButton,name) for name in ("Save","SaveL","SaveKeepout"))
         calculate.click()
         self.assertTrue(save.isEnabled() and save.isVisible())
+        self.assertTrue(save_keepout.isHidden())
         with (patch.object(c,"cam_commit_relief_process",side_effect=AssertionError("leaked rectangle save")),
               patch.object(c,"cam_commit_relief_process_l_boundary",side_effect=AssertionError("leaked L save"))):
             self.select(dialog,_CHOICE,process=True)
@@ -395,13 +396,16 @@ class ReliefKeepoutDesktopTests(unittest.TestCase):
             review = self.control(dialog,ProcessReview,"Review")
             self.assertIsNotNone(review.snapshot)
             self.assertTrue(save.isHidden() and save_l.isHidden())
+            self.assertTrue(save_keepout.isEnabled() and save_keepout.isVisible())
             save.clicked.emit()
             save_l.clicked.emit()
             self.select(dialog,"rectangle",process=True)
             self.reset_assertions(dialog,process=True)
             save.clicked.emit()
+            save_keepout.clicked.emit()
             calculate.click()
             self.assertTrue(save.isEnabled() and save.isVisible())
+            self.assertTrue(save_keepout.isHidden())
         self.assertEqual(self.state(),before)
 
 

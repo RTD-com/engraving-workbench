@@ -57,7 +57,8 @@ from .relief_panel import open_relief_batch, open_relief_crop, open_relief_previ
 from .relief_playback_panel import (MENU_TITLE as RELIEF_PLAYBACK_TITLE, PLANAR_MENU_TITLE as PLANAR_PLAYBACK_TITLE,
                                     open_planar_playback, open_relief_playback)
 from .relief_process_panel import (
-    MENU_TITLE as RELIEF_PROCESS_TITLE, open_relief_process, open_saved_l_relief_process, open_saved_relief_process,
+    MENU_TITLE as RELIEF_PROCESS_TITLE, open_relief_process, open_saved_keepout_relief_process,
+    open_saved_l_relief_process, open_saved_relief_process,
 )
 from .selection_candidates_panel import MENU_TITLE as SELECTION_CANDIDATES_TITLE, open_selection_candidates
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
@@ -1455,6 +1456,7 @@ class WorkbenchWindow(QMainWindow):
     def open_saved_cam_preview(self):
         guard, serial = self.commands.guard(), self._command_serial
         doc = self.commands.document
+        chooser_context = self._context_stamp()
         entries = self.commands.cam_list(doc.id)["operations"]
         if not entries:
             self.status.setText("当前工程没有保存的加工工序。")
@@ -1478,8 +1480,8 @@ class WorkbenchWindow(QMainWindow):
             open_saved_l_relief_process(self, row, guard)
             return
         if row["kind"] == KEEP_OUT_RELIEF_OPERATION_KIND:
-            self.status.setText(operation_mode_text(row) + " · " + operation_status_text(row)
-                                + "。当前只可通过专用 Commands／MCP 离线复核，不转为二维刀路。")
+            if self.commands.document is doc and self._context_stamp() == chooser_context:
+                open_saved_keepout_relief_process(self, row, guard)
             return
         panel = self._make_cam_panel()
         if panel is None:

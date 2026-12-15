@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QListWidget
 from engraving import cam, relief_job, relief_process, storage
 from engraving.commands import Commands
 from engraving.document import KeepoutReliefOperation, LReliefOperation, ReliefOperation, WorkbenchError
+from engraving.relief_process_panel import SAVED_KEEPOUT_TITLE
 from test_s19_relief_rectangular_keepout import fixture, process
 from test_s21_cam_state import attached
 from test_s13_machining_setup import declare
@@ -371,10 +372,11 @@ class SavedKeepoutExistingListTests(unittest.TestCase):
             return choices[0],True
 
         with (patch("engraving.desktop.QInputDialog.getItem",side_effect=pick),
-              patch.object(c,"_read_saved_relief_snapshot",side_effect=AssertionError("unexpected consumer")),
+              patch.object(c,"_read_saved_relief_snapshot",wraps=c._read_saved_relief_snapshot) as read,
               patch.object(self.window,"_make_cam_panel",side_effect=AssertionError("not a planar CAM row"))):
             self.action("查看保存的工序…").trigger()
-        self.assertIn("专用 Commands／MCP",self.window.status.text())
+            read.assert_called_once_with(oid, **c.guard(), expected_type=KeepoutReliefOperation)
+        self.assertEqual(self.window._operation_form.windowTitle(), SAVED_KEEPOUT_TITLE)
         self.assertEqual(c.document.drawing,before)
         self.assertEqual(self.window.canvas._cam_paths,())
         self.assertEqual(list(self.root.iterdir()),[])
