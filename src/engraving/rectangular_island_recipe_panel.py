@@ -6,7 +6,7 @@ from shiboken6 import isValid
 
 from .cam import canonical_digest
 from .document import WorkbenchError
-from .engraving_recipe import require_u_island_snapshot
+from .engraving_recipe import require_mixed_island_snapshot, require_u_island_snapshot
 from .geometry import Line
 from .offline_recipe_fields import TrialRecipeFields, missing_field_label
 from .pocket_convex_island import MODE as CONVEX_LINEAR_ISLAND
@@ -15,11 +15,11 @@ from .pocket_l_perimeter import (
     MODE as ORTHOGONAL_L_PERIMETER, PAIR_MODE as ORTHOGONAL_L_PERIMETER_PAIR,
     PAIR_VERIFICATION as L_PERIMETER_PAIR_VERIFICATION, VERIFICATION as L_PERIMETER_VERIFICATION,
 )
-from .pocket_mixed_islands import BUFFER as MIXED_BUFFER, MODE as MIXED_ISLANDS, VERIFICATION as MIXED_VERIFICATION
+from .pocket_mixed_islands import MODE as MIXED_ISLANDS
 from .pocket_rectangular_island import MODE, PAIR_MODE
 from .pocket_u_island import MODE as ORTHOGONAL_U_ISLAND
 from .relief_finishing_panel import _FormVisibility, _text
-from .toolpath_model import Motion, OFFLINE_RECIPE_SOURCE, PathOperation, Toolpath
+from .toolpath_model import Motion, OFFLINE_RECIPE_SOURCE
 
 _PREFIX = "rectangularIslandRecipe"
 _L_PERIMETER_VERIFICATIONS = {
@@ -56,39 +56,6 @@ def _require_l_perimeter_snapshot(mode, context, recipe, recipe_hash, operation,
         raise WorkbenchError("INVALID_TOOLPATH", "未取得正交 L 外框两条原臂的可靠离线切线证据。")
     if dual and report.get("two_sided_island_scan_verified_ids") != context["island_ids"]:
         raise WorkbenchError("INVALID_TOOLPATH", "未取得当前两个原矩形岛各自两侧、按指定 ID 顺序的切线证据。")
-
-
-def _require_mixed_snapshot(context, recipe, recipe_hash, operation, report, roles):
-    hashes = {key: context[key] for key in ("draft_hash", "region_hash")} | {"recipe_hash": recipe_hash}
-    islands = context["island_ids"]
-    ids = (context["pocket_id"], *islands)
-    if not isinstance(operation, PathOperation):
-        raise WorkbenchError("PREVIEW_MISMATCH", "混合岛必须使用当前单道 S14 离线模型。")
-    expected = {key: context[key] for key in ("document_id", "pocket_id", "island_ids")} | hashes
-    expected |= {"scope": "offline_engraving_region_toolpath", "revision": context["expected_revision"],
-                 "operation_id": operation.operation_id, "entity_ids": list(ids), "step_count": len(operation.steps),
-                 "units": "mm", "intent": "clear_reviewed_region", "stock": recipe["stock"], "tool": recipe["tool"],
-                 "frame": recipe["frame"], "source": operation.source.as_dict(),
-                 "machine_parameters": {"feed_mm_min": None, "spindle_rpm": None}}
-    parameters = {"mode": MIXED_ISLANDS, "compensation": "none", "tool_diameter_mm": recipe["tool"]["diameter_mm"],
-                  "work_origin_mm": recipe["frame"]["origin_drawing_xy_mm"], "stock_bounds_mm": recipe["stock"]["bounds_work_mm"],
-                  **{key: recipe[key] for key in ("stepover_mm", "depth_mm", "max_stepdown_mm", "safety_z_mm")}}
-    typed_hash = canonical_digest(Toolpath((operation,)).as_dict())
-    model_hash = canonical_digest(hashes | {"machine_parameters": expected["machine_parameters"],
-                                           "s14_model_hash": typed_hash})
-    if (any(report.get(key) != value for key, value in expected.items())
-            or report.get("s14_model_hash") != typed_hash or report.get("model_hash") != model_hash
-            or report.get("parameters") != parameters or operation.source.entity_ids != ids
-            or operation.source.kind != OFFLINE_RECIPE_SOURCE or operation.frame.as_dict() != recipe["frame"]
-            or operation.tool.as_dict() != recipe["tool"]):
-        raise WorkbenchError("PREVIEW_MISMATCH", "混合岛切线不属于当前已核的原对象、配置或完整离线模型。")
-    if (report.get("verification") != MIXED_VERIFICATION or report.get("keepout_buffer") != MIXED_BUFFER
-            or report.get("two_sided_island_scan_verified_ids") != islands
-            or roles.get(report.get("rectangular_island_id")) != "rectangle"
-            or roles.get(report.get("orthogonal_l_island_id")) != "orthogonal_l"
-            or report.get("concavity_scan_verified") is not True or report.get("coverage_verified") is not False
-            or report.get("residual_material_possible") is not True or report.get("machine_ready") is not False):
-        raise WorkbenchError("INVALID_TOOLPATH", "未证实本次原矩形岛与正交 L 岛两侧及原凹角的实际切线。")
 
 
 def open_recipe_panel(window, context, caption, *, mode, mixed_roles=None):
@@ -377,7 +344,7 @@ def open_recipe_panel(window, context, caption, *, mode, mixed_roles=None):
             if mode == ORTHOGONAL_U_ISLAND:
                 require_u_island_snapshot(context, recipe, recipe_hash, operation, report)
             if mode == MIXED_ISLANDS:
-                _require_mixed_snapshot(context, recipe, recipe_hash, operation, report, mixed_roles)
+                require_mixed_island_snapshot(context, recipe, recipe_hash, operation, report, mixed_roles)
             groups, grouped_rows = {}, {}
             ox, oy = operation.frame.origin
             for step in operation.steps:

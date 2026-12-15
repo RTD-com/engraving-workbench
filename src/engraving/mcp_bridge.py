@@ -139,6 +139,18 @@ type EngravingPairOperationInput = Annotated[
 ]
 
 
+class EngravingTrialPairMixedIslandsInput(EngravingPairTwoRectanglesInput):
+    kind: Literal["mixed_rectangular_l_islands_pocket"]
+
+
+type EngravingTrialPairOperationInput = Annotated[
+    EngravingPairOnLineInput | EngravingPairRectangleInput | EngravingPairTwoRectanglesInput | EngravingPairOrthogonalLInput
+    | EngravingPairOrthogonalUInput | EngravingPairOrthogonalLPerimeterInput
+    | EngravingPairOrthogonalLPerimeterTwoRectanglesInput | EngravingTrialPairMixedIslandsInput,
+    Field(discriminator="kind"),
+]
+
+
 class EngravingPairHandoffInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)]
@@ -165,7 +177,8 @@ class EngravingPairSingleIslandDraft(BaseModel):
 
 class EngravingPairTwoRectanglesDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["two_rectangular_islands_pocket", "orthogonal_l_perimeter_two_rectangular_islands_pocket"]
+    kind: Literal["two_rectangular_islands_pocket", "orthogonal_l_perimeter_two_rectangular_islands_pocket",
+                  "mixed_rectangular_l_islands_pocket"]
     pocket_id: DraftingId
     island_ids: Annotated[list[DraftingId], Field(min_length=2, max_length=2)]
     recipe: dict[str, Any]
@@ -2048,12 +2061,12 @@ def make_server(workspace: Path) -> MCPServer:
     def preview_engraving_recipe_pair(
         assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
         draft_hash: StrictStr,
-        operations: Annotated[list[EngravingPairOperationInput], Field(min_length=2, max_length=2)],
+        operations: Annotated[list[EngravingTrialPairOperationInput], Field(min_length=2, max_length=2)],
         document_id: str, expected_revision: NonNegativeInt,
         operation_index: Annotated[StrictInt, Field(ge=0, le=1)] = 0, offset: NonNegativeInt = 0,
         limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50, batch_hash: StrictStr | None = None,
     ) -> dict[str, Any]:
-        """同图并列一道沿线及一道受支持离线区域配方（包括 L 外框矩形岛）；没有跨工序动作、保存或导出。"""
+        """同图并列一道沿线及一道受支持离线区域配方（包括矩形与 L 岛混合保留）；没有跨工序动作、保存或导出。"""
         return call("preview_engraving_recipe_pair",
                     assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
                     operations=[row.model_dump(exclude_unset=True) for row in operations],

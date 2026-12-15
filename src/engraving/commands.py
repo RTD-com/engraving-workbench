@@ -4031,7 +4031,7 @@ class Commands:
         drawing = doc.drawing
         if type(assignments) is not list:
             raise WorkbenchError("INVALID_ARGUMENT", "两道配方须明确给出当前图纸的角色列表。")
-        self._check_engraving_recipe_pair_requests(operations, prepare=True)
+        self._check_engraving_recipe_pair_requests(operations, prepare=True, allow_mixed=True)
         # Retain one detached JSON copy through both existing read-only reviews.
         declaration = json.loads(self._engraving_recipe_pair_handoff_json(
             {"assignments": assignments, "operations": operations},
@@ -4088,7 +4088,7 @@ class Commands:
                 raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "两道工序不能共用源对象，不返回交接。")
             status = "ready_for_preview"
             handoff = context | {"operations": prepared}
-            self._check_engraving_recipe_pair_requests(prepared)
+            self._check_engraving_recipe_pair_requests(prepared, allow_mixed=True)
             handoff_json = self._engraving_recipe_pair_handoff_json(handoff)
         else:
             status = "blocked" if any(row["status"] == "blocked" for row in rows) else "incomplete"
@@ -4473,11 +4473,15 @@ class Commands:
                                       document_id: str, expected_revision: int, *, operation_index=0,
                                       offset=0, limit=50, batch_hash: str | None = None) -> dict:
         """Review two separately calculated offline recipes from one current drawing."""
-        self._write_guard(document_id, expected_revision)
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
         self._guard_engraving_recipe_pair_page(operation_index, offset, limit, batch_hash)
         snapshot = self._engraving_recipe_pair_snapshot(assignments, draft_hash, operations, document_id,
                                                        expected_revision)
-        return self._page_engraving_recipe_pair(snapshot, operation_index, offset, limit, batch_hash)
+        page = self._page_engraving_recipe_pair(snapshot, operation_index, offset, limit, batch_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "两道分页期间工程已变化，不返回部分结果。")
+        return page
 
     def inspect_engraving_recipe_pair_eng_requirements(
         self, assignments: list[dict], draft_hash: str, operations: list[dict], document_id: str,
@@ -4489,6 +4493,7 @@ class Commands:
         self._guard_engraving_recipe_pair_page(0, 0, 1, batch_hash)
         if batch_hash is None:
             raise WorkbenchError("INVALID_ARGUMENT", "须提供此前两道离线配方预览的整组摘要。")
+        self._check_engraving_recipe_pair_requests(operations)
         paths, summary = self._engraving_recipe_pair_snapshot(assignments, draft_hash, operations, document_id,
                                                              expected_revision)
         if batch_hash != summary["batch_hash"]:
@@ -4549,9 +4554,17 @@ class Commands:
         """Calculate two typed paths once; no geometry, context or movement is shared across them."""
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
-        self._check_engraving_recipe_pair_requests(operations)
+        self._check_engraving_recipe_pair_requests(operations, allow_mixed=True)
         snapshots, reports = [], []
         used_ids = set()
+        verify_both = any(row["kind"] == pocket_mixed_islands.MODE for row in operations)
+        if verify_both:
+            detached = json.loads(self._engraving_recipe_pair_handoff_json({
+                "assignments": assignments, "operations": operations, "draft_hash": draft_hash,
+                "document_id": document_id, "expected_revision": expected_revision,
+            }))
+            assignments, operations = detached["assignments"], detached["operations"]
+        total_bytes = 0
         for index, request in enumerate(operations):
             kind = request["kind"]
             tail = request["recipe"], request["recipe_hash"], document_id, expected_revision
@@ -4591,6 +4604,32 @@ class Commands:
                         self._require_pair_l_perimeter_two_source(
                             request, draft_hash, document_id, expected_revision, operation, report,
                         )
+                if verify_both:
+                    context = {"document_id": document_id, "expected_revision": expected_revision, "draft_hash": draft_hash}
+                    if kind == pocket_mixed_islands.MODE:
+                        ids = [request["pocket_id"], *request["island_ids"]]
+                        context |= {key: request[key] for key in ("pocket_id", "island_ids", "region_hash")}
+                        entities = self._cam_entities(doc, ids)
+                        shape = pocket_mixed_islands.identify(entities)
+                        roles = {ids[1 + shape.rectangle_index]: "rectangle", ids[2 - shape.rectangle_index]: "orthogonal_l"}
+                        total_bytes += engraving_recipe.require_mixed_island_snapshot(
+                            context, request["recipe"], request["recipe_hash"], operation, report, roles,
+                        )
+                        layers = pocket_mixed_islands.require_pair_cut_witnesses(
+                            entities, operation, report["stock"], report["parameters"]["safety_z_mm"],
+                        )
+                        witness = {"scope": "offline_mixed_island_pair_cut_witnesses", "schema_version": 1,
+                                   "source_model_hash": report["model_hash"], "island_ids": ids[1:],
+                                   "rectangular_island_id": report["rectangular_island_id"],
+                                   "orthogonal_l_island_id": report["orthogonal_l_island_id"], "layers": layers}
+                        report = report | {"mixed_island_pair_witnesses": witness,
+                                           "mixed_island_pair_witness_hash": cam.canonical_digest(witness)}
+                    else:
+                        total_bytes += engraving_recipe.require_trial_pair_model(
+                            context, request["recipe"], request["recipe_hash"], kind, operation, report,
+                        )
+                    if total_bytes > toolpath_model.MAX_JSON_BYTES:
+                        raise WorkbenchError("TOOLPATH_LIMIT", "混合岛两道实际模型合计超过 16 MiB。")
             except WorkbenchError as error:
                 raise WorkbenchError(error.code, f"第 {index+1} 道（{kind}）：{error}") from error
             entity_ids = report["entity_ids"]
@@ -4609,9 +4648,7 @@ class Commands:
             "scope": "offline_engraving_recipe_pair", "schema_version": 1, "document_id": doc.id,
             "revision": doc.revision, "draft_hash": draft_hash,
         }
-        digest = cam.canonical_digest(identity | {
-            "models": [{"kind": row["kind"], "model_hash": row["model_hash"]} for row in reports],
-        })
+        digest = self._engraving_recipe_pair_batch_digest(identity, reports)
         return tuple(snapshots), identity | {
             "batch_hash": digest, "units": "mm", "step_count": step_count, "operations": reports,
             "same_declared_context": {key: reports[0][key] == reports[1][key] for key in ("stock", "tool", "frame")},
@@ -4619,12 +4656,31 @@ class Commands:
             "inter_operation_motions_generated": False,
         }
 
+    @staticmethod
+    def _engraving_recipe_pair_batch_digest(identity, reports):
+        models = []
+        for row in reports:
+            lane = {"kind": row["kind"], "model_hash": row["model_hash"]}
+            if row["kind"] == pocket_mixed_islands.MODE:
+                witness = row.get("mixed_island_pair_witnesses")
+                digest = row.get("mixed_island_pair_witness_hash")
+                if (not isinstance(witness, dict) or witness.get("source_model_hash") != lane["model_hash"]
+                        or cam.canonical_digest(witness) != digest):
+                    raise WorkbenchError("PREVIEW_MISMATCH", "混合岛真实切线见证已失效，未返回任何道的动作。")
+                lane["mixed_island_pair_witness_hash"] = digest
+            models.append(lane)
+        return cam.canonical_digest(identity | {"models": models})
+
     @classmethod
     def _page_engraving_recipe_pair(cls, snapshot, operation_index, offset, limit, batch_hash):
         cls._guard_engraving_recipe_pair_page(operation_index, offset, limit, batch_hash)
         snapshots, summary = snapshot
         if batch_hash is not None and batch_hash != summary["batch_hash"]:
             raise WorkbenchError("PREVIEW_MISMATCH", "整组复核的工序、顺序或配方已变化，请重新读首屏。")
+        if any(row["kind"] == pocket_mixed_islands.MODE for row in summary["operations"]):
+            identity = {key: summary[key] for key in ("scope", "schema_version", "document_id", "revision", "draft_hash")}
+            if cls._engraving_recipe_pair_batch_digest(identity, summary["operations"]) != summary["batch_hash"]:
+                raise WorkbenchError("PREVIEW_MISMATCH", "混合岛整组见证或道序已变化，未返回任何动作。")
         operation = summary["operations"][operation_index]
         page = cls._page_design_toolpath(snapshots[operation_index], operation, offset, limit, operation["model_hash"])
         return summary | {

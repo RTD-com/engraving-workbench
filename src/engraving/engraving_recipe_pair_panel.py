@@ -19,6 +19,7 @@ from .engraving_recipe_pair_preset import (
 )
 from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
 from .pocket_l_perimeter import MODE as ORTHOGONAL_L_PERIMETER, PAIR_MODE as ORTHOGONAL_L_PERIMETER_PAIR
+from .pocket_mixed_islands import MODE as MIXED_ISLANDS
 from .pocket_rectangular_island import MODE, PAIR_MODE
 from .pocket_u_island import MODE as ORTHOGONAL_U_ISLAND
 from .relief_finishing_panel import _FormVisibility, _text
@@ -30,7 +31,7 @@ _INPUT_FIELDS = ("assignments", "draft_hash", "operations", "document_id", "expe
 _NAMES = {"on_line": "沿线", MODE: "矩形岛清料", PAIR_MODE: "双矩形岛清料",
           ORTHOGONAL_L_ISLAND: "正交 L 岛清料", ORTHOGONAL_U_ISLAND: "正交 U 岛清料",
           ORTHOGONAL_L_PERIMETER: "正交 L 外框与矩形岛清料",
-          ORTHOGONAL_L_PERIMETER_PAIR: "正交 L 外框与双矩形岛清料"}
+          ORTHOGONAL_L_PERIMETER_PAIR: "正交 L 外框与双矩形岛清料", MIXED_ISLANDS: "矩形与正交 L 混合岛清料"}
 _MOTIONS = {"approach": "垂直进入", "cut": "切削预览", "retract": "虚拟抬刀", "connect": "虚拟横移"}
 
 
@@ -41,6 +42,10 @@ def _request(text):
     if type(parsed["document_id"]) is not str or type(parsed["expected_revision"]) is not int:
         raise ValueError("工程 ID 须为文字，修订须为整数。")
     return parsed
+
+
+def _mixed_trial(settings):
+    return settings is not None and any(row["kind"] == MIXED_ISLANDS for row in settings["operations"])
 
 
 def _json(value):
@@ -245,6 +250,11 @@ class _PairReview(QWidget):
             ORTHOGONAL_L_PERIMETER: "\n两条原臂延伸区都有离线切线；方角缓冲可能留余料，不代表完整覆盖。",
             ORTHOGONAL_L_PERIMETER_PAIR: "\n两条原臂和两个原矩形岛各自两侧都有离线切线；可能留余料，不代表完整覆盖。",
         }.get(summary["kind"], "")
+        if summary["kind"] == MIXED_ISLANDS:
+            witness = summary["mixed_island_pair_witnesses"]
+            limits = (f"\n矩形岛 {_json(witness['rectangular_island_id'])}；L 岛 {_json(witness['orthogonal_l_island_id'])}。"
+                      f"{len(witness['layers'])} 层各有分隔两岛的同排三段与进入原 L 岛凹角的切线。"
+                      "只临时复核，不提供预设、工程存入或 ENG 缺项。")
         self.info.setText(
             f"原对象：{ids}\n"
             f"坐标系 {_json(frame['frame_id'])}，原点在图纸 ({_coords(frame['origin_drawing_xy_mm'])}) mm；"
@@ -744,8 +754,9 @@ def open_engraving_recipe_pair(window):
         change = draft_pending is not None
         draft_name.setEnabled(active)
         draft_inspect.setEnabled(active and not change)
-        draft_store.setEnabled(active and seen and not occupied and prepared is not None and named and not change)
-        draft_replace.setEnabled(active and occupied and prepared is not None and named and not change)
+        can_use_prepared = prepared is not None and not _mixed_trial(prepared)
+        draft_store.setEnabled(active and seen and not occupied and can_use_prepared and named and not change)
+        draft_replace.setEnabled(active and occupied and can_use_prepared and named and not change)
         draft_remove.setEnabled(active and occupied and not change)
         draft_rebind.setEnabled(active and occupied and draft_seen["status"] == "ready_to_rebind" and not change)
         draft_load.setEnabled(active and draft_rebound is not None and not change)
@@ -803,10 +814,10 @@ def open_engraving_recipe_pair(window):
             enabled = owned() and not running and not plan.busy
             inspect.setEnabled(enabled)
             calculate.setEnabled(enabled and prepared is not None)
-            copy_preset.setEnabled(enabled and prepared is not None)
+            copy_preset.setEnabled(enabled and prepared is not None and not _mixed_trial(prepared))
             rebind_preset.setEnabled(enabled and bool(preset_input.toPlainText().strip()))
             load_rebound.setEnabled(enabled and rebound is not None)
-            check_eng.setEnabled(enabled and prepared is not None and review.snapshot is not None)
+            check_eng.setEnabled(enabled and prepared is not None and not _mixed_trial(prepared) and review.snapshot is not None)
             sync_draft(enabled and current())
             plan.sync()
             builder.sync()
@@ -824,7 +835,7 @@ def open_engraving_recipe_pair(window):
             if any(settings[key] != value for key, value in guard.items()):
                 raise ValueError("JSON 的工程 ID 或修订不是该窗口的当前值。")
             requests = settings["operations"]
-            commands._check_engraving_recipe_pair_requests(requests)
+            commands._check_engraving_recipe_pair_requests(requests, allow_mixed=True)
             base = {k: settings[k] for k in _INPUT_FIELDS if k != "operations"}
             messages = []
             for index, row in enumerate(requests):
@@ -863,7 +874,7 @@ def open_engraving_recipe_pair(window):
     def copy_checked_preset():
         nonlocal running
         settings = prepared
-        if running or plan.busy or settings is None or not current() or tabs.currentIndex() != 0:
+        if running or plan.busy or settings is None or _mixed_trial(settings) or not current() or tabs.currentIndex() != 0:
             return
         ticket = generation, tab_epoch
 
@@ -1141,7 +1152,7 @@ def open_engraving_recipe_pair(window):
     def diagnose_eng():
         nonlocal running
         snapshot, settings = review.snapshot, prepared
-        if running or plan.busy or snapshot is None or settings is None or not current() or tabs.currentIndex() != 1:
+        if running or plan.busy or snapshot is None or settings is None or _mixed_trial(settings) or not current() or tabs.currentIndex() != 1:
             return
         ticket = generation
 

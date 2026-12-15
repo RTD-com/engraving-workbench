@@ -270,7 +270,7 @@ Commands／登记 MCP 用既有单道区域复核与试算支持新模式 `mixed
 
 适用场景：同一幅图既有线刻笔画，又有一块需要保留一个矩形岛、两个矩形岛、一个原生正交 L 岛或一个原生正交 U 岛的清料区域，也可在正交 L 外框内保留一个或两个明确的矩形岛。已有的单项入口继续可用；两个预览不必保存即可并列审阅。本项不是加工顺序、拼接或整机安全检查。
 
-1. 在同一当前工程修订，明确提供同一组对象意图 `assignments` 和 `draft_hash`；用该草案分别核对[一道沿线配方](#用明确配方试算一项沿线工序)和一道受支持的清料配方（[单矩形岛](#单个矩形保留岛的保守扫描)、[双矩形岛](#两个矩形保留岛的保守扫描)、[单正交 L 岛](#单个正交-l-形保留岛的保守扫描)、[单正交 U 岛](#单个正交-u-形保留岛的保守扫描)或正交 L 外框内[单岛](#正交-l-外框内一个矩形岛)／[双岛](#正交-l-外框内两个矩形岛)），分别取得各自 `recipe_hash`，清料还须现有准确的 `region_hash`。沿线配方自己明确选择对象 ID；区域不能借画布选区、圆岛、其它岛形或虚拟补线代用。
+1. 在同一当前工程修订，明确提供同一组对象意图 `assignments` 和 `draft_hash`；用该草案分别核对[一道沿线配方](#用明确配方试算一项沿线工序)和一道受支持的清料配方（[单矩形岛](#单个矩形保留岛的保守扫描)、[双矩形岛](#两个矩形保留岛的保守扫描)、[单正交 L 岛](#单个正交-l-形保留岛的保守扫描)、[单正交 U 岛](#单个正交-u-形保留岛的保守扫描)、正交 L 外框内[单岛](#正交-l-外框内一个矩形岛)／[双岛](#正交-l-外框内两个矩形岛)或[矩形与正交 L 混合双岛](#r12-导入后并列复核沿线与矩形正交-l-混合岛)），分别取得各自 `recipe_hash`，清料还须现有准确的 `region_hash`。沿线配方自己明确选择对象 ID；区域不能借画布选区、圆岛、其它岛形或虚拟补线代用。
 2. 调用 Commands/MCP `preview_engraving_recipe_pair(assignments, draft_hash, operations, document_id, expected_revision)`。在 `operations` 中按想查看的次序传恰好两项：一道沿线，另加以下任一道支持的清料。
    - 沿线：`{"kind":"on_line","recipe":沿线配方,"recipe_hash":其配方摘要}`；
    - 单岛：`{"kind":"rectangular_island_pocket","pocket_id":外框ID,"island_id":唯一矩形岛ID,"region_hash":区域摘要,"recipe":清料配方,"recipe_hash":其配方摘要}`；
@@ -278,9 +278,10 @@ Commands／登记 MCP 用既有单道区域复核与试算支持新模式 `mixed
    - 单正交 L 岛：`{"kind":"orthogonal_l_island_pocket","pocket_id":外框ID,"island_id":唯一正交L岛ID,"region_hash":区域摘要,"recipe":清料配方,"recipe_hash":其配方摘要}`；
    - 矩形外框与单正交 U 岛：`{"kind":"orthogonal_u_island_pocket","pocket_id":矩形外框ID,"island_id":唯一正交U岛ID,"region_hash":区域摘要,"recipe":清料配方,"recipe_hash":其配方摘要}`；
    - 正交 L 外框与单矩形岛：`{"kind":"orthogonal_l_perimeter_rectangular_island_pocket","pocket_id":正交L外框ID,"island_id":唯一矩形岛ID,"region_hash":区域摘要,"recipe":清料配方,"recipe_hash":其配方摘要}`；
-   - 正交 L 外框与双矩形岛：`{"kind":"orthogonal_l_perimeter_two_rectangular_islands_pocket","pocket_id":正交L外框ID,"island_ids":[第一原岛ID,第二原岛ID],"region_hash":区域摘要,"recipe":清料配方,"recipe_hash":其配方摘要}`。
+   - 正交 L 外框与双矩形岛：`{"kind":"orthogonal_l_perimeter_two_rectangular_islands_pocket","pocket_id":正交L外框ID,"island_ids":[第一原岛ID,第二原岛ID],"region_hash":区域摘要,"recipe":清料配方,"recipe_hash":其配方摘要}`；
+   - 矩形外框与矩形／正交 L 混合双岛（临时复核）：`{"kind":"mixed_rectangular_l_islands_pocket","pocket_id":矩形外框ID,"island_ids":[第一原岛ID,第二原岛ID],"region_hash":区域摘要,"recipe":清料配方,"recipe_hash":其配方摘要}`。
 
-   单岛模式均明确使用 `island_id`，双矩形岛必须用恰两个不同的 `island_ids`；字段不可混用，更不能包含外框 ID。原单道试算须分别证实：L 岛有切线进入原凹角；U 岛每个返回层有实际冻结切线进入工件和回映图纸的原凹道；L 外框则是两条原臂的各自延伸区都有实际切线。若 L 外框内明确有两岛，还须 `two_sided_island_scan_verified_ids` 与这两个原 ID 的顺序完全一致。证据不能互换，也不代表两道可以拼成加工任务。双岛按原区域核对顺序交接，任一岛或顺序改变须重新核对区域和配方。每道的 `recipe.mode` 须与自己的 `kind` 相同。
+   单岛模式均明确使用 `island_id`，双岛模式必须用恰两个不同的 `island_ids`；字段不可混用，更不能包含外框 ID。原单道试算须分别证实：L 岛有切线进入原凹角；U 岛每个返回层有实际冻结切线进入工件和回映图纸的原凹道；L 外框则是两条原臂的各自延伸区都有实际切线。若 L 外框内明确有两岛，还须 `two_sided_island_scan_verified_ids` 与这两个原 ID 的顺序完全一致。证据不能互换，也不代表两道可以拼成加工任务。双岛按原区域核对顺序交接，任一岛或顺序改变须重新核对区域和配方。每道的 `recipe.mode` 须与自己的 `kind` 相同。
 
    两道沿用各自的原 S17/S18 校验和 S14 表示；各自工作坐标、虚拟安全高度、刀具和原角色/对象 ID 不合并。任一道缺项、过期、不支持、无法生成或两道超过 32,000 动作时，即便只问首屏也不给出部分结果。错误指明是哪一道，仍用原单项校验错误码。
 3. `operations` 返回按照声明顺序排列的两份摘要，各有配方摘要、核定参数、来源及模型摘要。 `page` 只包含一道工序的动作；`operation_index` 为零起工序索引，`offset` 与 `next_offset` 在该工序内部计数，每页 `limit` 为 1–100。首屏默认第 0 道、偏移 0；换看第 1 道或翻页重传同一声明和 `batch_hash`。整组摘要绑定两边的模型、图纸版本和顺序；调换两岛的声明顺序或改另一道记录的进给，即使切线相同也不能沿用旧页。画布选区不参与自动选择。
@@ -319,6 +320,13 @@ Commands／登记 MCP 用既有单道区域复核与试算支持新模式 `mixed
 明确选毫米导入同一份 R12，在新图纸上单独标注原生正交 L 外框、其内两个原生矩形保留岛及另道笔画的真实 ID；不从图层或附近几何猜测。清料声明使用 `orthogonal_l_perimeter_two_rectangular_islands_pocket`，不能沿用单岛的 `island_id` 或矩形外框双岛的模式。按原需要复核的顺序填两个不同的 `island_ids`；换序或换一岛后重新核对区域、配方和交接。预设按旧原 ID 和原几何重新绑定，只能重验输入，不能复用旧刀路。
 
 用原「两道离线配方复核…」窗口或 Commands/MCP 先核交接，再明确试算。沿线保留原直线和有向 XY 真弧；清料独立核真实 L 缺角、两条原臂及每个岛两侧的切线证据。同一水平行经过两岛时保留三段切线；两道各自的刀具、毛坯、工件坐标与动作次序独立。缺证、晚失败或摘要过期时连先完成的沿线页也不返回。可查看现有只读 ENG 缺项，仍不支持样点、跨道拼接、生成或写出 ENG/NC，不保存工序或操作设备。
+
+### R12 导入后并列复核沿线与矩形正交 L 混合岛
+
+1. 从来源已确认是毫米的 R12 明确用 `source_unit: "mm"` 导入。同一当前图纸上，分别按原稳定 ID 指定沿线笔画、一个原生矩形外框和一矩形／一正交 L 保留岛。草案中的角色分别为 `on_line`、`pocket`、`island`；不由图层、文件名、当前选区或附近形状推断。两个 `island_ids` 按区域核对顺序填入，换序须重新核对。
+2. 明确填写两道各自的刀具、毛坯、工件原点、深度及虚拟安全高度；清料另填步距。以 `kind` 和 `recipe.mode` 均为 `mixed_rectangular_l_islands_pocket` 的清料项，加上独立 `on_line` 项调用 `prepare_engraving_recipe_pair`。用实际返回的五字段交接请求 `preview_engraving_recipe_pair`；也能在原「加工 → 两道离线配方复核… → 配方交接」手工粘贴，分别核对、试算、逐道查看。桌面「表单准备交接」保留原六种模式，此组合由 MCP 准备交接或填写原交接 JSON。
+3. 沿线保留原线与带方向的 XY 真弧；清料道对真实两岛而非外接框复核全切段。两岛原 ID、各自形状、双侧证据和实际 S14 的工具／毛坯／工件系须一致。每层还须有真切段进入原 L 缺角，并至少有一条同一工件 Y 的行包含横跨两岛左右和之间的三条独立切段。按 `mixed_island_pair_witnesses.layers` 的 `layer_index`、`depth_mm`、`work_y_mm`、`cut_action_indices` 和 `concavity_action_index` 核查；动作号是该道的零起原动作位置，三条切段的证据按 X 排列而非执行顺序。证据及其摘要绑定精确模型，随整组 `batch_hash` 守护翻页。各层无共同切线行、输入已变、任一道少证、尾段错误或间距不足，整组拒绝，即使只请求先完成的沿线页。
+4. 这是严格的临时复核。两道分别计算、显示、分页；不拼接、不重解释虚拟连接为下刀。已知进给／转速只是记录，缺项仍未知。混合道不开放可复制预设、存入工程草稿、已核方案或 S23 ENG 缺项接口；不生成刀路文件或设备动作，不保证完整清料。原六种组合的这些入口不受影响。Windows 原生、原版、仿真及设备仍留待本地。
 
 ### 保留两道配方预设与重新绑定
 

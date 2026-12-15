@@ -171,3 +171,107 @@ def raster_lines(entities: list[Entity], tool_radius: float, stepover: float, or
     if not witnessed_notch or witness_sides != {0, 1}:
         raise WorkbenchError("DEGENERATE_GEOMETRY", "须在原图与工件证实两岛各有实际两侧切段，并至少一段进入原 L 凹角。")
     return geometry, runs
+
+
+def _three_spans(spans, frames):
+    """The same three actual cuts surround two distinct native sections in every frame."""
+    if len(spans) != 3:
+        return False
+    for y, dx, rectangle, arms in frames:
+        rectangular = _rect_section(rectangle, y, strict=True)
+        orthogonal_l = _l_section(arms, y)
+        if rectangular is None or orthogonal_l is None or not any(b < y < d for _, b, _, d in arms):
+            return False
+        first, second = sorted((rectangular, orthogonal_l))
+        if first[1] >= second[0]:
+            return False
+        left, middle, right = ((tuple(F(float(x) + dx) for x in pair) if dx is not None else pair)
+                               for pair in spans)
+        if not (left[0] < left[1] < first[0] <= first[1] < middle[0] < middle[1]
+                < second[0] <= second[1] < right[0] < right[1]):
+            return False
+    return True
+
+
+def require_pair_cut_witnesses(entities, operation, stock, safety_z):
+    """Prove actual mixed-layer source evidence without generating any other path.
+
+    A pair requires a row with three real pieces across both protected
+    shapes, plus a real notch entry, at each reported layer. The ordinary
+    independent mixed preview need not have this stricter shared-Y witness.
+    """
+    from .toolpath_model import Motion
+
+    geometry = identify(entities)
+    origin = operation.frame.origin
+    shift = tuple(map(F, origin))
+    radius = F(operation.tool.diameter_mm) / 2
+    inset = radius + F(pocket._CLEARANCE_MM)
+    outer = raster.working_outer(geometry.outer, shift, stock["bounds_work_mm"])
+    draw_rings, true_rings, actual_rings = pocket_l_perimeter._rings(geometry.rim, geometry.islands, shift)
+    work_edges = (*true_rings[1:], *actual_rings[1:])
+    draw_notch = l_island._open_notch(l_island._trim_notch(
+        geometry.notch, inset, geometry.opens_left, geometry.opens_bottom))
+    work_notch = l_island._open_notch(raster.intersect_boxes(*(
+        l_island._trim_notch(box, inset, geometry.opens_left, geometry.opens_bottom)
+        for box in rect._work(geometry.notch, shift)
+    )))
+    work_rectangles = rect._work(geometry.rectangle, shift)
+    work_arms = tuple(zip(*(rect._work(arm, shift) for arm in geometry.arms), strict=True))
+    levels = {}
+    cuts, notches, depths = {}, {}, {}
+    bottom = -F(stock["thickness_mm"])
+    state, ref = "done", None
+    for index, step in enumerate(operation.steps):
+        if (not isinstance(step, Motion) or step.arc is not None or step.path_ref is None
+                or step.entity_id != geometry.rim.id or step.path_closed is not False):
+            raise WorkbenchError("INVALID_TOOLPATH", "混合岛成对复核只接受原外框的已验证直线动作。")
+        if step.path_ref != ref:
+            if state != "done":
+                raise WorkbenchError("INVALID_TOOLPATH", "混合岛路径没有结束后再转到下一条有限切段。")
+            ref, state = step.path_ref, "ready"
+        layer = ref[0]
+        levels[layer] = None
+        (a, y, z), (b, y2, z2) = step.start, step.end
+        motion = step.motion
+        if motion == "connect" and state == "ready" and z == z2 == safety_z:
+            state = "connected"
+        elif motion == "approach" and state in ("ready", "connected") and z == safety_z and bottom <= F(z2) < 0:
+            state = "approached"
+        elif motion == "retract" and state == "cut" and z2 == safety_z:
+            state = "done"
+        elif motion == "cut" and state == "approached" and y == y2 and z == z2 and bottom <= F(z) < 0 and a != b:
+            state = "cut"
+            if depths.setdefault(layer, z) != z:
+                raise WorkbenchError("INVALID_TOOLPATH", "混合岛同一层不能混用不同真实切深。")
+            l, r = sorted((F(a), F(b)))
+            work_y, draw_y = F(y), F(y + origin[1])
+            p, q = F(a + origin[0]), F(b + origin[0])
+            raster.check_span((l, work_y), (r, work_y), outer, work_edges, radius, "混合保留岛")
+            raster.check_span((p, draw_y), (q, draw_y), geometry.outer, draw_rings[1:], radius, "混合保留岛")
+            cuts.setdefault(layer, {}).setdefault(y, []).append((l, r, index))
+            if (l_island._enters_notch(l, r, work_y, work_notch)
+                    and l_island._enters_notch(p, q, draw_y, draw_notch)):
+                notches.setdefault(layer, index)
+        else:
+            raise WorkbenchError("INVALID_TOOLPATH", "混合岛动作不符合真实单段切线和原声明虚拟安全平面。")
+
+    if (state != "done" or not levels or tuple(levels) != tuple(range(len(levels)))
+            or levels.keys() != notches.keys() or levels.keys() != depths.keys()
+            or any(later >= earlier for earlier, later in zip(list(depths.values()), list(depths.values())[1:]))):
+        raise WorkbenchError("INVALID_TOOLPATH", "混合岛每个真实层须完整结束，并在工件和回映图纸的原凹角有实际切线。")
+    evidence = []
+    for layer in levels:
+        for y, spans in cuts[layer].items():
+            frames = ((F(y + origin[1]), origin[0], geometry.rectangle, geometry.arms), *(
+                (F(y), None, rectangle, arms) for rectangle, arms in zip(work_rectangles, work_arms, strict=True)
+            ))
+            ordered = sorted(spans)
+            if _three_spans([(a, b) for a, b, _ in ordered], frames):
+                evidence.append({"layer_index": layer, "depth_mm": depths[layer], "work_y_mm": y,
+                                 "cut_action_indices": [index for _, _, index in ordered],
+                                 "concavity_action_index": notches[layer]})
+                break
+        else:
+            raise WorkbenchError("INVALID_TOOLPATH", "混合岛成对复核须在每个真实层证实同一行分隔两岛的三段切线。")
+    return evidence

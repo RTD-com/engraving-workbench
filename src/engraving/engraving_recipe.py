@@ -5,7 +5,7 @@ from math import isfinite
 
 from . import (
     cam, engraving_intent, engraving_region, machining_setup, pocket_l_island, pocket_l_perimeter,
-    pocket_rectangular_island, pocket_u_island, toolpath_model,
+    pocket_mixed_islands, pocket_rectangular_island, pocket_u_island, toolpath_model,
 )
 from .document import WorkbenchError
 from .geometry import number, point, positive_radius
@@ -251,7 +251,54 @@ def require_u_island_snapshot(context, recipe, recipe_hash, operation, report):
         raise WorkbenchError("INVALID_TOOLPATH", "未取得进入 U 岛原凹道的可靠离线切线证据。")
 
 
-def check_pair_requests(operations, *, prepare=False):
+def require_trial_pair_model(context, recipe, recipe_hash, kind, operation, report):
+    """Check the whole actual lane, independently of any witness or trusted-size page."""
+    if not isinstance(operation, toolpath_model.PathOperation):
+        raise WorkbenchError("PREVIEW_MISMATCH", "本次离线复核需要完整的原 S14 模型。")
+    region = kind != "on_line"
+    fields, observations, missing = _trial_fields(recipe, region=region)
+    if missing or fields["mode"] != kind:
+        raise WorkbenchError("PREVIEW_MISMATCH", "本次离线复核须绑定明确完整的原配方。")
+    spec, setup = _machining_declarations(fields)
+    parameters = cam.parameters(spec, allow_offline_recipe=region)
+    ids = [context["pocket_id"], *context["island_ids"]] if region else fields["entity_ids"]
+    hashes = {"draft_hash": context["draft_hash"], "recipe_hash": recipe_hash, "machine_parameters": observations}
+    expected = {**hashes, "scope": "offline_engraving_region_toolpath" if region else "offline_engraving_recipe_toolpath",
+                "document_id": context["document_id"], "revision": context["expected_revision"],
+                "operation_id": operation.operation_id, "entity_ids": ids, "step_count": len(operation.steps),
+                "units": "mm", "intent": "clear_reviewed_region" if region else "trace", "tool": setup["tool"],
+                "frame": setup["frame"], "stock": setup["stock"], "source": operation.source.as_dict(),
+                "parameters": parameters, "machine_ready": False}
+    if region:
+        hashes["region_hash"] = context["region_hash"]
+        expected |= {key: context[key] for key in ("pocket_id", "island_ids", "region_hash")}
+    wire = toolpath_model.Toolpath((operation,)).as_dict()
+    toolpath_model.parse_toolpath(wire)
+    model = toolpath_model.Toolpath((operation,))
+    s14 = cam.canonical_digest(wire)
+    expected |= {"s14_model_hash": s14, "model_hash": cam.canonical_digest(hashes | {"s14_model_hash": s14})}
+    if (any(report.get(key) != value for key, value in expected.items())
+            or operation.source.kind != toolpath_model.OFFLINE_RECIPE_SOURCE
+            or operation.source.entity_ids != tuple(ids)
+            or operation.frame.as_dict() != setup["frame"] or operation.tool.as_dict() != setup["tool"]):
+        raise WorkbenchError("PREVIEW_MISMATCH", "切线不属于当前已核原对象、实际配置或完整离线模型。")
+    return len(model.to_json().encode("utf-8"))
+
+
+def require_mixed_island_snapshot(context, recipe, recipe_hash, operation, report, roles):
+    bytes_used = require_trial_pair_model(context, recipe, recipe_hash, pocket_mixed_islands.MODE, operation, report)
+    if (report.get("verification") != pocket_mixed_islands.VERIFICATION
+            or report.get("keepout_buffer") != pocket_mixed_islands.BUFFER
+            or report.get("two_sided_island_scan_verified_ids") != context["island_ids"]
+            or roles.get(report.get("rectangular_island_id")) != "rectangle"
+            or roles.get(report.get("orthogonal_l_island_id")) != "orthogonal_l"
+            or report.get("concavity_scan_verified") is not True or report.get("coverage_verified") is not False
+            or report.get("residual_material_possible") is not True):
+        raise WorkbenchError("INVALID_TOOLPATH", "未证实本次原矩形岛与正交 L 岛两侧及原凹角的实际切线。")
+    return bytes_used
+
+
+def check_pair_requests(operations, *, prepare=False, allow_mixed=False):
     rectangle, two_rectangles = pocket_rectangular_island.MODE, pocket_rectangular_island.PAIR_MODE
     fields = {"kind", "recipe"}
     selection = {"pocket_id"}
@@ -263,7 +310,11 @@ def check_pair_requests(operations, *, prepare=False):
     schemas = {"on_line": fields, rectangle: single_island, pocket_l_island.MODE: single_island,
                pocket_u_island.MODE: single_island, pocket_l_perimeter.MODE: single_island, two_rectangles: two_islands,
                pocket_l_perimeter.PAIR_MODE: two_islands}
+    if allow_mixed:
+        schemas[pocket_mixed_islands.MODE] = two_islands
     requirement = "须按顺序明确声明一道沿线与一道受支持的清料（单矩形岛、双矩形岛、单正交 L／U 岛或正交 L 外框与一至两个矩形岛）。"
+    if allow_mixed:
+        requirement += "临时交接与试算也接受原矩形外框内一矩形与一正交 L 岛。"
     if type(operations) is not list or len(operations) != 2:
         raise WorkbenchError("INVALID_ARGUMENT", requirement)
     kinds = set()
@@ -275,10 +326,10 @@ def check_pair_requests(operations, *, prepare=False):
             raise WorkbenchError("INVALID_ARGUMENT", requirement + "不能缺项、重复或加其他字段。")
         if type(request["recipe"]) is not dict or not prepare and request["recipe"].get("mode") != kind:
             raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "配方须明确使用该道工序的同一模式。")
-        if kind in (two_rectangles, pocket_l_perimeter.PAIR_MODE):
+        if kind in (two_rectangles, pocket_l_perimeter.PAIR_MODE, pocket_mixed_islands.MODE):
             islands = request["island_ids"]
             if type(islands) is not list or len(islands) != 2:
-                raise WorkbenchError("INVALID_ARGUMENT", "双矩形岛工序须按核对顺序明确给出两个保留岛 ID。")
+                raise WorkbenchError("INVALID_ARGUMENT", "双岛工序须按核对顺序明确给出两个保留岛 ID。")
             engraving_region._object_ids(request["pocket_id"], islands)
         elif kind in (pocket_l_island.MODE, pocket_u_island.MODE, pocket_l_perimeter.MODE) or prepare and kind == rectangle:
             engraving_region._object_ids(request["pocket_id"], [request["island_id"]])
@@ -290,6 +341,6 @@ def check_pair_requests(operations, *, prepare=False):
 def pair_region_ids(request):
     # Validated single-island requests keep the explicit singular field.
     islands = (request["island_ids"]
-               if request["kind"] in (pocket_rectangular_island.PAIR_MODE, pocket_l_perimeter.PAIR_MODE)
+               if request["kind"] in (pocket_rectangular_island.PAIR_MODE, pocket_l_perimeter.PAIR_MODE, pocket_mixed_islands.MODE)
                else [request["island_id"]])
     return request["pocket_id"], islands
