@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_nested, pocket_rectangular_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, model_suggestion, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_nested, pocket_rectangular_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -72,7 +72,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
     "inspect_eng_write_preflight", "read_eng_write_preflight_steps", "inspect_engraving_recipe_pair_eng_requirements",
     "inspect_relief_playback", "read_relief_playback_frame", "inspect_planar_playback", "read_planar_playback_frame",
-    "inspect_planar_playback_cells",
+    "inspect_planar_playback_cells", "inspect_planar_playback_cell_union",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
@@ -747,6 +747,24 @@ class Commands:
                                expected_revision: int) -> dict:
         return self._planar_playback_snapshot(operation_id, spec, document_id, expected_revision).summary()
 
+    @staticmethod
+    def _guard_saved_planar_cell_ids(operation_id, model_hash):
+        if (type(operation_id) is not str or not 1 <= len(operation_id) <= 128
+                or type(model_hash) is not str or len(model_hash) != 64
+                or any(c not in "0123456789abcdef" for c in model_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供一个已存工序 ID 和当前单工序的 S14 模型摘要。")
+
+    def _saved_planar_cell_source(self, operation_id, model_hash, document_id, expected_revision):
+        source = self._saved_planar_playback_source(operation_id, document_id, expected_revision)
+        if source.model_hash != model_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "工序、版本或路径已变化，请重新读取此单工序的 S14 模型摘要。")
+        return source
+
+    def _verify_saved_planar_cell_model(self, source):
+        digest = self._offline_toolpath_hash(toolpath_model.Toolpath((source.operation,)), source.document_id, source.revision)
+        if digest != source.model_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "已存二维工序的实际 S14 动作与当前模型摘要不符。")
+
     def inspect_planar_playback_cells(
         self, operation_id: str, model_hash: str, cells_work_xy_mm: list[list[float]],
         document_id: str, expected_revision: int,
@@ -754,18 +772,12 @@ class Commands:
         """Whole-cell evidence for one current, enabled, saved straight planar path."""
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
-        if (type(operation_id) is not str or not 1 <= len(operation_id) <= 128
-                or type(model_hash) is not str or len(model_hash) != 64
-                or any(c not in "0123456789abcdef" for c in model_hash)):
-            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供一个已存工序 ID 和当前单工序的 S14 模型摘要。")
+        self._guard_saved_planar_cell_ids(operation_id, model_hash)
         cells = planar_playback.probe_cells(cells_work_xy_mm)
-        source = self._saved_planar_playback_source(operation_id, document_id, expected_revision)
-        if source.model_hash != model_hash:
-            raise WorkbenchError("PREVIEW_MISMATCH", "工序、版本或路径已变化，请重新读取此单工序的 S14 模型摘要。")
+        source = self._saved_planar_cell_source(operation_id, model_hash, document_id, expected_revision)
         evidence = planar_playback.probe_saved_cells(source, cells)
         operation = source.operation
-        if self._offline_toolpath_hash(toolpath_model.Toolpath((operation,)), document_id, expected_revision) != model_hash:
-            raise WorkbenchError("PREVIEW_MISMATCH", "已存二维工序的实际 S14 动作与当前模型摘要不符。")
+        self._verify_saved_planar_cell_model(source)
         result = {
             "scope": planar_playback.SAVED_CELL_SCOPE, "schema_version": 1, "units": "mm",
             "document_id": document_id, "revision": expected_revision, "operation_id": operation_id,
@@ -778,6 +790,38 @@ class Commands:
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "已存工序整格复核期间图纸已变化，不返回任何结果。")
         return result | {"cell_probe_hash": digest}
+
+    def inspect_planar_playback_cell_union(
+        self, operation_id: str, model_hash: str, target_z_mm: float, cells_work_xy_mm: list[list[float]],
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Cover each leaf by one actual straight cut; report only complete local proofs."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_saved_planar_cell_ids(operation_id, model_hash)
+        cells = planar_cell_union.request_cells(cells_work_xy_mm)
+        target = planar_cell_union.request_depth(target_z_mm)
+        source = self._saved_planar_cell_source(operation_id, model_hash, document_id, expected_revision)
+        partition = planar_cell_union.prepare(source, cells, target)
+        self._verify_saved_planar_cell_model(source)
+        evidence = planar_cell_union.certify(partition)
+        operation = source.operation
+        result = {
+            "scope": planar_cell_union.SCOPE, "schema_version": 1, "units": "mm",
+            "document_id": document_id, "revision": expected_revision, "operation_id": operation_id,
+            "source_model_hash": model_hash, "source": operation.source.as_dict(), "tool": operation.tool.as_dict(),
+            "frame": operation.frame.as_dict(), "stock": source.stock(), "safety_z_mm": source.safety_z_mm,
+            "model": "exact_dyadic_partition_of_closed_flat_end_capsules",
+            "coverage_verified": False, "physical_verified": False, "machine_ready": False, **evidence,
+        }
+        digest = cam.canonical_digest(result)
+        response = result | {"union_probe_hash": digest}
+        encoded = json.dumps(response, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        if len(encoded) > planar_cell_union.MAX_REPORT_BYTES:
+            raise WorkbenchError("PLANAR_CELL_UNION_REPORT_LIMIT", "整格联合证据报告超限，请减少明确矩形；不返回部分证据。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "已存工序联合复核期间图纸已变化，不返回任何结果。")
+        return response
 
     def read_planar_playback_frame(self, operation_id: str, spec: dict, frame_index: int, playback_hash: str,
                                   document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50) -> dict:

@@ -39,6 +39,7 @@ from .mixed_v_groove_width_check import MAX_WIDTH_CHECKS, MAX_WIDTH_TOLERANCE_MM
 from .part_measurements import (
     MAX_ENTITY_ID_LENGTH, MAX_LENGTH_MM, MAX_MEASUREMENT_CHECKS, MAX_TOLERANCE_MM, MIN_LENGTH_MM, MeasurementKind,
 )
+from .planar_cell_union import MAX_CELLS as MAX_UNION_CELLS
 from .planar_playback import MAX_PROBE_CELLS, MAX_PROBE_POINTS
 from .precision import AlignMode, SnapKind
 from .relief import MAX_BATCH_LEVELS
@@ -675,6 +676,17 @@ def make_server(workspace: Path) -> MCPServer:
         """逐格复核一道有效已存直线工序；只有同一真实切线的平底刀名义足迹能包住整格才有证据。"""
         return call("inspect_planar_playback_cells", operation_id=operation_id, model_hash=model_hash,
                     cells_work_xy_mm=cells_work_xy_mm, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_planar_playback_cell_union(
+        operation_id: DraftingId, model_hash: StrictStr, target_z_mm: StrictInt | FiniteFloat,
+        cells_work_xy_mm: Annotated[list[WorkCellBounds], Field(min_length=1, max_length=MAX_UNION_CELLS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """把明确的小矩形作精确二分，每个叶格仅用同一实际定深直线作证；无完整证据就保留未知。"""
+        return call("inspect_planar_playback_cell_union", operation_id=operation_id, model_hash=model_hash,
+                    target_z_mm=target_z_mm, cells_work_xy_mm=cells_work_xy_mm,
+                    document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
     def read_planar_playback_frame(

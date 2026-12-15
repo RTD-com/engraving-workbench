@@ -297,10 +297,10 @@ def probe_recipe(source: Source, points):
     return {"point_action_checks": checks, "frame_count": len(frames), "frames": frames}
 
 
-def probe_cells(raw):
+def probe_cells(raw, *, max_count=MAX_PROBE_CELLS):
     """Require explicit, distinct, representable positive workpiece rectangles."""
-    if type(raw) is not list or not 1 <= len(raw) <= MAX_PROBE_CELLS:
-        raise WorkbenchError("INVALID_ARGUMENT", f"须明确给出 1 至 {MAX_PROBE_CELLS} 个不重复工件 XY 矩形。")
+    if type(raw) is not list or not 1 <= len(raw) <= max_count:
+        raise WorkbenchError("INVALID_ARGUMENT", f"须明确给出 1 至 {max_count} 个不重复工件 XY 矩形。")
     cells = []
     for index, cell in enumerate(raw):
         try:
@@ -328,8 +328,8 @@ def probe_saved_cells(source: Source, cells):
     return _probe_cut_cells(source, cells, saved=True)
 
 
-def _probe_cut_cells(source: Source, cells, *, saved: bool):
-    """Prove a closed workpiece rectangle lies in one exact finite cut capsule."""
+def _validated_cell_cuts(source: Source, cells, *, saved: bool):
+    """Bind all rectangles to the stock and validate the complete finite-cut source."""
     bounds, radius, bottom, safe = _setup(source, saved=saved)
     left, low, right, high = bounds
     corners = []
@@ -350,7 +350,22 @@ def _probe_cut_cells(source: Source, cells, *, saved: bool):
             if move.arc is not None or move.a[2] >= 0:
                 _reject(source, move.index, move.step, "整格复核只接受料顶以下的定深直线切段。")
             straight.append(move)
-        cuts.append(straight)
+        cuts.append(tuple(straight))
+    return tuple(corners), tuple(cuts), radius, bottom
+
+
+def _cut_contains_cell(move, vertices, radius, rr):
+    # The Minkowski sum of a closed disk and a finite segment is convex,
+    # so all four corners must be inside the SAME capsule.
+    (x0, y0), *_, (x1, y1) = vertices
+    return (move.box[0]-radius <= x0 and move.box[1]-radius <= y0
+            and x1 <= move.box[2]+radius and y1 <= move.box[3]+radius
+            and all(move.depth_at(x, y, rr, radius) is not None for x, y in vertices))
+
+
+def _probe_cut_cells(source: Source, cells, *, saved: bool):
+    """Prove a closed workpiece rectangle lies in one exact finite cut capsule."""
+    corners, cuts, radius, _ = _validated_cell_cuts(source, cells, saved=saved)
     cut_count = sum(map(len, cuts))
     max_checks = 4 * len(cells) * cut_count
     if max_checks > shared.MAX_POINT_TESTS:
@@ -360,14 +375,7 @@ def _probe_cut_cells(source: Source, cells, *, saved: bool):
     deepest_first = tuple(move for layer in reversed(cuts) for move in layer)
     report = []
     for index, (cell, vertices) in enumerate(zip(cells, corners, strict=True)):
-        # A capsule is the Minkowski sum of a finite segment and a closed disk
-        # and is convex. Its containment of all four corners proves containment
-        # of the entire closed rectangle; different moves may not share corners.
-        (x0, y0), *_, (x1, y1) = vertices
-        move = next((m for m in deepest_first
-                     if (m.box[0]-radius <= x0 and m.box[1]-radius <= y0
-                         and x1 <= m.box[2]+radius and y1 <= m.box[3]+radius
-                         and all(m.depth_at(x, y, rr, radius) is not None for x, y in vertices))), None)
+        move = next((m for m in deepest_first if _cut_contains_cell(m, vertices, radius, rr)), None)
         report.append({
             "index": index, "bounds_work_xy_mm": list(cell),
             "status": "proven_nominal" if move else "unknown",
