@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, rectangle_contour_toolpath, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -121,6 +121,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "cam_refresh_preview", "cam_refresh_commit",
     "get_machining_setup", "preview_machining_setup", "commit_machining_setup",
     "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath", "preview_capsule_contour_toolpath",
+    "preview_rectangle_contour_toolpath",
     "inspect_project_capsule_contour_plan", "confirm_project_capsule_contour_plan",
     "read_project_capsule_contour_plan", "remove_project_capsule_contour_plan",
     "inspect_project_capsule_contour_plan_points",
@@ -3420,6 +3421,38 @@ class Commands:
             raise WorkbenchError("STALE_DOCUMENT", "四件长圆分页期间原工程已变化，不输出旧页。")
         return page
 
+    def preview_rectangle_contour_toolpath(
+            self, edges: list[dict], spec: dict, setup: dict, intent: str, document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Compute an explicitly ordered exact four-original-LINE profile without CAD joins or writes."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        ordered = toolpath_preview.order_four_contour_edges(edges)
+        parameters, declaration = rectangle_contour_toolpath.normalize_configuration(spec, setup, intent)
+        ids = [key for key, _ in ordered]
+        entities = self._cam_entities(doc, ids)
+        roles = dict(drawing.contour_roles)
+        layers = {layer.name.casefold(): layer for layer in drawing.layers}
+        for entity in entities:
+            layer = layers[entity.layer.casefold()]
+            if not layer.visible or layer.locked or roles.get(entity.id) not in (None, "outline"):
+                raise WorkbenchError("INVALID_RECTANGLE_PROFILE_SOURCE",
+                                     f"原件 {entity.id} 隐藏、锁定或已声明不同的工艺角色。")
+        steps, cuts, evidence = rectangle_contour_toolpath.preview(entities, ordered, parameters)
+        machining_setup.check_geometry(declaration, entities)
+        scope = rectangle_contour_toolpath.SCOPE
+        source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
+        operation, report = self._package_design_toolpath(
+            doc, ids, entities, parameters, declaration, intent, "computed_offline_preview", None,
+            binding={"scope": scope, "source_edges": source_edges}, native_steps=steps,
+        )
+        report |= evidence | {"scope": scope, "source_edges": source_edges}
+        page = self._page_design_toolpath(operation, report, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "四件矩形分页期间原工程已变化，不输出旧页。")
+        return page | {"cut_sources": [row for row in cuts if offset <= row["action_index"] < offset + limit]}
+
     def _capsule_contour_toolpath_snapshot(self, edges, spec, setup, intent, document_id, expected_revision):
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
@@ -3650,7 +3683,7 @@ class Commands:
 
     @staticmethod
     def _package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview,
-                                 *, binding=None):
+                                 *, binding=None, native_steps=None):
         request_id = cam.canonical_digest({
             "scope": "offline_design_toolpath_preview_v1", "document_id": doc.id, "revision": doc.revision,
             "geometry_hash": cam.geometry_fingerprint(entities), "parameters": parameters,
@@ -3659,7 +3692,9 @@ class Commands:
             **({"binding": binding} if binding is not None else {}),
         })
         operation_id = f"preview:{request_id}"
-        model = toolpath_preview.from_previews(((operation_id, entity_ids, declaration, preview),), source_kind=source_kind)
+        model = (toolpath_preview.from_previews(((operation_id, entity_ids, declaration, preview),), source_kind=source_kind)
+                 if native_steps is None else toolpath_preview.from_native_steps(
+                     operation_id, entity_ids, declaration, native_steps, source_kind=source_kind))
         encoded = model.to_json().encode("utf-8")
         if len(encoded) > toolpath_model.MAX_JSON_BYTES:
             raise WorkbenchError("TOOLPATH_LIMIT", "统一模型超过 16 MiB，请减少选区或分层。")

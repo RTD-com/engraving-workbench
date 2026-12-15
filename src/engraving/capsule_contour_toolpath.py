@@ -29,14 +29,7 @@ class _Piece:
     arc: _HalfTurn | None = None
 
 
-def order(edges):
-    if (type(edges) is not list or len(edges) != 4 or any(
-        type(row) is not dict or row.keys() != {"entity_id", "reverse"}
-        or not isinstance(row["entity_id"], str) or not 1 <= len(row["entity_id"]) <= 128
-        or type(row["reverse"]) is not bool for row in edges
-    ) or len({row["entity_id"] for row in edges}) != 4):
-        raise WorkbenchError("INVALID_ARGUMENT", "须按明确闭环顺序逐一声明 4 个不同的原对象 ID 与 reverse 布尔值。")
-    return tuple((row["entity_id"], row["reverse"]) for row in edges)
+order = toolpath_preview.order_four_contour_edges
 
 
 def normalize_configuration(spec, setup, intent):

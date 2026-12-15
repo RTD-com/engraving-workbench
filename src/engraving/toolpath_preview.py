@@ -33,6 +33,16 @@ def normalize_design_setup(spec, setup, intent, *, source_kind="computed_offline
     return parameters, declaration
 
 
+def order_four_contour_edges(edges):
+    if (type(edges) is not list or len(edges) != 4 or any(
+        type(row) is not dict or row.keys() != {"entity_id", "reverse"}
+        or not isinstance(row["entity_id"], str) or not 1 <= len(row["entity_id"]) <= 128
+        or type(row["reverse"]) is not bool for row in edges
+    ) or len({row["entity_id"] for row in edges}) != 4):
+        raise WorkbenchError("INVALID_ARGUMENT", "须按明确闭环顺序逐一声明 4 个不同的原对象 ID 与 reverse 布尔值。")
+    return tuple((row["entity_id"], row["reverse"]) for row in edges)
+
+
 def _steps(preview, remaining):
     if (preview.get("schema_version"), preview.get("scope"), preview.get("units")) != (1, "offline_preview_only", "mm"):
         raise WorkbenchError("UNSUPPORTED_TOOLPATH_SOURCE", "只接受当前软件的毫米离线几何预览。")
@@ -78,6 +88,19 @@ def _steps(preview, remaining):
                                start_mm=item["from_mm"], end_mm=item["to_mm"], **source)
 
 
+def _operation_row(operation_id, entities, setup, steps, source_kind):
+    return {"operation_id": operation_id, "tool": setup["tool"], "frame": setup["frame"],
+            "source": {"kind": source_kind, "record_id": operation_id,
+                       "entity_ids": list(entities), "parameter_sources": setup["sources"]},
+            "steps": steps}
+
+
+def from_native_steps(operation_id, entities, setup, steps, *, source_kind="computed_offline_preview"):
+    """Package a native analytic producer without converting true arcs to bulges and back."""
+    row = _operation_row(operation_id, entities, setup, steps, source_kind)
+    return parse_toolpath({"schema_version": VERSION, "scope": SCOPE, "units": "mm", "operations": [row]})
+
+
 def from_previews(records, *, source_kind="computed_offline_preview"):
     """Adapt (operation id, entity IDs, declared S13 setup, existing preview) in supplied order."""
     rows = []
@@ -87,8 +110,5 @@ def from_previews(records, *, source_kind="computed_offline_preview"):
             raise WorkbenchError("TOOLPATH_LIMIT", "工序数量过多，请减少选区。")
         steps = list(_steps(preview, remaining))
         remaining -= len(steps)
-        rows.append({"operation_id": operation_id, "tool": setup["tool"], "frame": setup["frame"],
-                     "source": {"kind": source_kind, "record_id": operation_id,
-                                "entity_ids": list(entities), "parameter_sources": setup["sources"]},
-                     "steps": steps})
+        rows.append(_operation_row(operation_id, entities, setup, steps, source_kind))
     return parse_toolpath({"schema_version": VERSION, "scope": SCOPE, "units": "mm", "operations": rows})
