@@ -1,4 +1,4 @@
-"""Read-only whole-cell table for the current dual-island L-perimeter preview."""
+"""Shared read-only whole-cell form for a bound offline planar source."""
 
 from decimal import InvalidOperation
 from math import isfinite
@@ -55,35 +55,35 @@ def _bind_rows(result, boxes):
     return True
 
 
-class RectangularIslandCellPanel(QWidget):
-    def __init__(self, commands, context, is_active, parent):
-        super().__init__(parent, objectName=_PREFIX + "Panel")
-        self._commands, self._context, self._is_active = commands, context, is_active
+class CellProbePanel(QWidget):
+    def __init__(self, inspect_cells, scope, is_active, parent, prefix):
+        super().__init__(parent, objectName=prefix + "Panel")
+        self._inspect_cells, self._scope, self._is_active = inspect_cells, scope, is_active
         self._preview = self._source = None
         self._generation = 0
         self._running = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.source = _text(_PREFIX + "Source")
+        self.source = _text(prefix + "Source")
         self.source.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.source)
-        layout.addWidget(_text(_PREFIX + "Scope",
+        layout.addWidget(_text(prefix + "Scope",
                                "只核一条真切线的名义刀具足迹能否包住整个矩形，不拼切线或样点。"
                                "未知不等于未切，不代表整件覆盖、实际去料或可上机。"))
-        self.input = QPlainTextEdit(objectName=_PREFIX + "Input")
+        self.input = QPlainTextEdit(objectName=prefix + "Input")
         self.input.setAccessibleName("明确的工件矩形边界，每行左、下、右、上，单位毫米")
         self.input.setPlaceholderText("每行填一个工件矩形：左, 下, 右, 上（毫米）；没有默认矩形。")
         self.input.setTabChangesFocus(True)
         self.input.setMaximumHeight(88)
         layout.addWidget(self.input)
-        self.inspect = QPushButton("复核已填整格", objectName=_PREFIX + "Inspect")
+        self.inspect = QPushButton("复核已填整格", objectName=prefix + "Inspect")
         self.inspect.setAutoDefault(False)
         self.inspect.setDefault(False)
         self.inspect.setEnabled(False)
         layout.addWidget(self.inspect, alignment=Qt.AlignmentFlag.AlignLeft)
-        self.status = _text(_PREFIX + "Status")
+        self.status = _text(prefix + "Status")
         layout.addWidget(self.status)
-        self.table = QTableWidget(0, 6, objectName=_PREFIX + "Table")
+        self.table = QTableWidget(0, 6, objectName=prefix + "Table")
         self.table.setAccessibleName("整格名义证据、最深已证明高度与原零基层和动作索引")
         self.table.setHorizontalHeaderLabels(("格", "工件左、下、右、上 (mm)", "结果", "名义 Z (mm)", "原层号", "原动作号"))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -100,16 +100,15 @@ class RectangularIslandCellPanel(QWidget):
     def has_preview(self):
         return self._preview is not None
 
-    def set_preview(self, recipe, recipe_hash, report):
+    def bind_source(self, request, source, digest_label):
         self.clear_preview()
         if not self._is_active():
             return
-        self._preview = dict(recipe=recipe, recipe_hash=recipe_hash, model_hash=report["model_hash"])
-        self._source = {key: report[key] for key in _SOURCE_KEYS}
-        frame = report["frame"]
+        self._preview, self._source = request, source
+        frame = source["frame"]
         x, y = frame["origin_drawing_xy_mm"]
         self.source.setText(f"工件坐标系 {frame['frame_id']!r}；工件原点在图纸 ({x}, {y}) mm。"
-                            f"\n同一预览摘要：{report['model_hash']}")
+                            f"\n{digest_label}：{request['model_hash']}")
         self.sync()
 
     def clear_preview(self):
@@ -147,12 +146,10 @@ class RectangularIslandCellPanel(QWidget):
         self.sync()
         try:
             boxes = _cells(self.input.toPlainText())
-            result = self._commands.inspect_engraving_region_preview_cells(
-                **self._context, **preview, cells_work_xy_mm=boxes,
-            )
+            result = self._inspect_cells(**preview, cells_work_xy_mm=boxes)
             if self._generation != ticket or not self._current():
                 return
-            if (result.get("scope") != "offline_engraving_region_cell_probe"
+            if (result.get("scope") != self._scope
                     or result.get("source_model_hash") != preview["model_hash"]
                     or any(result.get(key) != value for key, value in source.items())
                     or not _bind_rows(result, boxes)):
@@ -181,3 +178,15 @@ class RectangularIslandCellPanel(QWidget):
         proven = sum(cell["status"] == "proven_nominal" for cell in cells)
         self.status.setText(f"共 {len(cells)} 格：单切线整格已证 {proven} 格，未知 {len(cells)-proven} 格。"
                             "层与动作编号均从 0 起；未改动原分层切线。")
+
+
+class RectangularIslandCellPanel(CellProbePanel):
+    def __init__(self, commands, context, is_active, parent):
+        # Resolve the command at click time, just as the saved-planar adapter does.
+        super().__init__(lambda **args: commands.inspect_engraving_region_preview_cells(**args),
+                         "offline_engraving_region_cell_probe", is_active, parent, _PREFIX)
+        self._context = context
+
+    def set_preview(self, recipe, recipe_hash, report):
+        request = self._context | dict(recipe=recipe, recipe_hash=recipe_hash, model_hash=report["model_hash"])
+        self.bind_source(request, {key: report[key] for key in _SOURCE_KEYS}, "同一预览摘要")

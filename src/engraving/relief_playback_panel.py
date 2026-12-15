@@ -5,12 +5,13 @@ from math import hypot
 from PySide6.QtCore import QRectF, QSize, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QComboBox, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
+    QComboBox, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
 from .cam_operation_panel import operation_status_text
 from .document import WorkbenchError
+from .planar_playback import SAVED_CELL_SCOPE
 from .relief_finishing_panel import _FormVisibility, _View, _text
 from .relief_job import KIND, PLANAR
 from .relief_playback import PlaybackError, PlaybackFrames, PlaybackLocation
@@ -374,60 +375,132 @@ def _open_playback(window, *, planar):
         picked.addItem(f"{detail} · {operation_status_text(row)}", row)
         picked.setItemData(picked.count() - 1, operation, Qt.ItemDataRole.ToolTipRole)
     form.addRow(f"已存{scope_name}工序", picked)
+    tabs = cell_review = lock_cells = cells_binding = cell_toggle = None
+    point_layout, point_form = layout, form
+    if planar:
+        tabs = QTabWidget(objectName=f"{name}Tabs")
+        layout.addWidget(tabs, 1)
+        point_page = QWidget(tabs)
+        point_layout = QVBoxLayout(point_page)
+        point_form = QFormLayout()
+        point_layout.addLayout(point_form)
+        tabs.addTab(point_page, "分层样点")
     sx = QLineEdit(objectName=f"{name}SpacingX")
     sy = QLineEdit(objectName=f"{name}SpacingY")
-    form.addRow("X 采样间距上限 (mm)", sx)
-    form.addRow("Y 采样间距上限 (mm)", sy)
+    point_form.addRow("X 采样间距上限 (mm)", sx)
+    point_form.addRow("Y 采样间距上限 (mm)", sy)
     warning = _text(f"{name}Scope", "名义样点不代表全覆盖、实际去料或设备安全。"
                     "播放只翻阅已核对的数据，不执行任何设备动作。"
                     + ("层、路径和动作从 0 编号。" if planar else "层和动作从 0 编号。"))
-    layout.addWidget(warning)
+    point_layout.addWidget(warning)
 
     def active():
         return (isValid(window) and isValid(dialog) and window._form_is_current(dialog) and dialog.isVisible()
                 and not dialog.isMinimized() and not window.isMinimized())
 
-    review = PlaybackReview(active, name)
-    layout.addWidget(review, 1)
+    def point_active():
+        return active() and (tabs is None or tabs.currentIndex() == 0)
+
+    def cell_active():
+        return active() and window.isVisible() and tabs.currentIndex() == 1
+
+    review = PlaybackReview(point_active, name)
+    point_layout.addWidget(review, 1)
     diagnostic = _text(f"{name}Diagnostic")
     error = _text("error")
-    layout.addWidget(diagnostic)
-    layout.addWidget(error)
+    point_layout.addWidget(diagnostic)
+    point_layout.addWidget(error)
+    if planar:
+        from .rectangular_island_cell_panel import CellProbePanel
+
+        cell_page = QWidget(tabs)
+        cells_layout = QVBoxLayout(cell_page)
+        lock_cells = _push(f"{name}CellBind", "读取当前工序模型")
+        lock_cells.setDefault(False)
+        lock_cells.setEnabled(False)
+        cells_layout.addWidget(lock_cells, alignment=Qt.AlignmentFlag.AlignLeft)
+        cells_binding = _text(f"{name}CellBinding")
+        cells_layout.addWidget(cells_binding)
+        cell_review = CellProbePanel(lambda **args: commands.inspect_planar_playback_cells(**args),
+                                     SAVED_CELL_SCOPE, cell_active, cell_page, f"{name}Cell")
+        cell_review.input.setEnabled(False)
+        cells_layout.addWidget(cell_review, 1)
+        tabs.addTab(cell_page, "整格复核")
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
     prepare = buttons.addButton("计算离线播放", QDialogButtonBox.ButtonRole.ActionRole)
     prepare.setObjectName(f"{name}Prepare")
     prepare.setAutoDefault(False)
     prepare.setEnabled(False)
+    if planar:
+        cell_toggle = buttons.addButton("整格复核…", QDialogButtonBox.ButtonRole.ActionRole)
+        cell_toggle.setObjectName(f"{name}CellToggle")
+        cell_toggle.setAutoDefault(False)
+        cell_toggle.setDefault(False)
     buttons.rejected.connect(dialog.reject)
     layout.addWidget(buttons)
     form_controls = (dialog, diagnostic, error, prepare, *review.controls())
+    cell_generation = point_generation = 0
+    cell_loading = False
+    blocked, selected_setup = None, None
 
-    def clear_live():
+    def clear_points():
+        nonlocal point_generation
+        point_generation += 1
         if all(isValid(widget) for widget in form_controls):
             review.clear()
             diagnostic.clear()
             error.clear()
+
+    def clear_cells():
+        nonlocal cell_generation
+        cell_generation += 1
+        if cell_review is not None and isValid(cell_review):
+            cell_review.clear_preview()
+            cell_review.input.setEnabled(False)
+            cells_binding.clear()
+            lock_cells.setEnabled(False)
+
+    def clear_live():
+        clear_points()
+        clear_cells()
 
     def retire():
         clear_live()
         if isValid(prepare):
             prepare.setEnabled(False)
 
-    blocked = None
+    def sync_cells(*, explain=False):
+        if cell_review is None or not isValid(cell_review):
+            return
+        usable = cell_active()
+        row = picked.currentData()
+        lock_cells.setEnabled(usable and row is not None and blocked is None and not cell_loading)
+        cell_review.input.setEnabled(usable and cell_review.has_preview and not cell_loading)
+        if explain and usable:
+            if row is None:
+                cells_binding.setText("请先明确选择一个已存二维工序。")
+            elif blocked is not None:
+                cells_binding.setText(f"工序 {row['operation_id']} · {blocked}")
+            else:
+                cells_binding.setText("请先读取当前工序模型；不需要填写样点间距。")
+        cell_review.sync()
+
+    def sync_points():
+        usable = point_active()
+        row = picked.currentData()
+        if usable and row is not None and blocked is not None:
+            diagnostic.setText(f"工序 {row['operation_id']} · {blocked}")
+        prepare.setVisible(tabs is None or tabs.currentIndex() == 0)
+        prepare.setEnabled(usable and row is not None and blocked is None)
 
     def inputs(*_):
-        clear_live()
-        row = picked.currentData()
-        if not active() or row is None:
-            prepare.setEnabled(False)
-            return
-        if blocked is not None:
-            diagnostic.setText(f"工序 {row['operation_id']} · {blocked}")
-        prepare.setEnabled(blocked is None)
+        clear_points()
+        sync_points()
 
     def operation_changed(*_):
-        nonlocal blocked
-        blocked = None
+        nonlocal blocked, selected_setup
+        blocked, selected_setup = None, None
+        clear_cells()
         row = picked.currentData()
         if active() and row is not None:
             if row["kind"] != kind:
@@ -449,18 +522,81 @@ def _open_playback(window, *, planar):
                         blocked = "UNKNOWN_OPERATION_DEPENDENCIES：历史依赖未知，请先重算预览并确认。"
                     elif info["setup"]["tool"]["kind"] != "flat_end":
                         blocked = "UNSUPPORTED_PLANAR_PLAYBACK_SETUP：二维播放仅支持已声明的平底刀。"
+                    else:
+                        selected_setup = info["setup"]
                 except WorkbenchError as issue:
                     blocked = f"{issue.code}：{issue}"
         inputs()
+        sync_cells(explain=True)
+
+    def change_page(index):
+        nonlocal point_generation
+        point_generation += 1  # Cancel a pending point calculation without discarding displayed frames.
+        clear_cells()
+        if index == 0:
+            review._update_navigation()
+        else:
+            review._stop()
+        sync_points()
+        sync_cells(explain=True)
+
+    def enter_cells():
+        if active():
+            if tabs.currentIndex() != 1:
+                tabs.setCurrentIndex(1)
+            else:
+                sync_cells(explain=not cell_review.has_preview)
+
+    def bind_cells():
+        nonlocal cell_loading
+        if cell_loading or not cell_active() or not lock_cells.isEnabled():
+            return
+        row, setup = picked.currentData(), selected_setup
+        if row is None or setup is None or blocked is not None:
+            return
+        clear_cells()
+        ticket = cell_generation
+        cell_loading = True
+        sync_cells()
+        oid = row["operation_id"]
+        try:
+            summary = commands.inspect_toolpath_model([oid], **guard)
+            if cell_generation != ticket or not cell_active():
+                return
+            operations, digest = summary.get("operations"), summary.get("model_hash")
+            if (summary.get("document_id") != guard["document_id"] or summary.get("revision") != guard["expected_revision"]
+                    or type(operations) is not list or len(operations) != 1 or type(operations[0]) is not dict
+                    or operations[0].get("operation_id") != oid or type(operations[0].get("source")) is not dict
+                    or type(digest) is not str or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)
+                    or operations[0].get("frame") != setup["frame"] or operations[0].get("tool") != setup["tool"]
+                    or type(operations[0].get("arc_count")) is not int or operations[0]["arc_count"] < 0
+                    or (review.snapshot is not None and (review.snapshot.source.operation_id != oid
+                                                         or review.snapshot.source.model_hash != digest))):
+                raise WorkbenchError("PREVIEW_MISMATCH", "S14 摘要不对应当前已存工序、工件声明或已生成的样点。")
+            if operations[0]["arc_count"]:
+                raise WorkbenchError("UNSUPPORTED_PLANAR_CELL_MOTION", "工序含真圆弧，不用弦替代；可返回原分层样点查看真弧。")
+            request = {"operation_id": oid, "model_hash": digest, **guard}
+            identity = {key: operations[0][key] for key in ("operation_id", "source", "tool", "frame")}
+            identity |= {"document_id": guard["document_id"], "revision": guard["expected_revision"],
+                         "stock": setup["stock"], "safety_z_mm": row["parameters"]["safety_z_mm"]}
+            cell_review.bind_source(request, identity, "当前 S14 模型摘要")
+            cells_binding.setText("已读取当前单工序模型。请明确填矩形，再另点「复核已填整格」。")
+        except WorkbenchError as issue:
+            if cell_generation == ticket and cell_active():
+                cells_binding.setText(f"{issue.code}：{issue}")
+        finally:
+            cell_loading = False
+            sync_cells()
 
     def calculate():
-        if not active():
+        if not point_active():
             return
         row = picked.currentData()
         if row is None or blocked is not None:
             inputs()
             return
-        clear_live()
+        clear_points()
+        ticket = point_generation
         try:
             if not sx.text().strip() or not sy.text().strip():
                 raise ValueError("请明确填写 X、Y 采样间距。")
@@ -468,16 +604,19 @@ def _open_playback(window, *, planar):
             build = commands._planar_playback_snapshot if planar else commands._relief_playback_snapshot
             snapshot = build(row["operation_id"], spec, **guard)
         except PlaybackError as issue:
-            error.setText(f"{issue.code}：未生成任何帧。")
-            diagnostic.setText(_location_text(issue.location) + "\n" + issue.reason)
+            if ticket == point_generation and point_active():
+                error.setText(f"{issue.code}：未生成任何帧。")
+                diagnostic.setText(_location_text(issue.location) + "\n" + issue.reason)
             return
         except WorkbenchError as issue:
-            diagnostic.setText(f"{issue.code}：{issue}")
+            if ticket == point_generation and point_active():
+                diagnostic.setText(f"{issue.code}：{issue}")
             return
         except (ValueError, OverflowError) as issue:
-            error.setText(str(issue))
+            if ticket == point_generation and point_active():
+                error.setText(str(issue))
             return
-        if active():
+        if ticket == point_generation and point_active():
             review.show_snapshot(snapshot)
 
     dialog._repair_reset = retire
@@ -496,4 +635,8 @@ def _open_playback(window, *, planar):
     for entry in (sx, sy):
         entry.textChanged.connect(inputs)
     prepare.clicked.connect(calculate)
+    if planar:
+        tabs.currentChanged.connect(change_page)
+        lock_cells.clicked.connect(bind_cells)
+        cell_toggle.clicked.connect(enter_cells)
     dialog.open()
