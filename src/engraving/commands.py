@@ -4274,6 +4274,14 @@ class Commands:
             document_id: str, expected_revision: int, *, confirmed: bool,
             expected_plan_id: str | None = None, expected_record_hash: str | None = None) -> dict:
         """Confirm a complete prior S17 model; compare-and-set canonical inputs in project memory."""
+        return self._confirm_project_convex_line_contour_plan(
+            name, edges, spec, setup, intent, model_hash, document_id, expected_revision, confirmed=confirmed,
+            expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash,
+        )
+
+    def _confirm_project_convex_line_contour_plan(
+            self, name, edges, spec, setup, intent, model_hash, document_id, expected_revision, *,
+            confirmed, expected_plan_id=None, expected_record_hash=None, view_current=None):
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         if confirmed is not True:
@@ -4298,6 +4306,8 @@ class Commands:
         preview = self._convex_line_plan_metadata(doc, candidate)
         if preview["source_issues"]:
             raise WorkbenchError("STALE_PROJECT_CONVEX_LINE_PLAN_SOURCE", "方案原 LINE 失效，未存入。")
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_CONVEX_LINE_PLAN_VIEW", "确认窗口已停用或输入改变，未存入方案。")
         self._require_current_convex_line_plan_context(doc, drawing, document_id, expected_revision)
         changed = candidate != old
         if changed:
@@ -4356,12 +4366,20 @@ class Commands:
             self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
             confirmed: bool) -> dict:
         """Explicitly remove only the matching declaration, including one with obsolete sources."""
+        return self._remove_project_convex_line_contour_plan(
+            plan_id, name, record_hash, document_id, expected_revision, confirmed=confirmed,
+        )
+
+    def _remove_project_convex_line_contour_plan(
+            self, plan_id, name, record_hash, document_id, expected_revision, *, confirmed, view_current=None):
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         if confirmed is not True:
             raise WorkbenchError("CONVEX_LINE_PLAN_CONFIRMATION_REQUIRED", "须明确确认删除斜边凸闭环方案，不删除原图。")
         convex_line_contour_plan.plan_name(name)
         self._require_convex_line_plan(drawing, plan_id, record_hash, name=name)
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_CONVEX_LINE_PLAN_VIEW", "确认窗口已停用或输入改变，未移除方案。")
         self._require_current_convex_line_plan_context(doc, drawing, document_id, expected_revision)
         doc.edit(replace(drawing, convex_line_contour_plan=None))
         result = self._convex_line_plan_metadata(doc, None)

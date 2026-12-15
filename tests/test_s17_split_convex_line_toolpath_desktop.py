@@ -145,7 +145,8 @@ class SplitConvexLineDesktopTests(unittest.TestCase):
         self.assertIsNone(self.combo(dialog, "EdgeCount").currentData())
         self.assertFalse(self.combo(dialog, "Edge1").isVisible())
         self.assertIsNone(self.button(dialog, "Save"))
-        self.assertIsNone(self.button(dialog, "PlanPrepare"))
+        self.assertFalse(self.button(dialog, "PlanPrepare").isEnabled())
+        self.assertFalse(self.button(dialog, "PlanConfirm").isVisible())
         self.assertFalse(self.button(dialog, "Prepare").isEnabled())
         self.count(dialog, n)
         for i in range(1, n+1):
@@ -159,7 +160,8 @@ class SplitConvexLineDesktopTests(unittest.TestCase):
         with (patch.object(self.c, "_convex_line_contour_toolpath_snapshot",
                            wraps=self.c._convex_line_contour_toolpath_snapshot) as freeze,
               patch.object(self.c, "_rectangle_contour_toolpath_snapshot", side_effect=AssertionError("wrong shape")),
-              patch.object(self.c, "_confirm_project_capsule_contour_plan", side_effect=AssertionError("never persist"))):
+              patch.object(self.c, "_confirm_project_capsule_contour_plan", side_effect=AssertionError("wrong archive")),
+              patch.object(self.c, "_confirm_project_convex_line_contour_plan", side_effect=AssertionError("never auto-save"))):
             QTest.keyClick(self.line(dialog, "OriginX"), Qt.Key.Key_Return)
             freeze.assert_not_called()
             QTest.mouseClick(self.button(dialog, "Prepare"), Qt.MouseButton.LeftButton)

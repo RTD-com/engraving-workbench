@@ -1,4 +1,4 @@
-"""Shared original-edge S17 review, with capsule-only project archive."""
+"""Shared original-edge S17 review and separate S21 project archive slots."""
 
 from html import escape
 
@@ -10,8 +10,8 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from . import (
-    cam, capsule_contour_plan, capsule_contour_toolpath, convex_line_contour_toolpath, rectangle_contour_toolpath,
-    toolpath_model,
+    cam, capsule_contour_plan, capsule_contour_toolpath, convex_line_contour_plan, convex_line_contour_toolpath,
+    rectangle_contour_toolpath, toolpath_model,
 )
 from .capsule_contour_probe_panel import CapsuleContourProbePanel
 from .document import WorkbenchError
@@ -28,6 +28,8 @@ RECTANGLE_MENU_TITLE = "四线矩形刀路预览…"
 RECTANGLE_DIALOG_TITLE = "四线矩形刀路预览（只读）"
 CONVEX_LINE_MENU_TITLE = "斜边凸闭环刀路预览…"
 CONVEX_LINE_DIALOG_TITLE = "斜边凸闭环刀路预览（只读）"
+CONVEX_LINE_SAVED_MENU_TITLE = "查看斜边凸闭环离线方案…"
+CONVEX_LINE_SAVED_DIALOG_TITLE = "斜边凸闭环离线方案（工程记录）"
 _PREFIX = "capsuleContour"
 _MOTIONS = {"approach": "垂直进入", "cut": "刀心切段", "retract": "垂直退出"}
 
@@ -163,6 +165,7 @@ class _ContourReview(QWidget):
         self.page_reader, self.status, self.kind = page_reader, status, kind
         self.epoch = 0
         self.snapshot = self.page = self.digest = None
+        self.invalidate = self.clear
         contents = QVBoxLayout(self)
         self.summary = _text(prefix + "Summary")
         self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -212,7 +215,7 @@ class _ContourReview(QWidget):
         if not isValid(self):
             return
         self.epoch += 1
-        self.snapshot = self.digest = self.stride = None
+        self.snapshot = self.digest = self.stride = self.saved_summary = None
         self.clear_page()
         with QSignalBlocker(self.layer):
             while self.layer.count() > 1:
@@ -235,9 +238,12 @@ class _ContourReview(QWidget):
                                               or report["winding"] not in ("clockwise", "counterclockwise"))):
             raise WorkbenchError("PREVIEW_MISMATCH", f"{shape}的真实深度层动作不完整，不显示部分结果。")
         if polygon:
-            _check_polygon_layers(operation, report, snapshot[2], stride, shape, self.kind == "rectangle")
+            _check_polygon_layers(operation, report, (snapshot[0] if saved else snapshot)[2], stride, shape,
+                                  self.kind == "rectangle")
         self.clear()
         self.snapshot, self.digest, self.stride = snapshot, digest, stride
+        if saved and polygon:
+            self.saved_summary = dict(snapshot[1])
         direction = "顺时针" if report["winding"] == "clockwise" else "逆时针"
         side = "向外" if outside else "向内"
         depth = "到声明料底" if report["intent"] == "through_cut" else "普通轮廓"
@@ -248,7 +254,7 @@ class _ContourReview(QWidget):
         elif self.kind == "convex":
             geometry = f"{n} 条真实平移线 + {n} 个真圆弧" if outside else f"{n} 条真实内移线在交点相接"
             lines = [f"{side} · {direction} · {depth} · {geometry}",
-                     f"{report['step_count']} 个实际动作 · 每层 {stride} 动作 · 斜边凸闭环只读试算，不存方案。"]
+                     f"{report['step_count']} 个实际动作 · 每层 {stride} 动作 · 请选择深度层。"]
         else:
             lines = [f"{side} · {direction} · {depth} · 刀心端弧半径 {report['centerline_radius_mm']} mm",
                      f"{report['step_count']} 个实际动作 · 请选择深度层查看两真弧与两直线。"]
@@ -277,14 +283,16 @@ class _ContourReview(QWidget):
         if level is None:
             return
         try:
-            offset, count = self.stride * level, self.stride
+            offset, count, summary = self.stride * level, self.stride, self.saved_summary
             rendered = self.page_reader(frozen, offset, count, self.digest)
+            if not isValid(self) or self.epoch != stamp or self.snapshot is not frozen or not self.active():
+                return
             if self.kind != "capsule":
-                _check_polygon_page(frozen, rendered, offset, count)
+                _check_polygon_page(frozen[0] if summary is not None else frozen, rendered, offset, count, summary)
         except WorkbenchError as error:
             if isValid(self) and self.epoch == stamp and self.active():
                 if self.kind == "convex":
-                    self.clear()
+                    self.invalidate()
                 self.status.setText(f"{error.code}：{error}")
             return
         if not isValid(self) or self.epoch != stamp or self.snapshot is not frozen or not self.active():
@@ -355,7 +363,7 @@ def _check_polygon_layers(operation, report, cuts, stride, shape, rectangle):
         raise WorkbenchError("PREVIEW_MISMATCH", f"{shape}的角策略或切段原件不符。")
 
 
-def _check_polygon_page(snapshot, page, offset, count):
+def _check_polygon_page(snapshot, page, offset, count, saved_summary=None):
     operation, report, labels = snapshot
     end = offset + count
     expected = report | {
@@ -363,8 +371,11 @@ def _check_polygon_page(snapshot, page, offset, count):
         "steps": [{"index": i, **row.as_dict()} for i, row in enumerate(operation.steps[offset:end], offset)],
         "cut_sources": [row for row in labels if offset <= row["action_index"] < end],
     }
+    if saved_summary is not None:
+        del expected["model_hash"]
+        expected |= saved_summary
     if page != expected:
-        raise WorkbenchError("PREVIEW_MISMATCH", "层页与现有冻结刀路或原件来源不符。")
+        raise WorkbenchError("PREVIEW_MISMATCH", "层页与现有冻结刀路、复算摘要或原件来源不符。")
 
 
 def _shown(window, dialog):
@@ -395,8 +406,9 @@ def _same_context(report, guard, scope):
 class _PlanChange:
     """Retire this form's pending write before any late nested event can confirm."""
 
-    def __init__(self, prefix, active, shown, commands, section, refresh, status):
+    def __init__(self, prefix, active, shown, commands, section, refresh, status, *, scope):
         self.active, self.shown, self.commands, self.refresh, self.status = active, shown, commands, refresh, status
+        self.scope = scope
         self.pending, self.busy, self.epoch = None, False, 0
         self.confirm = _button("Confirm", "确认", prefix=prefix)
         self.cancel = _button("Cancel", "取消待确认动作", prefix=prefix)
@@ -448,7 +460,7 @@ class _PlanChange:
             # A successful edit retires the old project guard synchronously;
             # only acknowledge its own result in the still-visible form.
             if result["changed"] and self.shown() and _same_context(
-                    result, self.commands.guard(), capsule_contour_plan.SCOPE):
+                    result, self.commands.guard(), self.scope):
                 self.status.setText(f"已在工程内存{caption}，未写盘。需要保留请用普通保存或另存为，继续操作请重开窗口。")
             elif current():
                 self.clear()
@@ -560,18 +572,20 @@ def _open_split_contour_preview(window, *, kind):
     layout.addWidget(status)
     layout.addWidget(_text(prefix + "Limits", "仅核工件边界内的刀心，不验证完整刀具占料、夹持、进给或设备；预览不改图或导出。"))
     change = None
-    if kind == "capsule":
+    if not rectangle:
+        record_type = convex_line_contour_plan if convex else capsule_contour_plan
         plan_status = _text(prefix + "PlanStatus")
         layout.addWidget(plan_status)
         archive = QHBoxLayout()
         name = _named(QLineEdit, "PlanName", prefix=prefix)
-        name.setMaxLength(capsule_contour_plan.NAME_LIMIT)
+        name.setMaxLength(record_type.NAME_LIMIT)
         name.setPlaceholderText("手填离线方案名称（不是文件名）")
         name.setAccessibleName("离线方案名称")
         stage = _button("PlanPrepare", "准备在工程内存存入方案", prefix=prefix)
         archive.addWidget(name, 1)
         archive.addWidget(stage)
-        change = _PlanChange(prefix + "Plan", active, lambda: _shown(window, dialog), commands, archive, lambda: sync(), plan_status)
+        change = _PlanChange(prefix + "Plan", active, lambda: _shown(window, dialog), commands, archive,
+                             lambda: sync(), plan_status, scope=record_type.SCOPE)
         layout.addLayout(archive)
     buttons = QHBoxLayout()
     buttons.addStretch()
@@ -617,7 +631,10 @@ def _open_split_contour_preview(window, *, kind):
         prepare.setEnabled(current and not busy and not archive_busy and n > 0 and distinct and all(ids)
                            and fields.ready() and all(item.currentData() is not None for item in required))
         if change is not None:
-            stage.setEnabled(current and not busy and not archive_busy and trial is not None and bool(name.text()))
+            if convex:
+                stage.setVisible(change.pending is None)
+            stage.setEnabled(current and not busy and not archive_busy and trial is not None
+                             and review.snapshot is not None and bool(name.text()))
             change.sync()
         if len([x for x in ids if x]) != len({x for x in ids if x}) and current:
             status.setText("原 LINE ID 须各不相同。" if convex else "四件原实体 ID 须各不相同。")
@@ -643,11 +660,12 @@ def _open_split_contour_preview(window, *, kind):
             return
         epoch, new_name = change.epoch, name.text()
         try:
-            capsule_contour_plan.plan_name(new_name)
-            meta = commands.inspect_project_capsule_contour_plan(**guard)
+            record_type.plan_name(new_name)
+            inspect_slot = commands.inspect_project_convex_line_contour_plan if convex else commands.inspect_project_capsule_contour_plan
+            meta = inspect_slot(**guard)
             if not active() or change.epoch != epoch or bound is not trial or change.pending is not None:
                 return
-            if not _same_context(meta, guard, capsule_contour_plan.SCOPE):
+            if not _same_context(meta, guard, record_type.SCOPE):
                 raise WorkbenchError("STALE_DOCUMENT", "当前方案信息不属于此工程修订。")
             record = meta["plan"]
             replace_guard = {} if record is None else {
@@ -657,8 +675,13 @@ def _open_split_contour_preview(window, *, kind):
             explanation = f"确认后{caption}「{new_name}」，只改工程内存，不写盘、不加入加工工序。"
             if record is not None:
                 explanation += f"\n将替换「{record['name']}」 · 原 ID {record['id']} · 原摘要 {record['record_hash']}"
-            change.stage(caption, explanation, lambda current: commands._confirm_project_capsule_contour_plan(
-                new_name, **bound, **guard, confirmed=True, view_current=current, **replace_guard))
+
+            def confirm(current):
+                write = (commands._confirm_project_convex_line_contour_plan if convex
+                         else commands._confirm_project_capsule_contour_plan)
+                return write(new_name, **bound, **guard, confirmed=True, view_current=current, **replace_guard)
+
+            change.stage(caption, explanation, confirm)
         except WorkbenchError as error:
             if active() and change.epoch == epoch:
                 plan_status.setText(f"尚未准备存入 [{error.code}]：{error}")
@@ -703,6 +726,8 @@ def _open_split_contour_preview(window, *, kind):
             busy = False
             sync()
 
+    if convex:
+        review.invalidate = changed
     _watch(window, dialog, retire, changed)
     for pick in picks:
         pick.editTextChanged.connect(changed)
@@ -724,24 +749,23 @@ def _open_split_contour_preview(window, *, kind):
 
 
 _SOURCE_ISSUES = {
-    "CAPSULE_PLAN_SOURCE_MISSING": "已删除",
-    "CAPSULE_PLAN_SOURCE_CHANGED": "几何已变化",
-    "CAPSULE_PLAN_SOURCE_ROLE_CHANGED": "角色已变化",
-    "CAPSULE_PLAN_SOURCE_HIDDEN": "图层已隐藏",
-    "CAPSULE_PLAN_SOURCE_LOCKED": "图层已锁定",
+    "MISSING": "已删除", "CHANGED": "几何已变化", "ROLE_CHANGED": "角色已变化",
+    "HIDDEN": "图层已隐藏", "LOCKED": "图层已锁定", "LAYER_MISSING": "原图层已缺失", "AMBIGUOUS": "原 ID 不唯一",
 }
 
 
-def _saved_description(meta):
+def _saved_description(meta, *, convex):
     if meta["plan"] is None:
-        return "本工程没有已核四件长圆离线方案。"
+        return "本工程没有已核斜边凸闭环离线方案。" if convex else "本工程没有已核四件长圆离线方案。"
     record = meta["plan"]
     issues = {issue["entity_id"]: issue["code"] for issue in meta["source_issues"]}
+    issue_prefix = "CONVEX_LINE_PLAN_SOURCE_" if convex else "CAPSULE_PLAN_SOURCE_"
     recipe = record["recipe"]
     spec, setup = recipe["spec"], recipe["setup"]
     stock, tool, frame = setup["stock"], setup["tool"], setup["frame"]
     lines = [f"名称：{record['name']}", f"原 ID：{record['id']}", f"记录摘要：{record['record_hash']}",
-             "来源过期，不能复算。" if meta["status"] == "stale" else "四个原件当前可供明确复算，尚未计算。",
+             "来源过期，不能复算。" if meta["status"] == "stale" else
+             ("原 LINE 当前可供明确复算，尚未计算。" if convex else "四个原件当前可供明确复算，尚未计算。"),
              "",
              f"{'向内补偿' if spec['compensation'] == 'inside' else '向外补偿'} · "
              f"{'到声明料底' if recipe['intent'] == 'through_cut' else '普通闭环轮廓'}",
@@ -753,20 +777,30 @@ def _saved_description(meta):
         source = _source_text(edge | {"edge_index": index})
         role = "外框" if record["stored_roles"][key] == "outline" else "未分配"
         issue = issues.get(key)
-        problem = "当前" if issue is None else f"{_SOURCE_ISSUES.get(issue, '不可用')} [{issue}]"
+        problem = "当前" if issue is None else f"{_SOURCE_ISSUES.get(issue.removeprefix(issue_prefix), '不可用')} [{issue}]"
         lines.append(f"{source} · 原角色 {role} · {problem}")
     return "\n".join(lines)
 
 
 def open_saved_capsule_contour_plan(window):
-    widgets = window._command_form(SAVED_DIALOG_TITLE)
+    return _open_saved_contour_plan(window, convex=False)
+
+
+def open_saved_convex_line_contour_plan(window):
+    return _open_saved_contour_plan(window, convex=True)
+
+
+def _open_saved_contour_plan(window, *, convex):
+    widgets = window._command_form(CONVEX_LINE_SAVED_DIALOG_TITLE if convex else SAVED_DIALOG_TITLE)
     if widgets is None:
         return
     dialog, layout, _ = widgets
-    prefix = _PREFIX + "Saved"
+    prefix = "convexLineContourSaved" if convex else _PREFIX + "Saved"
     dialog.setObjectName(prefix + "Dialog")
     dialog.resize(1040, 585)
     commands, guard = window.commands, window.commands.guard()
+    record_type = convex_line_contour_plan if convex else capsule_contour_plan
+    preview_scope = convex_line_contour_toolpath.SCOPE if convex else capsule_contour_toolpath.SCOPE
 
     def bound_form():
         return isValid(dialog) and isValid(window) and window._form_is_current(dialog) and commands.guard() == guard
@@ -782,16 +816,22 @@ def open_saved_capsule_contour_plan(window):
     meta.setAccessibleName("原方案身份、原件方向和来源状态")
     panes.addWidget(meta)
     status = _text(prefix + "Status")
-    tabs = _named(QTabWidget, "Tabs", prefix=prefix)
-    review = _ContourReview(window, dialog, lambda: active() and tabs.currentIndex() == 0,
-                            lambda *args: commands._page_project_capsule_contour_plan(*args), status, prefix=prefix)
-    probes = CapsuleContourProbePanel(
-        commands, lambda snapshot: active() and tabs.currentIndex() == 1 and review.snapshot is snapshot, _detail, tabs,
-    )
-    tabs.addTab(review, "分层动作")
-    tabs.addTab(probes, "样点复核")
-    tabs.setTabEnabled(1, False)
-    panes.addWidget(tabs)
+    tabs = probes = None
+    if convex:
+        review = _ContourReview(window, dialog, active, lambda *args: commands._page_project_convex_line_contour_plan(*args),
+                                status, prefix=prefix, kind="convex")
+        panes.addWidget(review)
+    else:
+        tabs = _named(QTabWidget, "Tabs", prefix=prefix)
+        review = _ContourReview(window, dialog, lambda: active() and tabs.currentIndex() == 0,
+                                lambda *args: commands._page_project_capsule_contour_plan(*args), status, prefix=prefix)
+        probes = CapsuleContourProbePanel(
+            commands, lambda snapshot: active() and tabs.currentIndex() == 1 and review.snapshot is snapshot, _detail, tabs,
+        )
+        tabs.addTab(review, "分层动作")
+        tabs.addTab(probes, "样点复核")
+        tabs.setTabEnabled(1, False)
+        panes.addWidget(tabs)
     panes.setSizes([450, 560])
     layout.addWidget(status)
     bar = QHBoxLayout()
@@ -800,7 +840,8 @@ def open_saved_capsule_contour_plan(window):
     remove = _button("PrepareRemove", "准备在工程内存移除方案", prefix=prefix)
     for button in (inspect, recalc, remove):
         bar.addWidget(button)
-    change = _PlanChange(prefix, active, lambda: _shown(window, dialog), commands, bar, lambda: sync(), status)
+    change = _PlanChange(prefix, active, lambda: _shown(window, dialog), commands, bar, lambda: sync(), status,
+                         scope=record_type.SCOPE)
     bar.addStretch(1)
     close = _button("Close", "关闭", prefix=prefix)
     bar.addWidget(close)
@@ -810,6 +851,8 @@ def open_saved_capsule_contour_plan(window):
     busy = False
 
     def drop_samples():
+        if probes is None:
+            return
         probes.clear_binding()
         if isValid(tabs):
             with QSignalBlocker(tabs):
@@ -830,7 +873,11 @@ def open_saved_capsule_contour_plan(window):
     def sync():
         if not isValid(inspect):
             return
-        available = bound_form() and tabs.currentIndex() == 0 and not busy and not change.busy and change.pending is None
+        available = (bound_form() and (tabs is None or tabs.currentIndex() == 0)
+                     and not busy and not change.busy and change.pending is None)
+        if convex:
+            for button in (inspect, recalc, remove):
+                button.setVisible(change.pending is None)
         inspect.setEnabled(available)
         filled = seen is not None and seen["plan"] is not None
         recalc.setEnabled(available and filled and seen["status"] == "ready_to_recalculate")
@@ -846,12 +893,13 @@ def open_saved_capsule_contour_plan(window):
         busy = True
         sync()
         try:
-            result = commands.inspect_project_capsule_contour_plan(**guard)
+            inspect_slot = commands.inspect_project_convex_line_contour_plan if convex else commands.inspect_project_capsule_contour_plan
+            result = inspect_slot(**guard)
             if stamp != epoch or not active():
                 return
-            if not _same_context(result, guard, capsule_contour_plan.SCOPE):
+            if not _same_context(result, guard, record_type.SCOPE):
                 raise WorkbenchError("STALE_DOCUMENT", "当前方案信息不属于此工程修订。")
-            meta.setPlainText(_saved_description(result))
+            meta.setPlainText(_saved_description(result, convex=convex))
             seen = result
         except WorkbenchError as error:
             if stamp == epoch and active():
@@ -872,20 +920,37 @@ def open_saved_capsule_contour_plan(window):
         busy = True
         sync()
         try:
-            frozen = commands._project_capsule_contour_plan_snapshot(**identity, **guard)
+            read_slot_snapshot = (commands._project_convex_line_contour_plan_snapshot if convex
+                                  else commands._project_capsule_contour_plan_snapshot)
+            frozen = read_slot_snapshot(**identity, **guard)
             if stamp != epoch or not active():
                 return
             model, summary, _, _ = frozen
             op, report, _ = model
-            if (not _same_context(summary, guard, capsule_contour_plan.REVIEW_SCOPE)
+            if (not _same_context(summary, guard, record_type.REVIEW_SCOPE)
                     or any(summary.get(k) != value for k, value in identity.items())
-                    or summary.get("source_preview_scope") != capsule_contour_toolpath.SCOPE
+                    or summary.get("source_preview_scope") != preview_scope
                     or summary.get("current_model_hash") != report.get("model_hash")
-                    or not capsule_contour_plan.valid_hash(summary.get("review_hash"))):
+                    or not record_type.valid_hash(summary.get("review_hash"))):
                 raise WorkbenchError("PREVIEW_MISMATCH", "复算结果不属于当前原方案。")
+            if convex:
+                recipe = record["recipe"]
+                want = {**identity, "scope": record_type.REVIEW_SCOPE, "record_schema_version": record_type.VERSION,
+                        "document_id": guard["document_id"], "revision": guard["expected_revision"],
+                        "current_model_hash": report["model_hash"]}
+                expected = {"document_id": want["document_id"], "revision": want["revision"],
+                            "scope": preview_scope, "source_edges": recipe["edges"], "parameters": recipe["spec"],
+                            "intent": recipe["intent"], "step_count": len(op.steps),
+                            "stock": recipe["setup"]["stock"], "tool": recipe["setup"]["tool"],
+                            "frame": recipe["setup"]["frame"], "source": op.source.as_dict()}
+                if (summary["review_hash"] != cam.canonical_digest(want)
+                        or any(report.get(k) != value for k, value in expected.items())
+                        or op.source.as_dict()["parameter_sources"] != recipe["setup"]["sources"]):
+                    raise WorkbenchError("PREVIEW_MISMATCH", "完整复算身份、原 LINE 或原声明不符。")
             review.install(frozen, op, report, summary["review_hash"], saved=True)
-            probes.install(frozen)
-            tabs.setTabEnabled(1, True)
+            if probes is not None:
+                probes.install(frozen)
+                tabs.setTabEnabled(1, True)
         except WorkbenchError as error:
             if stamp == epoch and active():
                 status.setText(f"未得到完整层动作 [{error.code}]：{error}")
@@ -897,11 +962,16 @@ def open_saved_capsule_contour_plan(window):
         if not active() or not remove.isEnabled():
             return
         record = seen["plan"]
+
+        def remove_current(current):
+            remove_slot = (commands._remove_project_convex_line_contour_plan if convex
+                           else commands._remove_project_capsule_contour_plan)
+            return remove_slot(record["id"], record["name"], record["record_hash"],
+                               **guard, confirmed=True, view_current=current)
+
         change.stage("移除方案",
                      f"将移除「{record['name']}」 · 原 ID {record['id']} · 原摘要 {record['record_hash']}。"
-                     "\n保留原件与其他方案，不写盘。",
-                     lambda current: commands._remove_project_capsule_contour_plan(
-                         record["id"], record["name"], record["record_hash"], **guard, confirmed=True, view_current=current))
+                     "\n保留原件与其他方案，不写盘。", remove_current)
 
     def switch_view(index):
         if index == 1:
@@ -913,8 +983,11 @@ def open_saved_capsule_contour_plan(window):
             review.show_layer()
         sync()
 
+    if convex:
+        review.invalidate = clear
+    if tabs is not None:
+        tabs.currentChanged.connect(switch_view)
     _watch(window, dialog, clear, clear)
-    tabs.currentChanged.connect(switch_view)
     inspect.clicked.connect(read_slot)
     recalc.clicked.connect(recompute)
     remove.clicked.connect(prepare_remove)
