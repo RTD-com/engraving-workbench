@@ -2,6 +2,7 @@
 
 from collections import Counter
 from collections.abc import Sequence
+from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
 import json
@@ -3960,6 +3961,15 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         self._guard_design_toolpath_page(offset, limit, model_hash)
+        snapshot = self._convex_line_contour_toolpath_snapshot(edges, spec, setup, intent, document_id, expected_revision)
+        page = self._page_convex_line_contour_toolpath(snapshot, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "凸直线闭环分页期间工程已变化，不输出旧页。")
+        return page
+
+    def _convex_line_contour_toolpath_snapshot(self, edges, spec, setup, intent, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
         ordered = convex_line_contour_toolpath.order(edges)
         parameters, declaration = convex_line_contour_toolpath.normalize_configuration(spec, setup, intent)
         ids = [key for key, _ in ordered]
@@ -3979,11 +3989,9 @@ class Commands:
             doc, ids, entities, parameters, declaration, intent, "computed_offline_preview", None,
             binding={"scope": scope, "source_edges": source_edges}, native_steps=steps,
         )
-        snapshot = operation, report | evidence | {"scope": scope, "source_edges": source_edges}, cuts
-        page = self._page_split_contour_toolpath(snapshot, offset, limit, model_hash)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "凸直线闭环试算期间工程已变化，不输出旧页。")
-        return page
+        return operation, report | evidence | {"scope": scope, "source_edges": source_edges}, cuts
 
     def _rectangle_contour_toolpath_snapshot(self, edges, spec, setup, intent, document_id, expected_revision):
         doc = self._write_guard(document_id, expected_revision)
@@ -4045,6 +4053,11 @@ class Commands:
 
     _page_capsule_contour_toolpath = _page_split_contour_toolpath
     _page_rectangle_contour_toolpath = _page_split_contour_toolpath
+    @staticmethod
+    def _page_convex_line_contour_toolpath(snapshot, offset, limit, model_hash):
+        # The desktop reuses its frozen source on every page. A returned page
+        # must not share writable source labels or setup lists with that source.
+        return deepcopy(Commands._page_split_contour_toolpath(snapshot, offset, limit, model_hash))
 
     @staticmethod
     def _capsule_plan_metadata(doc, plan, *, changed=None):

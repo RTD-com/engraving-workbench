@@ -1,15 +1,18 @@
-"""Shared four-original-edge S17 review, with capsule-only project archive."""
+"""Shared original-edge S17 review, with capsule-only project archive."""
 
 from html import escape
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
-from . import cam, capsule_contour_plan, capsule_contour_toolpath, rectangle_contour_toolpath, toolpath_model
+from . import (
+    cam, capsule_contour_plan, capsule_contour_toolpath, convex_line_contour_toolpath, rectangle_contour_toolpath,
+    toolpath_model,
+)
 from .capsule_contour_probe_panel import CapsuleContourProbePanel
 from .document import WorkbenchError
 from .engraving_region_panel import _chosen, _id_text, _picker
@@ -23,6 +26,8 @@ SAVED_DIALOG_TITLE = "四件长圆离线方案（工程记录）"
 DIALOG_TITLE = "四件长圆刀路预览（只读）"
 RECTANGLE_MENU_TITLE = "四线矩形刀路预览…"
 RECTANGLE_DIALOG_TITLE = "四线矩形刀路预览（只读）"
+CONVEX_LINE_MENU_TITLE = "斜边凸闭环刀路预览…"
+CONVEX_LINE_DIALOG_TITLE = "斜边凸闭环刀路预览（只读）"
 _PREFIX = "capsuleContour"
 _MOTIONS = {"approach": "垂直进入", "cut": "刀心切段", "retract": "垂直退出"}
 
@@ -135,7 +140,7 @@ def _source_text(source):
 def _row_label(row):
     if row["type"] == "arc":
         direction = "顺时针" if row["sweep_deg"] < 0 else "逆时针"
-        arc = "外补偿真四分之一圆弧" if abs(row["sweep_deg"]) == 90 else "真半圆"
+        arc = {90.: "外补偿真四分之一圆弧", 180.: "真半圆"}.get(abs(row["sweep_deg"]), "外补偿真圆弧")
         return f"{arc} {row['sweep_deg']:+g}° · {direction}"
     return "直线" if row["motion"] == "cut" else _MOTIONS[row["motion"]]
 
@@ -152,10 +157,10 @@ def _detail(row, source):
 class _ContourReview(QWidget):
     """Project one frozen source into the original directed action and canvas view."""
 
-    def __init__(self, window, dialog, active, page_reader, status, *, prefix, rectangle=False):
+    def __init__(self, window, dialog, active, page_reader, status, *, prefix, kind="capsule"):
         super().__init__()
         self.window, self.dialog, self.active = window, dialog, active
-        self.page_reader, self.status, self.rectangle = page_reader, status, rectangle
+        self.page_reader, self.status, self.kind = page_reader, status, kind
         self.epoch = 0
         self.snapshot = self.page = self.digest = None
         contents = QVBoxLayout(self)
@@ -169,7 +174,7 @@ class _ContourReview(QWidget):
         self.rows.verticalHeader().hide()
         header = self.rows.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        if rectangle:
+        if self.kind != "capsule":
             for column, width in ((0, 68), (1, 176)):
                 header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
                 header.resizeSection(column, width)
@@ -178,8 +183,19 @@ class _ContourReview(QWidget):
         self.rows.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.detail = _text(prefix + "Detail")
         self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        for widget in (self.summary, self.layer, self.rows, self.detail):
+        for widget in (self.summary, self.layer, self.rows):
             contents.addWidget(widget)
+        if self.kind == "convex":
+            scroll = _named(QScrollArea, "DetailScroll", prefix=prefix)
+            scroll.setAccessibleName("实际动作、原边与工件坐标详情，可滚动")
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setWidgetResizable(True)
+            scroll.setFixedHeight(88)
+            self.detail.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+            scroll.setWidget(self.detail)
+            contents.addWidget(scroll)
+        else:
+            contents.addWidget(self.detail)
         self.layer.currentIndexChanged.connect(self.show_layer)
         self.rows.currentCellChanged.connect(self.locate)
         self.clear()
@@ -208,21 +224,31 @@ class _ContourReview(QWidget):
 
     def install(self, snapshot, operation, report, digest, *, saved=False):
         outside = report["parameters"]["compensation"] == "outside"
-        stride = 10 if self.rectangle and outside else 6
-        if not operation.steps or len(operation.steps) % stride:
-            shape = "四线矩形" if self.rectangle else "四件长圆"
+        polygon = self.kind != "capsule"
+        n = len(report["source_edges"]) if polygon else 4
+        stride = (n * (2 if outside else 1) + 2) if polygon else 6
+        shape = {"rectangle": "四线矩形", "convex": "斜边凸闭环", "capsule": "四件长圆"}[self.kind]
+        if (not operation.steps or len(operation.steps) % stride
+                or self.kind == "rectangle" and n != 4
+                or self.kind == "convex" and (not 3 <= n <= convex_line_contour_toolpath.MAX_EDGES
+                                              or report["verification"] != convex_line_contour_toolpath.VERIFICATION
+                                              or report["winding"] not in ("clockwise", "counterclockwise"))):
             raise WorkbenchError("PREVIEW_MISMATCH", f"{shape}的真实深度层动作不完整，不显示部分结果。")
-        if self.rectangle:
-            _check_rectangle_layers(operation, report, snapshot[2], stride)
+        if polygon:
+            _check_polygon_layers(operation, report, snapshot[2], stride, shape, self.kind == "rectangle")
         self.clear()
         self.snapshot, self.digest, self.stride = snapshot, digest, stride
         direction = "顺时针" if report["winding"] == "clockwise" else "逆时针"
         side = "向外" if outside else "向内"
         depth = "到声明料底" if report["intent"] == "through_cut" else "普通轮廓"
-        if self.rectangle:
+        if self.kind == "rectangle":
             geometry = "四条真实平移线 + 四个真四分之一圆弧" if outside else "四条真实内移线按交点转角"
             lines = [f"{side} · {direction} · {depth} · {geometry}",
                      f"{report['step_count']} 个实际动作 · 请选择深度层 · 矩形只读试算，不存方案。"]
+        elif self.kind == "convex":
+            geometry = f"{n} 条真实平移线 + {n} 个真圆弧" if outside else f"{n} 条真实内移线在交点相接"
+            lines = [f"{side} · {direction} · {depth} · {geometry}",
+                     f"{report['step_count']} 个实际动作 · 每层 {stride} 动作 · 斜边凸闭环只读试算，不存方案。"]
         else:
             lines = [f"{side} · {direction} · {depth} · 刀心端弧半径 {report['centerline_radius_mm']} mm",
                      f"{report['step_count']} 个实际动作 · 请选择深度层查看两真弧与两直线。"]
@@ -253,10 +279,12 @@ class _ContourReview(QWidget):
         try:
             offset, count = self.stride * level, self.stride
             rendered = self.page_reader(frozen, offset, count, self.digest)
-            if self.rectangle:
-                _check_rectangle_page(frozen, rendered, offset, count)
+            if self.kind != "capsule":
+                _check_polygon_page(frozen, rendered, offset, count)
         except WorkbenchError as error:
             if isValid(self) and self.epoch == stamp and self.active():
+                if self.kind == "convex":
+                    self.clear()
                 self.status.setText(f"{error.code}：{error}")
             return
         if not isValid(self) or self.epoch != stamp or self.snapshot is not frozen or not self.active():
@@ -273,7 +301,7 @@ class _ContourReview(QWidget):
                     item.setToolTip(f"<qt>{escape(value)}</qt>")
                     self.rows.setItem(i, col, item)
             self.rows.setCurrentCell(-1, -1)
-            if self.rectangle:
+            if self.kind != "capsule":
                 self.rows.resizeRowsToContents()
         origin = rendered["frame"]["origin_drawing_xy_mm"]
         self.window._set_form_preview(self.dialog, [_drawable(row, origin) for row in rendered["steps"] if row["motion"] == "cut"])
@@ -288,13 +316,16 @@ class _ContourReview(QWidget):
             self.detail.setText(_detail(row, source))
 
 
-def _check_rectangle_layers(operation, report, cuts, stride):
-    """Check review shape and exact ownership; the shared core calculates the geometry."""
+def _check_polygon_layers(operation, report, cuts, stride, shape, rectangle):
+    """Check only the frozen review's layer layout and original-edge ownership."""
     if any(not isinstance(step, toolpath_model.Motion) for step in operation.steps):
-        raise WorkbenchError("PREVIEW_MISMATCH", "四线矩形预览不接受附加事件。")
-    outside = stride == 10
-    policy = "round_quarter_arc" if outside else "exact_inset_intersection"
-    sweep = -90. if report["winding"] == "clockwise" else 90.
+        raise WorkbenchError("PREVIEW_MISMATCH", f"{shape}预览不接受附加事件。")
+    outside = report["parameters"]["compensation"] == "outside"
+    if rectangle:
+        policy = "round_quarter_arc" if outside else "exact_inset_intersection"
+    else:
+        policy = "rounded_convex_vertex" if outside else "inset_line_intersection"
+    sign = -1 if report["winding"] == "clockwise" else 1
     source = report["source_edges"]
     expected = []
     for offset in range(0, len(operation.steps), stride):
@@ -303,24 +334,28 @@ def _check_rectangle_layers(operation, report, cuts, stride):
         if ((enter.motion, leave.motion) != ("approach", "retract")
                 or any(step.path_ref != (offset // stride, 0) or step.path_closed is not True
                        or step.entity_id != source[0]["entity_id"] for step in rows)
-                or enter.end != leave.start or enter.start != leave.end):
-            raise WorkbenchError("PREVIEW_MISMATCH", "四线矩形的真实进退、原件路径锚点或层边界不符。")
+                or enter.end != leave.start or enter.start != leave.end
+                or any(a.end != b.start for a, b in zip(rows, rows[1:]))):
+            raise WorkbenchError("PREVIEW_MISMATCH", f"{shape}的真实进退、原件路径锚点或层边界不符。")
         for j, motion in enumerate(layer):
             index = j // 2 if outside else j
             corner = outside and j % 2 == 1
-            ids = [index, (index + 1) % 4] if corner else [index]
+            ids = [index, (index + 1) % len(source)] if corner else [index]
             if (motion.motion != "cut" or not motion.start[2] == motion.end[2] == enter.end[2]
-                    or (motion.arc is not None) != corner or (corner and motion.arc.sweep != sweep)):
-                raise WorkbenchError("PREVIEW_MISMATCH", "四线矩形的真实直切或有向圆角不符。")
+                    or (motion.arc is not None) != corner
+                    or (corner and (not 0 < motion.arc.sweep * sign < 180
+                                    or motion.arc.radius != report["tool"]["diameter_mm"] / 2
+                                    or rectangle and motion.arc.sweep != sign * 90.))):
+                raise WorkbenchError("PREVIEW_MISMATCH", f"{shape}的真实直切或有向圆角不符。")
             expected.append({"action_index": offset + j + 1, "edge_indices": ids,
                              "source_kind": "rounded_corner" if corner else "parallel_edge",
                              "entity_ids": [source[i]["entity_id"] for i in ids],
                              "reversals": [source[i]["reverse"] for i in ids]})
     if report["corner_policy"] != policy or cuts != expected:
-        raise WorkbenchError("PREVIEW_MISMATCH", "四线矩形的角策略或切段原件不符。")
+        raise WorkbenchError("PREVIEW_MISMATCH", f"{shape}的角策略或切段原件不符。")
 
 
-def _check_rectangle_page(snapshot, page, offset, count):
+def _check_polygon_page(snapshot, page, offset, count):
     operation, report, labels = snapshot
     end = offset + count
     expected = report | {
@@ -329,7 +364,7 @@ def _check_rectangle_page(snapshot, page, offset, count):
         "cut_sources": [row for row in labels if offset <= row["action_index"] < end],
     }
     if page != expected:
-        raise WorkbenchError("PREVIEW_MISMATCH", "四线矩形层页与现有冻结刀路或原件来源不符。")
+        raise WorkbenchError("PREVIEW_MISMATCH", "层页与现有冻结刀路或原件来源不符。")
 
 
 def _shown(window, dialog):
@@ -428,17 +463,25 @@ class _PlanChange:
 
 
 def open_capsule_contour_preview(window):
-    return _open_split_contour_preview(window, rectangle=False)
+    return _open_split_contour_preview(window, kind="capsule")
 
 
 def open_rectangle_contour_preview(window):
-    return _open_split_contour_preview(window, rectangle=True)
+    return _open_split_contour_preview(window, kind="rectangle")
 
 
-def _open_split_contour_preview(window, *, rectangle):
-    prefix = "rectangleContour" if rectangle else _PREFIX
-    scope = rectangle_contour_toolpath.SCOPE if rectangle else capsule_contour_toolpath.SCOPE
-    widgets = window._command_form(RECTANGLE_DIALOG_TITLE if rectangle else DIALOG_TITLE)
+def open_convex_line_contour_preview(window):
+    return _open_split_contour_preview(window, kind="convex")
+
+
+def _open_split_contour_preview(window, *, kind):
+    convex, rectangle = kind == "convex", kind == "rectangle"
+    prefix, scope, title = {
+        "capsule": (_PREFIX, capsule_contour_toolpath.SCOPE, DIALOG_TITLE),
+        "rectangle": ("rectangleContour", rectangle_contour_toolpath.SCOPE, RECTANGLE_DIALOG_TITLE),
+        "convex": ("convexLineContour", convex_line_contour_toolpath.SCOPE, CONVEX_LINE_DIALOG_TITLE),
+    }[kind]
+    widgets = window._command_form(title)
     if widgets is None:
         return
     dialog, layout, _ = widgets
@@ -447,25 +490,36 @@ def _open_split_contour_preview(window, *, rectangle):
     commands = window.commands
     guard = commands.guard()
     inventory = commands.list_entities(**guard, limit=100)
-    kinds = ("LINE",) if rectangle else ("LINE", "ARC")
+    kinds = ("LINE", "ARC") if kind == "capsule" else ("LINE",)
     source_entries = [entry for entry in inventory["entities"] if entry["type"] in kinds]
     heading = "按闭环顺序逐一指定四个原件及方向。第 1 件的定向起端对应预览起点；不从选区取值，不拼接原图。"
     if rectangle:
         heading += "仅接受四条原生轴向直线围成的矩形。"
+    elif convex:
+        heading = ("明确选择 3–16 条原生直线，按行填写闭环顺序及逐条方向；第一行决定起点。"
+                   "只接受至少一条斜边的严格凸环，不从选区取值、不补缝或拼接原图。")
     if inventory["next_offset"] is not None:
-        kind_text = "直线" if rectangle else "直线和圆弧"
+        kind_text = "直线和圆弧" if kind == "capsule" else "直线"
         heading += f"列表只取当前图纸前 100 件中的{kind_text}，可贴完整 ID。"
     layout.addWidget(_text(prefix + "Scope", heading))
-    panes = QSplitter()
+    panes = _named(QSplitter, "Panes", prefix=prefix)
     layout.addWidget(panes, 1)
     form_widget = QWidget()
     form = QFormLayout(form_widget)
-    scroller = QScrollArea()
+    scroller = _named(QScrollArea, "SetupScroll", prefix=prefix)
     scroller.setWidget(form_widget)
     scroller.setWidgetResizable(True)
     panes.addWidget(scroller)
-    picks, reversals = [], []
-    for index in range(1, 5):
+    picks, reversals, source_rows = [], [], []
+    count = None
+    if convex:
+        count = _combo("EdgeCount", "请选择原线数量",
+                       tuple((str(i), i) for i in range(3, convex_line_contour_toolpath.MAX_EDGES + 1)), prefix=prefix)
+        count.setAccessibleName("明确选择闭环原线数量")
+        form.addRow("原线数量", count)
+        form.labelForField(count).setBuddy(count)
+    max_rows = convex_line_contour_toolpath.MAX_EDGES if convex else 4
+    for index in range(1, max_rows + 1):
         picker = _picker(f"Edge{index}", source_entries, prefix=prefix)
         picker.setAccessibleName(f"第 {index} 件原实体")
         reverse = _combo(f"Reverse{index}", "请选择方向", (("沿原方向", False), ("反向", True)), prefix=prefix)
@@ -476,6 +530,7 @@ def _open_split_contour_preview(window, *, rectangle):
         form.addRow(f"第 {index} 件", row)
         picks.append(picker)
         reversals.append(reverse)
+        source_rows.append(row)
     compensation = _combo("Compensation", "请选择", (("向内补偿", "inside"), ("向外补偿", "outside")), prefix=prefix)
     intent = _combo("Intent", "请选择", (("普通闭环轮廓", "profile"), ("到声明料底", "through_cut")), prefix=prefix)
     for title, control in (("补偿方式", compensation), ("工艺意图", intent)):
@@ -492,16 +547,20 @@ def _open_split_contour_preview(window, *, rectangle):
     status = _text(prefix + "Status")
 
     def page_reader(*args):
-        method = commands._page_rectangle_contour_toolpath if rectangle else commands._page_capsule_contour_toolpath
+        method = {
+            "rectangle": commands._page_rectangle_contour_toolpath,
+            "convex": commands._page_convex_line_contour_toolpath,
+            "capsule": commands._page_capsule_contour_toolpath,
+        }[kind]
         return method(*args)
 
-    review = _ContourReview(window, dialog, active, page_reader, status, prefix=prefix, rectangle=rectangle)
+    review = _ContourReview(window, dialog, active, page_reader, status, prefix=prefix, kind=kind)
     panes.addWidget(review)
     panes.setSizes([535, 440])
     layout.addWidget(status)
     layout.addWidget(_text(prefix + "Limits", "仅核工件边界内的刀心，不验证完整刀具占料、夹持、进给或设备；预览不改图或导出。"))
     change = None
-    if not rectangle:
+    if kind == "capsule":
         plan_status = _text(prefix + "PlanStatus")
         layout.addWidget(plan_status)
         archive = QHBoxLayout()
@@ -543,25 +602,40 @@ def _open_split_contour_preview(window, *, rectangle):
             if change is not None:
                 stage.setEnabled(False)
 
+    def n_sources():
+        return (count.currentData() or 0) if convex else 4
+
     def sync():
         if not isValid(prepare):
             return
         current = bound_form()
-        ids = [_chosen(pick) for pick in picks]
-        distinct = len(set(ids)) == 4
-        required = (*reversals, compensation, intent)
+        n = n_sources()
+        ids = [_chosen(pick) for pick in picks[:n]]
+        distinct = len(set(ids)) == n
+        required = (*reversals[:n], compensation, intent)
         archive_busy = change is not None and (change.busy or change.pending is not None)
-        prepare.setEnabled(current and not busy and not archive_busy and distinct and all(ids)
+        prepare.setEnabled(current and not busy and not archive_busy and n > 0 and distinct and all(ids)
                            and fields.ready() and all(item.currentData() is not None for item in required))
         if change is not None:
             stage.setEnabled(current and not busy and not archive_busy and trial is not None and bool(name.text()))
             change.sync()
         if len([x for x in ids if x]) != len({x for x in ids if x}) and current:
-            status.setText("四件原实体 ID 须各不相同。")
+            status.setText("原 LINE ID 须各不相同。" if convex else "四件原实体 ID 须各不相同。")
 
     def changed(*_):
         clear()
         sync()
+
+    def size_changed(*_):
+        n = n_sources()
+        for i, (row, pick, reverse) in enumerate(zip(source_rows, picks, reversals, strict=True)):
+            if i >= n:
+                with QSignalBlocker(pick), QSignalBlocker(reverse):
+                    pick.setCurrentIndex(-1)
+                    pick.clearEditText()
+                    reverse.setCurrentIndex(0)
+            form.setRowVisible(row, i < n)
+        changed()
 
     def prepare_archive():
         bound = trial
@@ -595,15 +669,19 @@ def _open_split_contour_preview(window, *, rectangle):
             return
         clear()
         stamp = generation
+        n = n_sources()
         edges = [{"entity_id": _chosen(pick), "reverse": direction.currentData()}
-                 for pick, direction in zip(picks, reversals, strict=True)]
+                 for pick, direction in zip(picks[:n], reversals[:n], strict=True)]
         chosen_intent = intent.currentData()
         busy = True
         sync()
         try:
             spec, setup = fields.values(compensation.currentData())
-            compute = (commands._rectangle_contour_toolpath_snapshot if rectangle
-                       else commands._capsule_contour_toolpath_snapshot)
+            compute = {
+                "rectangle": commands._rectangle_contour_toolpath_snapshot,
+                "convex": commands._convex_line_contour_toolpath_snapshot,
+                "capsule": commands._capsule_contour_toolpath_snapshot,
+            }[kind]
             new = compute(edges=edges, spec=spec, setup=setup, intent=chosen_intent, **guard)
             if generation != stamp or not active():
                 return
@@ -614,7 +692,7 @@ def _open_split_contour_preview(window, *, rectangle):
                         "parameters": cam.parameters(spec), "step_count": len(op.steps),
                         "entity_ids": [edge["entity_id"] for edge in edges], "source": op.source.as_dict()}
             if any(report.get(key) != value for key, value in expected.items()):
-                raise WorkbenchError("PREVIEW_MISMATCH", "返回的闭环预览不属于当前四件、声明或工程。")
+                raise WorkbenchError("PREVIEW_MISMATCH", "返回的闭环预览不属于本次明确原件、声明或工程。")
             review.install(new, op, report, report["model_hash"])
             if change is not None:
                 trial = {"edges": edges, "spec": spec, "setup": setup, "intent": chosen_intent, "model_hash": report["model_hash"]}
@@ -632,6 +710,9 @@ def _open_split_contour_preview(window, *, rectangle):
     for choice in (*reversals, compensation, intent):
         choice.currentIndexChanged.connect(changed)
     fields.connect(changed)
+    if count is not None:
+        count.currentIndexChanged.connect(size_changed)
+        size_changed()
     if change is not None:
         name.textChanged.connect(change.reset)
         stage.clicked.connect(prepare_archive)
