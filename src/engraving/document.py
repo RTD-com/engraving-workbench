@@ -1,6 +1,6 @@
 """Document identity, selection and edit history."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 import re
@@ -71,6 +71,13 @@ class ReliefOperation:
     dependency_hash: str
     request_hash: str
     enabled: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class LReliefOperation(ReliefOperation):
+    """Explicit L boundary recipe, not a rectangular operation or saved motion."""
+
+    corner_cutout_work_mm: tuple[float, float, float, float] = field(kw_only=True)
 
 
 type SavedCamOperation = CamOperation | ReliefOperation

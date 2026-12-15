@@ -4,13 +4,15 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialogButtonBox, QLabel, QListWidget, QListWidgetItem
 
 from .document import WorkbenchError
-from .relief_job import KIND
+from .relief_job import KIND, L_KIND
 
 MENU_TITLE = "启用或停用工序…"
 DIALOG_TITLE = "启用或停用工序"
 
 
 def operation_mode_text(row):
+    if row["kind"] == L_KIND:
+        return "L 形浮雕粗精配方"
     return "浮雕粗精配方" if row["kind"] == KIND else row["parameters"]["mode"]
 
 

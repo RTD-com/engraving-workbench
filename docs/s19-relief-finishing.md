@@ -38,7 +38,7 @@
 
 - 横向扫描在补偿后的真 L 域中逐行截短。不用外接矩形作为可加工区域；每条完整切段的圆盘扫掠由保守矩形包住，核对原工件域、精确图纸和实际表示及回映/往返，方形包围界也不得触到原缺角或外边。缺角内样本不能替代边界内实际扫掠核对。虚拟空移仅在声明的安全 Z，不计入切削。
 - 同一切段仍对原网格的连续双线性面求精确极值，用相邻最大值给真实三维端点设高，给出保守间隙上界，而不作实际去料或完整覆盖估计。两条原臂各自延伸区都须有非零长度的实际有限切线；窄臂、触边、数值往返合并扫描行/段、域外、超深或超预算均在**任何一页**前拒绝。仍有 200 行、4,000 切段、120,000 个包络核对点的上限。
-- 首屏 `scope: "offline_relief_l_boundary_finishing_preview"`、`boundary_id` 以 `l-corner:` 开头，回显 `parameters.corner_cutout_work_mm`，返回 `boundary_verification: "orthogonal_l_conservative_sweep_square"`、`both_outer_arms_scanned: true` 和 `machine_ready: false`。续页必须使用与同图、同一 3D 实际动作和原边界绑定的 `plan_hash`；旧矩形摘要不能混用。可用[独立的 S20 L 粗精试算](s20-relief-process.md#只读-l-形工件域粗精试算)查看同一来源的显式分层；矩形粗精入口与 S21 保存仍不接缺角。不写图纸、工序或 ENG/NC，不连接设备。Windows 原生、北京精雕、JDSimu 与实物验证仍属本地。
+- 首屏 `scope: "offline_relief_l_boundary_finishing_preview"`、`boundary_id` 以 `l-corner:` 开头，回显 `parameters.corner_cutout_work_mm`，返回 `boundary_verification: "orthogonal_l_conservative_sweep_square"`、`both_outer_arms_scanned: true` 和 `machine_ready: false`。续页必须使用与同图、同一 3D 实际动作和原边界绑定的 `plan_hash`；旧矩形摘要不能混用。可用[独立的 S20 L 粗精试算](s20-relief-process.md#只读-l-形工件域粗精试算)查看同一来源的显式分层；原矩形粗精和矩形存档仍不接缺角。本入口不写图纸、工序或 ENG/NC，不连接设备。Windows 原生、北京精雕、JDSimu 与实物验证仍属本地。
 
 ### 桌面改选 L 形加工域
 

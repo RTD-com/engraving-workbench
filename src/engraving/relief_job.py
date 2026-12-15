@@ -5,13 +5,15 @@ from hashlib import sha256
 import json
 import re
 
-from . import cam, relief_process
-from .document import PROJECT_UNITS
+from . import cam, relief_finishing, relief_process
+from .document import LReliefOperation, PROJECT_UNITS
 from .height_grid import HeightGrid
 
 KIND = "relief_process"
+L_KIND = "relief_process_l_boundary"
 PLANAR = "planar"
 SAVED_SCOPE = "offline_saved_relief_process_preview"
+L_SAVED_SCOPE = "offline_saved_relief_l_boundary_process_preview"
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,6 +21,7 @@ class SavedReliefSnapshot:
     preview: relief_process.ProcessSnapshot
     operation_id: str
     plan_hash: str
+    scope: str = SAVED_SCOPE
 
     @property
     def steps(self):
@@ -26,7 +29,7 @@ class SavedReliefSnapshot:
 
     def page(self, offset: int, limit: int) -> dict:
         return self.preview.page(offset, limit) | {
-            "scope": SAVED_SCOPE, "operation_id": self.operation_id,
+            "scope": self.scope, "operation_id": self.operation_id,
             "preview_plan_hash": self.preview.plan_hash, "plan_hash": self.plan_hash,
         }
 
@@ -45,6 +48,14 @@ def settings_json(spec) -> str:
     return json.dumps(normalized_settings(spec), sort_keys=True, allow_nan=False)
 
 
+def normalize_l_corner(settings, corner) -> tuple[float, float, float, float]:
+    return tuple(relief_finishing.corner_parameters(settings["setup"], corner))
+
+
+def kind_of(operation):
+    return L_KIND if isinstance(operation, LReliefOperation) else KIND
+
+
 def source_hash(grid: HeightGrid) -> str:
     # Display metadata is intentionally not a saved recipe dependency.
     return cam.canonical_digest({
@@ -57,3 +68,8 @@ def source_hash(grid: HeightGrid) -> str:
 
 def dependency_hash(grid_id: str, settings: dict) -> str:
     return cam.canonical_digest({"schema": 1, "kind": KIND, "grid_id": grid_id, "parameters": settings})
+
+
+def l_dependency_hash(grid_id: str, settings: dict, corner: tuple[float, float, float, float]) -> str:
+    return cam.canonical_digest({"schema": 1, "kind": L_KIND, "grid_id": grid_id, "parameters": settings,
+                                 "corner_cutout_work_mm": corner})

@@ -673,6 +673,42 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, spec=spec, refresh_hash=refresh_hash)
 
     @server.strict_tool
+    def cam_commit_relief_process_l_boundary(
+        grid_id: DraftingId, spec: dict[str, Any], corner_cutout_work_mm: WorkCellBounds,
+        document_id: StrictStr, expected_revision: NonNegativeInt, plan_hash: StrictStr, request_id: StrictStr,
+    ) -> dict[str, Any]:
+        """确认当前 L 形试算，只把输入和来源加入工程工序列表；不写盘、不存刀路。"""
+        return call("cam_commit_relief_process_l_boundary", grid_id=grid_id, spec=spec,
+                    corner_cutout_work_mm=corner_cutout_work_mm, document_id=document_id,
+                    expected_revision=expected_revision, plan_hash=plan_hash, request_id=request_id)
+
+    @server.strict_tool
+    def cam_read_relief_process_l_boundary(
+        operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """离线复核启用且依赖匹配的已存 L 形粗精工序。只读分页，不供设备输出。"""
+        return call("cam_read_relief_process_l_boundary", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_l_boundary_preview(
+        operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按已存 L 形工序的原网格和原配方重算供核对；不自动确认。"""
+        return call("cam_refresh_relief_process_l_boundary_preview", operation_id=operation_id,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_l_boundary_commit(
+        operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt, refresh_hash: StrictStr,
+    ) -> dict[str, Any]:
+        """确认核过的同版本 L 工序重算；保留原 ID、顺序和创建请求，不写盘。"""
+        return call("cam_refresh_relief_process_l_boundary_commit", operation_id=operation_id,
+                    document_id=document_id, expected_revision=expected_revision, refresh_hash=refresh_hash)
+
+    @server.strict_tool
     def inspect_relief_playback(operation_id: StrictStr, spec: dict[str, Any], document_id: StrictStr,
                                 expected_revision: NonNegativeInt) -> dict[str, Any]:
         """只读计算有效保存浮雕工序的名义圆刀采样点逐层播放，不模拟实物或运行设备。"""
