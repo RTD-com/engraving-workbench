@@ -3486,6 +3486,14 @@ class Commands:
             document_id: str, expected_revision: int, *, confirmed: bool,
             expected_plan_id: str | None = None, expected_record_hash: str | None = None) -> dict:
         """Explicit compare-and-set for one currently reviewed, recipe-only slot; no disk write."""
+        return self._confirm_project_capsule_contour_plan(
+            name, edges, spec, setup, intent, model_hash, document_id, expected_revision, confirmed=confirmed,
+            expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash,
+        )
+
+    def _confirm_project_capsule_contour_plan(
+            self, name, edges, spec, setup, intent, model_hash, document_id, expected_revision, *,
+            confirmed, expected_plan_id=None, expected_record_hash=None, view_current=None):
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         if confirmed is not True:
@@ -3513,6 +3521,8 @@ class Commands:
             raise WorkbenchError("STALE_PROJECT_CAPSULE_PLAN_SOURCE", "不能保存当前无法验证的原长圆来源。")
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "确认已核长圆方案期间原工程变化，未存入。")
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_CAPSULE_PLAN_VIEW", "确认窗口已停用或输入已变，未存入长圆方案。")
         changed = candidate != old
         if changed:
             doc.edit(replace(drawing, capsule_contour_plan=candidate))
@@ -3525,9 +3535,14 @@ class Commands:
             self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
             offset: int = 0, limit: int = 50, review_hash: str | None = None) -> dict:
         """Recalculate the whole currently bound native source on every request; page a distinct review."""
+        self._write_guard(document_id, expected_revision)
+        self._guard_design_toolpath_page(offset, limit, review_hash)
+        frozen = self._project_capsule_contour_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        return self._page_project_capsule_contour_plan(frozen, offset, limit, review_hash)
+
+    def _project_capsule_contour_plan_snapshot(self, plan_id, name, record_hash, document_id, expected_revision):
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
-        self._guard_design_toolpath_page(offset, limit, review_hash)
         capsule_contour_plan.plan_name(name)
         plan = self._require_capsule_plan(drawing, plan_id, record_hash, name=name)
         issues = capsule_contour_plan.source_issues(drawing, plan)
@@ -3541,21 +3556,34 @@ class Commands:
         identity = {"scope": capsule_contour_plan.REVIEW_SCOPE, "record_schema_version": capsule_contour_plan.VERSION,
                     "document_id": document_id, "revision": expected_revision, "plan_id": plan_id, "name": name,
                     "record_hash": record_hash, "current_model_hash": source["model_hash"]}
-        expected = cam.canonical_digest(identity)
-        if review_hash is not None and expected != review_hash:
-            raise WorkbenchError("PREVIEW_MISMATCH", "原记录、工程版本或实算刀路已变化，请重新读取长圆首屏。")
-        page = self._page_capsule_contour_toolpath(frozen, offset, limit, source["model_hash"])
+        summary = identity | {
+            "review_hash": cam.canonical_digest(identity), "source_preview_scope": source["scope"],
+            "status": "recalculated", "toolpath_generated": True, "active_cam_operation": False, "supports_export": False,
+        }
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "读取已核长圆动作期间原工程变化，不返回旧页。")
-        return {k: v for k, v in page.items() if k != "model_hash"} | identity | {
-            "review_hash": expected, "source_preview_scope": source["scope"], "status": "recalculated",
-            "toolpath_generated": True, "active_cam_operation": False, "supports_export": False,
-        }
+        return frozen, summary, doc, drawing
+
+    def _page_project_capsule_contour_plan(self, snapshot, offset, limit, review_hash):
+        frozen, summary, doc, drawing = snapshot
+        self._guard_design_toolpath_page(offset, limit, review_hash)
+        if review_hash is not None and summary["review_hash"] != review_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原记录、工程版本或实算刀路已变化，请重新读取长圆首屏。")
+        page = self._page_capsule_contour_toolpath(frozen, offset, limit, summary["current_model_hash"])
+        if self._write_guard(summary["document_id"], summary["revision"]) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "读取已核长圆动作期间原工程变化，不返回旧页。")
+        return {k: v for k, v in page.items() if k != "model_hash"} | summary
 
     def remove_project_capsule_contour_plan(
             self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
             confirmed: bool) -> dict:
         """Remove only the confirmed recipe slot, even if its original source is now stale."""
+        return self._remove_project_capsule_contour_plan(
+            plan_id, name, record_hash, document_id, expected_revision, confirmed=confirmed,
+        )
+
+    def _remove_project_capsule_contour_plan(
+            self, plan_id, name, record_hash, document_id, expected_revision, *, confirmed, view_current=None):
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         if confirmed is not True:
@@ -3564,6 +3592,8 @@ class Commands:
         self._require_capsule_plan(drawing, plan_id, record_hash, name=name)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "删除已核长圆方案期间原工程变化。")
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_CAPSULE_PLAN_VIEW", "确认窗口已停用或输入已变，未移除长圆方案。")
         doc.edit(replace(drawing, capsule_contour_plan=None))
         report = self._capsule_plan_metadata(doc, None, changed=True)
         self._changed()

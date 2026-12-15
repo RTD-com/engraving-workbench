@@ -5,11 +5,11 @@ from html import escape
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
-from . import cam, capsule_contour_toolpath
+from . import cam, capsule_contour_plan, capsule_contour_toolpath
 from .document import WorkbenchError
 from .engraving_region_panel import _chosen, _id_text, _picker
 from .geometry import Arc, Line
@@ -17,24 +17,26 @@ from .machining_setup_panel import SOURCE_LABELS
 from .relief_finishing_panel import _FormVisibility, _strict_mm, _text
 
 MENU_TITLE = "四件长圆刀路预览…"
+SAVED_MENU_TITLE = "查看四件长圆离线方案…"
+SAVED_DIALOG_TITLE = "四件长圆离线方案（工程记录）"
 DIALOG_TITLE = "四件长圆刀路预览（只读）"
 _PREFIX = "capsuleContour"
 _MOTIONS = {"approach": "垂直进入", "cut": "刀心切段", "retract": "垂直退出"}
 
 
-def _named(cls, key, *args):
-    return cls(*args, objectName=_PREFIX + key)
+def _named(cls, key, *args, prefix=_PREFIX):
+    return cls(*args, objectName=prefix + key)
 
 
-def _button(key, caption):
-    button = _named(QPushButton, key, caption)
+def _button(key, caption, *, prefix=_PREFIX):
+    button = _named(QPushButton, key, caption, prefix=prefix)
     button.setAutoDefault(False)
     button.setDefault(False)
     return button
 
 
-def _combo(key, hint, entries=()):
-    box = _named(QComboBox, key)
+def _combo(key, hint, entries=(), *, prefix=_PREFIX):
+    box = _named(QComboBox, key, prefix=prefix)
     box.addItem(hint, None)
     for caption, value in entries:
         box.addItem(caption, value)
@@ -136,6 +138,216 @@ def _detail(row, source):
     return label
 
 
+class _ContourReview(QWidget):
+    """Project one frozen source into the original directed action and canvas view."""
+
+    def __init__(self, window, dialog, active, page_reader, status, *, prefix):
+        super().__init__()
+        self.window, self.dialog, self.active = window, dialog, active
+        self.page_reader, self.status = page_reader, status
+        self.epoch = 0
+        self.snapshot = self.page = self.digest = None
+        contents = QVBoxLayout(self)
+        self.summary = _text(prefix + "Summary")
+        self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.layer = _combo("Layer", "请选择一个实际深度层", prefix=prefix)
+        self.layer.setAccessibleName("查看实际深度层")
+        self.rows = _named(QTableWidget, "Rows", prefix=prefix)
+        self.rows.setColumnCount(3)
+        self.rows.setHorizontalHeaderLabels(("动作索引", "类型和方向", "原切段来源"))
+        self.rows.verticalHeader().hide()
+        self.rows.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.rows.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.rows.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.rows.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.detail = _text(prefix + "Detail")
+        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        for widget in (self.summary, self.layer, self.rows, self.detail):
+            contents.addWidget(widget)
+        self.layer.currentIndexChanged.connect(self.show_layer)
+        self.rows.currentCellChanged.connect(self.locate)
+        self.clear()
+
+    def clear_page(self):
+        self.page = None
+        if isValid(self.window) and self.window._operation_form is self.dialog:
+            self.window.canvas.set_preview()
+        with QSignalBlocker(self.rows):
+            self.rows.setRowCount(0)
+        self.detail.clear()
+
+    def clear(self):
+        if not isValid(self):
+            return
+        self.epoch += 1
+        self.snapshot = self.digest = None
+        self.clear_page()
+        with QSignalBlocker(self.layer):
+            while self.layer.count() > 1:
+                self.layer.removeItem(self.layer.count()-1)
+            self.layer.setCurrentIndex(0)
+        self.layer.setEnabled(False)
+        self.summary.clear()
+        self.summary.setToolTip("")
+
+    def install(self, snapshot, operation, report, digest, *, saved=False):
+        if not operation.steps or len(operation.steps) % 6:
+            raise WorkbenchError("PREVIEW_MISMATCH", "四件长圆的真实深度层动作不完整，不显示部分结果。")
+        self.clear()
+        self.snapshot, self.digest = snapshot, digest
+        direction = "顺时针" if report["winding"] == "clockwise" else "逆时针"
+        side = "向内" if report["parameters"]["compensation"] == "inside" else "向外"
+        depth = "到声明料底" if report["intent"] == "through_cut" else "普通轮廓"
+        lines = [f"{side} · {direction} · {depth} · 刀心端弧半径 {report['centerline_radius_mm']} mm",
+                 f"{report['step_count']} 个实际动作 · 请选择深度层查看两真弧与两直线。"]
+        if saved:
+            lines += ["按已存原声明本次重算，非历史刀路。", f"复算摘要：{digest}"]
+        else:
+            lines.append(f"模型摘要：{digest}")
+        self.summary.setText("\n".join(lines))
+        self.summary.setToolTip(digest)
+        with QSignalBlocker(self.layer):
+            for i, step in enumerate(operation.steps[::6]):
+                self.layer.addItem(f"第 {i + 1} 层 · Z {step.end[2]} mm", i)
+        self.layer.setEnabled(True)
+
+    def show_layer(self, *_):
+        self.epoch += 1
+        stamp, frozen = self.epoch, self.snapshot
+        if not self.active() or frozen is None:
+            return
+        self.clear_page()
+        level = self.layer.currentData()
+        if level is None:
+            return
+        try:
+            rendered = self.page_reader(frozen, 6*level, 6, self.digest)
+        except WorkbenchError as error:
+            if isValid(self) and self.epoch == stamp and self.active():
+                self.status.setText(f"{error.code}：{error}")
+            return
+        if not isValid(self) or self.epoch != stamp or self.snapshot is not frozen or not self.active():
+            return
+        self.status.clear()
+        self.page = rendered
+        sources = {row["action_index"]: row for row in rendered["cut_sources"]}
+        with QSignalBlocker(self.rows):
+            self.rows.setRowCount(len(rendered["steps"]))
+            for i, row in enumerate(rendered["steps"]):
+                values = (str(row["index"]), _row_label(row), _source_text(sources.get(row["index"])))
+                for col, value in enumerate(values):
+                    item = QTableWidgetItem(value)
+                    item.setToolTip(f"<qt>{escape(value)}</qt>")
+                    self.rows.setItem(i, col, item)
+            self.rows.setCurrentCell(-1, -1)
+        origin = rendered["frame"]["origin_drawing_xy_mm"]
+        self.window._set_form_preview(self.dialog, [_drawable(row, origin) for row in rendered["steps"] if row["motion"] == "cut"])
+
+    def locate(self, index, *_):
+        if not self.active() or self.page is None:
+            return
+        self.detail.clear()
+        if 0 <= index < len(self.page["steps"]):
+            row = self.page["steps"][index]
+            source = next((s for s in self.page["cut_sources"] if s["action_index"] == row["index"]), None)
+            self.detail.setText(_detail(row, source))
+
+
+def _shown(window, dialog):
+    return (isValid(window) and isValid(dialog) and window._operation_form is dialog
+            and dialog.isVisible() and window.isVisible() and not dialog.isMinimized() and not window.isMinimized())
+
+
+def _watch(window, dialog, retire, clear):
+    dialog._repair_reset = retire
+    dialog.preview_hidden.connect(clear)
+    watcher = _FormVisibility(dialog, window, clear)
+    dialog._capsule_contour_visibility = watcher
+
+    def detach(_):
+        if isValid(window):
+            window.removeEventFilter(watcher)
+        if isValid(dialog):
+            dialog.removeEventFilter(watcher)
+
+    dialog.finished.connect(detach)
+
+
+def _same_context(report, guard, scope):
+    return (report.get("document_id"), report.get("revision"), report.get("scope")) == (
+        guard["document_id"], guard["expected_revision"], scope)
+
+
+class _PlanChange:
+    """Retire this form's pending write before any late nested event can confirm."""
+
+    def __init__(self, prefix, active, shown, commands, section, refresh, status):
+        self.active, self.shown, self.commands, self.refresh, self.status = active, shown, commands, refresh, status
+        self.pending, self.busy, self.epoch = None, False, 0
+        self.confirm = _button("Confirm", "确认", prefix=prefix)
+        self.cancel = _button("Cancel", "取消待确认动作", prefix=prefix)
+        section.addWidget(self.confirm)
+        section.addWidget(self.cancel)
+        self.confirm.clicked.connect(self.apply)
+        self.cancel.clicked.connect(self.reset)
+        self.sync()
+
+    def sync(self):
+        if not isValid(self.confirm):
+            return
+        for widget in (self.confirm, self.cancel):
+            widget.setVisible(self.pending is not None)
+            widget.setEnabled(self.pending is not None and not self.busy and self.active())
+
+    def clear(self):
+        self.epoch += 1
+        self.pending = None
+        if isValid(self.status):
+            self.status.clear()
+        self.sync()
+
+    def reset(self):
+        self.clear()
+        self.refresh()
+
+    def stage(self, caption, explanation, write):
+        self.pending = (caption, write, self.epoch)
+        self.confirm.setText(f"确认在工程内存{caption}")
+        self.status.setText(explanation)
+        self.refresh()
+
+    def apply(self):
+        pending = self.pending
+        if self.busy or pending is None or not self.confirm.isEnabled():
+            return
+        caption, write, epoch = pending
+
+        def current():
+            return self.active() and self.pending is pending and self.epoch == epoch
+
+        if not current():
+            return
+        self.busy = True
+        self.refresh()
+        try:
+            result = write(current)
+            # A successful edit retires the old project guard synchronously;
+            # only acknowledge its own result in the still-visible form.
+            if result["changed"] and self.shown() and _same_context(
+                    result, self.commands.guard(), capsule_contour_plan.SCOPE):
+                self.status.setText(f"已在工程内存{caption}，未写盘。需要保留请用普通保存或另存为，继续操作请重开窗口。")
+            elif current():
+                self.clear()
+                self.status.setText("名称与声明均未变化，没有新增历史或写盘。")
+        except WorkbenchError as error:
+            if current():
+                self.clear()
+                self.status.setText(f"未{caption} [{error.code}]：{error}")
+        finally:
+            self.busy = False
+            self.refresh()
+
+
 def open_capsule_contour_preview(window):
     widgets = window._command_form(DIALOG_TITLE)
     if widgets is None:
@@ -173,33 +385,36 @@ def open_capsule_contour_preview(window):
         reversals.append(reverse)
     compensation = _combo("Compensation", "请选择", (("向内补偿", "inside"), ("向外补偿", "outside")))
     intent = _combo("Intent", "请选择", (("普通闭环轮廓", "profile"), ("到声明料底", "through_cut")))
-    for name, control in (("补偿方式", compensation), ("工艺意图", intent)):
-        form.addRow(name, control)
+    for title, control in (("补偿方式", compensation), ("工艺意图", intent)):
+        form.addRow(title, control)
         form.labelForField(control).setBuddy(control)
     fields = _Setup(form)
-    review = QWidget()
-    contents = QVBoxLayout(review)
+
+    def bound_form():
+        return isValid(dialog) and isValid(window) and window._form_is_current(dialog) and commands.guard() == guard
+
+    def active():
+        return _shown(window, dialog) and bound_form()
+
+    status = _text(_PREFIX + "Status")
+    review = _ContourReview(window, dialog, active, lambda *args: commands._page_capsule_contour_toolpath(*args),
+                            status, prefix=_PREFIX)
     panes.addWidget(review)
     panes.setSizes([535, 440])
-    summary = _text(_PREFIX + "Summary")
-    summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-    layer = _combo("Layer", "请选择一个实际深度层")
-    layer.setAccessibleName("查看实际深度层")
-    rows = _named(QTableWidget, "Rows")
-    rows.setColumnCount(3)
-    rows.setHorizontalHeaderLabels(("动作索引", "类型和方向", "原切段来源"))
-    rows.verticalHeader().hide()
-    rows.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-    rows.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-    rows.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-    rows.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-    detail = _text(_PREFIX + "Detail")
-    detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-    for widget in (summary, layer, rows, detail):
-        contents.addWidget(widget)
-    status = _text(_PREFIX + "Status")
     layout.addWidget(status)
-    layout.addWidget(_text(_PREFIX + "Limits", "仅核工件边界内的刀心，不验证完整刀具占料、夹持、进给或设备；不保存、合并或导出。"))
+    layout.addWidget(_text(_PREFIX + "Limits", "仅核工件边界内的刀心，不验证完整刀具占料、夹持、进给或设备；预览不改图或导出。"))
+    plan_status = _text(_PREFIX + "PlanStatus")
+    layout.addWidget(plan_status)
+    archive = QHBoxLayout()
+    name = _named(QLineEdit, "PlanName")
+    name.setMaxLength(capsule_contour_plan.NAME_LIMIT)
+    name.setPlaceholderText("手填离线方案名称（不是文件名）")
+    name.setAccessibleName("离线方案名称")
+    stage = _button("PlanPrepare", "准备在工程内存存入方案")
+    archive.addWidget(name, 1)
+    archive.addWidget(stage)
+    change = _PlanChange(_PREFIX + "Plan", active, lambda: _shown(window, dialog), commands, archive, lambda: sync(), plan_status)
+    layout.addLayout(archive)
     buttons = QHBoxLayout()
     buttons.addStretch()
     prepare = _button("Prepare", "计算只读预览")
@@ -210,102 +425,70 @@ def open_capsule_contour_preview(window):
 
     generation = 0
     busy = False
-    snapshot = page = None
-
-    def active():
-        return (isValid(window) and isValid(dialog) and window._form_is_current(dialog)
-                and commands.guard() == guard and dialog.isVisible() and window.isVisible()
-                and not dialog.isMinimized() and not window.isMinimized())
-
-    def clear_page():
-        nonlocal page
-        page = None
-        if isValid(window) and window._operation_form is dialog:
-            window.canvas.set_preview()
-        if isValid(rows):
-            with QSignalBlocker(rows):
-                rows.setRowCount(0)
-            detail.clear()
+    trial = None
 
     def clear():
-        nonlocal generation, snapshot
+        nonlocal generation, trial
         generation += 1
-        snapshot = None
-        clear_page()
-        if isValid(layer):
-            with QSignalBlocker(layer):
-                while layer.count() > 1:
-                    layer.removeItem(layer.count()-1)
-                layer.setCurrentIndex(0)
-            layer.setEnabled(False)
-            summary.clear()
-            summary.setToolTip("")
+        trial = None
+        review.clear()
+        change.clear()
+        if isValid(status):
             status.clear()
 
     def retire():
         clear()
         if isValid(prepare):
             prepare.setEnabled(False)
+            stage.setEnabled(False)
 
     def sync():
         if not isValid(prepare):
             return
+        current = bound_form()
         ids = [_chosen(pick) for pick in picks]
         distinct = len(set(ids)) == 4
         required = (*reversals, compensation, intent)
-        prepare.setEnabled(active() and not busy and distinct and all(ids) and fields.ready()
-                           and all(item.currentData() is not None for item in required))
-        if len([x for x in ids if x]) != len({x for x in ids if x}) and active():
+        prepare.setEnabled(current and not busy and not change.busy and change.pending is None and distinct and all(ids)
+                           and fields.ready() and all(item.currentData() is not None for item in required))
+        stage.setEnabled(current and not busy and not change.busy and change.pending is None and trial is not None
+                         and bool(name.text()))
+        change.sync()
+        if len([x for x in ids if x]) != len({x for x in ids if x}) and current:
             status.setText("四件原实体 ID 须各不相同。")
 
     def changed(*_):
         clear()
         sync()
 
-    def show_layer(*_):
-        nonlocal page, generation
-        generation += 1
-        stamp = generation
-        if not active() or snapshot is None:
+    def prepare_archive():
+        bound = trial
+        if bound is None or not active() or not stage.isEnabled():
             return
-        clear_page()
-        level = layer.currentData()
-        if level is None:
-            return
-        frozen = snapshot
+        epoch, new_name = change.epoch, name.text()
         try:
-            rendered = commands._page_capsule_contour_toolpath(frozen, 6*level, 6, frozen[1]["model_hash"])
+            capsule_contour_plan.plan_name(new_name)
+            meta = commands.inspect_project_capsule_contour_plan(**guard)
+            if not active() or change.epoch != epoch or bound is not trial or change.pending is not None:
+                return
+            if not _same_context(meta, guard, capsule_contour_plan.SCOPE):
+                raise WorkbenchError("STALE_DOCUMENT", "当前方案信息不属于此工程修订。")
+            record = meta["plan"]
+            replace_guard = {} if record is None else {
+                "expected_plan_id": record["id"], "expected_record_hash": record["record_hash"],
+            }
+            caption = "存入方案" if record is None else "替换方案"
+            explanation = f"确认后{caption}「{new_name}」，只改工程内存，不写盘、不加入加工工序。"
+            if record is not None:
+                explanation += f"\n将替换「{record['name']}」 · 原 ID {record['id']} · 原摘要 {record['record_hash']}"
+            change.stage(caption, explanation, lambda current: commands._confirm_project_capsule_contour_plan(
+                new_name, **bound, **guard, confirmed=True, view_current=current, **replace_guard))
         except WorkbenchError as error:
-            if generation == stamp and active():
-                status.setText(f"{error.code}：{error}")
-            return
-        if generation != stamp or snapshot is not frozen or not active():
-            return
-        status.clear()
-        page = rendered
-        sources = {row["action_index"]: row for row in page["cut_sources"]}
-        with QSignalBlocker(rows):
-            rows.setRowCount(len(page["steps"]))
-            for i, row in enumerate(page["steps"]):
-                for col, value in enumerate((str(row["index"]), _row_label(row), _source_text(sources.get(row["index"])))):
-                    item = QTableWidgetItem(value)
-                    item.setToolTip(f"<qt>{escape(value)}</qt>")
-                    rows.setItem(i, col, item)
-            rows.setCurrentCell(-1, -1)
-        origin = page["frame"]["origin_drawing_xy_mm"]
-        window.canvas.set_preview([_drawable(row, origin) for row in page["steps"] if row["motion"] == "cut"])
-
-    def locate(index, *_):
-        if not active() or page is None:
-            return
-        detail.clear()
-        if 0 <= index < len(page["steps"]):
-            row = page["steps"][index]
-            source = next((s for s in page["cut_sources"] if s["action_index"] == row["index"]), None)
-            detail.setText(_detail(row, source))
+            if active() and change.epoch == epoch:
+                plan_status.setText(f"尚未准备存入 [{error.code}]：{error}")
 
     def run():
-        nonlocal busy, snapshot
+        nonlocal busy, trial
         if not active() or busy or not prepare.isEnabled():
             return
         clear()
@@ -328,20 +511,10 @@ def open_capsule_contour_preview(window):
                         "stock": setup["stock"], "tool": setup["tool"], "frame": setup["frame"],
                         "parameters": cam.parameters(spec), "step_count": len(op.steps),
                         "entity_ids": [edge["entity_id"] for edge in edges], "source": op.source.as_dict()}
-            if any(report.get(key) != value for key, value in expected.items()) or not op.steps or len(op.steps) % 6:
+            if any(report.get(key) != value for key, value in expected.items()):
                 raise WorkbenchError("PREVIEW_MISMATCH", "返回的闭环预览不属于当前四件、声明或工程。")
-            snapshot = new
-            direction = "顺时针" if report["winding"] == "clockwise" else "逆时针"
-            side = "向内" if report["parameters"]["compensation"] == "inside" else "向外"
-            depth = "到声明料底" if report["intent"] == "through_cut" else "普通轮廓"
-            summary.setText(f"{side} · {direction} · {depth} · 刀心端弧半径 {report['centerline_radius_mm']} mm\n"
-                            f"{report['step_count']} 个实际动作 · 请选择深度层查看两真弧与两直线。\n"
-                            f"模型摘要：{report['model_hash']}")
-            summary.setToolTip(report["model_hash"])
-            with QSignalBlocker(layer):
-                for i, step in enumerate(op.steps[::6]):
-                    layer.addItem(f"第 {i + 1} 层 · Z {step.end[2]} mm", i)
-            layer.setEnabled(True)
+            review.install(new, op, report, report["model_hash"])
+            trial = {"edges": edges, "spec": spec, "setup": setup, "intent": chosen_intent, "model_hash": report["model_hash"]}
         except (WorkbenchError, ValueError) as error:
             if generation == stamp and active():
                 status.setText(f"{error.code}：{error}" if isinstance(error, WorkbenchError) else str(error))
@@ -349,28 +522,188 @@ def open_capsule_contour_preview(window):
             busy = False
             sync()
 
-    dialog._repair_reset = retire
-    dialog.preview_hidden.connect(clear)
-    watcher = _FormVisibility(dialog, window, clear)
-    dialog._capsule_contour_visibility = watcher
-
-    def detach(_):
-        if isValid(window):
-            window.removeEventFilter(watcher)
-        if isValid(dialog):
-            dialog.removeEventFilter(watcher)
-
-    dialog.finished.connect(detach)
+    _watch(window, dialog, retire, changed)
     for pick in picks:
         pick.editTextChanged.connect(changed)
         pick.currentIndexChanged.connect(changed)
     for choice in (*reversals, compensation, intent):
         choice.currentIndexChanged.connect(changed)
     fields.connect(changed)
-    layer.currentIndexChanged.connect(show_layer)
-    rows.currentCellChanged.connect(locate)
+    name.textChanged.connect(change.reset)
+    stage.clicked.connect(prepare_archive)
     prepare.clicked.connect(run)
     close.clicked.connect(dialog.reject)
     clear()
+    dialog.open()
+    sync()
+
+
+_SOURCE_ISSUES = {
+    "CAPSULE_PLAN_SOURCE_MISSING": "已删除",
+    "CAPSULE_PLAN_SOURCE_CHANGED": "几何已变化",
+    "CAPSULE_PLAN_SOURCE_ROLE_CHANGED": "角色已变化",
+    "CAPSULE_PLAN_SOURCE_HIDDEN": "图层已隐藏",
+    "CAPSULE_PLAN_SOURCE_LOCKED": "图层已锁定",
+}
+
+
+def _saved_description(meta):
+    if meta["plan"] is None:
+        return "本工程没有已核四件长圆离线方案。"
+    record = meta["plan"]
+    issues = {issue["entity_id"]: issue["code"] for issue in meta["source_issues"]}
+    recipe = record["recipe"]
+    spec, setup = recipe["spec"], recipe["setup"]
+    stock, tool, frame = setup["stock"], setup["tool"], setup["frame"]
+    lines = [f"名称：{record['name']}", f"原 ID：{record['id']}", f"记录摘要：{record['record_hash']}",
+             "来源过期，不能复算。" if meta["status"] == "stale" else "四个原件当前可供明确复算，尚未计算。",
+             "",
+             f"{'向内补偿' if spec['compensation'] == 'inside' else '向外补偿'} · "
+             f"{'到声明料底' if recipe['intent'] == 'through_cut' else '普通闭环轮廓'}",
+             f"毛坯 {stock['stock_id']} · 厚 {stock['thickness_mm']} mm · 平底刀 {tool['tool_id']} Ø{tool['diameter_mm']} mm",
+             f"工件系 {frame['frame_id']} · 图纸原点 {tuple(frame['origin_drawing_xy_mm'])} mm · 毛坯顶面 Z=0",
+             f"总深 {spec['depth_mm']} mm · 每层上限 {spec['max_stepdown_mm']} mm · 虚拟安全 Z {spec['safety_z_mm']} mm", ""]
+    for index, edge in enumerate(recipe["edges"]):
+        key = edge["entity_id"]
+        source = _source_text(edge | {"edge_index": index})
+        role = "外框" if record["stored_roles"][key] == "outline" else "未分配"
+        issue = issues.get(key)
+        problem = "当前" if issue is None else f"{_SOURCE_ISSUES.get(issue, '不可用')} [{issue}]"
+        lines.append(f"{source} · 原角色 {role} · {problem}")
+    return "\n".join(lines)
+
+
+def open_saved_capsule_contour_plan(window):
+    widgets = window._command_form(SAVED_DIALOG_TITLE)
+    if widgets is None:
+        return
+    dialog, layout, _ = widgets
+    prefix = _PREFIX + "Saved"
+    dialog.setObjectName(prefix + "Dialog")
+    dialog.resize(1040, 585)
+    commands, guard = window.commands, window.commands.guard()
+
+    def bound_form():
+        return isValid(dialog) and isValid(window) and window._form_is_current(dialog) and commands.guard() == guard
+
+    def active():
+        return _shown(window, dialog) and bound_form()
+
+    layout.addWidget(_text(prefix + "Scope", "先读取已核声明和原件状态，另行点击才复算。只改工程内存的移除不会写盘；方案不属于普通加工工序或设备输出。"))
+    panes = QSplitter()
+    layout.addWidget(panes, 1)
+    meta = _named(QPlainTextEdit, "Metadata", prefix=prefix)
+    meta.setReadOnly(True)
+    meta.setAccessibleName("原方案身份、原件方向和来源状态")
+    panes.addWidget(meta)
+    status = _text(prefix + "Status")
+    review = _ContourReview(window, dialog, active, lambda *args: commands._page_project_capsule_contour_plan(*args),
+                            status, prefix=prefix)
+    panes.addWidget(review)
+    panes.setSizes([450, 560])
+    layout.addWidget(status)
+    bar = QHBoxLayout()
+    inspect = _button("Inspect", "读取工程方案", prefix=prefix)
+    recalc = _button("Recalculate", "按原声明重算并查看", prefix=prefix)
+    remove = _button("PrepareRemove", "准备在工程内存移除方案", prefix=prefix)
+    for button in (inspect, recalc, remove):
+        bar.addWidget(button)
+    change = _PlanChange(prefix, active, lambda: _shown(window, dialog), commands, bar, lambda: sync(), status)
+    bar.addStretch(1)
+    close = _button("Close", "关闭", prefix=prefix)
+    bar.addWidget(close)
+    layout.addLayout(bar)
+    seen = None
+    epoch = 0
+    busy = False
+
+    def clear(*_):
+        nonlocal seen, epoch
+        epoch += 1
+        seen = None
+        review.clear()
+        change.clear()
+        if isValid(meta):
+            meta.clear()
+            sync()
+
+    def sync():
+        if not isValid(inspect):
+            return
+        available = bound_form() and not busy and not change.busy and change.pending is None
+        inspect.setEnabled(available)
+        filled = seen is not None and seen["plan"] is not None
+        recalc.setEnabled(available and filled and seen["status"] == "ready_to_recalculate")
+        remove.setEnabled(available and filled)
+        change.sync()
+
+    def read_slot():
+        nonlocal seen, busy
+        if not active() or not inspect.isEnabled():
+            return
+        clear()
+        stamp = epoch
+        busy = True
+        sync()
+        try:
+            result = commands.inspect_project_capsule_contour_plan(**guard)
+            if stamp != epoch or not active():
+                return
+            if not _same_context(result, guard, capsule_contour_plan.SCOPE):
+                raise WorkbenchError("STALE_DOCUMENT", "当前方案信息不属于此工程修订。")
+            meta.setPlainText(_saved_description(result))
+            seen = result
+        except WorkbenchError as error:
+            if stamp == epoch and active():
+                status.setText(f"未读取已核声明 [{error.code}]：{error}")
+        finally:
+            busy = False
+            sync()
+
+    def recompute():
+        nonlocal busy
+        if not active() or not recalc.isEnabled():
+            return
+        stamp, record = epoch, seen["plan"]
+        identity = {"plan_id": record["id"], "name": record["name"], "record_hash": record["record_hash"]}
+        review.clear()
+        status.clear()
+        busy = True
+        sync()
+        try:
+            frozen = commands._project_capsule_contour_plan_snapshot(**identity, **guard)
+            if stamp != epoch or not active():
+                return
+            model, summary, _, _ = frozen
+            op, report, _ = model
+            if (not _same_context(summary, guard, capsule_contour_plan.REVIEW_SCOPE)
+                    or any(summary.get(k) != value for k, value in identity.items())
+                    or summary.get("source_preview_scope") != capsule_contour_toolpath.SCOPE
+                    or summary.get("current_model_hash") != report.get("model_hash")
+                    or not capsule_contour_plan.valid_hash(summary.get("review_hash"))):
+                raise WorkbenchError("PREVIEW_MISMATCH", "复算结果不属于当前原方案。")
+            review.install(frozen, op, report, summary["review_hash"], saved=True)
+        except WorkbenchError as error:
+            if stamp == epoch and active():
+                status.setText(f"未得到完整层动作 [{error.code}]：{error}")
+        finally:
+            busy = False
+            sync()
+
+    def prepare_remove():
+        if not active() or not remove.isEnabled():
+            return
+        record = seen["plan"]
+        change.stage("移除方案",
+                     f"将移除「{record['name']}」 · 原 ID {record['id']} · 原摘要 {record['record_hash']}。"
+                     "\n保留原件与其他方案，不写盘。",
+                     lambda current: commands._remove_project_capsule_contour_plan(
+                         record["id"], record["name"], record["record_hash"], **guard, confirmed=True, view_current=current))
+
+    _watch(window, dialog, clear, clear)
+    inspect.clicked.connect(read_slot)
+    recalc.clicked.connect(recompute)
+    remove.clicked.connect(prepare_remove)
+    close.clicked.connect(dialog.reject)
     dialog.open()
     sync()
