@@ -4098,6 +4098,15 @@ class Commands:
         confirmed: bool, expected_plan_id: str | None = None, expected_record_hash: str | None = None,
     ) -> dict:
         """Confirm the actual current two-lane preview into one undoable, non-CAM project slot."""
+        return self._confirm_project_recipe_pair_plan(
+            name, handoff, batch_hash, document_id, expected_revision, confirmed=confirmed,
+            expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash,
+        )
+
+    def _confirm_project_recipe_pair_plan(
+        self, name, handoff, batch_hash, document_id, expected_revision, *, confirmed,
+        expected_plan_id=None, expected_record_hash=None, view_current=None,
+    ):
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         if confirmed is not True:
@@ -4133,6 +4142,8 @@ class Commands:
         self._require_project_pair_paths(snapshot, frozen)
         if snapshot[1]["batch_hash"] != batch_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "当前两道刀路与明确复核的整组摘要不同，未存入方案。")
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_CONFIRMATION", "原确认窗口已失效，未存入方案。")
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "存入已核方案期间图纸已变化。")
         changed = candidate != old
@@ -4151,6 +4162,16 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         self._guard_engraving_recipe_pair_page(operation_index, offset, limit, review_hash)
+        frozen = self._project_recipe_pair_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        page = self._page_project_recipe_pair_plan(frozen, operation_index, offset, limit, review_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "重算已核方案期间图纸已变化，不返回部分动作。")
+        return page
+
+    def _project_recipe_pair_plan_snapshot(self, plan_id, name, record_hash, document_id, expected_revision):
+        """Build the actual current whole-pair source once for one read-only desktop view."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
         engraving_recipe_pair_preset.project_plan_name(name)
         plan = self._require_project_recipe_pair_plan(drawing, plan_id, record_hash, name=name)
         row = engraving_recipe_pair_preset.project_plan_row(plan)
@@ -4172,26 +4193,45 @@ class Commands:
             "document_id": doc.id, "revision": doc.revision, "plan_id": plan.id, "name": plan.name,
             "record_hash": plan.record_hash, "current_batch_hash": snapshot[1]["batch_hash"],
         }
-        digest = cam.canonical_digest(identity)
-        if review_hash is not None and review_hash != digest:
-            raise WorkbenchError("PREVIEW_MISMATCH", "旧页的方案、工程修订或两道动作已变化，请重新读首屏。")
-        page = self._page_engraving_recipe_pair(snapshot, operation_index, offset, limit, snapshot[1]["batch_hash"])
-        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
-            raise WorkbenchError("STALE_DOCUMENT", "重算已核方案期间图纸已变化，不返回部分动作。")
-        return identity | {
-            "review_hash": digest, "status": "recalculated", "units": "mm", "toolpath_generated": True,
-            "operations": page["operations"], "page": page["page"], "step_count": page["step_count"],
-            "same_declared_context": page["same_declared_context"], "inter_operation_motions_generated": False,
+        result = identity | {
+            "review_hash": cam.canonical_digest(identity), "status": "recalculated", "units": "mm",
+            "toolpath_generated": True, "operations": snapshot[1]["operations"], "step_count": snapshot[1]["step_count"],
+            "same_declared_context": snapshot[1]["same_declared_context"], "inter_operation_motions_generated": False,
             "machine_ready": False, "writes_files": False, "active_cam_operation": False, "supports_export": False,
         }
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "重算已核方案期间图纸已变化，不返回部分动作。")
+        return snapshot, result
+
+    @classmethod
+    def _page_project_recipe_pair_plan(cls, frozen, operation_index, offset, limit, review_hash):
+        cls._guard_engraving_recipe_pair_page(operation_index, offset, limit, review_hash)
+        snapshot, result = frozen
+        identity = {key: result[key] for key in ("scope", "schema_version", "document_id", "revision",
+                                                 "plan_id", "name", "record_hash", "current_batch_hash")}
+        if (result["review_hash"] != cam.canonical_digest(identity)
+                or result["current_batch_hash"] != snapshot[1]["batch_hash"]
+                or result["operations"] != snapshot[1]["operations"]
+                or (review_hash is not None and review_hash != result["review_hash"])):
+            raise WorkbenchError("PREVIEW_MISMATCH", "旧页的方案、工程修订或两道动作已变化，请重新读首屏。")
+        page = cls._page_engraving_recipe_pair(snapshot, operation_index, offset, limit, result["current_batch_hash"])
+        return result | {"page": page["page"]}
 
     def remove_project_recipe_pair_plan(self, plan_id: str, name: str, record_hash: str,
                                         document_id: str, expected_revision: int) -> dict:
         """Remove only the explicitly verified current plan slot, not its sources or draft."""
+        return self._remove_project_recipe_pair_plan(plan_id, name, record_hash, document_id, expected_revision)
+
+    def _remove_project_recipe_pair_plan(self, plan_id, name, record_hash, document_id, expected_revision, *,
+                                        view_current=None):
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         engraving_recipe_pair_preset.project_plan_name(name)
         self._require_project_recipe_pair_plan(drawing, plan_id, record_hash, name=name)
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_CONFIRMATION", "原确认窗口已失效，未移除方案。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "移除已核方案期间图纸已变化。")
         doc.edit(replace(drawing, recipe_pair_plan=None))
         result = self._project_recipe_pair_plan_metadata(doc) | {"changed": True}
         self._changed()

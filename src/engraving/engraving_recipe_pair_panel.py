@@ -1,10 +1,11 @@
-"""Review two recipes and deliberately manage one inactive project draft, without writing files."""
+"""Review two recipes, one input draft and one confirmed offline plan without writing files."""
 
+from contextlib import contextmanager
 import json
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QTabWidget,
+    QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QStackedWidget, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
@@ -12,7 +13,10 @@ from shiboken6 import isValid
 from .document import WorkbenchError
 from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES as MAX_INPUT_BYTES, load_pair_json
 from .engraving_recipe_pair_builder import PairRecipeBuilder
-from .engraving_recipe_pair_preset import PROJECT_DRAFT_NAME_LIMIT, project_draft_name
+from .engraving_recipe_pair_preset import (
+    PROJECT_DRAFT_NAME_LIMIT, PROJECT_PLAN_SCOPE, check_project_plan_trial, project_draft_name, project_plan_name,
+    valid_record_hash,
+)
 from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
 from .pocket_l_perimeter import MODE as ORTHOGONAL_L_PERIMETER, PAIR_MODE as ORTHOGONAL_L_PERIMETER_PAIR
 from .pocket_rectangular_island import MODE, PAIR_MODE
@@ -48,8 +52,8 @@ def _coords(values):
     return "，".join(str(x) for x in values)
 
 
-def _button(name, text):
-    item = QPushButton(text, objectName=_PREFIX + name)
+def _button(name, text, *, prefix=_PREFIX):
+    item = QPushButton(text, objectName=prefix + name)
     item.setAutoDefault(False)
     item.setDefault(False)
     return item
@@ -142,21 +146,22 @@ def _eng_report_text(report, pair):
 
 
 class _PairReview(QWidget):
-    def __init__(self, is_current, page):
+    def __init__(self, is_current, page, *, prefix=_PREFIX, digest_key="batch_hash", digest_label="整组摘要"):
         super().__init__()
         self._is_current, self._page = is_current, page
+        self._digest_key, self._digest_label = digest_key, digest_label
         view = QVBoxLayout(self)
-        self.summary = QPlainTextEdit(objectName=_PREFIX + "Summary", readOnly=True)
+        self.summary = QPlainTextEdit(objectName=prefix + "Summary", readOnly=True)
         self.summary.setAccessibleName("有序工序与整组摘要")
         self.summary.setMaximumHeight(110)
         view.addWidget(self.summary)
-        self.operation = QComboBox(objectName=_PREFIX + "Operation")
+        self.operation = QComboBox(objectName=prefix + "Operation")
         self.operation.setAccessibleName("要查看的独立工序")
         view.addWidget(self.operation)
-        self.info = _text(_PREFIX + "OperationInfo")
+        self.info = _text(prefix + "OperationInfo")
         self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         view.addWidget(self.info)
-        self.table = QTableWidget(0, 7, objectName=_PREFIX + "Table")
+        self.table = QTableWidget(0, 7, objectName=prefix + "Table")
         self.table.setHorizontalHeaderLabels(("道内序号", "动作", "类型", "源对象 ID",
                                               "起点 XYZ (mm)", "末点 XYZ (mm)", "有向圆弧"))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -168,14 +173,14 @@ class _PairReview(QWidget):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setMinimumHeight(145)
         view.addWidget(self.table, 1)
-        self.detail = QPlainTextEdit(objectName=_PREFIX + "Detail", readOnly=True)
+        self.detail = QPlainTextEdit(objectName=prefix + "Detail", readOnly=True)
         self.detail.setAccessibleName("选中动作的原始字段")
         self.detail.setMaximumHeight(108)
         view.addWidget(self.detail)
         nav = QHBoxLayout()
-        self.page_label = _text(_PREFIX + "Page")
-        self.previous = _button("Previous", "上一页")
-        self.next = _button("Next", "下一页")
+        self.page_label = _text(prefix + "Page")
+        self.previous = _button("Previous", "上一页", prefix=prefix)
+        self.next = _button("Next", "下一页", prefix=prefix)
         nav.addWidget(self.page_label, 1)
         nav.addWidget(self.previous)
         nav.addWidget(self.next)
@@ -198,11 +203,11 @@ class _PairReview(QWidget):
         for control in (self.operation, self.previous, self.next):
             control.setEnabled(False)
 
-    def install(self, snapshot):
+    def install(self, snapshot, *, heading=None):
         self.clear()
         self.snapshot = snapshot
         report = snapshot[1]
-        lines = []
+        lines = [] if heading is None else [heading]
         with QSignalBlocker(self.operation):
             for row in report["operations"]:
                 title = f"第 {row['operation_index']+1} 道 · {_NAMES[row['kind']]}"
@@ -214,7 +219,7 @@ class _PairReview(QWidget):
                                if not context[key])
         lines.append(f"两道声明不同：{differences}；各自读取。" if differences else
                      "两道设置声明相同，仍保留两道独立的动作与坐标记录。")
-        lines.append(f"整组摘要：{report['batch_hash']}")
+        lines.append(f"{self._digest_label}：{report[self._digest_key]}")
         self.summary.setPlainText("\n".join(lines))
         self.operation.setEnabled(True)
         self._draw(0, 0)
@@ -223,7 +228,7 @@ class _PairReview(QWidget):
         if self.snapshot is None or index not in (0, 1) or not self._is_current():
             return
         snapshot = self.snapshot
-        result = self._page(snapshot, index, offset, PAGE_SIZE, snapshot[1]["batch_hash"])
+        result = self._page(snapshot, index, offset, PAGE_SIZE, snapshot[1][self._digest_key])
         if self.snapshot is not snapshot or not self._is_current():
             return
         summary, page = result["operations"][index], result["page"]
@@ -287,6 +292,294 @@ class _PairReview(QWidget):
                                 json.dumps(item.data(Qt.ItemDataRole.UserRole), ensure_ascii=True, indent=2))
 
 
+
+_PLAN_PREFIX = _PREFIX + "Plan"
+_PLAN_ACTIONS = {"store": "存入", "replace": "替换", "remove": "移除"}
+_PLAN_READ_SCOPE = "offline_project_recipe_pair_plan_review"
+
+
+def _project_plan_report_text(result):
+    record = result["plan"]
+    if record is None:
+        return "当前工程没有已核两道离线方案。"
+    text = [f"名称：{json.dumps(record['name'], ensure_ascii=False)}", f"方案 ID：{record['id']}",
+            f"记录摘要：{record['record_hash']}",
+            ("原来源匹配。尚未计算本次动作，另点重算。" if result["status"] == "ready_to_recalculate" else
+             "已核方案来源失效，不能读取动作。可复核新试算后明确替换，或移除本记录。")]
+    for row in result["source_issues"]:
+        code, entity = row["code"], row["entity_id"]
+        suffix = f" · 原对象 {_json(entity)}" if entity is not None else ""
+        text.append(f"{_DRAFT_SOURCE_LABELS.get(code, '来源不可复算')} [{code}]{suffix}")
+    omitted = result["source_issue_count"] - len(result["source_issues"])
+    if omitted:
+        text.append(f"另有 {omitted} 条原对象问题。")
+    return "\n".join(text)
+
+
+class _SavedPairPlan(QWidget):
+    """Distinct plan slot and one read-only recalculation after an explicit click."""
+
+    def __init__(self, commands, guard, active, trial, refresh, committed_here):
+        super().__init__()
+        self._c, self._guard, self._trial = commands, guard, trial
+        self._active = lambda: active(self)
+        self._refresh, self._committed_here = refresh, committed_here
+        self.epoch, self.seen, self.pending, self.busy = 0, None, None, False
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        self.stack = QStackedWidget(self)
+        root.addWidget(self.stack, 1)
+        self.overview = QWidget()
+        view = QVBoxLayout(self.overview)
+        view.addWidget(_text(_PLAN_PREFIX + "Instructions",
+            "已核方案与配方草稿分开。存入或替换须有本窗口刚完成的沿线＋矩形外框单矩形岛试算。"
+            "试算不能含进给或转速记录；确认只改内存，另用普通保存或另存为。"))
+        self.inspect = _button("Inspect", "读取工程已核方案", prefix=_PLAN_PREFIX)
+        view.addWidget(self.inspect, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.report = QPlainTextEdit(objectName=_PLAN_PREFIX + "Report", readOnly=True)
+        self.report.setAccessibleName("工程已核方案名称、原身份摘要与来源状态")
+        view.addWidget(self.report, 1)
+        self.name = QLineEdit(objectName=_PLAN_PREFIX + "Name")
+        self.name.setMaxLength(PROJECT_DRAFT_NAME_LIMIT)
+        self.name.setPlaceholderText("手填要存入或替换的方案名称（不是路径）")
+        self.name.setAccessibleName("要存入或替换的已核方案名称")
+        view.addWidget(self.name)
+        self.status = _text(_PLAN_PREFIX + "Status")
+        view.addWidget(self.status)
+        options = QHBoxLayout()
+        self.stage = {"store": _button("StageSave", "准备存入方案", prefix=_PLAN_PREFIX),
+                      "replace": _button("StageReplace", "准备替换方案", prefix=_PLAN_PREFIX),
+                      "remove": _button("StageRemove", "准备移除方案", prefix=_PLAN_PREFIX)}
+        self.recalculate = _button("Recalculate", "重算并只读查看两道", prefix=_PLAN_PREFIX)
+        for mode, button in self.stage.items():
+            options.addWidget(button)
+            button.clicked.connect(lambda _checked=False, action=mode: self.prepare(action))
+        options.addWidget(self.recalculate)
+        options.addStretch(1)
+        view.addLayout(options)
+        ask = QHBoxLayout()
+        self.confirm = _button("Confirm", "确认更改", prefix=_PLAN_PREFIX)
+        self.cancel = _button("Cancel", "取消更改", prefix=_PLAN_PREFIX)
+        ask.addWidget(self.confirm)
+        ask.addWidget(self.cancel)
+        ask.addStretch(1)
+        view.addLayout(ask)
+        self.stack.addWidget(self.overview)
+
+        self.result = _PairReview(self._can_browse, commands._page_project_recipe_pair_plan, prefix=_PLAN_PREFIX,
+                                  digest_key="review_hash", digest_label="本次复算摘要")
+        self.back = _button("Back", "返回工程方案记录（清除本次动作）", prefix=_PLAN_PREFIX)
+        self.result.layout().addWidget(self.back, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.stack.addWidget(self.result)
+        self.name.textChanged.connect(self._field_changed)
+        self.inspect.clicked.connect(self.read_slot)
+        self.recalculate.clicked.connect(self.recalculate_pair)
+        self.confirm.clicked.connect(self.confirm_change)
+        self.cancel.clicked.connect(self._field_changed)
+        self.back.clicked.connect(self._field_changed)
+        self.sync()
+
+    def _trial_issue(self, trial):
+        if trial is None:
+            return "尚无本窗口实际计算的当前两道试算。"
+        handoff, snapshot = trial
+        summary = snapshot[1]
+        if (summary.get("scope") != "offline_engraving_recipe_pair"
+                or summary.get("draft_hash") != handoff["draft_hash"]
+                or not self._matches_guard(summary)
+                or not valid_record_hash(summary.get("batch_hash"))):
+            return "当前试算摘要不对应原交接与工程修订。"
+        try:
+            check_project_plan_trial(handoff["operations"])
+        except WorkbenchError as error:
+            return str(error)
+        return ""
+
+    def sync(self):
+        if not isValid(self):
+            return
+        active = self._active() and not self.busy and self.stack.currentWidget() is self.overview
+        seen = self.seen is not None
+        filled = seen and self.seen["plan"] is not None
+        pending = self.pending is not None
+        try:
+            project_plan_name(self.name.text())
+            named = True
+        except WorkbenchError:
+            named = False
+        issue = self._trial_issue(self._trial()) if active else ""
+        for mode, can_change in (("store", seen and not filled and named), ("replace", filled and named), ("remove", filled)):
+            widget = self.stage[mode]
+            widget.setToolTip(issue if mode != "remove" else "只移除当前方案记录，不动工序或图纸。")
+            widget.setEnabled(active and can_change and not pending and (mode == "remove" or not issue))
+        self.inspect.setEnabled(active and not pending)
+        self.name.setEnabled(active)
+        self.recalculate.setEnabled(active and filled and self.seen["status"] == "ready_to_recalculate" and not pending)
+        for widget in (self.confirm, self.cancel):
+            widget.setVisible(pending)
+            widget.setEnabled(active and pending)
+
+    def clear(self):
+        if not isValid(self):
+            return
+        self.epoch += 1
+        self.seen = self.pending = None
+        self._clear_page()
+        self.status.clear()
+        self.report.clear()
+        self.sync()
+
+    def _field_changed(self, *_):
+        self.epoch += 1
+        self.pending = None
+        self._clear_page()
+        if self.seen is not None:
+            self._slot_message()
+        else:
+            self.status.clear()
+        self.sync()
+
+    def _clear_page(self):
+        self.result.clear()
+        self.stack.setCurrentWidget(self.overview)
+
+    def _slot_message(self):
+        issue = self._trial_issue(self._trial())
+        self.status.setText("已读取工程记录，未试算或写盘。" + (f" 存入／替换：{issue}" if issue else ""))
+
+    def _can_browse(self):
+        return self._active() and self.stack.currentWidget() is self.result
+
+    def _live(self, ticket):
+        return isValid(self) and self._active() and self.epoch == ticket
+
+    def _matches_guard(self, report):
+        return (report.get("document_id") == self._guard["document_id"]
+                and report.get("revision") == self._guard["expected_revision"])
+
+    @contextmanager
+    def _working(self):
+        self.busy = True
+        self._refresh()
+        try:
+            yield
+        finally:
+            self.busy = False
+            self._refresh()
+
+    def read_slot(self):
+        if self.busy or not self.inspect.isEnabled() or not self._active():
+            return
+        self.clear()
+        ticket = self.epoch
+        with self._working():
+            try:
+                result = self._c.inspect_project_recipe_pair_plan(**self._guard)
+                if not self._live(ticket):
+                    return
+                if result.get("scope") != PROJECT_PLAN_SCOPE or not self._matches_guard(result):
+                    raise WorkbenchError("STALE_DOCUMENT", "已核方案状态不属于当前工程修订。")
+                self.seen = result
+                self.report.setPlainText(_project_plan_report_text(result))
+                self._slot_message()
+            except WorkbenchError as error:
+                if self._live(ticket):
+                    self.status.setText(f"未读取已核方案 [{error.code}]：{error}")
+
+    def prepare(self, mode):
+        if self.busy or not self._active() or not self.stage[mode].isEnabled():
+            return
+        trial = None if mode == "remove" else self._trial()
+        if mode != "remove" and self._trial_issue(trial):
+            return
+        ticket, seen = self.epoch, self.seen
+        current = seen["plan"]
+        try:
+            if trial is not None:
+                request, snapshot = trial
+                self._c._require_project_pair_paths(snapshot, request)
+        except WorkbenchError as error:
+            if self._live(ticket):
+                self.status.setText(f"未准备存入已核方案 [{error.code}]：{error}")
+            return
+        if not self._live(ticket) or self.seen is not seen or (trial is not None and self._trial() is not trial):
+            return
+        name = current["name"] if mode == "remove" else self.name.text()
+        self.pending = (mode, seen, trial, name, ticket)
+        action = _PLAN_ACTIONS[mode]
+        self.confirm.setText(f"确认在内存{action}方案")
+        detail = f"原批次摘要：{trial[1][1]['batch_hash']}。" if trial else ""
+        self.status.setText(f"待确认：{action}方案「{name}」。{detail}不会写盘或加入加工工序。")
+        self.sync()
+
+    def confirm_change(self):
+        pending = self.pending
+        if self.busy or pending is None or not self.confirm.isEnabled():
+            return
+        mode, seen, trial, name, ticket = pending
+
+        def current():
+            return (self._live(ticket) and self.pending is pending and self.seen is seen
+                    and (mode == "remove" or self.name.text() == name and self._trial() is trial))
+
+        if not current():
+            return
+        with self._working():
+            try:
+                record = seen["plan"]
+                if mode == "remove":
+                    result = self._c._remove_project_recipe_pair_plan(
+                        record["id"], name, record["record_hash"], **self._guard, view_current=current,
+                    )
+                else:
+                    replace_guard = {} if record is None else {
+                        "expected_plan_id": record["id"], "expected_record_hash": record["record_hash"],
+                    }
+                    request, snapshot = trial
+                    result = self._c._confirm_project_recipe_pair_plan(
+                        name, request, snapshot[1]["batch_hash"], **self._guard, confirmed=True,
+                        view_current=current, **replace_guard,
+                    )
+                if result["changed"]:
+                    if self._committed_here(result):
+                        self.status.setText(f"已在工程内存{_PLAN_ACTIONS[mode]}方案，未写盘。"
+                                            "请用普通保存；继续查看请关闭并重开本窗口。")
+                elif current():
+                    self._field_changed()
+                    self.status.setText("名称与原声明均未变化，没有新增历史或写盘。")
+            except WorkbenchError as error:
+                if current():
+                    self.clear()
+                    self.status.setText(f"未更改已核方案 [{error.code}]：{error}。请重新读取。")
+
+    def recalculate_pair(self):
+        if self.busy or not self._active() or not self.recalculate.isEnabled():
+            return
+        seen, ticket = self.seen, self.epoch
+        record = seen["plan"]
+        self.result.clear()
+        with self._working():
+            try:
+                frozen = self._c._project_recipe_pair_plan_snapshot(
+                    record["id"], record["name"], record["record_hash"], **self._guard,
+                )
+                if not self._live(ticket) or self.seen is not seen:
+                    return
+                summary = frozen[1]
+                if (not self._matches_guard(summary) or summary.get("scope") != _PLAN_READ_SCOPE
+                        or (summary.get("plan_id"), summary.get("name"), summary.get("record_hash"))
+                            != (record["id"], record["name"], record["record_hash"])
+                        or not valid_record_hash(summary.get("review_hash"))):
+                    raise WorkbenchError("PREVIEW_MISMATCH", "复算快照不属于当前方案与工程。")
+                self.stack.setCurrentWidget(self.result)
+                self.result.install(frozen, heading="按已存原声明新算的两道动作（只读，不是历史刀路或设备输出）。")
+            except WorkbenchError as error:
+                if not self._live(ticket) or self.seen is not seen:
+                    return
+                self._clear_page()
+                self.status.setText(f"未得到完整的两道复算 [{error.code}]：{error}。未显示任何动作。")
+
+
 def open_engraving_recipe_pair(window):
     commands = window.commands
     doc, guard = commands.document, commands.guard()
@@ -299,7 +592,7 @@ def open_engraving_recipe_pair(window):
     dialog.resize(790, 610)
     scope = _text(_PREFIX + "Scope",
                   "同图并列一道沿线与一道支持的清料，每道独立坐标系。"
-                  "不拼接、不保存加工工序、不导出，未验证可加工。工程草稿须另行明确操作，不自动写盘。")
+                  "不拼接、不保存加工工序、不导出，未验证可加工。草稿或已核方案须另行明确操作，不自动写盘。")
     layout.addWidget(scope)
     tabs = QTabWidget(objectName=_PREFIX + "Tabs")
     layout.addWidget(tabs, 1)
@@ -332,6 +625,7 @@ def open_engraving_recipe_pair(window):
     close = _button("Close", "关闭")
     layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
     generation, tab_epoch, prepared, rebound, running = 0, 0, None, None, False
+    reviewed_trial = None
 
     def owned():
         return (isValid(window) and isValid(dialog) and window._form_is_current(dialog)
@@ -417,9 +711,26 @@ def open_engraving_recipe_pair(window):
     draft_seen = draft_pending = draft_rebound = None
     draft_epoch = 0
     builder = PairRecipeBuilder(commands, guard,
-                                lambda panel: current() and not running and tabs.currentWidget() is panel,
+                                lambda panel: current() and not running and not plan.busy and tabs.currentWidget() is panel,
                                 lambda text: load_handoff(text, builder_tab))
     builder_tab = tabs.addTab(builder, "表单准备交接")
+
+    def trial_for_plan():
+        if (reviewed_trial is not None and prepared is reviewed_trial[0]
+                and review.snapshot is reviewed_trial[1] and current()):
+            return reviewed_trial
+        return None
+
+    def committed_here(result):
+        return (isValid(window) and isValid(dialog) and window._operation_form is dialog and dialog.isVisible()
+                and window.isVisible() and not dialog.isMinimized() and not window.isMinimized()
+                and commands.document is doc and doc.drawing is not drawing
+                and result["document_id"] == doc.id and result["revision"] == doc.revision
+                and doc.revision == guard["expected_revision"] + 1)
+
+    plan = _SavedPairPlan(commands, guard, lambda pane: current() and not running and tabs.currentWidget() is pane,
+                          trial_for_plan, lambda: refresh(), committed_here)
+    plan_tab = tabs.addTab(plan, "工程已核方案")
 
     def sync_draft(enabled):
         active = enabled and tabs.currentIndex() == draft_tab
@@ -457,11 +768,12 @@ def open_engraving_recipe_pair(window):
         tabs.setTabEnabled(2, False)
 
     def invalidate(*_):
-        nonlocal generation, prepared, rebound
+        nonlocal generation, prepared, rebound, reviewed_trial
         generation += 1
-        prepared = rebound = None
+        prepared = rebound = reviewed_trial = None
         if isValid(dialog):
             clear_draft()
+            plan.clear()
             clear_eng()
             builder.invalidate()
             review.clear()
@@ -483,11 +795,12 @@ def open_engraving_recipe_pair(window):
             status.setText(notice)
             preset_status.setText(notice)
             draft_status.setText(notice)
+            plan.status.setText(notice)
             builder.retire()
 
     def refresh():
         if isValid(dialog):
-            enabled = owned() and not running
+            enabled = owned() and not running and not plan.busy
             inspect.setEnabled(enabled)
             calculate.setEnabled(enabled and prepared is not None)
             copy_preset.setEnabled(enabled and prepared is not None)
@@ -495,11 +808,12 @@ def open_engraving_recipe_pair(window):
             load_rebound.setEnabled(enabled and rebound is not None)
             check_eng.setEnabled(enabled and prepared is not None and review.snapshot is not None)
             sync_draft(enabled and current())
+            plan.sync()
             builder.sync()
 
     def inspect_request():
         nonlocal prepared, running
-        if running or not current():
+        if running or plan.busy or not current():
             return
         invalidate()
         ticket = generation
@@ -549,7 +863,7 @@ def open_engraving_recipe_pair(window):
     def copy_checked_preset():
         nonlocal running
         settings = prepared
-        if running or settings is None or not current() or tabs.currentIndex() != 0:
+        if running or plan.busy or settings is None or not current() or tabs.currentIndex() != 0:
             return
         ticket = generation, tab_epoch
 
@@ -583,7 +897,7 @@ def open_engraving_recipe_pair(window):
 
     def rebind_from_text():
         nonlocal rebound, running
-        if running or not current() or tabs.currentIndex() != preset_tab:
+        if running or plan.busy or not current() or tabs.currentIndex() != preset_tab:
             return
         text = preset_input.toPlainText()
         if not text.strip():
@@ -620,7 +934,7 @@ def open_engraving_recipe_pair(window):
 
     def load_handoff(text, tab):
         nonlocal running
-        if running or text is None or not current() or tabs.currentIndex() != tab:
+        if running or plan.busy or text is None or not current() or tabs.currentIndex() != tab:
             return
         running = True
         try:
@@ -652,7 +966,7 @@ def open_engraving_recipe_pair(window):
 
     def read_project_draft():
         nonlocal draft_seen, running
-        if running or not still_draft(draft_ticket()) or not draft_inspect.isEnabled():
+        if running or plan.busy or not still_draft(draft_ticket()) or not draft_inspect.isEnabled():
             return
         clear_draft()
         ticket = draft_ticket()
@@ -686,7 +1000,7 @@ def open_engraving_recipe_pair(window):
     def prepare_project_draft_change(mode):
         nonlocal draft_pending, draft_rebound
         button = draft_replace if mode == "replace" else draft_remove
-        if running or not still_draft(draft_ticket()) or not button.isEnabled():
+        if running or plan.busy or not still_draft(draft_ticket()) or not button.isEnabled():
             return
         draft_pending, draft_rebound = (mode, draft_seen), None
         name = draft_seen["draft"]["name"]
@@ -700,7 +1014,7 @@ def open_engraving_recipe_pair(window):
         # Create has its own explicit button; changing an existing record is a
         # distinct two-click action scoped to the exact previously read record.
         ticket, seen, settings = draft_ticket(), draft_seen, prepared
-        if running or seen is None or not still_draft(ticket):
+        if running or plan.busy or seen is None or not still_draft(ticket):
             return
         if mode == "store":
             if not draft_store.isEnabled():
@@ -727,11 +1041,7 @@ def open_engraving_recipe_pair(window):
             if result["changed"]:
                 # The normal Document notification has retired this form. An
                 # outcome may be shown, but never establish new live ownership.
-                if (isValid(window) and isValid(dialog) and window._operation_form is dialog and dialog.isVisible()
-                        and window.isVisible() and not dialog.isMinimized() and not window.isMinimized()
-                        and commands.document is doc and doc.drawing is not drawing
-                        and result["document_id"] == doc.id and result["revision"] == doc.revision
-                        and doc.revision == guard["expected_revision"] + 1):
+                if committed_here(result):
                     draft_status.setText(f"已在工程内存{action}草稿，未写盘。请用普通保存；继续复核请关闭并重开本窗口。")
             elif still_draft(ticket):
                 project_draft_input_changed()
@@ -747,7 +1057,7 @@ def open_engraving_recipe_pair(window):
     def rebind_project_draft():
         nonlocal draft_rebound, running
         ticket, seen = draft_ticket(), draft_seen
-        if running or seen is None or not still_draft(ticket) or not draft_rebind.isEnabled():
+        if running or plan.busy or seen is None or not still_draft(ticket) or not draft_rebind.isEnabled():
             return
         draft_rebound = None
         draft_report.setPlainText(_project_draft_report_text(seen))
@@ -792,25 +1102,31 @@ def open_engraving_recipe_pair(window):
             draft_status.setText("已离开草稿页。未确认或未载入的结果已清除。")
             if draft_seen is not None:
                 draft_report.setPlainText(_project_draft_report_text(draft_seen))
-        sync_draft(owned() and not running and current())
+        sync_draft(owned() and not running and not plan.busy and current())
+        if index != plan_tab:
+            plan.clear()
+        plan.sync()
 
     def compute():
-        nonlocal running, prepared
-        if running or prepared is None or not current():
+        nonlocal running, prepared, reviewed_trial
+        if running or plan.busy or prepared is None or not current():
             return
         ticket = generation
+        settings = prepared
+        reviewed_trial = None
         running = True
         refresh()
         clear_eng()
         review.clear()
         tabs.setTabEnabled(1, False)
         try:
-            snapshot = commands._engraving_recipe_pair_snapshot(**prepared)
-            if ticket != generation or not current():
+            snapshot = commands._engraving_recipe_pair_snapshot(**settings)
+            if ticket != generation or prepared is not settings or not current():
                 return
             review.install(snapshot)
             if ticket != generation or review.snapshot is not snapshot or not current():
                 return
+            reviewed_trial = (settings, snapshot)
             tabs.setTabEnabled(1, True)
             tabs.setCurrentIndex(1)
         except WorkbenchError as error:
@@ -825,7 +1141,7 @@ def open_engraving_recipe_pair(window):
     def diagnose_eng():
         nonlocal running
         snapshot, settings = review.snapshot, prepared
-        if running or snapshot is None or settings is None or not current() or tabs.currentIndex() != 1:
+        if running or plan.busy or snapshot is None or settings is None or not current() or tabs.currentIndex() != 1:
             return
         ticket = generation
 
