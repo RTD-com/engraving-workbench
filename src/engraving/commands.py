@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from .trace_session import TraceSession
 
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
-FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section"}
+FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "measure_bounds",
     "create_line", "create_circle", "create_polyline", "move_entities", "undo", "redo",
@@ -69,6 +69,13 @@ class Commands:
 
         field = self.relief_preview(path, width_mm, height_mm, z_min_mm, z_max_mm)
         return line_section(field, start_mm, end_mm, sample_count)
+
+    def relief_export_obj(self, path: Path | str, output_path: Path | str,
+                          width_mm, height_mm, z_min_mm, z_max_mm) -> dict:
+        from .relief import export_surface_obj
+
+        field = self.relief_preview(path, width_mm, height_mm, z_min_mm, z_max_mm)
+        return export_surface_obj(field, Path(output_path))
 
     def get_document(self) -> dict:
         doc = self.document
@@ -1218,6 +1225,8 @@ class Commands:
         try:
             params = arguments.copy()
             if name in FILE_TOOLS:
+                if name == "relief_export_obj":
+                    workspace = workspace.resolve()
                 supplied = params["path"]
                 if not isinstance(supplied, str) or not supplied.strip():
                     raise WorkbenchError("INVALID_ARGUMENT", "文件路径必须为非空文字。")
@@ -1225,6 +1234,16 @@ class Commands:
                 if not path.is_relative_to(workspace):
                     raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请选择当前项目中的路径。")
                 params["path"] = path
+            if name == "relief_export_obj":
+                supplied = params["output_path"]
+                if not isinstance(supplied, str) or not supplied.strip():
+                    raise WorkbenchError("INVALID_ARGUMENT", "导出路径必须为非空文字。")
+                destination = workspace / supplied
+                parent = destination.parent.resolve()
+                if not parent.is_relative_to(workspace):
+                    raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请选择当前项目中的导出路径。")
+                # Keep the last component unresolved: an existing link is not a new file.
+                params["output_path"] = parent / destination.name
             if name in TRACE_TOOLS:
                 if self.trace_session is None:
                     raise WorkbenchError("TRACE_UNAVAILABLE", "当前工作台没有图片描线会话。")
