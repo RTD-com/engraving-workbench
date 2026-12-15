@@ -11,6 +11,7 @@ from shiboken6 import isValid
 
 from .document import WorkbenchError
 from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES as MAX_INPUT_BYTES, load_pair_json
+from .engraving_recipe_pair_builder import PairRecipeBuilder
 from .engraving_recipe_pair_preset import PROJECT_DRAFT_NAME_LIMIT, project_draft_name
 from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
 from .pocket_l_perimeter import MODE as ORTHOGONAL_L_PERIMETER, PAIR_MODE as ORTHOGONAL_L_PERIMETER_PAIR
@@ -309,7 +310,7 @@ def open_engraving_recipe_pair(window):
     fields.addWidget(context)
     instructions = _text(_PREFIX + "Instructions",
                          "粘贴已核对的两道配方参数 JSON。可先由 MCP 的 prepare_engraving_recipe_pair 准备，再粘贴返回的 handoff_json。"
-                         "不读取文件或替你选对象，不补参数。")
+                         "也可在「表单准备交接」从空白开始，不补参数。")
     fields.addWidget(instructions)
     payload = QPlainTextEdit(objectName=_PREFIX + "Input")
     payload.setAccessibleName("两道明确离线配方的交接 JSON")
@@ -415,6 +416,10 @@ def open_engraving_recipe_pair(window):
     draft_tab = tabs.addTab(draft_view, "工程配方草稿")
     draft_seen = draft_pending = draft_rebound = None
     draft_epoch = 0
+    builder = PairRecipeBuilder(commands, guard,
+                                lambda panel: current() and not running and tabs.currentWidget() is panel,
+                                lambda text: load_handoff(text, builder_tab))
+    builder_tab = tabs.addTab(builder, "表单准备交接")
 
     def sync_draft(enabled):
         active = enabled and tabs.currentIndex() == draft_tab
@@ -458,6 +463,7 @@ def open_engraving_recipe_pair(window):
         if isValid(dialog):
             clear_draft()
             clear_eng()
+            builder.invalidate()
             review.clear()
             tabs.setTabEnabled(1, False)
             status.clear()
@@ -477,6 +483,7 @@ def open_engraving_recipe_pair(window):
             status.setText(notice)
             preset_status.setText(notice)
             draft_status.setText(notice)
+            builder.retire()
 
     def refresh():
         if isValid(dialog):
@@ -488,6 +495,7 @@ def open_engraving_recipe_pair(window):
             load_rebound.setEnabled(enabled and rebound is not None)
             check_eng.setEnabled(enabled and prepared is not None and review.snapshot is not None)
             sync_draft(enabled and current())
+            builder.sync()
 
     def inspect_request():
         nonlocal prepared, running
@@ -774,6 +782,11 @@ def open_engraving_recipe_pair(window):
     def tab_changed(index):
         nonlocal tab_epoch, draft_pending, draft_rebound
         tab_epoch += 1
+        if index == builder_tab:
+            builder.enter()
+        else:
+            builder.invalidate()
+            builder.sync()
         if index != draft_tab and (draft_pending is not None or draft_rebound is not None):
             draft_pending = draft_rebound = None
             draft_status.setText("已离开草稿页。未确认或未载入的结果已清除。")

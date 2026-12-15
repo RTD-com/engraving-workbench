@@ -71,20 +71,25 @@ _BOUND_RECIPE_MODES = (*_L_PERIMETER_MODES, ORTHOGONAL_U_ISLAND)
 _TYPES = {"CIRCLE": "圆", "POLYLINE": "多段线", "LINE": "直线", "ARC": "圆弧", "BEZIERPATH": "贝塞尔线"}
 
 
-def _picker(name, entries):
-    box = QComboBox(objectName=_PREFIX + name)
+def _picker(name, entries, *, prefix=_PREFIX):
+    box = QComboBox(objectName=prefix + name)
     box.setEditable(True)
     box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
     box.setCompleter(None)
     box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     box.setMinimumContentsLength(18)
+    _fill_picker(box, entries)
+    box.lineEdit().setPlaceholderText("请主动选择对象，或粘贴完整 ID")
+    return box
+
+
+def _fill_picker(box, entries):
+    """Fill the literal-ID choices without adopting one as a selection."""
     for row in entries:
         layer, entity_id = (_id_text(row[key])[1:-1] for key in ("layer", "id"))
         box.addItem(f"{layer} · {_TYPES.get(row['type'], row['type'])} · {entity_id}", row["id"])
     box.setCurrentIndex(-1)
     box.clearEditText()
-    box.lineEdit().setPlaceholderText("请主动选择对象，或粘贴完整 ID")
-    return box
 
 
 def _chosen(box):

@@ -1,16 +1,14 @@
 """Explicit desktop handoff from a verified region to its shared offline island recipe."""
 
-from decimal import Decimal, InvalidOperation
-
 from PySide6.QtCore import QSignalBlocker
-from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLineEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QPushButton, QTabWidget, QVBoxLayout, QWidget
 from shiboken6 import isValid
 
 from .cam import canonical_digest
 from .document import WorkbenchError
-from .engraving_recipe import _REGION_SOURCE_KEYS, require_u_island_snapshot
-from .geometry import Line, number
-from .machining_setup import OFFLINE_TRIAL_SOURCE
+from .engraving_recipe import require_u_island_snapshot
+from .geometry import Line
+from .offline_recipe_fields import TrialRecipeFields, missing_field_label
 from .pocket_convex_island import MODE as CONVEX_LINEAR_ISLAND
 from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
 from .pocket_l_perimeter import (
@@ -26,12 +24,6 @@ _PREFIX = "rectangularIslandRecipe"
 _L_PERIMETER_VERIFICATIONS = {
     ORTHOGONAL_L_PERIMETER: L_PERIMETER_VERIFICATION,
     ORTHOGONAL_L_PERIMETER_PAIR: L_PERIMETER_PAIR_VERIFICATION,
-}
-_MISSING = {
-    "stock.stock_id": "毛坯 ID", "stock.bounds_work_mm": "毛坯四边",
-    "stock.thickness_mm": "料厚", "tool.tool_id": "刀具 ID", "tool.diameter_mm": "刀径",
-    "frame.frame_id": "坐标系 ID", "frame.origin_drawing_xy_mm": "图纸工件原点 X/Y",
-    "stepover_mm": "扫描步距", "depth_mm": "总深度", "max_stepdown_mm": "每层上限", "safety_z_mm": "虚拟安全 Z",
 }
 
 
@@ -102,26 +94,7 @@ def open_recipe_panel(window, context, caption, *, mode):
     }.get(mode, "方角避让会留余料，不保证完整清料。")
     layout.insertWidget(1, _text(_PREFIX + "Scope", "仅离线预览，未验证可加工。" + limits +
                                  "单位 mm，平底刀，图纸与工件 XY 同向，毛坯顶面 Z=0。进给和转速未知。"))
-    fields = {}
-
-    def row(title, items):
-        inputs = QHBoxLayout()
-        for name, label in items:
-            field = QLineEdit(objectName=_PREFIX + name)
-            field.setAccessibleName(label)
-            field.setPlaceholderText(label)
-            inputs.addWidget(field, 1)
-            fields[name] = field
-        form.addRow(title, inputs)
-
-    row("标识", (("StockId", "毛坯 ID"), ("ToolId", "刀具 ID"), ("FrameId", "坐标系 ID")))
-    row("毛坯边界（工件 mm）", (("Left", "左"), ("Bottom", "下"), ("Right", "右"), ("Top", "上")))
-    row("原点（图纸 mm）", (("OriginX", "工件 X 原点"), ("OriginY", "工件 Y 原点")))
-    row("毛坯和刀具（mm）", (("Thickness", "料厚"), ("Diameter", "刀径")))
-    row("分层（mm）", (("Depth", "总深度"), ("Stepdown", "每层上限")))
-    row("扫描（mm）", (("Stepover", "扫描步距"), ("SafeZ", "虚拟安全 Z")))
-    source = QCheckBox("本次输入仅为离线试算值，不是已批准工艺。", objectName=_PREFIX + "TrialSource")
-    form.addRow(source)
+    inputs = TrialRecipeFields(form, _PREFIX)
     status = _text(_PREFIX + "Status")
     layout.addWidget(status)
     layer = QComboBox(objectName=_PREFIX + "Layer")
@@ -231,37 +204,6 @@ def open_recipe_panel(window, context, caption, *, mode):
         if isValid(inspect):
             inspect.setEnabled(False)
 
-    def use_inputs():
-        def text(key):
-            return fields[key].text().strip() or None
-
-        def mm(key):
-            value = text(key)
-            if value is None:
-                return None
-            try:
-                parsed = number(float(value))
-                if parsed == 0.0 and not Decimal(value).is_zero():
-                    raise ValueError("非零输入不能舍成零")
-                return parsed
-            except (InvalidOperation, ValueError):
-                raise ValueError(f"{fields[key].accessibleName()}须为可表示的有限毫米数值。") from None
-
-        def coords(*keys):
-            values = [mm(key) for key in keys]
-            return values if None not in values else None
-
-        return {
-            "mode": mode, "units": "mm", "stepover_mm": mm("Stepover"), "depth_mm": mm("Depth"),
-            "max_stepdown_mm": mm("Stepdown"), "safety_z_mm": mm("SafeZ"),
-            "stock": {"stock_id": text("StockId"), "bounds_work_mm": coords("Left", "Bottom", "Right", "Top"),
-                      "thickness_mm": mm("Thickness")},
-            "tool": {"tool_id": text("ToolId"), "kind": "flat_end", "diameter_mm": mm("Diameter")},
-            "frame": {"frame_id": text("FrameId"), "origin_drawing_xy_mm": coords("OriginX", "OriginY"),
-                      "xy_axes": "drawing_xy_aligned", "z_zero": "stock_top"},
-            "sources": dict.fromkeys(_REGION_SOURCE_KEYS, OFFLINE_TRIAL_SOURCE) if source.isChecked() else {},
-        }
-
     def sync():
         if not isValid(dialog):
             return
@@ -288,7 +230,7 @@ def open_recipe_panel(window, context, caption, *, mode):
         running = True
         sync()
         try:
-            recipe = use_inputs()
+            recipe = inputs.recipe(mode)
             result = commands.inspect_engraving_region_recipe(**context, recipe=recipe)
             if generation != expected or not active():
                 return
@@ -307,8 +249,7 @@ def open_recipe_panel(window, context, caption, *, mode):
             ):
                 raise WorkbenchError("STALE_ENGRAVING_RECIPE", "U 岛配方摘要与当前核对不符。")
             missing = list(dict.fromkeys(
-                "离线试算值声明" if key.startswith("sources.") else _MISSING.get(key, key)
-                for key in result["missing_fields"]
+                missing_field_label(key) for key in result["missing_fields"]
             ))
             if missing:
                 status.setText("缺少：" + "、".join(missing) + "。未计算刀路。")
@@ -407,9 +348,7 @@ def open_recipe_panel(window, context, caption, *, mode):
             dialog.removeEventFilter(watcher)
 
     dialog.finished.connect(detach)
-    for field in fields.values():
-        field.textChanged.connect(invalidate)
-    source.toggled.connect(invalidate)
+    inputs.connect_changed(invalidate)
     inspect.clicked.connect(check_recipe)
     preview.clicked.connect(render_preview)
     layer.currentIndexChanged.connect(show_layer)
