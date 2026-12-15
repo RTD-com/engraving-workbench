@@ -24,8 +24,10 @@ from .rounded_board_panel import (
     open_rounded_board_preview,
 )
 from .capsule_contour_panel import (
-    CONVEX_LINE_MENU_TITLE, CONVEX_LINE_SAVED_MENU_TITLE, MENU_TITLE as CAPSULE_CONTOUR_TITLE, RECTANGLE_MENU_TITLE,
+    CONVEX_LINE_MENU_TITLE, CONVEX_LINE_REGION_MENU_TITLE, CONVEX_LINE_SAVED_MENU_TITLE,
+    MENU_TITLE as CAPSULE_CONTOUR_TITLE, RECTANGLE_MENU_TITLE,
     SAVED_MENU_TITLE as SAVED_CAPSULE_CONTOUR_TITLE, open_capsule_contour_preview, open_convex_line_contour_preview,
+    open_convex_line_region_preview,
     open_rectangle_contour_preview, open_saved_capsule_contour_plan, open_saved_convex_line_contour_plan,
 )
 from .capsule_preview_panel import LAYER_MENU_TITLE, MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
@@ -311,6 +313,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, CAPSULE_CONTOUR_TITLE, lambda: open_capsule_contour_preview(self))
         self._action(cam_menu, RECTANGLE_MENU_TITLE, lambda: open_rectangle_contour_preview(self))
         self._action(cam_menu, CONVEX_LINE_MENU_TITLE, lambda: open_convex_line_contour_preview(self))
+        self._action(cam_menu, CONVEX_LINE_REGION_MENU_TITLE, lambda: open_convex_line_region_preview(self))
         self._action(cam_menu, SAVED_CAPSULE_CONTOUR_TITLE, lambda: open_saved_capsule_contour_plan(self))
         self._action(cam_menu, CONVEX_LINE_SAVED_MENU_TITLE, lambda: open_saved_convex_line_contour_plan(self))
         self._action(cam_menu, ENGRAVING_REGION_REVIEW_TITLE, lambda: open_engraving_region_review(self))

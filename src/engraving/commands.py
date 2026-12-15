@@ -3976,6 +3976,15 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         self._guard_design_toolpath_page(offset, limit, model_hash)
+        snapshot = self._convex_line_region_toolpath_snapshot(edges, spec, setup, document_id, expected_revision)
+        page = self._page_convex_line_region_toolpath(snapshot, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "区域分页期间工程已变化，不输出旧页。")
+        return page
+
+    def _convex_line_region_toolpath_snapshot(self, edges, spec, setup, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
         ordered = convex_line_contour_toolpath.order(edges)
         parameters, declared = pocket_split_convex.normalize(spec, setup)
         ids = [key for key, _ in ordered]
@@ -3998,16 +4007,19 @@ class Commands:
                      "verification": evidence["verification"], "scan_rows": evidence["scan_rows"]},
         )
 
-        def check():
-            if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
-                raise WorkbenchError("STALE_DOCUMENT", "区域试算期间工程已变化，不输出旧页。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "区域试算期间工程已变化，不输出旧页。")
+        return operation, report | evidence | {
+            "scope": scope, "source_edges": source_edges, "boundary_path_anchor_id": ids[0],
+            "island_ids": [], "unresolved_process_parameters": ["feed", "spindle"],
+        }
 
-        check()
-        report |= evidence | {"scope": scope, "source_edges": source_edges, "boundary_path_anchor_id": ids[0],
-                              "island_ids": [], "unresolved_process_parameters": ["feed", "spindle"]}
-        page = self._page_design_toolpath(operation, report, offset, limit, model_hash)
-        check()
-        return page
+    @staticmethod
+    def _page_convex_line_region_toolpath(snapshot, offset, limit, model_hash):
+        operation, report = snapshot
+        # Multiple desktop pages share this source. No page may share mutable
+        # row metadata or machining settings with the frozen model.
+        return deepcopy(Commands._page_design_toolpath(operation, report, offset, limit, model_hash))
 
     def _convex_line_contour_toolpath_snapshot(self, edges, spec, setup, intent, document_id, expected_revision):
         doc = self._write_guard(document_id, expected_revision)
