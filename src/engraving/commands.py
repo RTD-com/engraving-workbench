@@ -98,6 +98,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_engraving_region_recipe", "preview_engraving_region_toolpath", "inspect_engraving_region_preview_points",
     "prepare_engraving_recipe_pair", "preview_engraving_recipe_pair",
     "capture_engraving_recipe_pair_preset", "rebind_engraving_recipe_pair_preset",
+    "inspect_project_recipe_pair_draft", "store_project_recipe_pair_draft",
+    "remove_project_recipe_pair_draft", "rebind_project_recipe_pair_draft",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
@@ -3507,6 +3509,101 @@ class Commands:
             raise WorkbenchError("STALE_DOCUMENT", "复核配方预设期间图纸已变化，不返回旧交接。")
         return result | {"scope": "offline_engraving_recipe_pair_preset_rebind", "preset_hash": preset["preset_hash"]}
 
+    @staticmethod
+    def _project_recipe_pair_report(doc):
+        draft = doc.drawing.recipe_pair_draft
+        row, issues, count = None, [], 0
+        if draft is not None:
+            row = engraving_recipe_pair_preset.project_draft_row(draft)
+            issues, count = engraving_recipe_pair_preset.project_source_issues(doc, row["preset"])
+        return {
+            "scope": "offline_project_recipe_pair_draft", "schema_version": 1, "document_id": doc.id,
+            "revision": doc.revision, "draft": row,
+            "status": "empty" if row is None else "stale" if count else "ready_to_rebind",
+            "source_issues": issues, "source_issue_count": count, "requires_manual_review": True,
+            "toolpath_generated": False, "machine_ready": False, "writes_files": False,
+            "active_cam_operation": False, "supports_export": False,
+        }
+
+    def inspect_project_recipe_pair_draft(self, document_id: str, expected_revision: int) -> dict:
+        """Read the project slot and current source status, never prepare or calculate."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        result = self._project_recipe_pair_report(doc)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "核对离线草稿期间图纸已变化。")
+        return result
+
+    @staticmethod
+    def _require_project_recipe_pair_draft(drawing, draft_id, record_hash):
+        if (not engraving_recipe_pair_preset.valid_draft_id(draft_id)
+                or not engraving_recipe_pair_preset.valid_record_hash(record_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供原离线草稿 ID 和记录摘要。")
+        draft = drawing.recipe_pair_draft
+        if draft is None or draft.id != draft_id or draft.record_hash != record_hash:
+            raise WorkbenchError("STALE_PROJECT_RECIPE_DRAFT", "当前草稿不是已核对的那一份，请先重新读取。")
+        return draft
+
+    def store_project_recipe_pair_draft(
+        self, name: str, handoff: dict, preset_hash: str, document_id: str, expected_revision: int,
+        *, expected_draft_id: str | None = None, expected_record_hash: str | None = None,
+    ) -> dict:
+        """Explicitly place a captured preset in memory, with compare-and-replace only."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        engraving_recipe_pair_preset.project_draft_name(name)
+        if not engraving_recipe_pair_preset.valid_record_hash(preset_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前明确提取的当前预设摘要。")
+        if expected_draft_id is None and expected_record_hash is None:
+            if drawing.recipe_pair_draft is not None:
+                raise WorkbenchError("PROJECT_RECIPE_DRAFT_EXISTS", "当前已有一份草稿；替换须明确提供原草稿 ID 和摘要。")
+            old = None
+        else:
+            old = self._require_project_recipe_pair_draft(drawing, expected_draft_id, expected_record_hash)
+        captured = self.capture_engraving_recipe_pair_preset(handoff, document_id, expected_revision)["preset"]
+        if captured["preset_hash"] != preset_hash:
+            raise WorkbenchError("STALE_ENGRAVING_PAIR_PRESET", "交接与此前提取的预设摘要不符，未更改草稿。")
+        draft = engraving_recipe_pair_preset.new_project_draft(uuid4().hex if old is None else old.id, name, captured)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "准备存入离线草稿期间图纸已变化。")
+        changed = draft != old
+        if changed:
+            doc.edit(replace(drawing, recipe_pair_draft=draft))
+        result = self._project_recipe_pair_report(doc) | {"changed": changed}
+        if changed:
+            self._changed()
+        return result
+
+    def remove_project_recipe_pair_draft(self, draft_id: str, record_hash: str,
+                                        document_id: str, expected_revision: int) -> dict:
+        """Remove only the explicitly identified current inactive draft, in memory."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._require_project_recipe_pair_draft(drawing, draft_id, record_hash)
+        doc.edit(replace(drawing, recipe_pair_draft=None))
+        result = self._project_recipe_pair_report(doc) | {"changed": True}
+        self._changed()
+        return result
+
+    def rebind_project_recipe_pair_draft(self, draft_id: str, record_hash: str,
+                                        document_id: str, expected_revision: int) -> dict:
+        """Rebuild a fresh handoff for separate review and preview, not a saved operation."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        draft = self._require_project_recipe_pair_draft(drawing, draft_id, record_hash)
+        row = engraving_recipe_pair_preset.project_draft_row(draft)
+        issues, count = engraving_recipe_pair_preset.project_source_issues(doc, row["preset"])
+        if count:
+            reason = issues[0]
+            target = "" if reason["entity_id"] is None else f" 原对象 {reason['entity_id']!r}"
+            raise WorkbenchError("STALE_PROJECT_RECIPE_DRAFT_SOURCE", f"草稿来源不可重绑：{reason['code']}。{target}")
+        rebound = self.rebind_engraving_recipe_pair_preset(draft.preset_json, document_id, expected_revision)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "重新绑定离线草稿期间图纸已变化。")
+        return rebound | {"scope": "offline_project_recipe_pair_draft_rebind", "draft_id": draft.id,
+                          "record_hash": draft.record_hash, "requires_manual_review": True,
+                          "active_cam_operation": False}
+
     def preview_engraving_recipe_pair(self, assignments: list[dict], draft_hash: str, operations: list[dict],
                                       document_id: str, expected_revision: int, *, operation_index=0,
                                       offset=0, limit=50, batch_hash: str | None = None) -> dict:
@@ -3547,49 +3644,8 @@ class Commands:
         if batch_hash is None and operation_index:
             raise WorkbenchError("PREVIEW_MISMATCH", "换道须使用首屏的整组摘要。")
 
-    @staticmethod
-    def _check_engraving_recipe_pair_requests(operations, *, prepare=False):
-        rectangle, two_rectangles = pocket_rectangular_island.MODE, pocket_rectangular_island.PAIR_MODE
-        fields = {"kind", "recipe"}
-        selection = {"pocket_id"}
-        if not prepare:
-            fields.add("recipe_hash")
-            selection.add("region_hash")
-        single_island = fields | selection | {"island_id"}
-        two_islands = fields | selection | {"island_ids"}
-        schemas = {"on_line": fields, rectangle: single_island, pocket_l_island.MODE: single_island,
-                   pocket_l_perimeter.MODE: single_island, two_rectangles: two_islands,
-                   pocket_l_perimeter.PAIR_MODE: two_islands}
-        requirement = "须按顺序明确声明一道沿线与一道受支持的清料（单矩形岛、双矩形岛、单正交 L 岛或正交 L 外框与一至两个矩形岛）。"
-        if type(operations) is not list or len(operations) != 2:
-            raise WorkbenchError("INVALID_ARGUMENT", requirement)
-        kinds = set()
-        for request in operations:
-            if type(request) is not dict or type(request.get("kind")) is not str:
-                raise WorkbenchError("INVALID_ARGUMENT", "每道工序须明确给出类型和已核对配方。")
-            kind = request["kind"]
-            if kind in kinds or kind not in schemas or request.keys() != schemas[kind]:
-                raise WorkbenchError("INVALID_ARGUMENT", requirement + "不能缺项、重复或加其他字段。")
-            if type(request["recipe"]) is not dict or not prepare and request["recipe"].get("mode") != kind:
-                raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "配方须明确使用该道工序的同一模式。")
-            if kind in (two_rectangles, pocket_l_perimeter.PAIR_MODE):
-                islands = request["island_ids"]
-                if type(islands) is not list or len(islands) != 2:
-                    raise WorkbenchError("INVALID_ARGUMENT", "双矩形岛工序须按核对顺序明确给出两个保留岛 ID。")
-                engraving_region._object_ids(request["pocket_id"], islands)
-            elif kind in (pocket_l_island.MODE, pocket_l_perimeter.MODE) or prepare and kind == rectangle:
-                engraving_region._object_ids(request["pocket_id"], [request["island_id"]])
-            kinds.add(kind)
-        if "on_line" not in kinds:
-            raise WorkbenchError("INVALID_ARGUMENT", requirement)
-
-    @staticmethod
-    def _engraving_recipe_pair_region_ids(request):
-        # Validated single-island requests keep the explicit singular field.
-        islands = (request["island_ids"]
-                   if request["kind"] in (pocket_rectangular_island.PAIR_MODE, pocket_l_perimeter.PAIR_MODE)
-                   else [request["island_id"]])
-        return request["pocket_id"], islands
+    _check_engraving_recipe_pair_requests = staticmethod(engraving_recipe.check_pair_requests)
+    _engraving_recipe_pair_region_ids = staticmethod(engraving_recipe.pair_region_ids)
 
     @classmethod
     def _engraving_recipe_pair_region_args(cls, request):

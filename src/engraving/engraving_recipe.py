@@ -3,7 +3,7 @@
 import json
 from math import isfinite
 
-from . import cam, engraving_intent, engraving_region, machining_setup
+from . import cam, engraving_intent, engraving_region, machining_setup, pocket_l_island, pocket_l_perimeter, pocket_rectangular_island
 from .document import WorkbenchError
 from .geometry import number, point, positive_radius
 
@@ -214,3 +214,47 @@ def review_region(doc, assignments, draft_hash, pocket_id, island_ids, region_ha
         return report, None, None
     spec, setup = _machining_declarations(fields)
     return report, spec, setup
+
+
+def check_pair_requests(operations, *, prepare=False):
+    rectangle, two_rectangles = pocket_rectangular_island.MODE, pocket_rectangular_island.PAIR_MODE
+    fields = {"kind", "recipe"}
+    selection = {"pocket_id"}
+    if not prepare:
+        fields.add("recipe_hash")
+        selection.add("region_hash")
+    single_island = fields | selection | {"island_id"}
+    two_islands = fields | selection | {"island_ids"}
+    schemas = {"on_line": fields, rectangle: single_island, pocket_l_island.MODE: single_island,
+               pocket_l_perimeter.MODE: single_island, two_rectangles: two_islands,
+               pocket_l_perimeter.PAIR_MODE: two_islands}
+    requirement = "须按顺序明确声明一道沿线与一道受支持的清料（单矩形岛、双矩形岛、单正交 L 岛或正交 L 外框与一至两个矩形岛）。"
+    if type(operations) is not list or len(operations) != 2:
+        raise WorkbenchError("INVALID_ARGUMENT", requirement)
+    kinds = set()
+    for request in operations:
+        if type(request) is not dict or type(request.get("kind")) is not str:
+            raise WorkbenchError("INVALID_ARGUMENT", "每道工序须明确给出类型和已核对配方。")
+        kind = request["kind"]
+        if kind in kinds or kind not in schemas or request.keys() != schemas[kind]:
+            raise WorkbenchError("INVALID_ARGUMENT", requirement + "不能缺项、重复或加其他字段。")
+        if type(request["recipe"]) is not dict or not prepare and request["recipe"].get("mode") != kind:
+            raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "配方须明确使用该道工序的同一模式。")
+        if kind in (two_rectangles, pocket_l_perimeter.PAIR_MODE):
+            islands = request["island_ids"]
+            if type(islands) is not list or len(islands) != 2:
+                raise WorkbenchError("INVALID_ARGUMENT", "双矩形岛工序须按核对顺序明确给出两个保留岛 ID。")
+            engraving_region._object_ids(request["pocket_id"], islands)
+        elif kind in (pocket_l_island.MODE, pocket_l_perimeter.MODE) or prepare and kind == rectangle:
+            engraving_region._object_ids(request["pocket_id"], [request["island_id"]])
+        kinds.add(kind)
+    if "on_line" not in kinds:
+        raise WorkbenchError("INVALID_ARGUMENT", requirement)
+
+
+def pair_region_ids(request):
+    # Validated single-island requests keep the explicit singular field.
+    islands = (request["island_ids"]
+               if request["kind"] in (pocket_rectangular_island.PAIR_MODE, pocket_l_perimeter.PAIR_MODE)
+               else [request["island_id"]])
+    return request["pocket_id"], islands

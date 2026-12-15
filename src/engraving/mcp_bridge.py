@@ -16,6 +16,7 @@ from .chinese_edit_task import MAX_CLAUSES, TASK_MAX_CHARS
 from .chinese_edit_dxf import MAX_ENTITY_IDS as MAX_CHINESE_DXF_IDS, MAX_FILENAME_CHARS
 from .eng_reference import ENG_MAX_BLOCKS, ENG_MAX_MOTION_OFFSET, ENG_PAGE
 from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES
+from .engraving_recipe_pair_preset import PROJECT_DRAFT_NAME_LIMIT
 from .engraving_intent import EndpointIntent, IntentRole, MAX_ASSIGNMENTS, MAX_PAGE as MAX_INTENT_PAGE
 from .engraving_region import MAX_ISLANDS as MAX_REGION_ISLANDS
 from .edit_transaction import MAX_STEPS as MAX_EDIT_STEPS, MAX_STEP_TARGETS, MAX_XY_MM as MAX_TRANSACTION_XY_MM
@@ -59,6 +60,8 @@ type DepthCoordinate = Annotated[StrictFloat, Field(ge=-MAX_GEOMETRY_MM, le=MAX_
 
 
 type DraftingId = Annotated[StrictStr, Field(min_length=1, max_length=128)]
+type ProjectRecipeDraftId = Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{32}$")]
+type ProjectRecipeDigest = Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")]
 type GroupName = Annotated[StrictStr, Field(min_length=1, max_length=160)]
 type GroupPageLimit = Annotated[StrictInt, Field(ge=1, le=ENTITY_PAGE_LIMIT)]
 type FiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
@@ -1787,6 +1790,41 @@ def make_server(workspace: Path) -> MCPServer:
     ) -> dict[str, Any]:
         """原对象 ID 和几何完全匹配当前图纸才重新核对预设，得到新交接，不试算或写出。"""
         return call("rebind_engraving_recipe_pair_preset", preset_json=preset_json,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_project_recipe_pair_draft(document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """读取当前工程单个离线配方草稿与来源状态；不重绑、不算刀路。"""
+        return call("inspect_project_recipe_pair_draft", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def store_project_recipe_pair_draft(
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        handoff: EngravingPairHandoffInput, preset_hash: ProjectRecipeDigest,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        expected_draft_id: ProjectRecipeDraftId | None = None, expected_record_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """明确存入已提取的离线草稿；替换须原 ID 与摘要。在内存可撤销，不写文件或工序。"""
+        return call("store_project_recipe_pair_draft", name=name, handoff=handoff.model_dump(exclude_unset=True),
+                    preset_hash=preset_hash, document_id=document_id, expected_revision=expected_revision,
+                    expected_draft_id=expected_draft_id, expected_record_hash=expected_record_hash)
+
+    @server.strict_tool
+    def remove_project_recipe_pair_draft(
+        draft_id: ProjectRecipeDraftId, record_hash: ProjectRecipeDigest,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只移除明确核对的当前离线草稿；不删除文件、实体或工序。"""
+        return call("remove_project_recipe_pair_draft", draft_id=draft_id, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def rebind_project_recipe_pair_draft(
+        draft_id: ProjectRecipeDraftId, record_hash: ProjectRecipeDigest,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """明确重绑草稿原对象到当前工程，仅生成待人工复核的新交接，不算刀路。"""
+        return call("rebind_project_recipe_pair_draft", draft_id=draft_id, record_hash=record_hash,
                     document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool

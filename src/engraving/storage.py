@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from hashlib import file_digest, sha256
 from io import StringIO
 import json
-from math import tau
+from math import isfinite, tau
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -21,6 +21,7 @@ from .document import (
     MAX_PROJECT_METADATA_ROWS, PROJECT_UNITS, CamOperation, Drawing, DrawingGroup, DrawingSource,
     Entity, Layer, ReliefOperation, WorkbenchError, validate_project_metadata,
 )
+from . import engraving_recipe_pair_preset
 from .height_grid import read_grid_rows
 from .machining_setup import check_shared_identities, normalize as normalize_machining_setup
 from .dxf_blocks import (
@@ -530,6 +531,7 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
 _METADATA_FIELDS = {"schema_version", "units", "layers", "entities", "cam_operations", "groups", "sources"}
 _HEIGHT_FIELDS = _METADATA_FIELDS | {"height_grids"}
 _ROLE_FIELDS = _HEIGHT_FIELDS | {"contour_roles"}
+_RECIPE_PAIR_DRAFT_FIELDS = _ROLE_FIELDS | {"recipe_pair_draft"}
 _MAX_PROJECT_FILE_BYTES = 128 * 1024 * 1024
 _GROUP_FIELDS = {"id", "name", "parent_id", "entity_ids"}
 _SOURCE_FIELDS = {"id", "kind", "source_unit", "unit_basis", "to_project_mm", "entity_ids"}
@@ -580,9 +582,19 @@ def read_project(path: Path) -> Drawing:
             raw = source.read(_MAX_PROJECT_FILE_BYTES + 1)
         if len(raw) > _MAX_PROJECT_FILE_BYTES:
             raise WorkbenchError("PROJECT_FILE_LIMIT", "工作台工程文件超过 128 MiB。")
-        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object)
+        nonrepresentable = False
+
+        def project_float(spelling):
+            nonlocal nonrepresentable
+            value = float(spelling)
+            digits = spelling.lower().partition("e")[0]
+            nonrepresentable |= not isfinite(value) or (value == 0 and any(ch in "123456789" for ch in digits))
+            return value
+
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
+                          parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
-        if type(version) is not int or version not in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10) or data["units"] != PROJECT_UNITS:
+        if type(version) is not int or not 1 <= version <= 11 or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
         if version < 3 and "cam_operations" in data:
             raise ValueError("保存的加工工序需要工程格式 v3。")
@@ -590,8 +602,14 @@ def read_project(path: Path) -> Drawing:
             raise ValueError("原生高度网格需要工程格式 v6。")
         if version < 7 and "contour_roles" in data:
             raise ValueError("轮廓角色需要工程格式 v7。")
+        if version == 11 and nonrepresentable:
+            raise ValueError("工程格式 v11 只接受有限且可表示的数值，非零数不能舍成零。")
+        if version < 11 and "recipe_pair_draft" in data:
+            raise ValueError("离线配方草稿需要工程格式 v11。")
         if version >= 4:
-            _require_fields(data, _ROLE_FIELDS if version >= 7 else _HEIGHT_FIELDS if version == 6 else _METADATA_FIELDS)
+            fields = (_RECIPE_PAIR_DRAFT_FIELDS if version == 11 else _ROLE_FIELDS if version >= 7
+                      else _HEIGHT_FIELDS if version == 6 else _METADATA_FIELDS)
+            _require_fields(data, fields)
             if type(data["layers"]) is not list or type(data["entities"]) is not list:
                 raise ValueError("工程图层和实体必须是列表。")
         elif "groups" in data or "sources" in data:
@@ -708,7 +726,14 @@ def read_project(path: Path) -> Drawing:
             for row in rows:
                 _require_fields(row, {"entity_id", "role"})
                 roles.append((row["entity_id"], row["role"]))
-        drawing = Drawing(tuple(layers), tuple(entities), tuple(operations), groups, sources, grids, tuple(roles))
+        draft = None
+        if version == 11:
+            try:
+                draft = engraving_recipe_pair_preset.read_project_draft(data["recipe_pair_draft"])
+            except WorkbenchError as error:
+                raise ValueError(str(error)) from error
+        drawing = Drawing(tuple(layers), tuple(entities), tuple(operations), groups, sources, grids, tuple(roles),
+                          recipe_pair_draft=draft)
         validate_project_metadata(drawing)
         return drawing
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError, RecursionError) as error:
@@ -867,7 +892,10 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
         validate_project_metadata(drawing)
         for operation in drawing.cam_operations:
             _validate_cam_state(operation.enabled, operation.dependency_hash)
-    except (TypeError, ValueError, OverflowError) as error:
+        draft = None if drawing.recipe_pair_draft is None else engraving_recipe_pair_preset.project_draft_row(
+            drawing.recipe_pair_draft,
+        )
+    except (WorkbenchError, TypeError, ValueError, OverflowError, RecursionError) as error:
         raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
     has_beziers = any(isinstance(item.geometry, BezierPath) for item in drawing.entities)
     has_grids = bool(drawing.height_grids)
@@ -875,14 +903,17 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
     has_setup = any(isinstance(row, CamOperation) and row.machining_setup_json is not None for row in drawing.cam_operations)
     has_relief = any(isinstance(row, ReliefOperation) for row in drawing.cam_operations)
     has_cam_state = any(not operation.enabled or operation.dependency_hash is not None for operation in drawing.cam_operations)
-    metadata = has_relief or has_cam_state or has_setup or has_roles or has_grids or has_beziers or bool(drawing.groups or drawing.sources)
-    version = (10 if has_relief else 9 if has_cam_state else 8 if has_setup
+    metadata = (draft is not None or has_relief or has_cam_state or has_setup or has_roles or has_grids
+                or has_beziers or bool(drawing.groups or drawing.sources))
+    version = (11 if draft is not None else 10 if has_relief else 9 if has_cam_state else 8 if has_setup
                else 7 if has_roles else 6 if has_grids else 5 if has_beziers
                else 4 if metadata else 3 if drawing.cam_operations else 2)
     data = {"schema_version": version,
             "units": PROJECT_UNITS, "layers": [layer.as_dict() for layer in drawing.layers],
             "entities": [item.as_dict() for item in drawing.entities]}
 
+    if draft is not None:
+        data["recipe_pair_draft"] = draft
     if metadata:
         data["groups"] = [group.as_dict() for group in drawing.groups]
         data["sources"] = [source.as_dict() for source in drawing.sources]

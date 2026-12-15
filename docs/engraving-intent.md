@@ -268,6 +268,8 @@ CLI/桌面没有新增绘制或保存入口。Commands 与已注册 MCP 共用�
 
 ### 保留两道配方预设与重新绑定
 
+若要将一份具名预设留在当前原生工程，可另用 [S21 工程内离线配方草稿](s21-project-recipe-pair-draft.md)。本节的可复制文本仍独立，重绑后都还须明确核对新交接。
+
 两道配方已核对，准备过一份当前五字段 `handoff`，但想下次重开工程再试算时，可以把**参数声明**保管成预设文本。不用先试算，不保存刀路或工序：
 
 1. 取当前工程 ID 和修订，将已有的完整 `handoff` 对象传给 Commands/MCP `capture_engraving_recipe_pair_preset(handoff, document_id, expected_revision)`。它重新核对两道和所有当前交接摘要；若任一道不完整或原摘要已变，不提取预设。
