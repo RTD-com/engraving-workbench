@@ -3217,7 +3217,7 @@ class Commands:
             raise WorkbenchError("STALE_ENGRAVING_RECIPE", "当前区域配方已改变，请重新核对全部字段。")
         if review["missing_fields"]:
             raise WorkbenchError("ENGRAVING_RECIPE_INCOMPLETE", "几何试算必需字段尚缺：" + "、".join(review["missing_fields"]))
-        rectangular_island = spec["mode"] == pocket_rectangular_island.MODE
+        rectangular_island = spec["mode"] in pocket_rectangular_island.OFFLINE_MODES
         parameters = cam.parameters(spec, allow_offline_recipe=rectangular_island)
         try:
             declared = machining_setup.normalize(setup, parameters, allow_offline_trial=True)

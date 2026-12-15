@@ -59,7 +59,7 @@ def parameters(spec: dict, *, allow_offline_recipe=False) -> dict:
     if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm", "direction", "start_near_mm", "window_ids"}:
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数缺失或包含未知字段。")
     mode = spec["mode"]
-    recipe_rectangle = allow_offline_recipe and mode == pocket_rectangular_island.MODE
+    recipe_rectangle = allow_offline_recipe and mode in pocket_rectangular_island.OFFLINE_MODES
     if mode not in MODES and not recipe_rectangle:
         raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓、不同外框的口袋和圆心钻孔。")
     compensation = spec.get("compensation", "auto" if mode == "closed_profile" else "none")
@@ -550,20 +550,23 @@ def preview(entities: list[Entity], spec: dict) -> dict:
 
 
 def preview_rectangular_island_recipe(entities: list[Entity], spec: dict) -> dict:
-    """Build only the explicit offline rectangular-island recipe; not a saved CAM mode."""
+    """Build only an explicit offline rectangular-island recipe; not a saved CAM mode."""
     spec = parameters(spec, allow_offline_recipe=True)
-    if spec["mode"] != pocket_rectangular_island.MODE:
+    args = entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]), spec["stock_bounds_mm"]
+    if spec["mode"] == pocket_rectangular_island.MODE:
+        border, island, lines = pocket_rectangular_island.raster_lines(*args)
+        island_ids, verification = [island.id], pocket_rectangular_island.VERIFICATION
+    elif spec["mode"] == pocket_rectangular_island.PAIR_MODE:
+        border, islands, lines = pocket_rectangular_island.raster_pair_lines(*args)
+        island_ids, verification = [island.id for island in islands], pocket_rectangular_island.PAIR_VERIFICATION
+    else:
         raise WorkbenchError("INVALID_ARGUMENT", "该试算仅接受明确的矩形保留岛模式。")
-    border, island, lines = pocket_rectangular_island.raster_lines(
-        entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]),
-        spec["stock_bounds_mm"],
-    )
     coords = [
-        ({"entity_id": border.id, "island_entity_ids": [island.id], "scan_row": row, "closed": False,
+        ({"entity_id": border.id, "island_entity_ids": island_ids, "scan_row": row, "closed": False,
           "nesting_depth": None, "role": "pocket_scan"}, line, "keep_island", bounds_of(line))
         for row, line in lines
     ]
-    return _finish_preview(coords, spec, pocket_rectangular_island.VERIFICATION)
+    return _finish_preview(coords, spec, verification)
 
 
 def _finish_preview(coords, spec, verification):

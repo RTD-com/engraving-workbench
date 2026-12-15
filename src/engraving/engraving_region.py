@@ -23,6 +23,7 @@ _S18_IDENTIFIERS = {
     pocket_cutout_islands.MODE: pocket_cutout_islands.identify,
     pocket_slanted_islands.MODE: pocket_slanted_islands.identify,
     pocket_rectangular_island.MODE: pocket_rectangular_island.identify,
+    pocket_rectangular_island.PAIR_MODE: pocket_rectangular_island.identify_pair,
 }
 S18_CANDIDATE_MODES = tuple(_S18_IDENTIFIERS)
 _EPS = Fraction(EPSILON)
@@ -176,6 +177,8 @@ def _shape_candidate(entities):
     edge = entities[0].geometry
     if len(entities) == 2 and all(isinstance(item.geometry, Polyline) for item in entities):
         cases = (pocket_rectangular_island.MODE,)
+    elif pocket_rectangular_island.native_rectangle_pair(entities):
+        cases = (pocket_rectangular_island.PAIR_MODE,)
     elif any(not isinstance(item.geometry, Circle) for item in entities[1:]):
         return None
     elif isinstance(edge, Circle):
@@ -211,6 +214,7 @@ def _inspect(doc, assignments, draft_hash, pocket_id, island_ids):
     edges, circle = None, None
     linear_pair = (len(children) == 1 and _native_linear_ring(rim.geometry)
                    and _native_linear_ring(children[0][0].geometry))
+    rectangle_pair = pocket_rectangular_island.native_rectangle_pair([e for e, _ in selected])
     unsupported = False
     if not perimeter["source_closed"]:
         issue("PERIMETER_NOT_NATIVE_CLOSED", pocket_id)
@@ -239,6 +243,22 @@ def _inspect(doc, assignments, draft_hash, pocket_id, island_ids):
             result.update(relation=relation, perimeter_edge_index=rim_index, island_edge_index=island_index)
             if relation != "strict_inside":
                 issue("ISLAND_" + relation.upper(), pocket_id, child.id)
+    elif rectangle_pair:
+        for (child, _), result in zip(children, islands, strict=True):
+            result.update(perimeter_edge_index=None, island_edge_index=None)
+            child_ring, problem = _polygon(child.geometry, "岛")
+            if problem:
+                issue("ISLAND_" + problem, child.id)
+                unsupported |= problem == "ANALYTIC_RING_NOT_VERIFIED"
+            elif edges is not None:
+                relation, (rim_index, island_index) = _linear_ring_relation(edges, child_ring)
+                result.update(relation=relation, perimeter_edge_index=rim_index, island_edge_index=island_index)
+                if relation != "strict_inside":
+                    issue("ISLAND_" + relation.upper(), pocket_id, child.id)
+        relation = pocket_rectangular_island.pair_relation([e for e, _ in children])
+        pairs.append({"island_ids": list(island_ids), "relation": relation})
+        if relation != "separate":
+            issue("ISLAND_PAIR_" + relation.upper(), *island_ids)
     else:
         for e, row in children:
             if not isinstance(e.geometry, Circle):
@@ -246,7 +266,7 @@ def _inspect(doc, assignments, draft_hash, pocket_id, island_ids):
                 unsupported = True
 
     round_gap = None
-    if not linear_pair and not diagnostics:
+    if not (linear_pair or rectangle_pair) and not diagnostics:
         disks = [_circle(e.geometry) for e, _ in children]
         for disk, row in zip(disks, islands, strict=True):
             if circle is not None:

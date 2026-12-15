@@ -8,7 +8,7 @@ from shiboken6 import isValid
 from .document import WorkbenchError
 from .engraving_region import MAX_ISLANDS
 from .geometry import positive_radius
-from .pocket_rectangular_island import MODE as RECTANGULAR_ISLAND_MODE
+from .pocket_rectangular_island import MODE as RECTANGULAR_ISLAND_MODE, PAIR_MODE as TWO_RECTANGULAR_ISLANDS
 from .relief_finishing_panel import _FormVisibility, _text
 
 MENU_TITLE = "区域边界复核…"
@@ -46,6 +46,7 @@ _SHAPES = {
     "annular_pocket": "同心圆环",
     "eccentric_pocket": "偏心圆岛",
     RECTANGULAR_ISLAND_MODE: "矩形外框与矩形岛（仅限离线试算）",
+    TWO_RECTANGULAR_ISLANDS: "矩形外框与两个矩形岛（配方试算用 MCP）",
 }
 _TYPES = {"CIRCLE": "圆", "POLYLINE": "多段线", "LINE": "直线", "ARC": "圆弧", "BEZIERPATH": "贝塞尔线"}
 
@@ -108,7 +109,11 @@ def _multiple_details(report):
     for row in report["islands"]:
         relation = _RELATIONS.get(row["relation"], "未核对与外框的关系。")
         edge = row["nearest_edge_index"]
-        nearest = f"最近的外框边：第 {edge + 1} 边（原图顺序）。" if edge is not None else ""
+        rim_edge, island_edge = row.get("perimeter_edge_index"), row.get("island_edge_index")
+        if rim_edge is not None and island_edge is not None:
+            nearest = f"外框第 {rim_edge + 1} 边 · 保留岛第 {island_edge + 1} 边（原图顺序）。"
+        else:
+            nearest = f"最近的外框边：第 {edge + 1} 边（原图顺序）。" if edge is not None else ""
         lines.append(f"{ids[row['entity_id']]}：{relation}{nearest}")
     lines.append("岛对关系")
     for pair in report["pairs"]:
@@ -259,7 +264,7 @@ def open_engraving_region_review(window):
         remove.setEnabled(available and len(islands) > 1)
         diameter.setEnabled(len(islands) == 1)
         hint.setText("外框与每个保留岛的 ID 都须不同。" if duplicate else
-                     f"请逐项指定；多个保留岛只接受原生圆，最多 {MAX_ISLANDS} 个。")
+                     f"请逐项指定；多个保留岛限最多 {MAX_ISLANDS} 个原生圆，或矩形外框内两个原生矩形。")
 
     def changed(*_):
         clear()
