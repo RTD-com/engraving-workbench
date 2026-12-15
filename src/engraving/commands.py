@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_region, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_convex_island, pocket_nested, pocket_rectangular_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_region, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_convex_island, pocket_l_island, pocket_nested, pocket_rectangular_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -3231,6 +3231,8 @@ class Commands:
         machining_setup.check_geometry(declared, entities)
         if mode == pocket_convex_island.MODE:
             preview = cam.preview_convex_linear_island_recipe(entities, parameters)
+        elif mode == pocket_l_island.MODE:
+            preview = cam.preview_orthogonal_l_island_recipe(entities, parameters)
         elif mode in pocket_rectangular_island.OFFLINE_MODES:
             preview = cam.preview_rectangular_island_recipe(entities, parameters)
         else:
@@ -3242,9 +3244,13 @@ class Commands:
         context = {"draft_hash": draft_hash, "region_hash": region_hash, "recipe_hash": recipe_hash,
                    "machine_parameters": review["machine_parameters"]}
         bound_hash = cam.canonical_digest(context | {"s14_model_hash": report["model_hash"]})
-        limits = ({"coverage_verified": False, "residual_material_possible": True,
-                   "keepout_buffer": "convex_polygon_minkowski_square"}
-                  if mode == pocket_convex_island.MODE else {})
+        limits = {}
+        if mode == pocket_convex_island.MODE:
+            limits = {"coverage_verified": False, "residual_material_possible": True,
+                      "keepout_buffer": "convex_polygon_minkowski_square"}
+        elif mode == pocket_l_island.MODE:
+            limits = {"coverage_verified": False, "residual_material_possible": True,
+                      "keepout_buffer": pocket_l_island.BUFFER, "concavity_scan_verified": True}
         return operation, report | context | limits | {
             "scope": "offline_engraving_region_toolpath", "model_hash": bound_hash,
             "s14_model_hash": report["model_hash"], "verification": preview["verification"],
