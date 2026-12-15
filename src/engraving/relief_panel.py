@@ -46,12 +46,12 @@ def _section_plot(data: dict) -> QPixmap:
     return graph
 
 
-def open_relief_preview(window, *, section=False, export=False) -> None:
+def open_relief_preview(window, *, section=False, export=False, measure=False) -> None:
     path, _ = QFileDialog.getOpenFileName(window, "打开灰度高度图", str(window.workspace), "PNG (*.png)")
     if not path:
         return
     title = "灰度浮雕剖面" if section else "灰度浮雕导出 OBJ" if export else "灰度浮雕高度预览"
-    widgets = window._command_form(title)
+    widgets = window._command_form("灰度浮雕网格量测" if measure else title)
     if widgets is None:
         return
     dialog, layout, form = widgets
@@ -88,11 +88,25 @@ def open_relief_preview(window, *, section=False, export=False) -> None:
         preview.clear()
         summary.setText("参数已修改，请重新计算。")
 
+    if export or measure:
+        base_field = QLineEdit(objectName="base_z_mm")
+        base_field.setPlaceholderText("留空保留开放表面")
+        form.addRow("底面 Z (mm)", base_field)
+        base_field.textChanged.connect(clear)
+
+    def options():
+        scale = {key: float(field.text()) for key, field in fields.items()}
+        if (export or measure) and base_field.text().strip():
+            scale["base_z_mm"] = float(base_field.text())
+        return scale
+
     def render():
         preview.clear()
         try:
-            scale = {key: float(field.text()) for key, field in fields.items()}
-            if section:
+            scale = options() if measure else {key: float(field.text()) for key, field in fields.items()}
+            if measure:
+                data = window.commands.relief_measure(path, **scale)
+            elif section:
                 xy = {key: float(field.text()) for key, field in endpoints.items()}
                 data = window.commands.relief_section(path, **scale,
                                                       start_mm=(xy["x_start"], xy["y_start"]),
@@ -101,6 +115,15 @@ def open_relief_preview(window, *, section=False, export=False) -> None:
                 data = window.commands.relief_preview(path, **scale)
         except (ValueError, WorkbenchError) as exc:
             summary.setText(str(exc))
+            return
+        if measure:
+            _, _, bottom = data["bounds_mm"]["min"]
+            width, height, top = data["bounds_mm"]["max"]
+            low, high = data["top_z_range_mm"]
+            volume = "开放表面，无体积" if data["volume_mm3"] is None else f"体积 {data['volume_mm3']:.8g} mm³"
+            summary.setText(f"X 0 至 {width:.8g} mm / Y 0 至 {height:.8g} mm / Z {bottom:.8g} 至 {top:.8g} mm\n"
+                            f"上表面 Z {low:.8g} 至 {high:.8g} mm · 上表面积 {data['top_area_mm2']:.8g} mm²\n"
+                            f"{volume}。只读，不导出文件。")
             return
         if section:
             first, last = data["samples"][0], data["samples"][-1]
@@ -129,21 +152,15 @@ def open_relief_preview(window, *, section=False, export=False) -> None:
     if section:
         count.valueChanged.connect(clear)
         summary.setText("在工件 XY 范围内选定起终点，按距离读取 Z。")
-    button = QPushButton("计算剖面" if section else "计算高度预览")
+    if measure:
+        summary.setText("按 OBJ 相同的三角网格量测；填底面 Z 才计算体积。")
+    button = QPushButton("量测网格" if measure else "计算剖面" if section else "计算高度预览")
     button.clicked.connect(render)
     layout.addWidget(button)
     if export:
-        base_field = QLineEdit(objectName="base_z_mm")
-        base_field.setPlaceholderText("留空保留开放表面")
-        form.addRow("底面 Z (mm)", base_field)
-        base_field.textChanged.connect(clear)
-
         def save_obj():
             try:
-                scale = {key: float(field.text()) for key, field in fields.items()}
-                base_text = base_field.text().strip()
-                if base_text:
-                    scale["base_z_mm"] = float(base_text)
+                scale = options()
                 target, _ = QFileDialog.getSaveFileName(dialog, "导出到新的 OBJ 文件", str(window.workspace),
                                                         "Wavefront OBJ (*.obj)",
                                                         options=QFileDialog.Option.DontConfirmOverwrite)

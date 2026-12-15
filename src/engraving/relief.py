@@ -1,7 +1,7 @@
 """Read-only height field from a bounded 8-bit grayscale PNG."""
 
 from fractions import Fraction
-from math import hypot, ulp
+from math import fsum, hypot, ulp
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -173,6 +173,45 @@ def _base_height(field: dict, base_z_mm) -> float | None:
     return base
 
 
+def _node_xy(field: dict, col: int, row: int) -> tuple[float, float]:
+    return (field["width_mm"] * (col / (field["columns"] - 1)),
+            field["height_mm"] * ((field["rows"] - 1 - row) / (field["rows"] - 1)))
+
+
+def _top_triangles(columns: int, rows: int):
+    """Shared one-based indices, CCW from +Z and split top-left to bottom-right."""
+    for row in range(rows - 1):
+        for col in range(columns - 1):
+            top_left = row * columns + col + 1
+            bottom_left = top_left + columns
+            yield top_left, bottom_left, bottom_left + 1
+            yield top_left, bottom_left + 1, top_left + 1
+
+
+def measure_surface(field: dict, *, base_z_mm=None) -> dict:
+    """Measure the exact piecewise-linear model exported by the OBJ writer."""
+    base = _base_height(field, base_z_mm)
+    grid = field["z_mm"]
+    vertices = [(*_node_xy(field, col, row), z)
+                for row, heights in enumerate(grid) for col, z in enumerate(heights)]
+    areas, volumes = [], []
+    for ia, ib, ic in _top_triangles(field["columns"], field["rows"]):
+        a, b, c = (vertices[i - 1] for i in (ia, ib, ic))
+        ux, uy, uz = (b[i] - a[i] for i in range(3))
+        vx, vy, vz = (c[i] - a[i] for i in range(3))
+        twice_projected = ux * vy - uy * vx
+        areas.append(hypot(uy * vz - uz * vy, uz * vx - ux * vz, twice_projected) / 2)
+        if base is not None:
+            mean_thickness = fsum(p[2] - base for p in (a, b, c)) / 3
+            volumes.append(twice_projected * mean_thickness / 2)
+    low, high = min(map(min, grid)), max(map(max, grid))
+    return {"units": "mm", "surface": "open" if base is None else "closed",
+            "bounds_mm": {"min": [0.0, 0.0, low if base is None else base],
+                          "max": [field["width_mm"], field["height_mm"], high]},
+            "top_z_range_mm": [low, high], "base_z_mm": base,
+            "top_area_mm2": fsum(areas), "volume_mm3": None if base is None else fsum(volumes)}
+
+
 def export_surface_obj(field: dict, output: Path, *, base_z_mm=None) -> dict:
     """Publish an open or sealed triangular surface without replacing an existing name."""
     base = _base_height(field, base_z_mm)
@@ -194,8 +233,7 @@ def export_surface_obj(field: dict, output: Path, *, base_z_mm=None) -> dict:
             stream.write(f"# {surface} grayscale relief surface; coordinates in millimeters\no relief\n")
 
             def vertex(col, row, z):
-                x = width * (col / (cols - 1))
-                y = height * ((rows - 1 - row) / (rows - 1))
+                x, y = _node_xy(field, col, row)
                 stream.write(f"v {x:.17g} {y:.17g} {z:.17g}\n")
 
             for row, heights in enumerate(field["z_mm"]):
@@ -206,15 +244,8 @@ def export_surface_obj(field: dict, output: Path, *, base_z_mm=None) -> dict:
                     row, col = divmod(index - 1, cols)
                     vertex(col, row, base)
                 stream.write(f"v {width / 2:.17g} {height / 2:.17g} {base:.17g}\n")
-            for row in range(rows - 1):
-                for col in range(cols - 1):
-                    top_left = row * cols + col + 1
-                    top_right = top_left + 1
-                    bottom_left = top_left + cols
-                    bottom_right = bottom_left + 1
-                    # Split top-left to bottom-right, with both faces CCW viewed from +Z.
-                    stream.write(f"f {top_left} {bottom_left} {bottom_right}\n"
-                                 f"f {top_left} {bottom_right} {top_right}\n")
+            for a, b, c in _top_triangles(cols, rows):
+                stream.write(f"f {a} {b} {c}\n")
             for i, a in enumerate(ring):
                 j = (i + 1) % len(ring)
                 b = ring[j]
