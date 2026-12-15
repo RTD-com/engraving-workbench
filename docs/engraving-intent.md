@@ -174,7 +174,13 @@ CLI/桌面没有新增绘制或保存入口。Commands 与已注册 MCP 共用�
 
 1. 在 Commands/MCP 用 `inspect_engraving_region` 给外框 `pocket`、岛 `island` 和当前原对象 ID；候选匹配后用原草案、区域摘要及明确的 `recipe.mode` 复核配方。平底刀、同向工件原点、毛坯、切深／分层、步距、虚拟安全 Z 和逐项来源仍必须明确。未知的进给／转速保留为未知，不参与试算。明确核对配方并读取 `recipe_hash` 后，另用 `preview_engraving_region_toolpath` 试算，后续分页仍用当前 `model_hash`。
 2. 精确把原 U 岛分为底部及两臂三块实体，分别覆盖精确与实际工件表示并作保守方形外扩；逐行扣这些保护区的并集，不用整个岛的外接框或凸包替代。两个臂之间的真实凹道允许产生独立切段；必须在四周为原外框留出正通道，凹道三闭边补偿后也要严格保留正宽、正深，并且有一条实际有限切段在精确/实际工件和回映图纸中都进入原凹道。按整个切段核原有限边和步距；过窄、相切、失精、无凹道切段或超预算时整次拒绝。段、行、层之间仍只有声明虚拟安全 Z 上的连接。
-3. 返回 `verification: "analytic_2d_orthogonal_u_island_square_buffer_union"`、`keepout_buffer: "orthogonal_u_three_rectangle_union_square_buffer"`、`channel_scan_verified: true`。只说明核过原凹道切段；方角保护与扫描步距都可能留料，`coverage_verified: false`、`residual_material_possible: true`、`machine_ready: false`。暂不接桌面试算、配对、样点／整格或普通已存 CAM；不改图或文件，不出 ENG/NC，不接设备。Windows 原生、原版、仿真和实物仍由本地验收。
+3. 返回 `verification: "analytic_2d_orthogonal_u_island_square_buffer_union"`、`keepout_buffer: "orthogonal_u_three_rectangle_union_square_buffer"`、`channel_scan_verified: true`。只说明核过原凹道切段；方角保护与扫描步距都可能留料，`coverage_verified: false`、`residual_material_possible: true`、`machine_ready: false`。同源桌面入口如下；不接配对、样点／整格或普通已存 CAM，不改图或文件，不出 ENG/NC，不接设备。Windows 原生、原版、仿真和实物仍由本地验收。
+
+#### 桌面填写正交 U 岛离线配方
+
+1. 进入「加工 → 区域边界复核…」，分别明确指定一个原矩形外框和一个原生正交 U 保留岛。点「核对边界」后，仅当前两个对象通过严格核对才出现「正交 U 岛离线配方…」。它与「正交 L 岛」及「正交 L 外框与矩形岛」不是同一模式；当前选择、测距刀径或原图图层都不会替填配方。
+2. 另填毫米毛坯、平底刀、同向工件坐标和各自 ID、总深、每层上限、步距及虚拟安全 Z。勾选「本次输入仅为离线试算值」，先点「核对配方」，再单独点「试算并显示刀路」。一次试算共用 Commands/MCP 的冻结模型，绑定当前两个原始 ID、图纸修订、配方及实际模型摘要。过窄、失精或证据不符时不显示部分刀路。
+3. 「画布切线层」仅显示所选原深度层的真实有限切线，不显示虚拟连接或覆盖面积；切层不重算、不改取景。看到有切线进入原 U 凹道不代表完整覆盖，保守外扩可能留余料。改参（即使改回）、关闭、隐藏或换工程/修订使旧结果失效。该窗口没有样点、并列试算、工序保存或设备输出入口。
 
 ### 正交 L 外框内一个矩形岛
 

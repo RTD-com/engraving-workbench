@@ -18,8 +18,9 @@ from .pocket_l_perimeter import (
     PAIR_VERIFICATION as L_PERIMETER_PAIR_VERIFICATION, VERIFICATION as L_PERIMETER_VERIFICATION,
 )
 from .pocket_rectangular_island import MODE, PAIR_MODE
+from .pocket_u_island import BUFFER as U_ISLAND_BUFFER, MODE as ORTHOGONAL_U_ISLAND, VERIFICATION as U_ISLAND_VERIFICATION
 from .relief_finishing_panel import _FormVisibility, _text
-from .toolpath_model import Motion, OFFLINE_RECIPE_SOURCE
+from .toolpath_model import Motion, OFFLINE_RECIPE_SOURCE, Toolpath
 
 _PREFIX = "rectangularIslandRecipe"
 _L_PERIMETER_VERIFICATIONS = {
@@ -64,9 +65,34 @@ def _require_l_perimeter_snapshot(mode, context, recipe, recipe_hash, operation,
         raise WorkbenchError("INVALID_TOOLPATH", "未取得当前两个原矩形岛各自两侧、按指定 ID 顺序的切线证据。")
 
 
+def _require_u_island_snapshot(context, recipe, recipe_hash, operation, report):
+    ids = (context["pocket_id"], *context["island_ids"])
+    hashes = {key: context[key] for key in ("draft_hash", "region_hash")} | {"recipe_hash": recipe_hash}
+    expected = {key: context[key] for key in ("document_id", "pocket_id", "island_ids")} | hashes
+    expected |= {"revision": context["expected_revision"], "scope": "offline_engraving_region_toolpath",
+                 "operation_id": operation.operation_id, "entity_ids": list(ids), "step_count": len(operation.steps),
+                 "units": "mm", "intent": "clear_reviewed_region", "tool": recipe["tool"], "frame": recipe["frame"],
+                 "stock": recipe["stock"], "source": operation.source.as_dict()}
+    parameters = report.get("parameters")
+    if (any(report.get(key) != value for key, value in expected.items())
+            or type(parameters) is not dict or parameters.get("mode") != ORTHOGONAL_U_ISLAND
+            or len(ids) != 2 or operation.source.entity_ids != ids or operation.source.kind != OFFLINE_RECIPE_SOURCE
+            or operation.frame.as_dict() != recipe["frame"] or operation.tool.as_dict() != recipe["tool"]):
+        raise WorkbenchError("PREVIEW_MISMATCH", "U 岛切线不属于当前已核对的原对象、工件坐标或配方。")
+    model_hash = canonical_digest(Toolpath((operation,)).as_dict())
+    if (report.get("s14_model_hash") != model_hash or report.get("model_hash") != canonical_digest(
+            hashes | {"machine_parameters": report.get("machine_parameters"), "s14_model_hash": model_hash})):
+        raise WorkbenchError("PREVIEW_MISMATCH", "U 岛切线与当前离线模型摘要不符。")
+    if (report.get("verification") != U_ISLAND_VERIFICATION or report.get("keepout_buffer") != U_ISLAND_BUFFER
+            or report.get("channel_scan_verified") is not True or report.get("coverage_verified") is not False
+            or report.get("residual_material_possible") is not True or report.get("machine_ready") is not False):
+        raise WorkbenchError("INVALID_TOOLPATH", "未取得进入 U 岛原凹道的可靠离线切线证据。")
+
+
 def open_recipe_panel(window, context, caption, *, mode):
     names = {MODE: "矩形岛", PAIR_MODE: "双矩形岛",
              CONVEX_LINEAR_ISLAND: "凸直边岛", ORTHOGONAL_L_ISLAND: "正交 L 岛",
+             ORTHOGONAL_U_ISLAND: "正交 U 岛",
              ORTHOGONAL_L_PERIMETER: "正交 L 外框与矩形岛",
              ORTHOGONAL_L_PERIMETER_PAIR: "正交 L 外框与双矩形岛"}
     name = names[mode]
@@ -94,6 +120,7 @@ def open_recipe_panel(window, context, caption, *, mode):
     limits = {
         CONVEX_LINEAR_ISLAND: "沿原斜边作保守方形外扩，可能留余料，不保证完整覆盖或清料。",
         ORTHOGONAL_L_ISLAND: "外框按刀具内缩，岛的两条原臂分别作保守方形外扩，可能留余料，不保证完整覆盖。",
+        ORTHOGONAL_U_ISLAND: "U 岛底部和两条原臂各作保守方形外扩，保留真实凹道。可能留余料，不保证完整覆盖。",
         ORTHOGONAL_L_PERIMETER: "真实 L 外框的缺角与原矩形岛都留保守方角缓冲，可能留余料，不保证完整覆盖。",
         ORTHOGONAL_L_PERIMETER_PAIR: "真实 L 外框的缺角与两个原矩形岛都留保守方角缓冲，可能留余料，不保证完整覆盖。",
     }.get(mode, "方角避让会留余料，不保证完整清料。")
@@ -289,13 +316,20 @@ def open_recipe_panel(window, context, caption, *, mode):
             result = commands.inspect_engraving_region_recipe(**context, recipe=recipe)
             if generation != expected or not active():
                 return
-            if mode in _L_PERIMETER_VERIFICATIONS and (
+            if (mode in _L_PERIMETER_VERIFICATIONS or mode == ORTHOGONAL_U_ISLAND) and (
                 result.get("s18_candidate_mode") != mode or result.get("region_hash") != context["region_hash"]
                 or result.get("document_id") != guard["document_id"] or result.get("revision") != guard["expected_revision"]
                 or result.get("draft_hash") != context["draft_hash"]
                 or result.get("entity_ids") != [context["pocket_id"], *context["island_ids"]]
             ):
-                raise WorkbenchError("STALE_ENGRAVING_RECIPE", "配方核对不属于当前已复核的 L 外框和矩形岛。")
+                raise WorkbenchError("STALE_ENGRAVING_RECIPE", "配方核对不属于当前已复核的原外框和保留岛。")
+            if mode == ORTHOGONAL_U_ISLAND and (
+                result.get("scope") != "offline_engraving_region_recipe_review"
+                or result.get("toolpath_generated") is not False or result.get("machine_ready") is not False
+                or result.get("recipe_hash") != canonical_digest(
+                    {key: value for key, value in result.items() if key != "recipe_hash"})
+            ):
+                raise WorkbenchError("STALE_ENGRAVING_RECIPE", "U 岛配方摘要与当前核对不符。")
             missing = list(dict.fromkeys(
                 "离线试算值声明" if key.startswith("sources.") else _MISSING.get(key, key)
                 for key in result["missing_fields"]
@@ -337,6 +371,8 @@ def open_recipe_panel(window, context, caption, *, mode):
                 raise WorkbenchError("INVALID_TOOLPATH", "未证实有离线切线进入原凹角。")
             if mode in _L_PERIMETER_VERIFICATIONS:
                 _require_l_perimeter_snapshot(mode, context, recipe, recipe_hash, operation, report)
+            if mode == ORTHOGONAL_U_ISLAND:
+                _require_u_island_snapshot(context, recipe, recipe_hash, operation, report)
             groups = {}
             ox, oy = operation.frame.origin
             for step in operation.steps:
@@ -346,6 +382,11 @@ def open_recipe_panel(window, context, caption, *, mode):
                     raise WorkbenchError("INVALID_TOOLPATH", f"{name}预览应只显示固定深度的直线。")
                 if mode in _L_PERIMETER_VERIFICATIONS and step.entity_id != context["pocket_id"]:
                     raise WorkbenchError("INVALID_TOOLPATH", "L 外框分层切线不属于当前指定外框。")
+                if mode == ORTHOGONAL_U_ISLAND and (
+                    step.entity_id != context["pocket_id"] or step.path_closed is not False or step.start[2] >= 0
+                    or step.start[1] != step.end[1] or step.start[0] == step.end[0]
+                ):
+                    raise WorkbenchError("INVALID_TOOLPATH", "U 岛分层切线须是当前外框内同深度的有限水平扫描段。")
                 z, lines = groups.setdefault(step.path_ref[0], (step.start[2], []))
                 if z != step.start[2]:
                     raise WorkbenchError("INVALID_TOOLPATH", f"同一{name}层的深度不一致。")
@@ -360,6 +401,7 @@ def open_recipe_panel(window, context, caption, *, mode):
             layer.setEnabled(True)
             witness = {
                 ORTHOGONAL_L_ISLAND: "本次有切线进入原凹角，不代表完整覆盖。",
+                ORTHOGONAL_U_ISLAND: "本次有实际切线进入 U 岛原凹道，不代表完整覆盖。",
                 ORTHOGONAL_L_PERIMETER: "已验证两条原臂延伸区各有切线，不代表完整覆盖。",
                 ORTHOGONAL_L_PERIMETER_PAIR: "已验证两条原臂延伸区和每个原矩形岛的两侧均有实际切线，不代表完整覆盖。",
             }.get(mode, "")
