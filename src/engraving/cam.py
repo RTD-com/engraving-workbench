@@ -8,7 +8,7 @@ from math import dist, hypot, inf
 import json
 
 from .document import Entity, WorkbenchError
-from . import pocket, pocket_cutout_islands, pocket_nested, pocket_slanted, pocket_slanted_islands
+from . import pocket, pocket_cutout_islands, pocket_nested, pocket_rectangular_island, pocket_slanted, pocket_slanted_islands
 from .geometry import (
     Arc, ArcSpan, BezierPath, Circle, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point,
     translate, validate_extents,
@@ -52,14 +52,15 @@ def _box(value):
     return left, bottom, right, top
 
 
-def parameters(spec: dict) -> dict:
+def parameters(spec: dict, *, allow_offline_recipe=False) -> dict:
     if not isinstance(spec, dict):
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数必须是对象。")
     required = {"mode", "tool_diameter_mm", "depth_mm", "max_stepdown_mm", "safety_z_mm", "stock_bounds_mm"}
     if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm", "direction", "start_near_mm", "window_ids"}:
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数缺失或包含未知字段。")
     mode = spec["mode"]
-    if mode not in MODES:
+    recipe_rectangle = allow_offline_recipe and mode == pocket_rectangular_island.MODE
+    if mode not in MODES and not recipe_rectangle:
         raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓、不同外框的口袋和圆心钻孔。")
     compensation = spec.get("compensation", "auto" if mode == "closed_profile" else "none")
     if compensation not in ("auto", "inside", "outside", "none") or (mode != "closed_profile" and compensation != "none"):
@@ -77,7 +78,7 @@ def parameters(spec: dict) -> dict:
     result = dict(mode=mode, compensation=compensation, tool_diameter_mm=diameter, depth_mm=depth, max_stepdown_mm=step,
                 safety_z_mm=safe_z, stock_bounds_mm=list(_box(spec["stock_bounds_mm"])),
                 work_origin_mm=list(origin))
-    if mode in POCKET_MODES:
+    if mode in POCKET_MODES or recipe_rectangle:
         try:
             stepover = number(spec.get("stepover_mm"))
         except (ValueError, OverflowError) as exc:
@@ -545,6 +546,28 @@ def preview(entities: list[Entity], spec: dict) -> dict:
                         geom = _start_closed_profile(geom, near)
                     coords[index] = row, geom, side, bounds_of(geom)
 
+    return _finish_preview(coords, spec, verification)
+
+
+def preview_rectangular_island_recipe(entities: list[Entity], spec: dict) -> dict:
+    """Build only the explicit offline rectangular-island recipe; not a saved CAM mode."""
+    spec = parameters(spec, allow_offline_recipe=True)
+    if spec["mode"] != pocket_rectangular_island.MODE:
+        raise WorkbenchError("INVALID_ARGUMENT", "该试算仅接受明确的矩形保留岛模式。")
+    border, island, lines = pocket_rectangular_island.raster_lines(
+        entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]),
+        spec["stock_bounds_mm"],
+    )
+    coords = [
+        ({"entity_id": border.id, "island_entity_ids": [island.id], "scan_row": row, "closed": False,
+          "nesting_depth": None, "role": "pocket_scan"}, line, "keep_island", bounds_of(line))
+        for row, line in lines
+    ]
+    return _finish_preview(coords, spec, pocket_rectangular_island.VERIFICATION)
+
+
+def _finish_preview(coords, spec, verification):
+    mode = spec["mode"]
     left, bottom, right, top = spec["stock_bounds_mm"]
     paths_with_edges = []
     for row, geom, side, bb in coords:

@@ -44,6 +44,7 @@ _SHAPES = {
     "slanted_island_pocket": "斜边凹外框与圆岛",
     "annular_pocket": "同心圆环",
     "eccentric_pocket": "偏心圆岛",
+    "rectangular_island_pocket": "矩形外框与矩形岛（仅限离线试算）",
 }
 _TYPES = {"CIRCLE": "圆", "POLYLINE": "多段线", "LINE": "直线", "ARC": "圆弧", "BEZIERPATH": "贝塞尔线"}
 

@@ -5,7 +5,10 @@ from decimal import Context, Decimal, ROUND_HALF_EVEN
 from fractions import Fraction
 from itertools import combinations
 
-from . import cam, engraving_intent, pocket, pocket_cutout_islands, pocket_slanted, pocket_slanted_islands, regions
+from . import (
+    cam, engraving_intent, pocket, pocket_cutout_islands, pocket_rectangular_island,
+    pocket_slanted, pocket_slanted_islands, regions,
+)
 from .document import WorkbenchError
 from .geometry import Circle, Polyline, positive_radius
 from .segments import EPSILON
@@ -19,6 +22,7 @@ _S18_IDENTIFIERS = {
     "pocket_raster": pocket.identify,
     pocket_cutout_islands.MODE: pocket_cutout_islands.identify,
     pocket_slanted_islands.MODE: pocket_slanted_islands.identify,
+    pocket_rectangular_island.MODE: pocket_rectangular_island.identify,
 }
 S18_CANDIDATE_MODES = tuple(_S18_IDENTIFIERS)
 _EPS = Fraction(EPSILON)
@@ -169,10 +173,12 @@ def _between_islands(a, b):
 
 
 def _shape_candidate(entities):
-    if any(not isinstance(item.geometry, Circle) for item in entities[1:]):
-        return None
     edge = entities[0].geometry
-    if isinstance(edge, Circle):
+    if len(entities) == 2 and all(isinstance(item.geometry, Polyline) for item in entities):
+        cases = (pocket_rectangular_island.MODE,)
+    elif any(not isinstance(item.geometry, Circle) for item in entities[1:]):
+        return None
+    elif isinstance(edge, Circle):
         if len(entities) != 2:
             return None
         cases = ("annular_pocket", "eccentric_pocket")
