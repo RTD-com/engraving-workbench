@@ -97,7 +97,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_engraving_recipe", "preview_engraving_recipe_toolpath", "inspect_engraving_region",
     "inspect_engraving_linear_island_clearance", "inspect_engraving_round_island_clearance",
     "inspect_engraving_region_recipe", "preview_engraving_region_toolpath", "inspect_engraving_region_preview_points",
-    "inspect_engraving_region_preview_cells",
+    "inspect_engraving_region_preview_cells", "inspect_engraving_region_preview_cell_union",
     "prepare_engraving_recipe_pair", "preview_engraving_recipe_pair",
     "capture_engraving_recipe_pair_preset", "rebind_engraving_recipe_pair_preset",
     "inspect_project_recipe_pair_draft", "store_project_recipe_pair_draft",
@@ -814,11 +814,7 @@ class Commands:
             "model": "exact_dyadic_partition_of_closed_flat_end_capsules",
             "coverage_verified": False, "physical_verified": False, "machine_ready": False, **evidence,
         }
-        digest = cam.canonical_digest(result)
-        response = result | {"union_probe_hash": digest}
-        encoded = json.dumps(response, separators=(",", ":"), allow_nan=False).encode("utf-8")
-        if len(encoded) > planar_cell_union.MAX_REPORT_BYTES:
-            raise WorkbenchError("PLANAR_CELL_UNION_REPORT_LIMIT", "整格联合证据报告超限，请减少明确矩形；不返回部分证据。")
+        response = planar_cell_union.bind_report(result)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "已存工序联合复核期间图纸已变化，不返回任何结果。")
         return response
@@ -3425,24 +3421,18 @@ class Commands:
             raise WorkbenchError("STALE_DOCUMENT", "样点复核期间图纸已变化，不返回任何帧。")
         return result | {"probe_hash": cam.canonical_digest(result)}
 
-    def inspect_engraving_region_preview_cells(
-        self, assignments: list[dict], draft_hash: str, pocket_id: str, island_ids: list[str],
-        region_hash: str, recipe: dict, recipe_hash: str, model_hash: str, cells_work_xy_mm: list[list[float]],
-        document_id: str, expected_revision: int,
-    ) -> dict:
-        """Certify only whole cells contained by one cut footprint of the current S18 preview."""
-        doc = self._write_guard(document_id, expected_revision)
-        drawing = doc.drawing
+    def _guard_dual_l_region_cells(self, pocket_id, island_ids, recipe, model_hash, label):
         self._guard_design_toolpath_page(0, 1, model_hash)
         if model_hash is None:
             raise WorkbenchError("INVALID_ARGUMENT", "须提供此前该单道区域刀路预览的模型摘要。")
-        mode = pocket_l_perimeter.PAIR_MODE
-        if type(recipe) is not dict or recipe.get("mode") != mode:
-            raise WorkbenchError("UNSUPPORTED_PLANAR_PROBE_RECIPE", "整格复核暂只支持正交 L 外框与双矩形岛的单道预览。")
+        if type(recipe) is not dict or recipe.get("mode") != pocket_l_perimeter.PAIR_MODE:
+            raise WorkbenchError("UNSUPPORTED_PLANAR_PROBE_RECIPE", f"{label}复核暂只支持正交 L 外框与双矩形岛的单道预览。")
         if type(island_ids) is not list or len(island_ids) != 2:
-            raise WorkbenchError("INVALID_ARGUMENT", "整格复核须明确提供原有序的两个矩形岛 ID。")
+            raise WorkbenchError("INVALID_ARGUMENT", f"{label}复核须明确提供原有序的两个矩形岛 ID。")
         engraving_region._object_ids(pocket_id, island_ids)
-        cells = planar_playback.probe_cells(cells_work_xy_mm)
+
+    def _dual_l_region_cell_source(self, assignments, draft_hash, pocket_id, island_ids, region_hash, recipe,
+                                   recipe_hash, model_hash, document_id, expected_revision, label):
         operation, report = self._engraving_region_toolpath_snapshot(
             assignments, draft_hash, pocket_id, island_ids, region_hash, recipe, recipe_hash, document_id, expected_revision,
         )
@@ -3451,29 +3441,74 @@ class Commands:
         expected = {"document_id": document_id, "revision": expected_revision, "draft_hash": draft_hash,
                     "region_hash": region_hash, "recipe_hash": recipe_hash, "pocket_id": pocket_id,
                     "island_ids": island_ids, "scope": "offline_engraving_region_toolpath"}
-        self._require_l_perimeter_probe_source(mode, expected, operation, report, label="整格")
-        self._require_l_dual_probe_setup(recipe, operation, report, "整格")
+        self._require_l_perimeter_probe_source(pocket_l_perimeter.PAIR_MODE, expected, operation, report, label=label)
+        self._require_l_dual_probe_setup(recipe, operation, report, label)
         stock = report["stock"]
         source = planar_playback.Source(document_id, expected_revision, model_hash, operation,
                                         stock["stock_id"], tuple(stock["bounds_work_mm"]), stock["thickness_mm"],
                                         report["parameters"]["safety_z_mm"])
-        evidence = planar_playback.probe_recipe_cells(source, cells)
-        self._require_region_probe_digest(operation, report, model_hash, draft_hash, region_hash, recipe_hash, "整格")
-        result = {
-            "scope": "offline_engraving_region_cell_probe", "schema_version": 1, "units": "mm",
-            "document_id": document_id, "revision": expected_revision, "operation_id": operation.operation_id,
-            "draft_hash": draft_hash, "region_hash": region_hash, "recipe_hash": recipe_hash,
-            "source_model_hash": model_hash, "s14_model_hash": report["s14_model_hash"], "source": report["source"],
-            "verification": report["verification"], "pocket_id": pocket_id, "island_ids": list(island_ids),
-            "both_outer_arms_scanned": True, "two_sided_island_scan_verified_ids": list(island_ids),
+        return source, report
+
+    @staticmethod
+    def _dual_l_region_cell_identity(source, report):
+        return {
+            "schema_version": 1, "units": "mm", "document_id": source.document_id, "revision": source.revision,
+            "operation_id": source.operation_id, "draft_hash": report["draft_hash"], "region_hash": report["region_hash"],
+            "recipe_hash": report["recipe_hash"], "source_model_hash": source.model_hash,
+            "s14_model_hash": report["s14_model_hash"], "source": report["source"], "verification": report["verification"],
+            "pocket_id": report["pocket_id"], "island_ids": list(report["island_ids"]), "both_outer_arms_scanned": True,
+            "two_sided_island_scan_verified_ids": list(report["two_sided_island_scan_verified_ids"]),
             "stock": source.stock(), "tool": report["tool"], "frame": report["frame"], "safety_z_mm": source.safety_z_mm,
-            "model": "single_cut_closed_flat_end_capsule", "coverage_verified": False,
-            "physical_verified": False, "machine_ready": False, "residual_material_possible": True, **evidence,
+            "coverage_verified": False, "physical_verified": False, "machine_ready": False,
+            "residual_material_possible": True,
+        }
+
+    def inspect_engraving_region_preview_cells(
+        self, assignments: list[dict], draft_hash: str, pocket_id: str, island_ids: list[str],
+        region_hash: str, recipe: dict, recipe_hash: str, model_hash: str, cells_work_xy_mm: list[list[float]],
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Certify only whole cells contained by one cut footprint of the current S18 preview."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_dual_l_region_cells(pocket_id, island_ids, recipe, model_hash, "整格")
+        cells = planar_playback.probe_cells(cells_work_xy_mm)
+        source, report = self._dual_l_region_cell_source(assignments, draft_hash, pocket_id, island_ids, region_hash, recipe,
+                                                          recipe_hash, model_hash, document_id, expected_revision, "整格")
+        evidence = planar_playback.probe_recipe_cells(source, cells)
+        self._require_region_probe_digest(source.operation, report, model_hash, draft_hash, region_hash, recipe_hash, "整格")
+        result = self._dual_l_region_cell_identity(source, report) | {
+            "scope": "offline_engraving_region_cell_probe", "model": "single_cut_closed_flat_end_capsule", **evidence,
         }
         digest = cam.canonical_digest(result)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "整格复核期间图纸已变化，不返回任何结果。")
         return result | {"cell_probe_hash": digest}
+
+    def inspect_engraving_region_preview_cell_union(
+        self, assignments: list[dict], draft_hash: str, pocket_id: str, island_ids: list[str],
+        region_hash: str, recipe: dict, recipe_hash: str, model_hash: str, target_z_mm: float,
+        cells_work_xy_mm: list[list[float]], document_id: str, expected_revision: int,
+    ) -> dict:
+        """Certify exact leaf partitions only from one currently verified dual-island trial path."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        label = "联合整格"
+        self._guard_dual_l_region_cells(pocket_id, island_ids, recipe, model_hash, label)
+        cells = planar_cell_union.request_cells(cells_work_xy_mm)
+        target = planar_cell_union.request_depth(target_z_mm)
+        source, report = self._dual_l_region_cell_source(assignments, draft_hash, pocket_id, island_ids, region_hash, recipe,
+                                                          recipe_hash, model_hash, document_id, expected_revision, label)
+        partition = planar_cell_union.prepare(source, cells, target, saved=False)
+        self._require_region_probe_digest(source.operation, report, model_hash, draft_hash, region_hash, recipe_hash, label)
+        evidence = planar_cell_union.certify(partition)
+        result = self._dual_l_region_cell_identity(source, report) | {
+            "scope": planar_cell_union.REGION_SCOPE, "model": "exact_dyadic_partition_of_closed_flat_end_capsules", **evidence,
+        }
+        response = planar_cell_union.bind_report(result)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "联合整格复核期间图纸已变化，不返回任何结果。")
+        return response
 
     @staticmethod
     def _require_l_dual_probe_setup(recipe, operation, report, label):

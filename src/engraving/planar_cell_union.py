@@ -1,13 +1,15 @@
-"""Bounded exact partition certificates of nominal saved planar cut footprints."""
+"""Bounded exact partition certificates of nominal planar cut footprints."""
 
 from dataclasses import dataclass
 from fractions import Fraction as F
+import json
 from math import isfinite
 
-from . import planar_playback as planar
+from . import cam, planar_playback as planar
 from .document import WorkbenchError
 
 SCOPE = "offline_saved_planar_cell_union"
+REGION_SCOPE = "offline_engraving_region_cell_union"
 MAX_CELLS = 8
 MAX_SPLITS = 8
 DYADIC_DENOMINATOR = 1 << MAX_SPLITS
@@ -49,8 +51,8 @@ class PartitionJob:
     target: F
 
 
-def prepare(source: planar.Source, cells, target):
-    corners, cuts, radius, bottom = planar._validated_cell_cuts(source, cells, saved=True)
+def prepare(source: planar.Source, cells, target, *, saved=True):
+    corners, cuts, radius, bottom = planar._validated_cell_cuts(source, cells, saved=saved)
     if target < bottom:
         raise WorkbenchError("INVALID_ARGUMENT", "目标 Z 不得低于声明的毛坯底面。")
     sweeps = tuple(Sweep(m, (m.box[0]-radius, m.box[1]-radius, m.box[2]+radius, m.box[3]+radius))
@@ -136,3 +138,12 @@ def certify(job: PartitionJob):
                    "max_candidate_cut_checks": MAX_CUT_CHECKS, "max_report_bytes": MAX_REPORT_BYTES},
         "cells": rows,
     }
+
+
+def bind_report(result):
+    """Apply the same digest/byte guard to both saved and temporary certificates."""
+    response = result | {"union_probe_hash": cam.canonical_digest(result)}
+    encoded = json.dumps(response, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    if len(encoded) > MAX_REPORT_BYTES:
+        raise WorkbenchError("PLANAR_CELL_UNION_REPORT_LIMIT", "整格联合证据报告超限，请减少明确矩形；不返回部分证据。")
+    return response

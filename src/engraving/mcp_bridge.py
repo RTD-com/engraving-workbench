@@ -1781,6 +1781,23 @@ def make_server(workspace: Path) -> MCPServer:
                     document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def inspect_engraving_region_preview_cell_union(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId,
+        island_ids: Annotated[list[DraftingId], Field(min_length=2, max_length=2)],
+        region_hash: StrictStr, recipe: dict[str, Any], recipe_hash: StrictStr, model_hash: StrictStr,
+        target_z_mm: StrictInt | FiniteFloat,
+        cells_work_xy_mm: Annotated[list[WorkCellBounds], Field(min_length=1, max_length=MAX_UNION_CELLS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只读当前双矩形岛单道离线试算的整格联合证据；完整子格证明才返回名义覆盖。"""
+        return call("inspect_engraving_region_preview_cell_union",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,
+                    recipe_hash=recipe_hash, model_hash=model_hash, target_z_mm=target_z_mm,
+                    cells_work_xy_mm=cells_work_xy_mm, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def inspect_engraving_recipe(
         assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
         draft_hash: StrictStr, recipe: dict[str, Any], document_id: str, expected_revision: NonNegativeInt,
