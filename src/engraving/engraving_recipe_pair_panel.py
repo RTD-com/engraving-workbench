@@ -1,16 +1,17 @@
-"""Review or carry over two offline recipes, with no project or file output."""
+"""Review two recipes and deliberately manage one inactive project draft, without writing files."""
 
 import json
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QPlainTextEdit, QPushButton, QTabWidget,
+    QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
 from .document import WorkbenchError
 from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES as MAX_INPUT_BYTES, load_pair_json
+from .engraving_recipe_pair_preset import PROJECT_DRAFT_NAME_LIMIT, project_draft_name
 from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
 from .pocket_l_perimeter import MODE as ORTHOGONAL_L_PERIMETER, PAIR_MODE as ORTHOGONAL_L_PERIMETER_PAIR
 from .pocket_rectangular_island import MODE, PAIR_MODE
@@ -61,6 +62,36 @@ def _preset_report_text(report):
             lines.append(prefix + f" [{issue['code']}]：{issue['message']}")
         if row["status"] == "ready_for_preview":
             lines.append(prefix + "当前原对象及参数已核对。")
+    return "\n".join(lines)
+
+
+_DRAFT_SOURCE_LABELS = {
+    "PROJECT_RECIPE_SOURCE_MISSING": "原对象缺失",
+    "PROJECT_RECIPE_SOURCE_CHANGED": "原几何已变化",
+    "PROJECT_RECIPE_SOURCE_HIDDEN": "原对象隐藏",
+    "PROJECT_RECIPE_SOURCE_LOCKED": "原对象锁定",
+    "PROJECT_RECIPE_SOURCE_ROLE_CHANGED": "原对象角色冲突",
+}
+
+
+def _project_draft_report_text(report):
+    draft = report["draft"]
+    if draft is None:
+        return "当前工程没有离线配方草稿。"
+    lines = [
+        f"名称：{json.dumps(draft['name'], ensure_ascii=False)}",
+        f"草稿 ID：{draft['id']}",
+        f"记录摘要：{draft['record_hash']}",
+        f"预设摘要：{draft['preset']['preset_hash']}",
+        "原对象可重绑，仍需另行核对交接。" if report["status"] == "ready_to_rebind" else "草稿已失效，不能重绑。",
+    ]
+    for row in report["source_issues"]:
+        code, entity = row["code"], row["entity_id"]
+        suffix = f" · 原对象 {_json(entity)}" if entity is not None else ""
+        lines.append(f"{_DRAFT_SOURCE_LABELS.get(code, '当前来源不可核对')} [{code}]{suffix}")
+    omitted = report["source_issue_count"] - len(report["source_issues"])
+    if omitted:
+        lines.append(f"另有 {omitted} 条原对象问题。")
     return "\n".join(lines)
 
 
@@ -256,15 +287,15 @@ def open_engraving_recipe_pair(window):
     commands = window.commands
     doc, guard = commands.document, commands.guard()
     drawing, selection_epoch = doc.drawing, doc.selection_epoch
-    widgets = window._command_form("两道离线配方复核（只读）")
+    widgets = window._command_form("两道离线配方复核（不自动写盘）")
     if widgets is None:
         return
     dialog, layout, _ = widgets
     dialog.setObjectName(_PREFIX + "Dialog")
     dialog.resize(790, 610)
     scope = _text(_PREFIX + "Scope",
-                  "同图并列一道沿线与一道清料：单矩形岛、双矩形岛、正交 L 岛，或正交 L 外框与单矩形岛。"
-                  "每道独立坐标系；不拼接、不保存、不导出，未验证可加工。")
+                  "同图并列一道沿线与一道支持的清料，每道独立坐标系。"
+                  "不拼接、不保存加工工序、不导出，未验证可加工。工程草稿须另行明确操作，不自动写盘。")
     layout.addWidget(scope)
     tabs = QTabWidget(objectName=_PREFIX + "Tabs")
     layout.addWidget(tabs, 1)
@@ -344,6 +375,73 @@ def open_engraving_recipe_pair(window):
     preset_layout.addLayout(preset_actions)
     preset_tab = tabs.addTab(preset_view, "配方预设")
 
+    draft_view = QWidget()
+    draft_layout = QVBoxLayout(draft_view)
+    draft_layout.addWidget(_text(_PREFIX + "DraftInstructions",
+        "先读取当前工程草稿。存入或替换前，先到「配方交接」核对当前两道配方，再手填名称。"
+        "这些操作只修改工程内存，可撤销；需用普通「保存」或「另存为」才写入文件。"))
+    draft_inspect = _button("DraftInspect", "读取工程草稿")
+    draft_layout.addWidget(draft_inspect, alignment=Qt.AlignmentFlag.AlignLeft)
+    draft_report = QPlainTextEdit(objectName=_PREFIX + "DraftReport", readOnly=True)
+    draft_report.setAccessibleName("当前工程草稿、原身份摘要和来源状态")
+    draft_layout.addWidget(draft_report, 1)
+    draft_name = QLineEdit(objectName=_PREFIX + "DraftName")
+    draft_name.setAccessibleName("要存入或替换的离线配方草稿名称")
+    draft_name.setPlaceholderText("手填草稿名称（不是文件路径）")
+    draft_name.setMaxLength(PROJECT_DRAFT_NAME_LIMIT)
+    draft_layout.addWidget(draft_name)
+    draft_status = _text(_PREFIX + "DraftStatus")
+    draft_layout.addWidget(draft_status)
+    draft_actions = QHBoxLayout()
+    draft_store = _button("DraftStore", "存入工程内存")
+    draft_replace = _button("DraftReplace", "准备替换草稿")
+    draft_remove = _button("DraftRemove", "准备移除草稿")
+    draft_rebind = _button("DraftRebind", "重新绑定草稿")
+    draft_load = _button("DraftLoad", "载入新交接（替换原文本）")
+    for item in (draft_store, draft_replace, draft_remove, draft_rebind, draft_load):
+        draft_actions.addWidget(item)
+    draft_actions.addStretch(1)
+    draft_layout.addLayout(draft_actions)
+    draft_confirmation = QHBoxLayout()
+    draft_confirm = _button("DraftConfirm", "确认更改")
+    draft_cancel = _button("DraftCancel", "取消更改")
+    draft_confirmation.addWidget(draft_confirm)
+    draft_confirmation.addWidget(draft_cancel)
+    draft_confirmation.addStretch(1)
+    draft_layout.addLayout(draft_confirmation)
+    draft_tab = tabs.addTab(draft_view, "工程配方草稿")
+    draft_seen = draft_pending = draft_rebound = None
+    draft_epoch = 0
+
+    def sync_draft(enabled):
+        active = enabled and tabs.currentIndex() == draft_tab
+        seen = draft_seen is not None
+        occupied = seen and draft_seen["draft"] is not None
+        try:
+            project_draft_name(draft_name.text())
+            named = True
+        except WorkbenchError:
+            named = False
+        change = draft_pending is not None
+        draft_name.setEnabled(active)
+        draft_inspect.setEnabled(active and not change)
+        draft_store.setEnabled(active and seen and not occupied and prepared is not None and named and not change)
+        draft_replace.setEnabled(active and occupied and prepared is not None and named and not change)
+        draft_remove.setEnabled(active and occupied and not change)
+        draft_rebind.setEnabled(active and occupied and draft_seen["status"] == "ready_to_rebind" and not change)
+        draft_load.setEnabled(active and draft_rebound is not None and not change)
+        for item in (draft_confirm, draft_cancel):
+            item.setVisible(change)
+            item.setEnabled(active and change)
+
+    def clear_draft():
+        nonlocal draft_seen, draft_pending, draft_rebound, draft_epoch
+        draft_epoch += 1
+        draft_seen = draft_pending = draft_rebound = None
+        draft_status.clear()
+        draft_report.clear()
+        sync_draft(False)
+
     def clear_eng():
         check_eng.setEnabled(False)
         eng_status.clear()
@@ -355,6 +453,7 @@ def open_engraving_recipe_pair(window):
         generation += 1
         prepared = rebound = None
         if isValid(dialog):
+            clear_draft()
             clear_eng()
             review.clear()
             tabs.setTabEnabled(1, False)
@@ -374,6 +473,7 @@ def open_engraving_recipe_pair(window):
             notice = "当前工程、修订或选区已变化。请关闭并重新打开此命令。"
             status.setText(notice)
             preset_status.setText(notice)
+            draft_status.setText(notice)
 
     def refresh():
         if isValid(dialog):
@@ -384,6 +484,7 @@ def open_engraving_recipe_pair(window):
             rebind_preset.setEnabled(enabled and bool(preset_input.toPlainText().strip()))
             load_rebound.setEnabled(enabled and rebound is not None)
             check_eng.setEnabled(enabled and prepared is not None and review.snapshot is not None)
+            sync_draft(enabled and current())
 
     def inspect_request():
         nonlocal prepared, running
@@ -506,21 +607,20 @@ def open_engraving_recipe_pair(window):
             running = False
             refresh()
 
-    def load_new_handoff():
+    def load_handoff(text, tab):
         nonlocal running
-        text = rebound
-        if running or text is None or not current() or tabs.currentIndex() != preset_tab:
+        if running or text is None or not current() or tabs.currentIndex() != tab:
             return
         running = True
         try:
             invalidate()
             ticket = generation, tab_epoch
-            if not current() or tabs.currentIndex() != preset_tab:
+            if not current() or tabs.currentIndex() != tab:
                 return
             # This explicitly replaces the handoff text; no auto-inspect or calculation.
             with QSignalBlocker(payload):
                 payload.setPlainText(text)
-            if ticket != (generation, tab_epoch) or not current() or tabs.currentIndex() != preset_tab:
+            if ticket != (generation, tab_epoch) or not current() or tabs.currentIndex() != tab:
                 return
             tabs.setCurrentIndex(0)
             if current() and tabs.currentIndex() == 0 and generation == ticket[0]:
@@ -530,13 +630,153 @@ def open_engraving_recipe_pair(window):
             running = False
             refresh()
 
+    def draft_ticket():
+        return generation, tab_epoch, draft_epoch
+
+    def still_draft(ticket):
+        return ticket == draft_ticket() and current() and tabs.currentIndex() == draft_tab
+
+    def match_draft_result(result):
+        return result["document_id"] == guard["document_id"] and result["revision"] == guard["expected_revision"]
+
+    def read_project_draft():
+        nonlocal draft_seen, running
+        if running or not still_draft(draft_ticket()) or not draft_inspect.isEnabled():
+            return
+        clear_draft()
+        ticket = draft_ticket()
+        running = True
+        refresh()
+        try:
+            result = commands.inspect_project_recipe_pair_draft(**guard)
+            if not still_draft(ticket):
+                return
+            if not match_draft_result(result):
+                raise WorkbenchError("STALE_DOCUMENT", "返回的草稿状态不属于当前工程修订。")
+            draft_seen = result
+            draft_report.setPlainText(_project_draft_report_text(result))
+            draft_status.setText("已读取工程当前记录，未改动、未试算或写盘。")
+        except WorkbenchError as error:
+            if still_draft(ticket):
+                draft_status.setText(f"未读取工程草稿 [{error.code}]：{error}")
+        finally:
+            running = False
+            refresh()
+
+    def project_draft_input_changed():
+        nonlocal draft_epoch, draft_pending, draft_rebound
+        draft_epoch += 1
+        draft_pending = draft_rebound = None
+        draft_status.clear()
+        if draft_seen is not None:
+            draft_report.setPlainText(_project_draft_report_text(draft_seen))
+        refresh()
+
+    def prepare_project_draft_change(mode):
+        nonlocal draft_pending, draft_rebound
+        button = draft_replace if mode == "replace" else draft_remove
+        if running or not still_draft(draft_ticket()) or not button.isEnabled():
+            return
+        draft_pending, draft_rebound = (mode, draft_seen), None
+        name = draft_seen["draft"]["name"]
+        intent = "替换" if mode == "replace" else "移除"
+        draft_confirm.setText(f"确认在内存{intent}")
+        draft_status.setText(f"待确认：{intent}已读取的草稿「{name}」。不会写盘。")
+        refresh()
+
+    def write_project_draft(mode):
+        nonlocal running
+        # Create has its own explicit button; changing an existing record is a
+        # distinct two-click action scoped to the exact previously read record.
+        ticket, seen, settings = draft_ticket(), draft_seen, prepared
+        if running or seen is None or not still_draft(ticket):
+            return
+        if mode == "store":
+            if not draft_store.isEnabled():
+                return
+        elif not draft_confirm.isEnabled() or not draft_pending or draft_pending[0] != mode or draft_pending[1] is not seen:
+            return
+        running = True
+        refresh()
+        try:
+            record = seen["draft"]
+            if mode == "remove":
+                result = commands.remove_project_recipe_pair_draft(record["id"], record["record_hash"], **guard)
+                action = "移除"
+            else:
+                name = draft_name.text()
+                captured = commands.capture_engraving_recipe_pair_preset(settings, **guard)
+                if not still_draft(ticket) or draft_seen is not seen or prepared is not settings:
+                    return
+                replace_guard = {"expected_draft_id": record["id"], "expected_record_hash": record["record_hash"]} if record else {}
+                result = commands.store_project_recipe_pair_draft(
+                    name, settings, captured["preset"]["preset_hash"], **guard, **replace_guard,
+                )
+                action = "替换" if mode == "replace" else "存入"
+            if result["changed"]:
+                # The normal Document notification has retired this form. An
+                # outcome may be shown, but never establish new live ownership.
+                if (isValid(window) and isValid(dialog) and window._operation_form is dialog and dialog.isVisible()
+                        and window.isVisible() and not dialog.isMinimized() and not window.isMinimized()
+                        and commands.document is doc and doc.drawing is not drawing
+                        and result["document_id"] == doc.id and result["revision"] == doc.revision
+                        and doc.revision == guard["expected_revision"] + 1):
+                    draft_status.setText(f"已在工程内存{action}草稿，未写盘。请用普通保存；继续复核请关闭并重开本窗口。")
+            elif still_draft(ticket):
+                project_draft_input_changed()
+                draft_status.setText("名称和声明未变化，未新增修改或写盘。")
+        except WorkbenchError as error:
+            if still_draft(ticket):
+                clear_draft()
+                draft_status.setText(f"未更改工程草稿 [{error.code}]：{error}。请重新读取。")
+        finally:
+            running = False
+            refresh()
+
+    def rebind_project_draft():
+        nonlocal draft_rebound, running
+        ticket, seen = draft_ticket(), draft_seen
+        if running or seen is None or not still_draft(ticket) or not draft_rebind.isEnabled():
+            return
+        draft_rebound = None
+        draft_report.setPlainText(_project_draft_report_text(seen))
+        running = True
+        refresh()
+        try:
+            record = seen["draft"]
+            result = commands.rebind_project_recipe_pair_draft(record["id"], record["record_hash"], **guard)
+            if not still_draft(ticket) or draft_seen is not seen:
+                return
+            if (not match_draft_result(result) or result["draft_id"] != record["id"]
+                    or result["record_hash"] != record["record_hash"]):
+                raise WorkbenchError("STALE_PROJECT_RECIPE_DRAFT", "重绑结果不属于当前已读取的草稿。")
+            draft_report.appendPlainText("\n" + _preset_report_text(result))
+            if result["status"] == "ready_for_preview":
+                draft_rebound = result["handoff_json"]
+                draft_status.setText("已重绑，尚未核对或试算。另点载入才替换交接文本。")
+            else:
+                draft_status.setText("未得到完整的新交接，尚未试算。")
+        except WorkbenchError as error:
+            if still_draft(ticket):
+                clear_draft()
+                draft_status.setText(f"未重绑工程草稿 [{error.code}]：{error}。请重新读取。")
+        finally:
+            running = False
+            refresh()
+
     def input_changed():
         invalidate()
         refresh()
 
-    def tab_changed(_):
-        nonlocal tab_epoch
+    def tab_changed(index):
+        nonlocal tab_epoch, draft_pending, draft_rebound
         tab_epoch += 1
+        if index != draft_tab and (draft_pending is not None or draft_rebound is not None):
+            draft_pending = draft_rebound = None
+            draft_status.setText("已离开草稿页。未确认或未载入的结果已清除。")
+            if draft_seen is not None:
+                draft_report.setPlainText(_project_draft_report_text(draft_seen))
+        sync_draft(owned() and not running and current())
 
     def compute():
         nonlocal running, prepared
@@ -619,7 +859,16 @@ def open_engraving_recipe_pair(window):
     tabs.currentChanged.connect(tab_changed)
     copy_preset.clicked.connect(copy_checked_preset)
     rebind_preset.clicked.connect(rebind_from_text)
-    load_rebound.clicked.connect(load_new_handoff)
+    load_rebound.clicked.connect(lambda: load_handoff(rebound, preset_tab))
+    draft_name.textChanged.connect(project_draft_input_changed)
+    draft_inspect.clicked.connect(read_project_draft)
+    draft_store.clicked.connect(lambda: write_project_draft("store"))
+    draft_replace.clicked.connect(lambda: prepare_project_draft_change("replace"))
+    draft_remove.clicked.connect(lambda: prepare_project_draft_change("remove"))
+    draft_confirm.clicked.connect(lambda: write_project_draft(draft_pending[0]) if draft_pending else None)
+    draft_cancel.clicked.connect(project_draft_input_changed)
+    draft_rebind.clicked.connect(rebind_project_draft)
+    draft_load.clicked.connect(lambda: load_handoff(draft_rebound, draft_tab) if draft_load.isEnabled() else None)
     inspect.clicked.connect(inspect_request)
     calculate.clicked.connect(compute)
     check_eng.clicked.connect(diagnose_eng)

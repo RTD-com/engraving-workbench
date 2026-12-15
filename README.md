@@ -138,7 +138,7 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 [S21：二维工序启停和过期保护](docs/s21-cam-operation-state.md)可明确启用或停用已保存工序、撤销及重排。旧依赖未知或关联对象发生变化时，先核对并确认重算；统一刀路不会静默跳过不合格工序。 [S21 浮雕配方存档](docs/s21-saved-relief.md)可在桌面预览后选「保存为浮雕工序」，或通过 Commands/MCP 确认同一配方。到「查看保存的工序…」分页核对或明确重算；确认只修改工程内存，不自动写盘。
 
-[S21：工程内离线配方草稿](docs/s21-project-recipe-pair-draft.md)可用 Commands/MCP 明确存入、替换或移除一份具名的两道预设。只保存设置与原对象指纹，不增加加工工序、不自动写盘；重开必须以原 ID 显式重新绑定并另行复核。
+[S21：工程内离线配方草稿](docs/s21-project-recipe-pair-draft.md)可用 Commands/MCP 明确存入、替换或移除一份具名的两道预设。桌面可从「加工 → 两道离线配方复核… → 工程配方草稿」[读取、存入或确认替换／移除](docs/s21-project-recipe-pair-draft.md#在原两道配方窗口使用)。只保存设置与原对象指纹，不增加加工工序、不自动写盘；重开后明确重绑并载入，再另行核对与试算。
 
 [S22：已存浮雕的逐层样点复核](docs/s22-relief-playback.md)可在「加工 → 浮雕分层播放…」按明确毫米间距播放、跳层及定位样点对应动作；Commands/MCP 共用同一帧数据。不代表连续覆盖、实物去料或设备安全。
 
