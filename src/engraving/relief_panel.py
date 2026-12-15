@@ -215,6 +215,26 @@ def open_relief_preview(window, *, section=False, export=False, measure=False, l
     button = QPushButton("计算等高线" if level else "量测网格" if measure else "计算剖面" if section else "计算高度预览")
     button.clicked.connect(render)
     layout.addWidget(button)
+    if level:
+        def save_level():
+            try:
+                scale = options()
+                z = float(level_field.text())
+                target, _ = QFileDialog.getSaveFileName(dialog, "将等高线投影到 XY，另存 R12 DXF",
+                                                        str(window.workspace), "R12 DXF (*.dxf)",
+                                                        options=QFileDialog.Option.DontConfirmOverwrite)
+                if not target:
+                    return
+                result = window.commands.relief_export_level_dxf(path, target, **scale, level_z_mm=z)
+                preview.clear()
+                summary.setText(f"Z = {result['level_z_mm']:.8g} mm：已导出 {result['path_count']} 条二维路径"
+                                f"（{result['closed_count']} 个闭环）。DXF 位于 XY 平面，请以毫米导入。")
+            except (ValueError, WorkbenchError) as exc:
+                summary.setText(str(exc))
+
+        dxf = QPushButton("导出二维 DXF")
+        dxf.clicked.connect(save_level)
+        layout.addWidget(dxf)
     if export:
         def save_obj():
             try:
