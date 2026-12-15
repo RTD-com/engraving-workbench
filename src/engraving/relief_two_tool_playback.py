@@ -81,6 +81,14 @@ class TwoToolPlaybackSnapshot:
         return self.identity() | {"phases": [phase.summary() for phase in self.phases]}
 
     def page(self, phase, frame_index, offset, limit):
+        return self._frame_report(phase, frame_index, offset, limit)
+
+    def require_frozen_page(self, page, phase, frame_index, offset, limit):
+        """Recheck a page projection before painting; no paths or points are recomputed."""
+        if type(page) is not dict or page != self._frame_report(phase, frame_index, offset, limit):
+            raise WorkbenchError("PREVIEW_MISMATCH", "双刀样点页与本次冻结的阶段、名义 Z 或动作来源不符。")
+
+    def _frame_report(self, phase, frame_index, offset, limit):
         selected = self.phases[relief_two_tools.PHASES.index(phase)]
         if frame_index >= len(selected.frames) or offset > len(self.points_work_mm):
             raise WorkbenchError("INVALID_ARGUMENT", "帧序号或点偏移超出所选独立阶段。")

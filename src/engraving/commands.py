@@ -1349,7 +1349,8 @@ class Commands:
         return summary
 
     def _relief_playback_two_tools_snapshot(
-            self, operation_id: str, spec: dict, document_id: str, expected_revision: int
+            self, operation_id: str, spec: dict, document_id: str, expected_revision: int, *,
+            reviewed: relief_job.SavedTwoToolReliefSnapshot | None = None
     ) -> relief_two_tool_playback.TwoToolPlaybackSnapshot:
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
@@ -1364,7 +1365,8 @@ class Commands:
         stock_id, material_id, declarations = relief_two_tools.parameters(info["parameters"])
         rough_setup, _ = declarations[0]
         relief_playback.explicit_point_domain(points, rough_setup["bounds_work_mm"])
-        saved = self._read_saved_two_tool_relief(operation_id, document_id, expected_revision)
+        saved = reviewed if reviewed is not None else self._read_saved_two_tool_relief(
+            operation_id, document_id, expected_revision)
         if (not isinstance(saved, relief_job.SavedTwoToolReliefSnapshot)
                 or saved.operation_id != operation.id or not isinstance(saved.preview, relief_two_tools.TwoToolPreview)
                 or (saved.preview.stock_id, saved.preview.material_id) != (stock_id, material_id)
@@ -1372,8 +1374,11 @@ class Commands:
                 or saved.plan_hash != relief_job.saved_plan_identity(operation, saved.preview.plan_hash,
                                                                     relief_job.TWO_TOOL_SAVED_SCOPE)):
             raise WorkbenchError("PREVIEW_MISMATCH", "双刀播放摘要不属于同一已存复核项。")
-        # The saved read has already checked full S19/S20 digests. This
-        # boundary also checks the actual operand keys against the S21 row.
+        # Desktop may reuse only this exact native read, rechecking its
+        # immutable two-phase evidence without solving its paths again.
+        if reviewed is not None:
+            relief_two_tools.require_native_binding(saved.preview, grid, info["parameters"], document_id,
+                                                    expected_revision)
         for phase, (setup, stage) in zip(saved.preview.phases, declarations, strict=True):
             source = phase.snapshot.source
             if ((source.document_id, source.revision, source.grid_id) != (document_id, expected_revision, grid.id)

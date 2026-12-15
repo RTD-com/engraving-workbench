@@ -15,6 +15,7 @@ from .cam_operation_panel import operation_status_text
 from .document import TwoToolReliefOperation, WorkbenchError
 from .relief_finishing_panel import _FIELDS, _settings, _strict_mm, _text
 from .relief_process_panel import ProcessReview, _SAVED_REASONS, _button, _labelled, _ownership
+from .relief_two_tool_probe_panel import TwoToolProbePanel
 
 MENU_TITLE = "浮雕双刀独立试算…"
 DIALOG_TITLE = "浮雕双刀独立试算（只读）"
@@ -446,8 +447,14 @@ def open_saved_two_tool_relief(window, row, guard):
     status, error = _text(f"{_PREFIX}SavedStatus", initial), _text("error")
     layout.addWidget(status)
     current, active = _window_guard(window, dialog, doc, drawing, guard)
-    results = _TwoPhaseReview(active)
-    layout.addWidget(results, 1)
+    tabs = QTabWidget(objectName=f"{_PREFIX}SavedTabs")
+    results = _TwoPhaseReview(lambda: active() and tabs.currentIndex() == 0)
+    probes = TwoToolProbePanel(commands, guard, lambda saved: active() and tabs.currentIndex() == 1
+                               and results.saved is saved, tabs)
+    tabs.addTab(results, "独立动作对照")
+    tabs.addTab(probes, "同点独立名义对照")
+    tabs.setTabEnabled(1, False)
+    layout.addWidget(tabs, 1)
     layout.addWidget(error)
     buttons = _close_buttons(dialog, layout)
     load = _button(buttons, f"{_PREFIX}LoadSaved", "读取已存双刀复核")
@@ -470,6 +477,7 @@ def open_saved_two_tool_relief(window, row, guard):
         generation += 1
         pending = None
         results.clear()
+        bind_probes(None)
         status.setText(initial)
         error.clear()
         sync()
@@ -523,6 +531,8 @@ def open_saved_two_tool_relief(window, row, guard):
                     raise WorkbenchError("PREVIEW_MISMATCH", "已存读取摘要不属于当前所选双刀复核项。")
                 if owns():
                     results.bind(saved.preview, saved=saved)
+                if owns() and results.saved is saved:
+                    bind_probes(saved)
         except WorkbenchError as issue:
             if owns():
                 clear()
@@ -563,7 +573,18 @@ def open_saved_two_tool_relief(window, row, guard):
             window.status.setText("已更新原双刀复核项，可撤销；请另行保存工程文件。" if result["changed"]
                                   else "原双刀复核项无变化，不需要更新。")
 
-    _ownership(window, dialog, clear, results.review, status, error, load, recalc, apply, *results.owned_widgets())
+    def bind_probes(saved):
+        probes.bind(saved)
+        tabs.setTabEnabled(1, saved is not None)
+
+    def tab_changed(index):
+        probes.retire()
+        if index != 0:
+            results.deselect_phase()
+
+    _ownership(window, dialog, clear, results.review, status, error, load, recalc, apply, tabs,
+               *results.owned_widgets(), *probes.controls())
+    tabs.currentChanged.connect(tab_changed)
     load.clicked.connect(lambda: load_view(False))
     recalc.clicked.connect(lambda: load_view(True))
     apply.clicked.connect(confirm)
