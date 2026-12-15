@@ -2,12 +2,14 @@
 
 from dataclasses import dataclass
 from fractions import Fraction
+from hashlib import sha256
 import json
 from math import ceil, floor, inf, nextafter
 from struct import Struct
 from typing import Literal
 
 from . import machining_setup
+from .cam import canonical_digest
 from .document import WorkbenchError
 from .geometry import number, point
 from .height_grid import DESIGN_Z, HeightGrid
@@ -78,6 +80,25 @@ class ReliefSnapshot:
             report.update(boundary_verification="orthogonal_l_conservative_sweep_square",
                           both_outer_arms_scanned=True, machine_ready=False)
         return report
+
+
+def boundary_identity(params):
+    fields = {key: params[key] for key in ("bounds_work_mm", "frame")}
+    prefix = "rect:"
+    if "corner_cutout_work_mm" in params:
+        fields["corner_cutout_work_mm"] = params["corner_cutout_work_mm"]
+        prefix = "l-corner:"
+    return prefix + canonical_digest(fields)
+
+
+def plan_identity(document_id, revision, grid, scope, boundary_id, params, steps):
+    """Seal native grid samples, exact request context and actual typed actions."""
+    context = {"schema_version": 1, "scope": scope, "units": "mm", "document_id": document_id,
+               "revision": revision, "grid_id": grid.id, "boundary_id": boundary_id, "parameters": params}
+    return canonical_digest({
+        "context": context, "grid": grid.summary(), "elevations_sha256": sha256(grid.elevations).hexdigest(),
+        "steps": [step.report(i, grid.id, boundary_id) for i, step in enumerate(steps)],
+    })
 
 
 def _bounded(value):

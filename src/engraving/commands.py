@@ -480,9 +480,23 @@ class Commands:
                                             limit: int = 50, plan_hash: str | None = None) -> dict:
         """Independently switch to one explicitly declared L domain; still offline and read-only."""
         def snapshot(grid_id, spec, document_id, expected_revision):
-            return self._relief_finishing_snapshot(grid_id, spec, document_id, expected_revision,
-                                                   _use_l_boundary=True, corner_cutout_work_mm=corner_cutout_work_mm)
+            return self._relief_finishing_l_snapshot(grid_id, spec, corner_cutout_work_mm, document_id, expected_revision)
         return self._page_relief_finishing(snapshot, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash)
+
+    def _relief_finishing_l_snapshot(self, grid_id, spec, corner_cutout_work_mm, document_id, expected_revision):
+        """Sealed standalone L plan shared by desktop and registered pagination."""
+        return self._relief_finishing_snapshot(grid_id, spec, document_id, expected_revision,
+                                               _use_l_boundary=True, corner_cutout_work_mm=corner_cutout_work_mm)
+
+    def _require_relief_l_view_plan(self, snapshot, document_id, expected_revision):
+        """Verify provenance of the frozen actions without generating them again."""
+        doc = self._write_guard(document_id, expected_revision)
+        grid = self._height_grid(doc, snapshot.grid_id)
+        expected = relief_finishing.plan_identity(doc.id, doc.revision, grid, snapshot.scope, snapshot.boundary_id,
+                                                   snapshot.parameters, snapshot.steps)
+        if snapshot.plan_hash != expected:
+            raise WorkbenchError("PREVIEW_MISMATCH", "L 加工域的原生网格或实际切线不符合当前预览摘要。")
+        self._write_guard(document_id, expected_revision)
 
     def _page_relief_finishing(self, solve, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash):
         self._write_guard(document_id, expected_revision)
@@ -513,23 +527,16 @@ class Commands:
         grid = self._height_grid(doc, grid_id)
         drawing = doc.drawing
         params = relief_finishing.parameters(spec)
-        geometry = {"bounds_work_mm": params["bounds_work_mm"], "frame": params["frame"]}
         if not _use_l_boundary:
-            scope, prefix = relief_finishing.SCOPE, "rect:"
+            scope = relief_finishing.SCOPE
             steps = relief_finishing.generate(grid, params)
         else:
             corner = relief_finishing.corner_parameters(params, corner_cutout_work_mm)
-            scope, prefix = relief_finishing.L_SCOPE, "l-corner:"
+            scope = relief_finishing.L_SCOPE
             steps = relief_finishing.generate_l_boundary(grid, params, corner)
-            params["corner_cutout_work_mm"] = geometry["corner_cutout_work_mm"] = corner
-        boundary_id = prefix + cam.canonical_digest(geometry)
-        context = {"schema_version": 1, "scope": scope, "units": "mm",
-                   "document_id": doc.id, "revision": doc.revision, "grid_id": grid.id,
-                   "boundary_id": boundary_id, "parameters": params}
-        digest = cam.canonical_digest({
-            "context": context, "grid": grid.summary(), "elevations_sha256": sha256(grid.elevations).hexdigest(),
-            "steps": [step.report(i, grid.id, boundary_id) for i, step in enumerate(steps)],
-        })
+            params["corner_cutout_work_mm"] = corner
+        boundary_id = relief_finishing.boundary_identity(params)
+        digest = relief_finishing.plan_identity(doc.id, doc.revision, grid, scope, boundary_id, params, steps)
         cuts = tuple(step for step in steps if step.motion == "cut")
         current = self._write_guard(document_id, expected_revision)
         if _use_l_boundary and (current is not doc or current.drawing is not drawing):
