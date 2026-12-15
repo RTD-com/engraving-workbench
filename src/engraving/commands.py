@@ -72,6 +72,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
     "inspect_eng_write_preflight", "read_eng_write_preflight_steps", "inspect_engraving_recipe_pair_eng_requirements",
     "inspect_relief_playback", "read_relief_playback_frame", "inspect_planar_playback", "read_planar_playback_frame",
+    "inspect_planar_playback_cells",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
@@ -712,20 +713,32 @@ class Commands:
             raise WorkbenchError("INVALID_ARGUMENT", "帧序号或点偏移超出此播放模型。")
         return snapshot.page(frame_index, offset, limit)
 
-    def _planar_playback_snapshot(self, operation_id: str, spec: dict, document_id: str,
-                                  expected_revision: int) -> planar_playback.PlanarPlaybackSnapshot:
+    def _saved_planar_playback_source(self, operation_id: str, document_id: str,
+                                      expected_revision: int) -> planar_playback.Source:
+        """Share the saved S14 membership, S13 and S21 guards for both S22 readers."""
         doc = self._write_guard(document_id, expected_revision)
-        spacing = relief_playback.parameters(spec, error_code="INVALID_PLANAR_PLAYBACK_SETUP")
-        saved = doc.drawing.cam_operations
+        drawing = doc.drawing
         model, context = self._offline_toolpath_model([operation_id], document_id, expected_revision)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "已存二维工序复核期间图纸已变化。")
+        if (len(model.operations) != 1 or model.operations[0].operation_id != operation_id
+                or context.get("document_id") != document_id or context.get("revision") != expected_revision):
+            raise WorkbenchError("PREVIEW_MISMATCH", "统一刀路不属于当前选择的已存二维工序。")
         operation, = model.operations
-        self._write_guard(document_id, expected_revision)
-        entry = next(row for row in saved if row.id == operation.operation_id)
+        entry = next((row for row in drawing.cam_operations if row.id == operation_id), None)
+        if not isinstance(entry, CamOperation) or entry.machining_setup_json is None:
+            raise WorkbenchError("TOOLPATH_SETUP_REQUIRED", "已存二维工序没有当前声明的 S13 工件及刀具。")
         stock = json.loads(entry.machining_setup_json)["stock"]
         safe = json.loads(entry.settings_json)["safety_z_mm"]
-        source = planar_playback.Source(context["document_id"], context["revision"], context["model_hash"],
-                                        operation, stock["stock_id"], tuple(stock["bounds_work_mm"]),
-                                        stock["thickness_mm"], safe)
+        return planar_playback.Source(document_id, expected_revision, context["model_hash"],
+                                      operation, stock["stock_id"], tuple(stock["bounds_work_mm"]),
+                                      stock["thickness_mm"], safe)
+
+    def _planar_playback_snapshot(self, operation_id: str, spec: dict, document_id: str,
+                                  expected_revision: int) -> planar_playback.PlanarPlaybackSnapshot:
+        self._write_guard(document_id, expected_revision)
+        spacing = relief_playback.parameters(spec, error_code="INVALID_PLANAR_PLAYBACK_SETUP")
+        source = self._saved_planar_playback_source(operation_id, document_id, expected_revision)
         playback = planar_playback.build(source, spacing)
         self._write_guard(document_id, expected_revision)
         return playback
@@ -733,6 +746,38 @@ class Commands:
     def inspect_planar_playback(self, operation_id: str, spec: dict, document_id: str,
                                expected_revision: int) -> dict:
         return self._planar_playback_snapshot(operation_id, spec, document_id, expected_revision).summary()
+
+    def inspect_planar_playback_cells(
+        self, operation_id: str, model_hash: str, cells_work_xy_mm: list[list[float]],
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Whole-cell evidence for one current, enabled, saved straight planar path."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if (type(operation_id) is not str or not 1 <= len(operation_id) <= 128
+                or type(model_hash) is not str or len(model_hash) != 64
+                or any(c not in "0123456789abcdef" for c in model_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供一个已存工序 ID 和当前单工序的 S14 模型摘要。")
+        cells = planar_playback.probe_cells(cells_work_xy_mm)
+        source = self._saved_planar_playback_source(operation_id, document_id, expected_revision)
+        if source.model_hash != model_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "工序、版本或路径已变化，请重新读取此单工序的 S14 模型摘要。")
+        evidence = planar_playback.probe_saved_cells(source, cells)
+        operation = source.operation
+        if self._offline_toolpath_hash(toolpath_model.Toolpath((operation,)), document_id, expected_revision) != model_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "已存二维工序的实际 S14 动作与当前模型摘要不符。")
+        result = {
+            "scope": planar_playback.SAVED_CELL_SCOPE, "schema_version": 1, "units": "mm",
+            "document_id": document_id, "revision": expected_revision, "operation_id": operation_id,
+            "source_model_hash": model_hash, "source": operation.source.as_dict(), "tool": operation.tool.as_dict(),
+            "frame": operation.frame.as_dict(), "stock": source.stock(), "safety_z_mm": source.safety_z_mm,
+            "model": "single_cut_closed_flat_end_capsule", "coverage_verified": False,
+            "physical_verified": False, "machine_ready": False, **evidence,
+        }
+        digest = cam.canonical_digest(result)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "已存工序整格复核期间图纸已变化，不返回任何结果。")
+        return result | {"cell_probe_hash": digest}
 
     def read_planar_playback_frame(self, operation_id: str, spec: dict, frame_index: int, playback_hash: str,
                                   document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50) -> dict:
@@ -3848,15 +3893,18 @@ class Commands:
         records = ((op.id, op.entity_ids, setup, cam.preview(entities, params))
                    for op, entities, setup, params in entries)
         model = toolpath_preview.from_previews(records)
-        content = model.to_json()
-        encoded = content.encode("utf-8")
-        if len(encoded) > toolpath_model.MAX_JSON_BYTES:
-            raise WorkbenchError("TOOLPATH_LIMIT", "统一模型超过 16 MiB，请减少工序。")
-        model_hash = cam.canonical_digest({"document_id": doc.id, "revision": doc.revision,
-                                           "content_sha256": sha256(encoded).hexdigest()})
+        model_hash = self._offline_toolpath_hash(model, doc.id, doc.revision)
         request = {"document_id": doc.id, "revision": doc.revision, "model_hash": model_hash,
                    "scope": toolpath_model.SCOPE, "units": "mm", "schema_version": toolpath_model.VERSION}
         return model, request
+
+    @staticmethod
+    def _offline_toolpath_hash(model, document_id, revision):
+        encoded = model.to_json().encode("utf-8")
+        if len(encoded) > toolpath_model.MAX_JSON_BYTES:
+            raise WorkbenchError("TOOLPATH_LIMIT", "统一模型超过 16 MiB，请减少工序。")
+        return cam.canonical_digest({"document_id": document_id, "revision": revision,
+                                     "content_sha256": sha256(encoded).hexdigest()})
 
     def inspect_toolpath_model(self, operation_ids: list[str], document_id: str, expected_revision: int) -> dict:
         model, context = self._offline_toolpath_model(operation_ids, document_id, expected_revision)

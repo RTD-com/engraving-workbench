@@ -667,6 +667,16 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision)
 
     @server.strict_tool
+    def inspect_planar_playback_cells(
+        operation_id: DraftingId, model_hash: StrictStr,
+        cells_work_xy_mm: Annotated[list[WorkCellBounds], Field(min_length=1, max_length=MAX_PROBE_CELLS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """逐格复核一道有效已存直线工序；只有同一真实切线的平底刀名义足迹能包住整格才有证据。"""
+        return call("inspect_planar_playback_cells", operation_id=operation_id, model_hash=model_hash,
+                    cells_work_xy_mm=cells_work_xy_mm, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def read_planar_playback_frame(
         operation_id: StrictStr, spec: dict[str, Any], frame_index: NonNegativeInt, playback_hash: StrictStr,
         document_id: StrictStr, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,

@@ -9,6 +9,7 @@ from .arc_point_sweep import ArcSweep
 from .document import WorkbenchError
 
 SCOPE = "offline_saved_planar_point_playback"
+SAVED_CELL_SCOPE = "offline_saved_planar_cell_probe"
 MAX_LAYERS = shared._MAX_LAYER_FRAMES
 MAX_PROBE_POINTS = 64
 MAX_PROBE_CELLS = 32
@@ -96,7 +97,7 @@ def _reject(source, index, step, reason, code="INVALID_PLANAR_PLAYBACK_PATH"):
                                      f" · 工件 XYZ {(a, b)}：{reason}", location, reason)
 
 
-def _validate(source, allowance, bottom, safe, *, source_kind="computed_offline_preview"):
+def _validate(source, allowance, bottom, safe, *, source_kind="computed_offline_preview", straight_only=False):
     """Validate all actions before returning any frame, including frame zero."""
     if not 1 <= len(source.steps) <= toolpath_model.MAX_STEPS:
         _reject(source, None, None, "保存动作数无效。" if source_kind == "computed_offline_preview" else "试算动作数无效。")
@@ -136,6 +137,9 @@ def _validate(source, allowance, bottom, safe, *, source_kind="computed_offline_
         kind = step.motion
         if step.arc is not None and kind != "cut":
             _reject(source, index, step, "圆弧只可用于已证实的定深切削。")
+        if step.arc is not None and straight_only:
+            _reject(source, index, step, "已存工序的整格复核仅支持真实定深直线，不用弦替代真圆弧。",
+                    "UNSUPPORTED_PLANAR_CELL_MOTION")
         if kind == "connect":
             if state != "ready" or not a[2] == b[2] == safe or a[:2] == b[:2]:
                 _reject(source, index, step, "空移须是声明虚拟安全平面上的 XY 横移。")
@@ -317,8 +321,16 @@ def probe_cells(raw):
 
 
 def probe_recipe_cells(source: Source, cells):
+    return _probe_cut_cells(source, cells, saved=False)
+
+
+def probe_saved_cells(source: Source, cells):
+    return _probe_cut_cells(source, cells, saved=True)
+
+
+def _probe_cut_cells(source: Source, cells, *, saved: bool):
     """Prove a closed workpiece rectangle lies in one exact finite cut capsule."""
-    bounds, radius, bottom, safe = _setup(source, saved=False)
+    bounds, radius, bottom, safe = _setup(source, saved=saved)
     left, low, right, high = bounds
     corners = []
     for index, cell in enumerate(cells):
@@ -327,7 +339,8 @@ def probe_recipe_cells(source: Source, cells):
             raise WorkbenchError("PLANAR_PROBE_OUTSIDE_STOCK", f"第 {index+1} 格不完全在声明的毛坯边界内。")
         corners.append(((x0, y0), (x0, y1), (x1, y0), (x1, y1)))
 
-    layers = _validate(source, _allowance(bounds, radius), bottom, safe, source_kind=toolpath_model.OFFLINE_RECIPE_SOURCE)
+    source_kind = "computed_offline_preview" if saved else toolpath_model.OFFLINE_RECIPE_SOURCE
+    layers = _validate(source, _allowance(bounds, radius), bottom, safe, source_kind=source_kind, straight_only=saved)
     cuts = []
     for layer in layers:
         straight = []
