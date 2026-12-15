@@ -105,9 +105,12 @@ def from_source(source, stage, grid, doc_id, revision, setup):
     if process.plan_hash != relief_process.plan_identity(source, process.stages, process.steps):
         raise WorkbenchError("PREVIEW_MISMATCH", "该阶段的独立粗精动作与冻结摘要不一致。")
     # The legacy single-stage confirmation token is never returned here.
-    digest = cam.canonical_digest({"schema_version": 1, "scope": SCOPE, "phase": stage.kind,
-                                   "single_stage_digest": process.plan_hash})
-    return Phase(process, digest)
+    return Phase(process, phase_identity(process))
+
+
+def phase_identity(process):
+    return cam.canonical_digest({"schema_version": 1, "scope": SCOPE, "phase": process.stages[0].stage.kind,
+                                 "single_stage_digest": process.plan_hash})
 
 
 def assemble(stock_id, material_id, rough, finish):

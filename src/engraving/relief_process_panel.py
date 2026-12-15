@@ -42,6 +42,7 @@ def _xyz(values):
 
 class ProcessReview(QWidget):
     keepout_invalidated = Signal()
+    page_rejected = Signal(str)
 
     def __init__(self, is_current):
         super().__init__(objectName="reliefProcessReview")
@@ -167,7 +168,14 @@ class ProcessReview(QWidget):
     def _current_page(self, snapshot, offset):
         self._generation += 1
         generation = self._generation
-        page = snapshot.page(offset, PAGE_SIZE)
+        try:
+            page = snapshot.page(offset, PAGE_SIZE)
+        except WorkbenchError as issue:
+            if (isValid(self) and generation == self._generation
+                    and self.snapshot is snapshot and self._is_current()):
+                self.clear()
+                self.page_rejected.emit(f"{issue.code}：{issue}")
+            return None
         if (not isValid(self) or generation != self._generation
                 or self.snapshot is not snapshot or not self._is_current()):
             return None
@@ -303,8 +311,8 @@ class ProcessReview(QWidget):
         self.table.scrollToItem(self.table.item(row, 0))
 
 
-def _labelled(row, field_name, caption_text):
-    entry = QLineEdit(objectName=f"reliefProcess{field_name}")
+def _labelled(row, field_name, caption_text, *, prefix="reliefProcess"):
+    entry = QLineEdit(objectName=f"{prefix}{field_name}")
     caption = QLabel(caption_text)
     caption.setBuddy(entry)
     entry.setAccessibleName(caption_text)

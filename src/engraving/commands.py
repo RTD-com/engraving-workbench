@@ -624,6 +624,20 @@ class Commands:
             raise WorkbenchError("PREVIEW_MISMATCH", "后页必须使用本次双刀复核组摘要。")
         if plan_hash is not None:
             self._require_relief_hash(plan_hash)
+        snapshot = self._relief_two_tool_snapshot(grid_id, spec, document_id, expected_revision)
+        if plan_hash is not None and plan_hash != snapshot.plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "双刀复核组、设置或实际阶段已变化，请重新读首屏。")
+        if offset > len(snapshot.phases[relief_two_tools.PHASES.index(phase)].snapshot.steps):
+            raise WorkbenchError("INVALID_ARGUMENT", "分页偏移超过所选独立阶段的动作总数。")
+        page = snapshot.page(phase, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "双刀独立试算分页期间原工程已变化。")
+        return page
+
+    def _relief_two_tool_snapshot(self, grid_id, spec, document_id, expected_revision):
+        """Build both verified operands once; the desktop only pages this immutable group."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
         try:
             relief_job.require_grid_id(grid_id)
         except ValueError as error:
@@ -640,14 +654,9 @@ class Commands:
             if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
                 raise WorkbenchError("STALE_DOCUMENT", "双刀独立试算期间原工程已变化。")
         snapshot = relief_two_tools.assemble(stock, material, *plans)
-        if plan_hash is not None and plan_hash != snapshot.plan_hash:
-            raise WorkbenchError("PREVIEW_MISMATCH", "双刀复核组、设置或实际阶段已变化，请重新读首屏。")
-        if offset > len(snapshot.phases[relief_two_tools.PHASES.index(phase)].snapshot.steps):
-            raise WorkbenchError("INVALID_ARGUMENT", "分页偏移超过所选独立阶段的动作总数。")
-        page = snapshot.page(phase, offset, limit)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
-            raise WorkbenchError("STALE_DOCUMENT", "双刀独立试算分页期间原工程已变化。")
-        return page
+            raise WorkbenchError("STALE_DOCUMENT", "双刀独立试算封存期间原工程已变化。")
+        return snapshot
 
     def preview_relief_process_l_boundary(self, grid_id: str, spec: dict, corner_cutout_work_mm: list[float],
                                           document_id: str, expected_revision: int, *, offset: int = 0,
