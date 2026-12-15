@@ -4694,15 +4694,24 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         engraving_recipe_pair_preset.project_plan_name(name)
-        plan = self._require_project_mixed_pair(drawing, plan_id, record_hash, name=name)
+        self._require_project_mixed_pair(drawing, plan_id, record_hash, name=name)
         if not engraving_recipe_pair_preset.valid_record_hash(review_hash):
             raise WorkbenchError("INVALID_ARGUMENT", "须提供当前完整混合方案的实算复核摘要。")
         queries = mixed_recipe_pair_probe.requests(lanes)
         frozen = self._project_mixed_recipe_pair_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
-        # Same complete, ordered batch and current actual lane hashes as the S21 reader.
-        self._page_project_mixed_recipe_pair_plan(frozen, 0, 0, 1, review_hash)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "两道样点复核期间原工程已变化，不返回部分样点。")
+        return self._probe_project_mixed_recipe_pair_snapshot(frozen, queries, review_hash)
+
+    def _probe_project_mixed_recipe_pair_snapshot(self, frozen, queries, review_hash):
+        """Desktop and MCP judge the same already verified two-lane snapshot."""
+        _, summary = frozen
+        document_id, expected_revision = summary["document_id"], summary["revision"]
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        plan = self._require_project_mixed_pair(drawing, summary["plan_id"], summary["record_hash"], name=summary["name"])
+        # Same complete, ordered batch and current actual lane hashes as the S21 reader.
+        self._page_project_mixed_recipe_pair_plan(frozen, 0, 0, 1, review_hash)
         result = mixed_recipe_pair_probe.inspect(plan, frozen, queries, document_id, expected_revision, review_hash)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "两道样点复核期间原工程已变化，不返回部分样点。")

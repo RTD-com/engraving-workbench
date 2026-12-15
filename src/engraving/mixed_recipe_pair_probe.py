@@ -9,7 +9,8 @@ from .document import WorkbenchError
 SCOPE = "offline_project_mixed_recipe_pair_point_probe"
 MAX_POINTS_PER_LANE = 16
 MAX_REPORT_BYTES = 256 * 1024
-_LANE_FIELDS = {"operation_index", "operation_id", "model_hash", "entity_ids", "frame", "points_work_xy_mm"}
+LANE_IDENTITY_FIELDS = ("operation_index", "operation_id", "model_hash", "entity_ids", "frame")
+_LANE_FIELDS = {*LANE_IDENTITY_FIELDS, "points_work_xy_mm"}
 _FRAME_FIELDS = {"frame_id", "origin_drawing_xy_mm", "xy_axes", "z_zero"}
 _INDEX_FIELDS = ("first_contact_action_index", "last_lowering_action_index")
 
@@ -124,7 +125,7 @@ def inspect(plan, frozen, lanes, document_id, revision, review_hash):
     output_lanes = []
     for lane, source, report, prepared in probes:
         result = prepared.evaluate()
-        entry = {key: lane[key] for key in ("operation_index", "operation_id", "model_hash", "entity_ids", "frame")}
+        entry = {key: lane[key] for key in LANE_IDENTITY_FIELDS}
         entry |= {
             "kind": report["kind"], "source": report["source"], "stock": source.stock(), "tool": report["tool"],
             "safety_z_mm": source.safety_z_mm, "point_count": len(prepared.points),

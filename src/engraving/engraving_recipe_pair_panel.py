@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 import json
 
-from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QStackedWidget, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -14,6 +14,7 @@ from . import mixed_recipe_pair_plan
 from .document import WorkbenchError
 from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES as MAX_INPUT_BYTES, load_pair_json
 from .engraving_recipe_pair_builder import PairRecipeBuilder
+from .mixed_recipe_pair_probe_panel import MixedRecipePairProbePanel
 from .engraving_recipe_pair_preset import (
     PROJECT_DRAFT_NAME_LIMIT, PROJECT_PLAN_SCOPE, check_project_plan_trial, project_draft_name, project_plan_name,
     valid_record_hash,
@@ -411,9 +412,21 @@ class _SavedPairPlan(QWidget):
         page = commands._page_project_mixed_recipe_pair_plan if mixed else commands._page_project_recipe_pair_plan
         self.result = _PairReview(self._can_browse, page, prefix=prefix,
                                   digest_key="review_hash", digest_label="本次复算摘要")
+        self.result_tabs = self.probe = None
+        self.result_view = self.result
         self.back = _button("Back", "返回工程方案记录（清除本次动作）", prefix=prefix)
-        self.result.layout().addWidget(self.back, alignment=Qt.AlignmentFlag.AlignLeft)
-        self.stack.addWidget(self.result)
+        if mixed:
+            self.result_view = QWidget()
+            results = QVBoxLayout(self.result_view)
+            results.setContentsMargins(0, 0, 0, 0)
+            self.result_tabs = QTabWidget(objectName=prefix + "ResultTabs")
+            results.addWidget(self.result_tabs, 1)
+            self.result_tabs.addTab(self.result, "分层动作")
+            self.probe = MixedRecipePairProbePanel(self._c, self._probe_current)
+            self.result_tabs.addTab(self.probe, "两道样点")
+            self.result_tabs.currentChanged.connect(self._probe_tab_changed)
+        self.result_view.layout().addWidget(self.back, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.stack.addWidget(self.result_view)
         self.name.textChanged.connect(self._field_changed)
         self.inspect.clicked.connect(self.read_slot)
         self.recalculate.clicked.connect(self.recalculate_pair)
@@ -465,6 +478,8 @@ class _SavedPairPlan(QWidget):
         for widget in (self.confirm, self.cancel):
             widget.setVisible(pending)
             widget.setEnabled(active and pending)
+        if self.probe is not None:
+            self.probe.sync()
 
     def clear(self):
         if not isValid(self):
@@ -488,6 +503,10 @@ class _SavedPairPlan(QWidget):
 
     def _clear_page(self):
         self.result.clear()
+        if self.probe is not None:
+            self.probe.clear_binding()
+            with QSignalBlocker(self.result_tabs):
+                self.result_tabs.setCurrentIndex(0)
         self.stack.setCurrentWidget(self.overview)
 
     def _slot_message(self):
@@ -495,7 +514,17 @@ class _SavedPairPlan(QWidget):
         self.status.setText("已读取工程记录，未试算或写盘。" + (f" 存入／替换：{issue}" if issue else ""))
 
     def _can_browse(self):
-        return self._active() and self.stack.currentWidget() is self.result
+        return (self._active() and self.stack.currentWidget() is self.result_view
+                and (self.result_tabs is None or self.result_tabs.currentWidget() is self.result))
+
+    def _probe_current(self, frozen):
+        return (self._active() and self.result.snapshot is frozen and self.stack.currentWidget() is self.result_view
+                and self.result_tabs.currentWidget() is self.probe)
+
+    def _probe_tab_changed(self, *_):
+        if self.result_tabs.currentWidget() is not self.probe:
+            self.probe.leave()
+        self.probe.sync()
 
     def _live(self, ticket):
         return isValid(self) and self._active() and self.epoch == ticket
@@ -630,17 +659,34 @@ class _SavedPairPlan(QWidget):
                             != (record["id"], record["name"], record["record_hash"])
                         or not valid_record_hash(summary.get("review_hash"))):
                     raise WorkbenchError("PREVIEW_MISMATCH", "复算快照不属于当前方案与工程。")
-                self.stack.setCurrentWidget(self.result)
-                if not self._live(ticket) or self.seen is not seen or self.stack.currentWidget() is not self.result:
+                self.stack.setCurrentWidget(self.result_view)
+                if not self._live(ticket) or self.seen is not seen or self.stack.currentWidget() is not self.result_view:
                     return
                 self.result.install(frozen, heading="按已存原声明新算的两道动作（只读，不是历史刀路或设备输出）。")
+                if self._live(ticket) and self.result.snapshot is frozen and self.probe is not None:
+                    self.probe.install(frozen)
                 if not self._live(ticket) and isValid(self.result) and self.result.snapshot is frozen:
-                    self.result.clear()
+                    self._clear_page()
             except WorkbenchError as error:
                 if not self._live(ticket) or self.seen is not seen:
                     return
                 self._clear_page()
                 self.status.setText(f"未得到完整的两道复算 [{error.code}]：{error}。未显示任何动作。")
+
+
+class _PairReviewVisibility(_FormVisibility):
+    """Restore an empty command's controls, not an invalidated result."""
+
+    def __init__(self, dialog, window, clear, resume):
+        super().__init__(dialog, window, clear)
+        self._resume = resume
+
+    def eventFilter(self, watched, event):
+        super().eventFilter(watched, event)
+        if event.type() == QEvent.Type.Show or (
+                event.type() == QEvent.Type.WindowStateChange and not watched.isMinimized()):
+            QTimer.singleShot(0, self, self._resume)
+        return False
 
 
 def open_engraving_recipe_pair(window):
@@ -1256,7 +1302,7 @@ def open_engraving_recipe_pair(window):
 
     dialog._repair_reset = retire
     dialog.preview_hidden.connect(invalidate)
-    watcher = _FormVisibility(dialog, window, invalidate)
+    watcher = _PairReviewVisibility(dialog, window, invalidate, refresh)
 
     def detach(_):
         if isValid(window):
