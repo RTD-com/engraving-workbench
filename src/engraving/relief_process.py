@@ -180,9 +180,18 @@ def _rough_floors(targets: dict[XY, float], stage: Stage):
         floor = following
 
 
+def plan_identity(source: ReliefSnapshot, stages: tuple[StagePlan, ...], steps: tuple[ProcessStep, ...]) -> str:
+    """Bind the actual process rows to the same finishing source without recalculating them."""
+    return cam.canonical_digest({
+        "schema_version": 1, "scope": _process_scope(source), "connection": CONNECTION, "stepdown_basis": _DROP_BASIS,
+        "source_plan_hash": source.plan_hash, "stages": [plan.report() for plan in stages],
+        "steps": [row.report(i, source.grid_id, source.boundary_id) for i, row in enumerate(steps)],
+    })
+
+
 def generate(source: ReliefSnapshot, stages: tuple[Stage, ...]) -> ProcessSnapshot:
     """Reuse every certified S19 span; never infer swept stock from other plans."""
-    scope = _process_scope(source)
+    _process_scope(source)
     safe = source.parameters["safety_z_mm"]
     design = {p[:2]: p[2] for step in source.steps if step.motion == "cut" for p in (step.start_mm, step.end_mm)}
     previous = dict.fromkeys(design, 0.)  # Any finish-only stage starts at the original stock top.
@@ -241,9 +250,5 @@ def generate(source: ReliefSnapshot, stages: tuple[Stage, ...]) -> ProcessSnapsh
             raise WorkbenchError("RELIEF_PROCESS_EMPTY_STAGE", f"工序 {stage.stage_id} 无可声明的下切层。")
         plans.append(StagePlan(stage, tuple(layers)))
 
-    digest = cam.canonical_digest({
-        "schema_version": 1, "scope": scope, "connection": CONNECTION, "stepdown_basis": _DROP_BASIS,
-        "source_plan_hash": source.plan_hash, "stages": [plan.report() for plan in plans],
-        "steps": [row.report(i, source.grid_id, source.boundary_id) for i, row in enumerate(rows)],
-    })
-    return ProcessSnapshot(source, digest, tuple(plans), tuple(rows))
+    sealed_plans, sealed_rows = tuple(plans), tuple(rows)
+    return ProcessSnapshot(source, plan_identity(source, sealed_plans, sealed_rows), sealed_plans, sealed_rows)

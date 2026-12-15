@@ -13,9 +13,13 @@ from shiboken6 import isValid
 
 from .cam_operation_panel import operation_status_text
 from .document import WorkbenchError
-from .relief_finishing_panel import _FIELDS, _FormVisibility, _settings, _text
+from .relief_finishing import SCOPE as RECTANGULAR_FINISHING_SCOPE
+from .relief_finishing_panel import (
+    _CUTOUT_FIELDS, _FIELDS, _ORTHOGONAL_L, _RECTANGLE, _FormVisibility, _require_current_snapshot, _settings,
+    _strict_mm, _text,
+)
 from .relief_job import KIND, SavedReliefSnapshot
-from .relief_process import CONNECTION, ProcessSnapshot
+from .relief_process import CONNECTION, L_SCOPE, ProcessSnapshot, parameters, plan_identity
 
 MENU_TITLE = "浮雕粗精分层预览…"
 DIALOG_TITLE = "浮雕粗精分层预览"
@@ -71,6 +75,7 @@ class ProcessReview(QWidget):
         self.snapshot = None
         self.offset = None
         self.summary.clear()
+        self.summary.setToolTip("")
         self.page_text.clear()
         self.table.setRowCount(0)
         with QSignalBlocker(self.layers):
@@ -98,7 +103,13 @@ class ProcessReview(QWidget):
                     self.layers.addItem(f"{info} · 第 {layer['layer_index'] + 1} 层 · {level}",
                                         layer["first_step_index"])
         self.layers.setEnabled(self.layers.count() > 1)
-        self.summary.setText(" → ".join(summaries) + f"。共 {first['step_count']} 个动作。")
+        prefix = ("L 形加工域只读试算 · 两条原臂均有已核的实际切段。缺角未评估。"
+                  if first["scope"] == L_SCOPE else "")
+        self.summary.setText(prefix + " → ".join(summaries) + f"。共 {first['step_count']} 个动作。")
+        if first["scope"] == L_SCOPE:
+            self.summary.setToolTip(f"修订 {first['revision']} · 网格 {first['grid_id']}\n"
+                                    f"边界 {first['boundary_id']}\n"
+                                    f"S19 来源摘要 {first['source_plan_hash']}\nS20 分层摘要 {first['plan_hash']}")
         self._draw(first)
 
     def _draw(self, page):
@@ -161,13 +172,19 @@ def _labelled(row, field_name, caption_text):
     return entry
 
 
-def _stage_value(choice, identifier, limit, allowance):
+def _stage_value(choice, identifier, limit, allowance, *, strict_mm=False):
     if not choice.isChecked():
         return None
     kind = "rough" if allowance is not None else "finish"
     label = _PHASES[kind]
     if not identifier.text().strip() or not limit.text().strip() or (allowance is not None and not allowance.text().strip()):
         raise ValueError(f"请明确填写{label}工序标识、最大下切" + ("和余量。" if allowance is not None else "。"))
+    if strict_mm:
+        values = {"stage_id": identifier.text().strip(), "kind": kind, "enabled": True,
+                  "max_stepdown_mm": _strict_mm(limit.text().strip(), limit.accessibleName())}
+        if allowance is not None:
+            values["allowance_mm"] = _strict_mm(allowance.text().strip(), allowance.accessibleName())
+        return values
     try:
         values = {"stage_id": identifier.text().strip(), "kind": kind, "enabled": True,
                   "max_stepdown_mm": float(limit.text().strip())}
@@ -221,9 +238,21 @@ def _button(box, name, caption):
     return control
 
 
+def _require_l_snapshot(commands, snapshot, grid_id, spec, corner, guard):
+    if not isinstance(snapshot, ProcessSnapshot):
+        raise WorkbenchError("PREVIEW_MISMATCH", "L 加工域需要当前独立粗精分层快照。")
+    setup, stages = parameters(spec)
+    _require_current_snapshot(snapshot.source, grid_id, setup, corner, guard)
+    commands._require_relief_l_view_plan(snapshot.source, **guard)
+    if (tuple(plan.stage for plan in snapshot.stages) != stages
+            or snapshot.plan_hash != plan_identity(snapshot.source, snapshot.stages, snapshot.steps)):
+        raise WorkbenchError("PREVIEW_MISMATCH", "L 加工域的工序声明或实际分层动作摘要不一致。")
+
+
 def open_relief_process(window):
     commands = window.commands
-    guard = commands.guard()
+    guard, doc = commands.guard(), commands.document
+    drawing = doc.drawing
     grids = commands.list_height_grids(guard["document_id"])["height_grids"]
     if not grids:
         window.status.setText("请先创建或追加原生浮雕高度网格。")
@@ -238,13 +267,30 @@ def open_relief_process(window):
     for grid in grids:
         picker.addItem(f"{grid['name']} · {grid['nx']} × {grid['ny']}", grid["id"])
     form.addRow("原生高度网格", picker)
+    mode = QComboBox(objectName="reliefProcessBoundaryMode")
+    mode.setAccessibleName("加工边界模式")
+    mode.addItem("矩形加工域", _RECTANGLE)
+    mode.addItem("L 形加工域（明确缺角，只读）", _ORTHOGONAL_L)
+    form.addRow("加工边界", mode)
+
+    cutout_widgets = QWidget(objectName="reliefProcessCutoutFields")
+    cutout_layout = QVBoxLayout(cutout_widgets)
+    cutout_layout.setContentsMargins(0, 0, 0, 0)
+    cutout_row = QHBoxLayout()
+    cutout = {key: _labelled(cutout_row, key, title) for key, title in _CUTOUT_FIELDS}
+    cutout_layout.addLayout(cutout_row)
+    cutout_layout.addWidget(_text("reliefProcessCutoutHint",
+        "缺角用同一工件坐标（毫米），须贴合外框的两条相邻边。L 形试算不保存为浮雕工序。"))
 
     fields = {}
-    for group in _FIELDS:  # Both forms take exactly the same explicit setup.
+    for index, group in enumerate(_FIELDS):  # Both modes use the same explicit workpiece setup.
         row = QHBoxLayout()
         for key, title in group:
             fields[key] = _labelled(row, key, title)
         form.addRow(row)
+        if index == 0:
+            form.addRow(cutout_widgets)
+    cutout_widgets.hide()
 
     stages = []
     for kind in ("rough", "finish"):
@@ -268,7 +314,15 @@ def open_relief_process(window):
     layout.addWidget(_text("reliefProcessScope", "名义下切是相对同足迹上一层（或原料顶）的下降上界。"
                            "垂直进入的坐标包含空气行程，此段空气不计下切。预览不是实际去料或运行安全证明。"))
 
-    review = ProcessReview(lambda: _active(window, dialog))
+    def is_current():
+        return (isValid(window) and isValid(dialog) and window._form_is_current(dialog)
+                and commands.document is doc and doc.drawing is drawing and commands.guard() == guard)
+
+    def is_active():
+        return (is_current() and dialog.isVisible() and window.isVisible()
+                and not dialog.isMinimized() and not window.isMinimized())
+
+    review = ProcessReview(is_active)
     layout.addWidget(review, 1)
     error = _text("error")
     layout.addWidget(error)
@@ -280,44 +334,87 @@ def open_relief_process(window):
     buttons.rejected.connect(dialog.reject)
     layout.addWidget(buttons)
     pending: _ReliefDraft | None = None
+    generation = 0
+    running = False
 
     def clear(*_):
-        nonlocal pending
+        nonlocal pending, generation
+        generation += 1
         pending = None
+        save.setEnabled(False)
         review.clear()
         error.clear()
-        save.setEnabled(False)
+
+    def change_boundary():
+        clear()
+        for entry in cutout.values():
+            with QSignalBlocker(entry):
+                entry.clear()
+        cutout_widgets.setVisible(mode.currentData() == _ORTHOGONAL_L)
+        save.setVisible(mode.currentData() == _RECTANGLE)
 
     def calculate():
-        nonlocal pending
-        if not _active(window, dialog):
+        nonlocal pending, running
+        if running or not is_active():
             return
-        clear()
+        running = True
+        ticket = generation + 1  # Starting one explicit preview retires exactly one old generation.
+
+        def may_show():
+            return ticket == generation and is_active()
+
         try:
+            clear()
+            if not may_show():
+                return
+            preview.setEnabled(False)
             grid_id = picker.currentData()
             if grid_id is None:
                 raise ValueError("请明确选择一个原生高度网格。")
-            enabled = [stage for controls in stages if (stage := _stage_value(*controls)) is not None]
+            domain = mode.currentData()
+            if domain not in (_RECTANGLE, _ORTHOGONAL_L):
+                raise ValueError("请选择加工边界模式。")
+            l_trial = domain == _ORTHOGONAL_L
+            enabled = [stage for row in stages if (stage := _stage_value(*row, strict_mm=l_trial)) is not None]
             if not enabled:
                 raise ValueError("请明确勾选至少一道粗加工或精加工工序。")
-            spec = {"setup": _settings(fields), "connection": CONNECTION, "stages": enabled}
-            snapshot = commands._relief_process_snapshot(grid_id, spec, **guard)
-        except WorkbenchError as issue:
-            error.setText(f"{issue.code}：{issue}")
-            return
-        except (ValueError, OverflowError) as issue:
-            error.setText(str(issue))
-            return
-        if _active(window, dialog):
+            spec = {"setup": _settings(fields, strict_mm=l_trial), "connection": CONNECTION, "stages": enabled}
+            if l_trial:
+                corner = [_strict_mm(cutout[key].text().strip(), title) for key, title in _CUTOUT_FIELDS]
+                snapshot = commands._relief_process_l_snapshot(grid_id, spec, corner, **guard)
+                if not may_show():
+                    return
+                _require_l_snapshot(commands, snapshot, grid_id, spec, corner, guard)
+            else:
+                snapshot = commands._relief_process_snapshot(grid_id, spec, **guard)
+                if snapshot.source.scope != RECTANGULAR_FINISHING_SCOPE:
+                    raise WorkbenchError("PREVIEW_MISMATCH", "原矩形入口不能保存 L 形试算。")
+            if not may_show():
+                return
             review.show_snapshot(snapshot)
-            pending = _ReliefDraft(grid_id, json.dumps(spec, allow_nan=False), snapshot, uuid4().hex)
-            save.setEnabled(True)
+            if may_show():
+                if not l_trial:
+                    pending = _ReliefDraft(grid_id, json.dumps(spec, allow_nan=False), snapshot, uuid4().hex)
+                    save.setEnabled(True)
+            elif isValid(review):
+                review.clear()
+        except (WorkbenchError, ValueError, OverflowError) as issue:
+            if may_show():
+                error.setText(f"{issue.code}：{issue}" if isinstance(issue, WorkbenchError) else str(issue))
+        finally:
+            running = False
+            if isValid(preview):
+                preview.setEnabled(is_current())
 
     def save_confirmed():
-        if not _active(window, dialog) or pending is None or review.snapshot is not pending.snapshot:
+        if (running or not is_active() or mode.currentData() != _RECTANGLE or pending is None
+                or review.snapshot is not pending.snapshot or pending.snapshot.source.scope != RECTANGULAR_FINISHING_SCOPE):
             return
         draft = pending
+        ticket = generation + 1
         clear()  # Consume the offer before any callback can issue another confirmation.
+        if ticket != generation or not is_active() or mode.currentData() != _RECTANGLE:
+            return
         try:
             commands.cam_commit_relief_process(draft.grid_id, json.loads(draft.parameters_json), **guard,
                                                plan_hash=draft.snapshot.plan_hash, request_id=draft.request_id)
@@ -328,9 +425,10 @@ def open_relief_process(window):
             dialog.accept()
             window.status.setText("已将浮雕配方加入当前工程，可撤销；请另行保存工程文件。")
 
-    _ownership(window, dialog, clear, review, error, save)
+    _ownership(window, dialog, clear, review, error, preview, save)
     picker.currentIndexChanged.connect(clear)
-    for entry in fields.values():
+    mode.currentIndexChanged.connect(change_boundary)
+    for entry in (*fields.values(), *cutout.values()):
         entry.textChanged.connect(clear)
     for flag, *entries in stages:
         flag.toggled.connect(clear)
