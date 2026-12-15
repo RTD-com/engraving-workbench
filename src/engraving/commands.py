@@ -3262,21 +3262,38 @@ class Commands:
 
     @staticmethod
     def _check_engraving_recipe_pair_requests(operations):
-        rectangle = pocket_rectangular_island.MODE
+        rectangle, two_rectangles = pocket_rectangular_island.MODE, pocket_rectangular_island.PAIR_MODE
         fields = {"kind", "recipe", "recipe_hash"}
-        schemas = {"on_line": fields, rectangle: fields | {"pocket_id", "island_id", "region_hash"}}
+        selection = {"pocket_id", "region_hash"}
+        schemas = {"on_line": fields, rectangle: fields | selection | {"island_id"},
+                   two_rectangles: fields | selection | {"island_ids"}}
+        requirement = "须按顺序明确声明一道沿线与一道矩形岛工序（单岛或双岛）。"
         if type(operations) is not list or len(operations) != 2:
-            raise WorkbenchError("INVALID_ARGUMENT", "须按顺序明确声明一道沿线与一道矩形岛工序。")
+            raise WorkbenchError("INVALID_ARGUMENT", requirement)
         kinds = set()
         for request in operations:
             if type(request) is not dict or type(request.get("kind")) is not str:
                 raise WorkbenchError("INVALID_ARGUMENT", "每道工序须明确给出类型和已核对配方。")
             kind = request["kind"]
             if kind in kinds or kind not in schemas or request.keys() != schemas[kind]:
-                raise WorkbenchError("INVALID_ARGUMENT", "须按顺序声明一道沿线与一道矩形岛，不能缺项、重复或加其他字段。")
+                raise WorkbenchError("INVALID_ARGUMENT", requirement + "不能缺项、重复或加其他字段。")
             if type(request["recipe"]) is not dict or request["recipe"].get("mode") != kind:
                 raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "配方须明确使用该道工序的同一模式。")
+            if kind == two_rectangles:
+                islands = request["island_ids"]
+                if type(islands) is not list or len(islands) != 2:
+                    raise WorkbenchError("INVALID_ARGUMENT", "双矩形岛工序须按核对顺序明确给出两个保留岛 ID。")
+                engraving_region._object_ids(request["pocket_id"], islands)
             kinds.add(kind)
+        if "on_line" not in kinds:
+            raise WorkbenchError("INVALID_ARGUMENT", requirement)
+
+    @staticmethod
+    def _engraving_recipe_pair_region_args(request):
+        # The single-island request keeps its original singular field.
+        islands = ([request["island_id"]] if request["kind"] == pocket_rectangular_island.MODE
+                   else request["island_ids"])
+        return request["pocket_id"], islands, request["region_hash"]
 
     def _engraving_recipe_pair_snapshot(self, assignments, draft_hash, operations, document_id, expected_revision):
         """Calculate two typed paths once; no geometry, context or movement is shared across them."""
@@ -3293,8 +3310,7 @@ class Commands:
                     operation, report = self._engraving_recipe_toolpath_snapshot(assignments, draft_hash, *tail)
                 else:
                     operation, report = self._engraving_region_toolpath_snapshot(
-                        assignments, draft_hash, request["pocket_id"], [request["island_id"]],
-                        request["region_hash"], *tail,
+                        assignments, draft_hash, *self._engraving_recipe_pair_region_args(request), *tail,
                     )
             except WorkbenchError as error:
                 raise WorkbenchError(error.code, f"第 {index+1} 道（{kind}）：{error}") from error

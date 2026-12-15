@@ -52,8 +52,8 @@ class EngravingRecipePairDesktopTests(unittest.TestCase):
             self.assertIsNotNone(widget, name)
             setattr(self, "w_" + name, widget)
 
-    def fixture(self, base=(0, 0), reverse=False):
-        return cases.EngravingRecipePairTests.fixture(self, base, reverse)[0]
+    def fixture(self, base=(0, 0), reverse=False, **kwargs):
+        return cases.EngravingRecipePairTests.fixture(self, base, reverse, **kwargs)[0]
 
     def state(self):
         return cases.EngravingRecipePairTests.state(self)
@@ -88,9 +88,10 @@ class EngravingRecipePairDesktopTests(unittest.TestCase):
         self.app.processEvents()
 
     def test_actual_menu_typed_pair_matches_mcp_and_keeps_frames_and_action_pages_independent(self):
-        for base, reverse in (((0, 0), False), ((-663_125.75, 516_518.375), True)):
-            with self.subTest(base=base, reverse=reverse):
-                request = self.fixture(base, reverse)
+        for base, reverse, two in (((0, 0), False, False), ((-663_125.75, 516_518.375), True, False),
+                                   ((613_121.25, -546_294.5), True, True)):
+            with self.subTest(base=base, reverse=reverse, two=two):
+                request = self.fixture(base, reverse, two=two)
                 result = self.read_mcp(request, limit=PAGE_SIZE)
                 digest = result["batch_hash"]
                 other_first = self.read_mcp(request, operation_index=1, batch_hash=digest, limit=PAGE_SIZE)
@@ -126,6 +127,11 @@ class EngravingRecipePairDesktopTests(unittest.TestCase):
                     self.assertTrue(all(str(v) in self.w_OperationInfo.text()
                                         for v in summaries[1]["frame"]["origin_drawing_xy_mm"]))
                     self.w_Operation.setCurrentIndex(rectangular_index)
+                    if two:
+                        ids = request["operations"][rectangular_index]["island_ids"]
+                        self.assertIn("双矩形岛清料", self.w_Operation.currentText())
+                        info = self.w_OperationInfo.text()
+                        self.assertLess(info.index(ids[0]), info.index(ids[1]))
                     self.assertTrue(self.w_Next.isEnabled())
                     self.w_Next.click()
                     self.assertEqual(self.read_rows(), rectangular_next["page"]["steps"])
@@ -185,6 +191,27 @@ class EngravingRecipePairDesktopTests(unittest.TestCase):
             self.assertIn("整组未生成", self.w_Status.text())
             self.assertFalse(self.w_Calculate.isEnabled())
             calculate.assert_called_once()
+        self.assertEqual(self.state(), before)
+
+    def test_double_rectangle_without_second_id_or_with_narrow_gap_has_no_desktop_page(self):
+        request = self.fixture(two=True, narrow=True)
+        before = self.state()
+        self.open()
+        malformed = deepcopy(request)
+        malformed["operations"][1]["island_ids"].pop()
+        with patch.object(self.c, "_engraving_recipe_pair_snapshot",
+                          wraps=self.c._engraving_recipe_pair_snapshot) as calculate:
+            self.input(malformed)
+            self.w_Inspect.click()
+            self.assertIn("两个保留岛 ID", self.w_Status.text())
+            self.assertFalse(self.w_Calculate.isEnabled())
+            calculate.assert_not_called()
+            self.check_then_compute(request)
+            calculate.assert_called_once()
+            self.assertIn("第 2 道", self.w_Status.text())
+            self.assertIn("必须严格分离", self.w_Status.text())
+            self.assertFalse(self.w_Tabs.isTabEnabled(1))
+            self.assertEqual(self.read_rows(), [])
         self.assertEqual(self.state(), before)
 
     def test_stale_results_cannot_reappear_on_input_aba_hide_minimize_or_document_edit(self):

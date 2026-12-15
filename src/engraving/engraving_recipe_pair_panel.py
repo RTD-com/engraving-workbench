@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from .document import WorkbenchError
-from .pocket_rectangular_island import MODE
+from .pocket_rectangular_island import MODE, PAIR_MODE
 from .relief_finishing_panel import _FormVisibility, _text
 
 MENU_TITLE = "两道离线配方复核…"
@@ -19,7 +19,7 @@ _PREFIX = "engravingRecipePair"
 PAGE_SIZE = 24
 MAX_INPUT_BYTES = 256 * 1024
 _INPUT_FIELDS = ("assignments", "draft_hash", "operations", "document_id", "expected_revision")
-_NAMES = {"on_line": "沿线", MODE: "矩形岛清料"}
+_NAMES = {"on_line": "沿线", MODE: "矩形岛清料", PAIR_MODE: "双矩形岛清料"}
 _MOTIONS = {"approach": "垂直进入", "cut": "切削预览", "retract": "虚拟抬刀", "connect": "虚拟横移"}
 
 
@@ -221,7 +221,7 @@ def open_engraving_recipe_pair(window):
     dialog.setObjectName(_PREFIX + "Dialog")
     dialog.resize(790, 610)
     scope = _text(_PREFIX + "Scope",
-                  "同一图纸中并列复核一道沿线与一道矩形岛。每道独立坐标系；不拼接、不保存、不导出，未验证可加工。")
+                  "同一图纸中并列复核一道沿线与一道矩形岛（单岛或双岛）。每道独立坐标系；不拼接、不保存、不导出，未验证可加工。")
     layout.addWidget(scope)
     tabs = QTabWidget(objectName=_PREFIX + "Tabs")
     layout.addWidget(tabs, 1)
@@ -310,8 +310,10 @@ def open_engraving_recipe_pair(window):
                     if row["kind"] == "on_line":
                         info = commands.inspect_engraving_recipe(**common)
                     else:
-                        info = commands.inspect_engraving_region_recipe(**common, pocket_id=row["pocket_id"],
-                                    island_ids=[row["island_id"]], region_hash=row["region_hash"])
+                        pocket_id, island_ids, region_hash = commands._engraving_recipe_pair_region_args(row)
+                        info = commands.inspect_engraving_region_recipe(
+                            **common, pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash,
+                        )
                     if info["missing_fields"]:
                         messages.append(prefix + "缺少：" + "、".join(info["missing_fields"]))
                     elif row["recipe_hash"] != info["recipe_hash"]:
