@@ -22,7 +22,7 @@ from .document import (
     Entity, KeepoutReliefOperation, LReliefOperation, Layer, ReliefOperation, SavedMixedRecipePairPlan,
     TwoToolReliefOperation, WorkbenchError, validate_project_metadata,
 )
-from . import capsule_contour_plan, engraving_recipe_pair_preset, mixed_recipe_pair_plan
+from . import capsule_contour_plan, convex_line_contour_plan, engraving_recipe_pair_preset, mixed_recipe_pair_plan
 from .height_grid import read_grid_rows
 from .machining_setup import check_shared_identities, normalize as normalize_machining_setup
 from .dxf_blocks import (
@@ -595,7 +595,7 @@ def read_project(path: Path) -> Drawing:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
-        if type(version) is not int or not 1 <= version <= 17 or data["units"] != PROJECT_UNITS:
+        if type(version) is not int or not 1 <= version <= 18 or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
         if version < 3 and "cam_operations" in data:
             raise ValueError("保存的加工工序需要工程格式 v3。")
@@ -611,14 +611,18 @@ def read_project(path: Path) -> Drawing:
             raise ValueError("工程已核离线方案需要工程格式 v13。")
         if version < 14 and "capsule_contour_plan" in data:
             raise ValueError("工程四件长圆离线方案需要工程格式 v14。")
+        if version < 18 and "convex_line_contour_plan" in data:
+            raise ValueError("工程斜边凸闭环离线方案需要工程格式 v18。")
         if version >= 4:
             has_draft = version == 11 or version >= 12 and "recipe_pair_draft" in data
             fields = (_RECIPE_PAIR_DRAFT_FIELDS if has_draft else _ROLE_FIELDS if version >= 7
                       else _HEIGHT_FIELDS if version == 6 else _METADATA_FIELDS)
-            if version in (13, 15) or version in (14, 16, 17) and "recipe_pair_plan" in data:
+            if version in (13, 15) or version in (14, 16, 17, 18) and "recipe_pair_plan" in data:
                 fields = fields | {"recipe_pair_plan"}
-            if version == 14 or (version in (15, 16, 17) and "capsule_contour_plan" in data):
+            if version == 14 or (version in (15, 16, 17, 18) and "capsule_contour_plan" in data):
                 fields = fields | {"capsule_contour_plan"}
+            if version == 18:
+                fields = fields | {"convex_line_contour_plan"}
             _require_fields(data, fields)
             if type(data["layers"]) is not list or type(data["entities"]) is not list:
                 raise ValueError("工程图层和实体必须是列表。")
@@ -773,19 +777,22 @@ def read_project(path: Path) -> Drawing:
                 draft = engraving_recipe_pair_preset.read_project_draft(data["recipe_pair_draft"])
             except WorkbenchError as error:
                 raise ValueError(str(error)) from error
-        plan = capsule = None
+        plan = capsule = convex = None
         try:
-            if version == 15 or (version in (16, 17) and type(data.get("recipe_pair_plan")) is dict
+            if version == 15 or (version in (16, 17, 18) and type(data.get("recipe_pair_plan")) is dict
                                  and "variant" in data["recipe_pair_plan"]):
                 plan = mixed_recipe_pair_plan.read(data["recipe_pair_plan"])
             elif "recipe_pair_plan" in data:
                 plan = engraving_recipe_pair_preset.read_project_plan(data["recipe_pair_plan"])
-            if version == 14 or (version in (15, 16, 17) and "capsule_contour_plan" in data):
+            if version == 14 or (version in (15, 16, 17, 18) and "capsule_contour_plan" in data):
                 capsule = capsule_contour_plan.read(data["capsule_contour_plan"])
+            if version == 18:
+                convex = convex_line_contour_plan.read(data["convex_line_contour_plan"])
         except WorkbenchError as error:
             raise ValueError(str(error)) from error
         drawing = Drawing(tuple(layers), tuple(entities), tuple(operations), groups, sources, grids, tuple(roles),
-                          recipe_pair_draft=draft, recipe_pair_plan=plan, capsule_contour_plan=capsule)
+                          recipe_pair_draft=draft, recipe_pair_plan=plan, capsule_contour_plan=capsule,
+                          convex_line_contour_plan=convex)
         validate_project_metadata(drawing)
         return drawing
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError, RecursionError) as error:
@@ -952,6 +959,8 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
         plan = (mixed_recipe_pair_plan.entry(saved_plan) if mixed else
                 engraving_recipe_pair_preset.project_plan_row(saved_plan) if saved_plan is not None else None)
         capsule = None if drawing.capsule_contour_plan is None else capsule_contour_plan.entry(drawing.capsule_contour_plan)
+        convex = (None if drawing.convex_line_contour_plan is None else
+                  convex_line_contour_plan.entry(drawing.convex_line_contour_plan))
     except (WorkbenchError, TypeError, ValueError, OverflowError, RecursionError) as error:
         raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
     has_beziers = any(isinstance(item.geometry, BezierPath) for item in drawing.entities)
@@ -963,10 +972,12 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
     has_keepout_relief = any(isinstance(row, KeepoutReliefOperation) for row in drawing.cam_operations)
     has_two_tool_relief = any(isinstance(row, TwoToolReliefOperation) for row in drawing.cam_operations)
     has_cam_state = any(not operation.enabled or operation.dependency_hash is not None for operation in drawing.cam_operations)
-    metadata = (capsule is not None or plan is not None or draft is not None or has_relief or has_cam_state or has_setup or has_roles or has_grids
+    metadata = (convex is not None or capsule is not None or plan is not None or draft is not None
+                or has_relief or has_cam_state or has_setup or has_roles or has_grids
                 or has_beziers or bool(drawing.groups or drawing.sources))
-    version = (17 if has_two_tool_relief else 16 if has_keepout_relief else 15 if mixed else 14 if capsule is not None else
-               13 if plan is not None else 12 if has_l_relief else 11 if draft is not None else 10 if has_relief
+    version = (18 if convex is not None else 17 if has_two_tool_relief else 16 if has_keepout_relief
+               else 15 if mixed else 14 if capsule is not None else 13 if plan is not None
+               else 12 if has_l_relief else 11 if draft is not None else 10 if has_relief
                else 9 if has_cam_state else 8 if has_setup
                else 7 if has_roles else 6 if has_grids else 5 if has_beziers
                else 4 if metadata else 3 if drawing.cam_operations else 2)
@@ -980,6 +991,8 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
         data["recipe_pair_plan"] = plan
     if capsule is not None:
         data["capsule_contour_plan"] = capsule
+    if convex is not None:
+        data["convex_line_contour_plan"] = convex
     if metadata:
         data["groups"] = [group.as_dict() for group in drawing.groups]
         data["sources"] = [source.as_dict() for source in drawing.sources]

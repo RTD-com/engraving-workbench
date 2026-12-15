@@ -138,6 +138,17 @@ class SavedCapsuleContourPlan:
     record_hash: str
 
 
+@dataclass(frozen=True, slots=True)
+class SavedConvexLineContourPlan:
+    """One separately confirmed original-LINE declaration, never cached motion or active CAM."""
+
+    id: str
+    name: str
+    recipe_json: str
+    sources: tuple[tuple[str, str, str | None], ...]
+    record_hash: str
+
+
 type AffineXY = tuple[float, float, float, float, float, float]
 IDENTITY_XY: AffineXY = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
 MAX_PROJECT_METADATA_ROWS = 4096
@@ -186,6 +197,7 @@ class Drawing:
     recipe_pair_draft: SavedRecipePairDraft | None = None
     recipe_pair_plan: SavedRecipePairPlan | SavedMixedRecipePairPlan | None = None
     capsule_contour_plan: SavedCapsuleContourPlan | None = None
+    convex_line_contour_plan: SavedConvexLineContourPlan | None = None
 
     def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
                            to_project_mm: AffineXY = IDENTITY_XY) -> "Drawing":
@@ -231,6 +243,8 @@ def validate_project_metadata(drawing: Drawing) -> None:
         raise ValueError("工程已核离线方案记录无效。")
     if drawing.capsule_contour_plan is not None and not isinstance(drawing.capsule_contour_plan, SavedCapsuleContourPlan):
         raise ValueError("工程四件长圆离线方案记录无效。")
+    if drawing.convex_line_contour_plan is not None and type(drawing.convex_line_contour_plan) is not SavedConvexLineContourPlan:
+        raise ValueError("工程斜边凸闭环离线方案记录无效。")
     if (type(drawing.groups) is not tuple or type(drawing.sources) is not tuple
             or max(len(drawing.groups), len(drawing.sources)) > MAX_PROJECT_METADATA_ROWS):
         raise ValueError("分组或来源列表无效或超出数量限制。")
@@ -311,6 +325,7 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
             or edited.recipe_pair_draft is not previous.recipe_pair_draft
             or edited.recipe_pair_plan is not previous.recipe_pair_plan
             or edited.capsule_contour_plan is not previous.capsule_contour_plan
+            or edited.convex_line_contour_plan is not previous.convex_line_contour_plan
             or ((edited.height_grids or edited.contour_roles) and edited.entities is not previous.entities)):
         validate_project_metadata(edited)
     return edited

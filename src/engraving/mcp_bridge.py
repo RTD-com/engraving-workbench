@@ -13,6 +13,7 @@ from PySide6.QtCore import QCoreApplication
 from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
 from .capsule_contour_plan import NAME_LIMIT as CAPSULE_CONTOUR_NAME_LIMIT
+from .convex_line_contour_plan import NAME_LIMIT as CONVEX_LINE_PLAN_NAME_LIMIT
 from .capsule_contour_probe import MAX_POINTS as MAX_CAPSULE_CONTOUR_PROBE_POINTS
 from .chinese_edit_task import MAX_CLAUSES, TASK_MAX_CHARS
 from .chinese_edit_dxf import MAX_ENTITY_IDS as MAX_CHINESE_DXF_IDS, MAX_FILENAME_CHARS
@@ -2742,6 +2743,48 @@ def make_server(workspace: Path) -> MCPServer:
     ) -> dict[str, Any]:
         """明确删除匹配的长圆声明槽，可撤销；不会改原图、其它工序或文件。"""
         return call("remove_project_capsule_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
+
+    @server.strict_tool
+    def inspect_project_convex_line_contour_plan(document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """查看一个具名斜边凸闭环离线方案和原件状态，不计算、不输出。"""
+        return call("inspect_project_convex_line_contour_plan", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_project_convex_line_contour_plan(
+        name: Annotated[StrictStr, Field(min_length=1, max_length=CONVEX_LINE_PLAN_NAME_LIMIT)],
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=3, max_length=16)],
+        spec: SplitCapsuleContourSpec, setup: dict[str, Any], intent: Literal["profile", "through_cut"],
+        model_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt, confirmed: StrictBool,
+        expected_plan_id: ProjectRecipeDraftId | None = None, expected_record_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """明确确认完整当前 S17 试算后，只存原 LINE 及配置声明到内存，不存动作或写文件。"""
+        return call("confirm_project_convex_line_contour_plan", name=name, edges=[edge.model_dump() for edge in edges],
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
+                    model_hash=model_hash, document_id=document_id, expected_revision=expected_revision, confirmed=confirmed,
+                    expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash)
+
+    @server.strict_tool
+    def read_project_convex_line_contour_plan(
+        plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=CONVEX_LINE_PLAN_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        review_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """以确切身份复算全部原 LINE 和设置；以本次复核摘要续页，从不输出或控制设备。"""
+        return call("read_project_convex_line_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    review_hash=review_hash)
+
+    @server.strict_tool
+    def remove_project_convex_line_contour_plan(
+        plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=CONVEX_LINE_PLAN_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt, confirmed: StrictBool,
+    ) -> dict[str, Any]:
+        """确认只移除匹配的斜边凸闭环内存声明，可撤销；不改原图或文件。"""
+        return call("remove_project_convex_line_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
                     document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
 
     @server.strict_tool

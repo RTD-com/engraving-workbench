@@ -28,7 +28,7 @@ from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
-from . import convex_line_contour_toolpath, relief_two_tool_playback, relief_two_tools
+from . import convex_line_contour_plan, convex_line_contour_toolpath, relief_two_tool_playback, relief_two_tools
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -136,6 +136,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_project_capsule_contour_plan", "confirm_project_capsule_contour_plan",
     "read_project_capsule_contour_plan", "remove_project_capsule_contour_plan",
     "inspect_project_capsule_contour_plan_points",
+    "inspect_project_convex_line_contour_plan", "confirm_project_convex_line_contour_plan",
+    "read_project_convex_line_contour_plan", "remove_project_convex_line_contour_plan",
     "inspect_ordered_offline_job", "read_ordered_offline_job_steps",
     "inspect_ordered_offline_job_eng_requirements",
 } | TRACE_TOOLS
@@ -4233,6 +4235,138 @@ class Commands:
         report = self._capsule_plan_metadata(doc, None, changed=True)
         self._changed()
         return report
+
+    @staticmethod
+    def _convex_line_plan_metadata(doc, plan):
+        row = convex_line_contour_plan.entry(plan) if plan is not None else None
+        issues = convex_line_contour_plan.source_issues(doc.drawing, plan) if plan is not None else []
+        return {
+            "scope": convex_line_contour_plan.SCOPE, "schema_version": convex_line_contour_plan.VERSION,
+            "document_id": doc.id, "revision": doc.revision, "plan": row, "source_issues": issues,
+            "status": "empty" if plan is None else "stale" if issues else "ready_to_recalculate",
+            "toolpath_generated": False, "active_cam_operation": False, "machine_ready": False,
+            "supports_export": False, "writes_files": False,
+        }
+
+    @staticmethod
+    def _require_convex_line_plan(drawing, plan_id, record_hash, *, name=None):
+        if not convex_line_contour_plan.valid_id(plan_id) or not convex_line_contour_plan.valid_hash(record_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供当前斜边凸闭环方案 ID 与完整记录摘要。")
+        plan = drawing.convex_line_contour_plan
+        if plan is None or plan.id != plan_id or plan.record_hash != record_hash or (name is not None and plan.name != name):
+            raise WorkbenchError("STALE_PROJECT_CONVEX_LINE_PLAN", "当前斜边凸闭环方案与指定名称、ID 或记录摘要不符。")
+        return plan
+
+    def _require_current_convex_line_plan_context(self, doc, drawing, document_id, expected_revision):
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "斜边凸闭环方案复核期间原工程变化，拒绝返回或写入旧结果。")
+
+    def inspect_project_convex_line_contour_plan(self, document_id: str, expected_revision: int) -> dict:
+        """Read one recipe slot and original-source status without computing a toolpath."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        report = self._convex_line_plan_metadata(doc, drawing.convex_line_contour_plan)
+        self._require_current_convex_line_plan_context(doc, drawing, document_id, expected_revision)
+        return report
+
+    def confirm_project_convex_line_contour_plan(
+            self, name: str, edges: list[dict], spec: dict, setup: dict, intent: str, model_hash: str,
+            document_id: str, expected_revision: int, *, confirmed: bool,
+            expected_plan_id: str | None = None, expected_record_hash: str | None = None) -> dict:
+        """Confirm a complete prior S17 model; compare-and-set canonical inputs in project memory."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if confirmed is not True:
+            raise WorkbenchError("CONVEX_LINE_PLAN_CONFIRMATION_REQUIRED", "须另行确认当前 S17 试算，才会存入工程内存。")
+        convex_line_contour_plan.plan_name(name)
+        if not convex_line_contour_plan.valid_hash(model_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前完整斜边凸闭环试算的模型摘要。")
+        if expected_plan_id is None and expected_record_hash is None:
+            if drawing.convex_line_contour_plan is not None:
+                raise WorkbenchError("PROJECT_CONVEX_LINE_PLAN_EXISTS", "已有斜边凸闭环方案，替换须核对原 ID 与记录摘要。")
+            old = None
+        else:
+            old = self._require_convex_line_plan(drawing, expected_plan_id, expected_record_hash)
+        operation, result, _ = self._convex_line_contour_toolpath_snapshot(
+            edges, spec, setup, intent, document_id, expected_revision)
+        if result["model_hash"] != model_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "当前原 LINE、试算设置或完整模型不符，未存入方案。")
+        recipe = {"edges": result["source_edges"], "spec": result["parameters"], "intent": result["intent"],
+                  "setup": {"units": result["units"], "stock": result["stock"], "tool": operation.tool.as_dict(),
+                            "frame": operation.frame.as_dict(), "sources": dict(operation.source.parameter_sources)}}
+        candidate = convex_line_contour_plan.create(uuid4().hex if old is None else old.id, name, recipe, drawing)
+        preview = self._convex_line_plan_metadata(doc, candidate)
+        if preview["source_issues"]:
+            raise WorkbenchError("STALE_PROJECT_CONVEX_LINE_PLAN_SOURCE", "方案原 LINE 失效，未存入。")
+        self._require_current_convex_line_plan_context(doc, drawing, document_id, expected_revision)
+        changed = candidate != old
+        if changed:
+            doc.edit(replace(drawing, convex_line_contour_plan=candidate))
+        report = preview | {"changed": changed, "revision": doc.revision}
+        if changed:
+            self._changed()
+        return report
+
+    def read_project_convex_line_contour_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, review_hash: str | None = None) -> dict:
+        """Recalculate complete original-source geometry before giving any page of distinct S21 review."""
+        self._write_guard(document_id, expected_revision)
+        self._guard_design_toolpath_page(offset, limit, review_hash)
+        snapshot = self._project_convex_line_contour_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        return self._page_project_convex_line_contour_plan(snapshot, offset, limit, review_hash)
+
+    def _project_convex_line_contour_plan_snapshot(self, plan_id, name, record_hash, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        convex_line_contour_plan.plan_name(name)
+        plan = self._require_convex_line_plan(drawing, plan_id, record_hash, name=name)
+        recipe = convex_line_contour_plan.entry(plan)["recipe"]
+        issues = convex_line_contour_plan.source_issues(drawing, plan)
+        if issues:
+            reason = issues[0]
+            raise WorkbenchError("STALE_PROJECT_CONVEX_LINE_PLAN_SOURCE",
+                                 f"原 LINE {reason['entity_id']!r} 已失效：{reason['code']}。")
+        frozen = self._convex_line_contour_toolpath_snapshot(**recipe, document_id=document_id, expected_revision=expected_revision)
+        source = frozen[1]
+        identity = {"scope": convex_line_contour_plan.REVIEW_SCOPE,
+                    "record_schema_version": convex_line_contour_plan.VERSION, "document_id": document_id,
+                    "revision": expected_revision, "plan_id": plan_id, "name": name, "record_hash": record_hash,
+                    "current_model_hash": source["model_hash"]}
+        summary = identity | {
+            "review_hash": cam.canonical_digest(identity), "source_preview_scope": source["scope"],
+            "status": "recalculated", "toolpath_generated": True, "active_cam_operation": False,
+            "supports_export": False, "machine_ready": False, "writes_files": False,
+        }
+        self._require_current_convex_line_plan_context(doc, drawing, document_id, expected_revision)
+        return frozen, summary, doc, drawing
+
+    def _page_project_convex_line_contour_plan(self, snapshot, offset, limit, review_hash):
+        frozen, summary, doc, drawing = snapshot
+        self._guard_design_toolpath_page(offset, limit, review_hash)
+        document_id, revision = summary["document_id"], summary["revision"]
+        self._require_current_convex_line_plan_context(doc, drawing, document_id, revision)
+        if review_hash is not None and summary["review_hash"] != review_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "现有声明、工程版本或完整实算已变，请重新读取首屏。")
+        page = self._page_convex_line_contour_toolpath(frozen, offset, limit, summary["current_model_hash"])
+        self._require_current_convex_line_plan_context(doc, drawing, document_id, revision)
+        return {key: value for key, value in page.items() if key != "model_hash"} | summary
+
+    def remove_project_convex_line_contour_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            confirmed: bool) -> dict:
+        """Explicitly remove only the matching declaration, including one with obsolete sources."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if confirmed is not True:
+            raise WorkbenchError("CONVEX_LINE_PLAN_CONFIRMATION_REQUIRED", "须明确确认删除斜边凸闭环方案，不删除原图。")
+        convex_line_contour_plan.plan_name(name)
+        self._require_convex_line_plan(drawing, plan_id, record_hash, name=name)
+        self._require_current_convex_line_plan_context(doc, drawing, document_id, expected_revision)
+        doc.edit(replace(drawing, convex_line_contour_plan=None))
+        result = self._convex_line_plan_metadata(doc, None)
+        self._changed()
+        return result | {"changed": True}
 
     @staticmethod
     def _guard_design_toolpath_page(offset, limit, model_hash):
