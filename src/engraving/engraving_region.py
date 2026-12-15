@@ -1,5 +1,6 @@
 """Read-only region checking on explicit native rims and supported keepouts."""
 
+from dataclasses import dataclass
 from decimal import Context, Decimal, ROUND_HALF_EVEN
 from fractions import Fraction
 from itertools import combinations
@@ -21,6 +22,14 @@ _S18_IDENTIFIERS = {
 }
 S18_CANDIDATE_MODES = tuple(_S18_IDENTIFIERS)
 _EPS = Fraction(EPSILON)
+
+
+@dataclass(frozen=True, slots=True)
+class _RoundGap:
+    offset: Fraction
+    radicand: Fraction
+    radical_sign: int
+    edge_index: int | None
 
 
 def _error(code, text):
@@ -107,11 +116,12 @@ def _to_circle(rim, island):
     distance = _sq_distance(center, child)
     difference = radius - protected_radius
     if difference < 0:
-        return "not_contained"
+        return "not_contained", distance
     if difference == 0 and distance == 0:
-        return "coincident"
-    return ("strict_inside" if distance < difference * difference else
-            "touching" if distance == difference * difference else "not_contained")
+        return "coincident", distance
+    threshold = difference * difference
+    return ("strict_inside" if distance < threshold else
+            "touching" if distance == threshold else "not_contained"), distance
 
 
 def _to_polygon(edges, island):
@@ -119,10 +129,10 @@ def _to_polygon(edges, island):
     distance, index = min((pocket_slanted._point_segment_sq(center, a, b), i)
                           for i, (a, b) in enumerate(edges))
     if distance == radius * radius:
-        return "touching", index
+        return "touching", index, distance
     if pocket_slanted._inside(center, edges) and distance > radius * radius:
-        return "strict_inside", index
-    return "not_contained", index
+        return "strict_inside", index, distance
+    return "not_contained", index, distance
 
 
 def _linear_ring_relation(perimeter, island):
@@ -229,15 +239,20 @@ def _inspect(doc, assignments, draft_hash, pocket_id, island_ids):
                 issue("ISLAND_NOT_NATIVE_CIRCLE" if row["source_closed"] else "ISLAND_NOT_NATIVE_CLOSED", e.id)
                 unsupported = True
 
+    round_gap = None
     if not linear_pair and not diagnostics:
         disks = [_circle(e.geometry) for e, _ in children]
         for disk, row in zip(disks, islands, strict=True):
             if circle is not None:
-                row["relation"] = _to_circle(circle, disk)
+                row["relation"], distance = _to_circle(circle, disk)
+                offset, radical_sign = circle[1] - disk[1], -1
             else:
-                row["relation"], row["nearest_edge_index"] = _to_polygon(edges, disk)
+                row["relation"], row["nearest_edge_index"], distance = _to_polygon(edges, disk)
+                offset, radical_sign = -disk[1], 1
             if row["relation"] != "strict_inside":
                 issue("ISLAND_" + row["relation"].upper(), pocket_id, row["entity_id"])
+            elif len(disks) == 1:
+                round_gap = _RoundGap(offset, distance, radical_sign, row["nearest_edge_index"])
         for i, j in combinations(range(len(disks)), 2):
             relation = _between_islands(disks[i], disks[j])
             targets = (island_ids[i], island_ids[j])
@@ -257,26 +272,38 @@ def _inspect(doc, assignments, draft_hash, pocket_id, island_ids):
     }
 
     linear_edges = (edges, child_edges) if linear_pair and valid is True else None
-    return output | {"region_hash": cam.canonical_digest(output)}, linear_edges
+    return output | {"region_hash": cam.canonical_digest(output)}, linear_edges, round_gap
 
 
 def inspect(doc, assignments, draft_hash, pocket_id, island_ids):
     return _inspect(doc, assignments, draft_hash, pocket_id, island_ids)[0]
 
 
-def inspect_linear_island_clearance(doc, assignments, draft_hash, pocket_id, island_id, region_hash,
-                                    cutter_diameter_mm):
-    region, rings = _inspect(doc, assignments, draft_hash, pocket_id, [island_id])
-    if type(region_hash) is not str or region_hash != region["region_hash"]:
+def _bound_region(doc, assignments, draft_hash, pocket_id, island_id, region_hash):
+    result = _inspect(doc, assignments, draft_hash, pocket_id, [island_id])
+    if type(region_hash) is not str or region_hash != result[0]["region_hash"]:
         raise _error("STALE_ENGRAVING_REGION", "当前外框或保留岛复核已变化，请重新核对本区域。")
-    if rings is None:
-        raise _error("ENGRAVING_REGION_NOT_ELIGIBLE", "只测量已核实严格包含的一对原生闭合直边环。")
+    return result
 
+
+def _cutter_diameter(value):
     try:
-        diameter = None if cutter_diameter_mm is None else positive_radius(cutter_diameter_mm)
+        return None if value is None else positive_radius(value)
     except (TypeError, ValueError, OverflowError):
         raise _error("INVALID_ARGUMENT", "声明刀径须为有限正毫米数；不比较时可省略或填 null。") from None
 
+
+def _ratio(value):
+    return {"numerator": str(value.numerator), "denominator": str(value.denominator)}
+
+
+def inspect_linear_island_clearance(doc, assignments, draft_hash, pocket_id, island_id, region_hash,
+                                    cutter_diameter_mm):
+    region, rings, _ = _bound_region(doc, assignments, draft_hash, pocket_id, island_id, region_hash)
+    if rings is None:
+        raise _error("ENGRAVING_REGION_NOT_ELIGIBLE", "只测量已核实严格包含的一对原生闭合直边环。")
+
+    diameter = _cutter_diameter(cutter_diameter_mm)
     perimeter, island = rings
     # Compare whole finite segments. Exact ties use original edge order, not winding or drawing position.
     gap_sq, rim_index, island_index = min(
@@ -298,9 +325,57 @@ def inspect_linear_island_clearance(doc, assignments, draft_hash, pocket_id, isl
         "document_id": region["document_id"], "revision": region["revision"],
         "draft_hash": draft_hash, "region_hash": region_hash, "pocket_id": pocket_id, "island_id": island_id,
         "perimeter_edge_index": rim_index, "island_edge_index": island_index,
-        "minimum_gap_squared_mm2": {"numerator": str(gap_sq.numerator), "denominator": str(gap_sq.denominator)},
+        "minimum_gap_squared_mm2": _ratio(gap_sq),
         "minimum_gap_mm_approx": str(display.normalize(approx)),
         "cutter_diameter_mm": diameter, "gap_vs_cutter": relation,
         "cutter_reach_verified": False, "s18_candidate_mode": None,
         "toolpath_generated": False, "machine_ready": False,
+    }
+
+
+def _round_comparison(gap, diameter):
+    if diameter is None:
+        return None
+    value = Fraction(diameter)
+    if gap.radical_sign == 1:
+        lhs, rhs = gap.radicand, (value - gap.offset) ** 2
+    else:
+        threshold = gap.offset - value
+        if threshold < 0:
+            return "less"  # Squaring a negative threshold would give the wrong inequality.
+        lhs, rhs = threshold ** 2, gap.radicand
+    return "less" if lhs < rhs else "greater" if lhs > rhs else "equal"
+
+
+def _round_gap_approx(gap):
+    # In either proven arrangement, rationalize the subtraction before evaluating:
+    # gap = |d² - a²| / (sqrt(d²) + |a|). The numerator stays exact and positive.
+    numerator = gap.radical_sign * (gap.radicand - gap.offset ** 2)
+    calc = Context(prec=34, rounding=ROUND_HALF_EVEN)
+    display = Context(prec=18, rounding=ROUND_HALF_EVEN)
+
+    def decimal(value):
+        return calc.divide(Decimal(value.numerator), Decimal(value.denominator))
+
+    denominator = calc.add(calc.sqrt(decimal(gap.radicand)), decimal(abs(gap.offset)))
+    return str(display.normalize(calc.divide(decimal(numerator), denominator)))
+
+
+def inspect_round_island_clearance(doc, assignments, draft_hash, pocket_id, island_id, region_hash,
+                                   cutter_diameter_mm):
+    region, _, gap = _bound_region(doc, assignments, draft_hash, pocket_id, island_id, region_hash)
+    if gap is None:
+        raise _error("ENGRAVING_REGION_NOT_ELIGIBLE", "只测量已核实严格位于原生直边或圆形外框内的单个原生圆岛。")
+    diameter = _cutter_diameter(cutter_diameter_mm)
+    return {
+        "scope": "offline_engraving_round_island_clearance", "schema_version": 1, "units": "mm",
+        "document_id": region["document_id"], "revision": region["revision"],
+        "draft_hash": draft_hash, "region_hash": region_hash, "pocket_id": pocket_id, "island_id": island_id,
+        "perimeter_kind": "circle" if gap.radical_sign == -1 else "straight_ring",
+        "perimeter_edge_index": gap.edge_index,
+        "gap_expression": {"offset_mm": _ratio(gap.offset), "radicand_mm2": _ratio(gap.radicand),
+                           "radical_sign": gap.radical_sign},
+        "minimum_gap_mm_approx": _round_gap_approx(gap),
+        "cutter_diameter_mm": diameter, "gap_vs_cutter": _round_comparison(gap, diameter),
+        "cutter_reach_verified": False, "toolpath_generated": False, "machine_ready": False,
     }

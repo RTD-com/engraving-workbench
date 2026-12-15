@@ -94,7 +94,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "snap_point", "align_entities", "array_rectangular",
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours", "preview_engraving_intent",
     "inspect_engraving_recipe", "preview_engraving_recipe_toolpath", "inspect_engraving_region",
-    "inspect_engraving_linear_island_clearance", "inspect_engraving_region_recipe", "preview_engraving_region_toolpath",
+    "inspect_engraving_linear_island_clearance", "inspect_engraving_round_island_clearance",
+    "inspect_engraving_region_recipe", "preview_engraving_region_toolpath",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
@@ -2684,6 +2685,16 @@ class Commands:
             document_id: str, expected_revision: int, cutter_diameter_mm: float | None = None) -> dict:
         doc = self._write_guard(document_id, expected_revision)
         result = engraving_region.inspect_linear_island_clearance(
+            doc, assignments, draft_hash, pocket_id, island_id, region_hash, cutter_diameter_mm,
+        )
+        self._write_guard(document_id, expected_revision)
+        return result
+
+    def inspect_engraving_round_island_clearance(
+            self, assignments: list[dict], draft_hash: str, pocket_id: str, island_id: str, region_hash: str,
+            document_id: str, expected_revision: int, cutter_diameter_mm: float | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        result = engraving_region.inspect_round_island_clearance(
             doc, assignments, draft_hash, pocket_id, island_id, region_hash, cutter_diameter_mm,
         )
         self._write_guard(document_id, expected_revision)

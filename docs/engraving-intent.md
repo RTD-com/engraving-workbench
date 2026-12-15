@@ -100,6 +100,16 @@ CLI/桌面没有新增绘制或保存入口。Commands 与已注册 MCP 共用�
 
 即使间距大于刀径，也只表明这一条二维原边距离比较，不证明刀具可沿这对边移动、能进入每个局部或能完整去料。仍无 S18 形状候选，不采用毛坯、工件变换、刀具补偿、切深或机床参数；不生成/保存工序、刀路或设备文件，不改图或选区。正式 Windows、原版或试切留本地。
 
+### 测量单个圆岛到外框的最小间距
+
+在 Commands/MCP 用 `inspect_engraving_region` 核对明确的一个外框与一个原生圆岛，再使用原 `assignments`、`draft_hash`、选定 `pocket_id` 与 `island_id`、`region_hash`、`document_id`、`expected_revision` 调用 `inspect_engraving_round_island_clearance`。只有已验证严格包含的圆岛可测，外框限原生闭合简单直边环或真圆，不用开口示意或混合曲边近似。相切、出界、失效或缺少当前核对结果时拒绝，不给零值或部分数据。本步没有新桌面入口。
+
+- 直边环的边距为圆心到所有原有限边的最近距离减岛半径。`perimeter_kind` 为 `straight_ring`，`perimeter_edge_index` 是最近原边的零起索引；若并列，取原顺序最先的边。圆形外框的边距为两半径差减两圆心距离，`perimeter_kind` 为 `circle`，没有可编号的直边，索引为 `null`。
+- `gap_expression` 表示精确的 `offset_mm + radical_sign × sqrt(radicand_mm2)`；平移项和根号内的数均以带 `numerator` 与 `denominator` 的精确十进制整数字符串比值返回。计算基于图中实际已表示的数值，不将含根号的边距当作有理数。`minimum_gap_mm_approx` 仅为约 18 位有效数字的十进制显示串；即使普通浮点减法会舍入成零，也显示正间距。
+- `cutter_diameter_mm` 可以不填或传 `null`，此时 `gap_vs_cutter` 为 `null`。明确填写有限正数（毫米）后，用原位坐标的精确平方比较最小边距与该刀径，表达 `less`（间距小于刀径）、`equal` 或 `greater`，不依据显示取整。
+
+只测圆岛与单个外框，不测岛间距离，不核刀具可达、清料、轨迹、设备或实际结果，不保存或改变工程。原有直边岛间距、区域摘要、清料候选和配方不变；Windows 原生和现场验收仍由本地验证。
+
 ### 只对已核且受支持的区域试算清料
 
 一组明确的圆岛和原闭合外框通过上述拓扑复核，并得到非空的 `s18_candidate_mode` 后，才能另行填配方。该步不把区域复核后的拓扑“通过”当作真实可加工。允许的形状模式仍限 S18 实际支持的 `pocket_raster`、`cutout_island_pocket`、`slanted_island_pocket`、`annular_pocket` 和 `eccentric_pocket`。矩形、单缺口、限定的直边斜凹扫描带或单圆岛圆环以外的任意曲边、任意嵌套或未闭合边界不会被近似或自动修补。
