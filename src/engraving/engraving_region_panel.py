@@ -122,14 +122,34 @@ def _multiple_details(report):
     return "\n".join(lines)
 
 
+def _clearance_reader(commands, region):
+    if len(region["islands"]) != 1 or region["status"] != "verified":
+        return None
+    island, = region["islands"]
+    if island["relation"] != "strict_inside":
+        return None
+    # Route from the shared verified topology, never from picker captions or sketch geometry.
+    if "island_edge_index" in island:
+        return commands.inspect_engraving_linear_island_clearance
+    if island["entity_type"] == "CIRCLE" and region["perimeter"]["entity_type"] in ("POLYLINE", "CIRCLE"):
+        return commands.inspect_engraving_round_island_clearance
+    return None
+
+
 def _clearance_text(report):
     sign = {"less": "小于", "equal": "等于", "greater": "大于"}.get(report["gap_vs_cutter"])
     comparison = (f"间距{sign}声明刀径 {report['cutter_diameter_mm']} mm。"
                   if sign else "未声明刀径，未比较。")
+    perimeter_edge = report["perimeter_edge_index"]
+    if perimeter_edge is None:
+        nearest = "圆形外框没有直边编号。"
+    else:
+        nearest = f"最近原边：外框第 {perimeter_edge + 1} 边"
+        if (island_edge := report.get("island_edge_index")) is not None:
+            nearest += f" · 保留岛第 {island_edge + 1} 边"
+        nearest += "（原图顺序）"
     return (f"图纸最小边距：约 {report['minimum_gap_mm_approx']} mm\n"
-            f"最近原边：外框第 {report['perimeter_edge_index'] + 1} 边 · "
-            f"保留岛第 {report['island_edge_index'] + 1} 边（原图顺序）\n"
-            f"{comparison}")
+            f"{nearest}\n{comparison}")
 
 
 def open_engraving_region_review(window):
@@ -160,7 +180,7 @@ def open_engraving_region_review(window):
     island_buttons.addStretch()
     form.addRow(island_buttons)
     diameter = QLineEdit(objectName=_PREFIX + "Diameter")
-    diameter.setPlaceholderText("留空仅测直边间距")
+    diameter.setPlaceholderText("留空仅测最小边距")
     diameter.setAccessibleName("比较刀径（mm，可选）")
     form.addRow(diameter.accessibleName(), diameter)
     form.labelForField(diameter).setBuddy(diameter)
@@ -168,7 +188,7 @@ def open_engraving_region_review(window):
         layout.addWidget(_text(_PREFIX + "Inventory", "列表显示当前图纸前 100 个对象；可粘贴其它对象的完整 ID。"))
     hint = _text(_PREFIX + "SelectionHint")
     layout.addWidget(hint)
-    layout.addWidget(_text(_PREFIX + "Scope", "仅核图纸拓扑与直边间距，不生成刀路、未验证可加工。不会补线或修改原图。"))
+    layout.addWidget(_text(_PREFIX + "Scope", "仅核图纸拓扑与边界间距，不生成刀路、未验证可加工。不会补线或修改原图。"))
     result = _text(_PREFIX + "Result")
     candidate = _text(_PREFIX + "Candidate")
     clearance = _text(_PREFIX + "Clearance")
@@ -281,19 +301,15 @@ def open_engraving_region_review(window):
             review = commands.inspect_engraving_region(assignments, intent["draft_hash"], a, island_ids, **guard)
             if generation != expected or not active():
                 return
-            island_review = review["islands"][0]
             gap_text = ""
-            # Only the existing native closed straight-ring branch exposes original island edge indices.
-            if (len(island_ids) == 1 and review["status"] == "verified"
-                    and island_review["relation"] == "strict_inside"
-                    and "island_edge_index" in island_review):
+            if reader := _clearance_reader(commands, review):
                 try:
                     value = positive_radius(float(diameter_text)) if diameter_text else None
                 except ValueError:
                     gap_text = "暂未测量：比较刀径须为有限正毫米数；可清空后仅测间距。"
                 else:
                     try:
-                        gap = commands.inspect_engraving_linear_island_clearance(
+                        gap = reader(
                             assignments, intent["draft_hash"], a, island_ids[0], review["region_hash"], **guard,
                             cutter_diameter_mm=value,
                         )
@@ -301,7 +317,7 @@ def open_engraving_region_review(window):
                     except WorkbenchError as error:
                         gap_text = f"暂未测量：{error}"
             elif diameter_text:
-                gap_text = "未比较刀径：仅支持复核通过的一对原生闭合直边环。"
+                gap_text = "未比较刀径：须为支持测距且复核通过的单个保留岛。"
             if generation != expected or not active():
                 return
             result.setText(_result_text(review))

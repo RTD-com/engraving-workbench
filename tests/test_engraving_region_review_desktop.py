@@ -1,7 +1,8 @@
 """Actual Qt machining menu; the established read-only region Commands do the work."""
 
 from dataclasses import replace
-from math import inf, nextafter
+from decimal import Decimal
+from math import inf, nextafter, ulp
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -110,7 +111,7 @@ class EngravingRegionReviewDesktopTests(unittest.TestCase):
         outer, inner = self.fields(dialog)
         review = self.widget(dialog, QPushButton, "Check")
         scope = self.text(dialog, "Scope")
-        self.assertIn("仅核图纸拓扑与直边间距，不生成刀路、未验证可加工", scope)
+        self.assertIn("仅核图纸拓扑与边界间距，不生成刀路、未验证可加工", scope)
         self.assertEqual((outer.currentIndex(), inner.currentIndex(), outer.currentText(), inner.currentText()),
                          (-1, -1, "", ""))
         self.assertIsNone(outer.completer())
@@ -303,13 +304,15 @@ class EngravingRegionReviewDesktopTests(unittest.TestCase):
         self.assertEqual(self.state(), before)
 
     def test_gap_not_called_for_ineligible_or_bad_input_and_no_stale_number_after_error(self):
-        rim, island, circle, crossing, open_ring = self.geometry()
+        rim, island, _, crossing, open_ring = self.geometry()
+        touching = self.make_circle(3, 20, 3)
         before = self.state()
         dialog = self.open()
         self.ready(dialog, rim, island)
         self.check(dialog)
         self.assertIn("约 5 mm", self.text(dialog, "Clearance"))
-        with patch.object(self.c, "inspect_engraving_linear_island_clearance") as fn:
+        with (patch.object(self.c, "inspect_engraving_linear_island_clearance") as fn,
+              patch.object(self.c, "inspect_engraving_round_island_clearance") as round_gap):
             for value in ("abc", "-0.25", "0", "inf", "nan", "1e-999"):
                 with self.subTest(value=value):
                     self.diameter(dialog).setText(value)
@@ -319,13 +322,14 @@ class EngravingRegionReviewDesktopTests(unittest.TestCase):
                     self.assertIn("须为有限正毫米数", self.text(dialog, "Clearance"))
                     self.assertNotIn("约 5 mm", self.text(dialog, "Clearance"))
             self.diameter(dialog).setText("5")
-            for pair, expected in (((rim, circle), "矩形外框与圆岛"), ((rim, crossing), "核对未通过"),
+            for pair, expected in (((rim, touching), "保留岛与外框相切"), ((rim, crossing), "核对未通过"),
                                    ((open_ring, island), "暂不可核对")):
                 self.ready(dialog, *pair)
                 self.check(dialog)
                 self.assertIn(expected, self.text(dialog) + self.text(dialog, "Candidate"))
                 self.assertIn("未比较刀径", self.text(dialog, "Clearance"))
             fn.assert_not_called()
+            round_gap.assert_not_called()
         self.ready(dialog, rim, island)
         with patch.object(self.c, "inspect_engraving_linear_island_clearance",
                           side_effect=WorkbenchError("STALE_ENGRAVING_REGION", "区域需重新复核")):
@@ -516,3 +520,129 @@ class EngravingRegionReviewDesktopTests(unittest.TestCase):
         self.no_report(dialog)
         for name in ("Check", "AddIsland", "RemoveIsland"):
             self.assertFalse(self.widget(dialog, QPushButton, name).isEnabled())
+
+    def test_round_gap_for_two_outer_kinds_uses_current_review_and_precise_diameter(self):
+        straight_rim = self.polygon([(0, 0), (72, 0), (72, 54)])
+        near_island = self.make_circle(30, 15, 2)
+        # A separate, translated drawing: the 3-4-5 centre displacement leaves a nine-mm gap.
+        circular_rim = self.make_circle(703_250.25, -496_140.5, 17)
+        far_island = self.make_circle(703_247.25, -496_136.5, 3)
+        self.c.select_entities([near_island, straight_rim])
+        before = self.state()
+        dialog = self.open()
+        self.assertEqual(self.diameter(dialog).text(), "")
+        self.assertEqual(self.fields(dialog)[0].currentText(), "")
+        self.assertEqual(self.fields(dialog)[1].currentText(), "")
+        guard = self.c.guard()
+        reader = self.c.inspect_engraving_round_island_clearance
+        with (patch.object(self.c, "inspect_engraving_round_island_clearance", wraps=reader) as round_calls,
+              patch.object(self.c, "inspect_engraving_linear_island_clearance") as linear_calls):
+            for outer, island, distance, witness in ((straight_rim, near_island, 4., "外框第 3 边（原图顺序）"),
+                                                     (circular_rim, far_island, 9., "圆形外框没有直边编号。")):
+                self.diameter(dialog).clear()
+                self.ready(dialog, outer, island)
+                self.no_report(dialog)
+                assignments = [{"entity_id": outer, "role": "pocket"}, {"entity_id": island, "role": "island"}]
+                draft_hash = self.c.preview_engraving_intent(assignments, **guard)["draft_hash"]
+                review = self.c.inspect_engraving_region(assignments, draft_hash, outer, [island], **guard)
+                for value, relation in ((None, "未声明刀径，未比较"), (nextafter(distance, 0), "大于声明刀径"),
+                                        (distance, "等于声明刀径"), (nextafter(distance, inf), "小于声明刀径")):
+                    before_click = round_calls.call_count
+                    self.diameter(dialog).setText("" if value is None else str(value))
+                    self.no_report(dialog)
+                    self.assertEqual(round_calls.call_count, before_click)
+                    self.check(dialog)
+                    round_calls.assert_called_with(assignments, draft_hash, outer, island, review["region_hash"],
+                                                   **guard, cutter_diameter_mm=value)
+                    self.assertEqual(round_calls.call_count, before_click + 1)
+                    visual = self.text(dialog, "Clearance")
+                    self.assertIn(f"图纸最小边距：约 {distance:g} mm", visual)
+                    self.assertIn(witness, visual)
+                    self.assertIn(relation, visual)
+                    self.assertNotIn("保留岛第", visual)  # A circle is not a finite straight edge.
+                    self.assertIn("未验证可加工", self.text(dialog, "Scope"))
+            linear_calls.assert_not_called()
+        self.assertEqual(self.state(), before)
+
+    def test_round_gap_keeps_shared_decimal_tiny_positive_value_on_screen(self):
+        outer = self.polygon([(0, -40), (46, -40), (46, 36), (-32, 36), (-32, 0), (0, 0)])
+        tiny = ulp(0.0)
+        island = self.make_circle(1.5, tiny, 1.5)
+        assignments = [{"entity_id": outer, "role": "pocket"}, {"entity_id": island, "role": "island"}]
+        guard = self.c.guard()
+        draft_hash = self.c.preview_engraving_intent(assignments, **guard)["draft_hash"]
+        checked = self.c.inspect_engraving_region(assignments, draft_hash, outer, [island], **guard)
+        gap = self.c.inspect_engraving_round_island_clearance(
+            assignments, draft_hash, outer, island, checked["region_hash"], **guard, cutter_diameter_mm=tiny,
+        )
+        shown = gap["minimum_gap_mm_approx"]
+        self.assertGreater(Decimal(shown), 0)
+        self.assertEqual(float(shown), 0.)  # No binary64 rounding of the actual decimal string in the UI.
+        before = self.state()
+        dialog = self.open()
+        self.ready(dialog, outer, island)
+        self.diameter(dialog).setText(str(tiny))
+        self.check(dialog)
+        result = self.text(dialog, "Clearance")
+        self.assertIn(f"约 {shown} mm", result)
+        self.assertIn("外框第 5 边", result)
+        self.assertIn("小于声明刀径", result)
+        self.assertEqual(self.state(), before)
+
+    def test_round_gap_rejects_bad_diameter_and_multiple_then_retires_late_or_stale_reply(self):
+        rim, _, island, *_ = self.geometry()
+        another = self.make_circle(9, 9, 2)
+        unchanged = self.state()
+        dialog = self.open()
+        self.ready(dialog, rim, island)
+        diameter = self.diameter(dialog)
+        diameter.setText("5")
+        self.check(dialog)
+        self.assertIn("图纸最小边距", self.text(dialog, "Clearance"))
+        reader = self.c.inspect_engraving_round_island_clearance
+        with patch.object(self.c, "inspect_engraving_round_island_clearance") as round_calls:
+            for invalid in ("NaN", "Inf", "0", "-1", "文本", "1e-999"):
+                diameter.setText(invalid)
+                self.no_report(dialog)
+                self.check(dialog)
+                self.assertIn("须为有限正毫米数", self.text(dialog, "Clearance"))
+            diameter.setText("5")
+            secondary = self.add_island(dialog, 2)
+            secondary.setEditText(another)
+            self.check(dialog)
+            self.assertIn("相离", self.pair_details(dialog).toPlainText())
+            self.assertIn("未比较刀径", self.text(dialog, "Clearance"))
+            round_calls.assert_not_called()
+        self.widget(dialog, QPushButton, "RemoveIsland").click()
+        self.no_report(dialog)
+
+        def return_after_aba(*args, **kwargs):
+            gap = reader(*args, **kwargs)
+            diameter.setText("6")
+            diameter.setText("5")
+            return gap
+
+        def return_after_hide(*args, **kwargs):
+            gap = reader(*args, **kwargs)
+            dialog.hide()
+            dialog.show()
+            return gap
+
+        for event in (return_after_aba, return_after_hide):
+            with patch.object(self.c, "inspect_engraving_round_island_clearance", side_effect=event) as seen:
+                self.check(dialog)
+                seen.assert_called_once()
+            self.no_report(dialog)
+        self.check(dialog)
+        self.assertIn("图纸最小边距", self.text(dialog, "Clearance"))
+        self.assertEqual(self.state(), unchanged)
+
+        def return_after_edit(*args, **kwargs):
+            gap = reader(*args, **kwargs)
+            self.c.create_line([1, 1], [4, 4], **self.c.guard())
+            return gap
+
+        with patch.object(self.c, "inspect_engraving_round_island_clearance", side_effect=return_after_edit):
+            self.check(dialog)
+        self.no_report(dialog)
+        self.assertFalse(self.widget(dialog, QPushButton, "Check").isEnabled())
