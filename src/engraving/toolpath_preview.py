@@ -1,9 +1,36 @@
 """Lossless adapter from the existing software preview, not a path generator."""
 
+from . import cam, machining_setup, toolpath_model
 from .cam import preview_segments
 from .document import WorkbenchError
 from .geometry import geometry_from_dict
 from .toolpath_model import MAX_OPERATIONS, MAX_STEPS, SCOPE, VERSION, parse_toolpath
+
+
+def normalize_design_setup(spec, setup, intent, *, source_kind="computed_offline_preview"):
+    """Normalize the explicit S13 declaration and check S17 contour intent/depth."""
+    parameters = cam.parameters(spec)
+    mode = parameters["mode"]
+    if mode not in ("on_line", "closed_profile"):
+        raise WorkbenchError("UNSUPPORTED_TOOLPATH_SOURCE", "独立设计刀路预览只接受沿线或闭环轮廓。")
+    if (type(intent) is not str or intent not in ("trace", "profile", "through_cut")
+            or (mode == "on_line") != (intent == "trace")):
+        raise WorkbenchError("INVALID_CONTOUR_INTENT", "沿线只接受 trace；闭环轮廓用 profile 或 through_cut。")
+    try:
+        declaration = machining_setup.normalize(setup, parameters,
+                                                allow_offline_trial=source_kind == toolpath_model.OFFLINE_RECIPE_SOURCE)
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
+        raise WorkbenchError("INVALID_MACHINING_SETUP", str(error)) from error
+    if declaration["tool"]["kind"] != "flat_end":
+        raise WorkbenchError("UNSUPPORTED_TOOLPATH_TOOL", "独立轮廓预览暂只接受声明的平底刀。")
+    depth, bottom = parameters["depth_mm"], declaration["stock"]["thickness_mm"]
+    if intent == "through_cut":
+        if depth != bottom:
+            raise WorkbenchError("INVALID_CONTOUR_DEPTH", "切穿意图的深度须正好等于声明的毛坯厚度，不补过切。")
+    elif not depth < bottom:
+        raise WorkbenchError("INVALID_CONTOUR_DEPTH", "沿线或普通轮廓的深度必须小于声明的毛坯厚度。")
+
+    return parameters, declaration
 
 
 def _steps(preview, remaining):

@@ -12,6 +12,7 @@ from PySide6.QtCore import QCoreApplication
 
 from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
+from .capsule_contour_plan import NAME_LIMIT as CAPSULE_CONTOUR_NAME_LIMIT
 from .chinese_edit_task import MAX_CLAUSES, TASK_MAX_CHARS
 from .chinese_edit_dxf import MAX_ENTITY_IDS as MAX_CHINESE_DXF_IDS, MAX_FILENAME_CHARS
 from .eng_reference import ENG_MAX_BLOCKS, ENG_MAX_MOTION_OFFSET, ENG_PAGE
@@ -2418,6 +2419,48 @@ def make_server(workspace: Path) -> MCPServer:
                     spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
                     document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
                     model_hash=model_hash)
+
+    @server.strict_tool
+    def inspect_project_capsule_contour_plan(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读查看单个工程四件长圆声明及当前原件状态，不计算刀路。"""
+        return call("inspect_project_capsule_contour_plan", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_project_capsule_contour_plan(
+        name: Annotated[StrictStr, Field(min_length=1, max_length=CAPSULE_CONTOUR_NAME_LIMIT)],
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=4, max_length=4)],
+        spec: SplitCapsuleContourSpec, setup: dict[str, Any], intent: Literal["profile", "through_cut"],
+        model_hash: ProjectRecipeDigest, document_id: str, expected_revision: NonNegativeInt, confirmed: StrictBool,
+        expected_plan_id: ProjectRecipeDraftId | None = None, expected_record_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """确认真实 S17 试算后，向工程内存存一个原件声明。替换须核旧 ID/摘要；不保存动作或文件。"""
+        return call("confirm_project_capsule_contour_plan", name=name, edges=[edge.model_dump() for edge in edges],
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent, model_hash=model_hash,
+                    document_id=document_id, expected_revision=expected_revision, confirmed=confirmed,
+                    expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash)
+
+    @server.strict_tool
+    def read_project_capsule_contour_plan(
+        plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=CAPSULE_CONTOUR_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: str, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        review_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """重算确切的原四件及配置；续页需本次复核摘要。只读，不足以输出或连接设备。"""
+        return call("read_project_capsule_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    review_hash=review_hash)
+
+    @server.strict_tool
+    def remove_project_capsule_contour_plan(
+        plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=CAPSULE_CONTOUR_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: str, expected_revision: NonNegativeInt, confirmed: StrictBool,
+    ) -> dict[str, Any]:
+        """明确删除匹配的长圆声明槽，可撤销；不会改原图、其它工序或文件。"""
+        return call("remove_project_capsule_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
 
     @server.strict_tool
     def inspect_toolpath_model(operation_ids: list[str], document_id: str,

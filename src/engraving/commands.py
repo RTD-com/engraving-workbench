@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_nested, pocket_rectangular_island, pocket_u_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_nested, pocket_rectangular_island, pocket_u_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -119,6 +119,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "cam_refresh_preview", "cam_refresh_commit",
     "get_machining_setup", "preview_machining_setup", "commit_machining_setup",
     "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath", "preview_capsule_contour_toolpath",
+    "inspect_project_capsule_contour_plan", "confirm_project_capsule_contour_plan",
+    "read_project_capsule_contour_plan", "remove_project_capsule_contour_plan",
     "inspect_ordered_offline_job", "read_ordered_offline_job_steps",
     "inspect_ordered_offline_job_eng_requirements",
 } | TRACE_TOOLS
@@ -3419,11 +3421,7 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         ordered = capsule_contour_toolpath.order(edges)
-        if (type(spec) is not dict or spec.get("mode") != "closed_profile"
-                or spec.get("compensation") not in ("inside", "outside") or "work_origin_mm" not in spec):
-            raise WorkbenchError("INVALID_ARGUMENT", "四件长圆须明确闭环、内或外补偿及图纸工件原点。")
-        if "start_near_mm" in spec:
-            raise WorkbenchError("INVALID_START_HINT", "由首个指定原件确定起点，不自动择近。")
+        parameters, declaration = capsule_contour_toolpath.normalize_configuration(spec, setup, intent)
         ids = [key for key, _ in ordered]
         entities = self._cam_entities(doc, ids)
         roles = dict(drawing.contour_roles)
@@ -3433,7 +3431,6 @@ class Commands:
             if not layer.visible or layer.locked or roles.get(entity.id) not in (None, "outline"):
                 raise WorkbenchError("INVALID_CAPSULE_PROFILE_SOURCE",
                                      f"原件 {entity.id} 隐藏、锁定或已声明不同的工艺角色。")
-        parameters, declaration = self._design_toolpath_setup(spec, setup, intent)
         preview, pieces, evidence = capsule_contour_toolpath.preview(entities, ordered, parameters)
         machining_setup.check_geometry(declaration, entities)
         source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
@@ -3453,6 +3450,126 @@ class Commands:
         return result | {"cut_sources": [row for row in cuts if offset <= row["action_index"] < offset + limit]}
 
     @staticmethod
+    def _capsule_plan_metadata(doc, plan, *, changed=None):
+        result = {
+            "scope": capsule_contour_plan.SCOPE, "schema_version": capsule_contour_plan.VERSION,
+            "document_id": doc.id, "revision": doc.revision, "status": "empty",
+            "plan": None, "source_issues": [], "toolpath_generated": False,
+            "active_cam_operation": False, "machine_ready": False, "supports_export": False, "writes_files": False,
+        }
+        if plan is not None:
+            issues = capsule_contour_plan.source_issues(doc.drawing, plan)
+            result.update(status="stale" if issues else "ready_to_recalculate",
+                          plan=capsule_contour_plan.entry(plan), source_issues=issues)
+        return result if changed is None else result | {"changed": changed}
+
+    @staticmethod
+    def _require_capsule_plan(drawing, plan_id, record_hash, *, name=None):
+        if not capsule_contour_plan.valid_id(plan_id) or not capsule_contour_plan.valid_hash(record_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供当前已核长圆方案的原 ID 与完整记录摘要。")
+        plan = drawing.capsule_contour_plan
+        if plan is None or plan.id != plan_id or plan.record_hash != record_hash or (name is not None and plan.name != name):
+            raise WorkbenchError("STALE_PROJECT_CAPSULE_PLAN", "当前长圆方案与明确指认的名称、身份或记录摘要不符。")
+        return plan
+
+    def inspect_project_capsule_contour_plan(self, document_id: str, expected_revision: int) -> dict:
+        """Inspect the inactive named recipe's metadata and actual source status without CAM."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        report = self._capsule_plan_metadata(doc, drawing.capsule_contour_plan)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "查看已核长圆声明期间原工程变化。")
+        return report
+
+    def confirm_project_capsule_contour_plan(
+            self, name: str, edges: list[dict], spec: dict, setup: dict, intent: str, model_hash: str,
+            document_id: str, expected_revision: int, *, confirmed: bool,
+            expected_plan_id: str | None = None, expected_record_hash: str | None = None) -> dict:
+        """Explicit compare-and-set for one currently reviewed, recipe-only slot; no disk write."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if confirmed is not True:
+            raise WorkbenchError("CAPSULE_PLAN_CONFIRMATION_REQUIRED", "须另行确认当前长圆试算，才会存入工程内存。")
+        capsule_contour_plan.plan_name(name)
+        if not capsule_contour_plan.valid_hash(model_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前实际长圆预览的完整模型摘要。")
+        if expected_plan_id is None and expected_record_hash is None:
+            if drawing.capsule_contour_plan is not None:
+                raise WorkbenchError("PROJECT_CAPSULE_PLAN_EXISTS", "已有长圆方案，替换须明确提供原 ID 与原记录摘要。")
+            old = None
+        else:
+            old = self._require_capsule_plan(drawing, expected_plan_id, expected_record_hash)
+
+        operation, result, _ = self._capsule_contour_toolpath_snapshot(edges, spec, setup, intent, document_id, expected_revision)
+        if result["model_hash"] != model_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原件、配置或经过试算的完整模型已不同，未存入长圆方案。")
+        # Archive only the declaration actually used by the frozen preview,
+        # never client-supplied action data or the resulting model digest.
+        recipe = {"edges": result["source_edges"], "spec": result["parameters"], "intent": result["intent"],
+                  "setup": {"units": result["units"], "stock": result["stock"], "tool": operation.tool.as_dict(),
+                            "frame": operation.frame.as_dict(), "sources": dict(operation.source.parameter_sources)}}
+        candidate = capsule_contour_plan.create(uuid4().hex if old is None else old.id, name, recipe, drawing)
+        if capsule_contour_plan.source_issues(drawing, candidate):
+            raise WorkbenchError("STALE_PROJECT_CAPSULE_PLAN_SOURCE", "不能保存当前无法验证的原长圆来源。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "确认已核长圆方案期间原工程变化，未存入。")
+        changed = candidate != old
+        if changed:
+            doc.edit(replace(drawing, capsule_contour_plan=candidate))
+        report = self._capsule_plan_metadata(doc, candidate, changed=changed)
+        if changed:
+            self._changed()
+        return report
+
+    def read_project_capsule_contour_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, review_hash: str | None = None) -> dict:
+        """Recalculate the whole currently bound native source on every request; page a distinct review."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(offset, limit, review_hash)
+        capsule_contour_plan.plan_name(name)
+        plan = self._require_capsule_plan(drawing, plan_id, record_hash, name=name)
+        issues = capsule_contour_plan.source_issues(drawing, plan)
+        if issues:
+            reason = issues[0]
+            raise WorkbenchError("STALE_PROJECT_CAPSULE_PLAN_SOURCE",
+                                 f"已核长圆原件 {reason['entity_id']!r} 已失效：{reason['code']}。")
+        recipe = capsule_contour_plan.entry(plan)["recipe"]
+        frozen = self._capsule_contour_toolpath_snapshot(**recipe, document_id=document_id, expected_revision=expected_revision)
+        source = frozen[1]
+        identity = {"scope": capsule_contour_plan.REVIEW_SCOPE, "record_schema_version": capsule_contour_plan.VERSION,
+                    "document_id": document_id, "revision": expected_revision, "plan_id": plan_id, "name": name,
+                    "record_hash": record_hash, "current_model_hash": source["model_hash"]}
+        expected = cam.canonical_digest(identity)
+        if review_hash is not None and expected != review_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原记录、工程版本或实算刀路已变化，请重新读取长圆首屏。")
+        page = self._page_capsule_contour_toolpath(frozen, offset, limit, source["model_hash"])
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "读取已核长圆动作期间原工程变化，不返回旧页。")
+        return {k: v for k, v in page.items() if k != "model_hash"} | identity | {
+            "review_hash": expected, "source_preview_scope": source["scope"], "status": "recalculated",
+            "toolpath_generated": True, "active_cam_operation": False, "supports_export": False,
+        }
+
+    def remove_project_capsule_contour_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            confirmed: bool) -> dict:
+        """Remove only the confirmed recipe slot, even if its original source is now stale."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if confirmed is not True:
+            raise WorkbenchError("CAPSULE_PLAN_CONFIRMATION_REQUIRED", "须明确确认删除当前长圆方案，不删除原图。")
+        capsule_contour_plan.plan_name(name)
+        self._require_capsule_plan(drawing, plan_id, record_hash, name=name)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "删除已核长圆方案期间原工程变化。")
+        doc.edit(replace(drawing, capsule_contour_plan=None))
+        report = self._capsule_plan_metadata(doc, None, changed=True)
+        self._changed()
+        return report
+
+    @staticmethod
     def _guard_design_toolpath_page(offset, limit, model_hash):
         if (type(offset) is not int or not 0 <= offset <= toolpath_model.MAX_STEPS
                 or type(limit) is not int or not 1 <= limit <= 100):
@@ -3468,35 +3585,10 @@ class Commands:
                 or any(type(key) is not str or not key for key in entity_ids)):
             raise WorkbenchError("INVALID_ARGUMENT", "请明确给出非空的设计对象 ID 列表。")
         entities = self._cam_entities(doc, entity_ids)
-        parameters, declaration = self._design_toolpath_setup(spec, setup, intent, source_kind=source_kind)
+        parameters, declaration = toolpath_preview.normalize_design_setup(spec, setup, intent, source_kind=source_kind)
         preview = cam.preview(entities, parameters)
         machining_setup.check_geometry(declaration, entities)
         return self._package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview)
-
-    @staticmethod
-    def _design_toolpath_setup(spec, setup, intent, *, source_kind="computed_offline_preview"):
-        parameters = cam.parameters(spec)
-        mode = parameters["mode"]
-        if mode not in ("on_line", "closed_profile"):
-            raise WorkbenchError("UNSUPPORTED_TOOLPATH_SOURCE", "独立设计刀路预览只接受沿线或闭环轮廓。")
-        if (type(intent) is not str or intent not in ("trace", "profile", "through_cut")
-                or (mode == "on_line") != (intent == "trace")):
-            raise WorkbenchError("INVALID_CONTOUR_INTENT", "沿线只接受 trace；闭环轮廓用 profile 或 through_cut。")
-        try:
-            declaration = machining_setup.normalize(setup, parameters,
-                                                    allow_offline_trial=source_kind == toolpath_model.OFFLINE_RECIPE_SOURCE)
-        except (KeyError, TypeError, ValueError, OverflowError) as error:
-            raise WorkbenchError("INVALID_MACHINING_SETUP", str(error)) from error
-        if declaration["tool"]["kind"] != "flat_end":
-            raise WorkbenchError("UNSUPPORTED_TOOLPATH_TOOL", "独立轮廓预览暂只接受声明的平底刀。")
-        depth, bottom = parameters["depth_mm"], declaration["stock"]["thickness_mm"]
-        if intent == "through_cut":
-            if depth != bottom:
-                raise WorkbenchError("INVALID_CONTOUR_DEPTH", "切穿意图的深度须正好等于声明的毛坯厚度，不补过切。")
-        elif not depth < bottom:
-            raise WorkbenchError("INVALID_CONTOUR_DEPTH", "沿线或普通轮廓的深度必须小于声明的毛坯厚度。")
-
-        return parameters, declaration
 
     @staticmethod
     def _package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview,

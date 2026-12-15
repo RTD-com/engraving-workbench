@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from fractions import Fraction as F
 
-from . import cam, toolpath_model
+from . import cam, toolpath_model, toolpath_preview
 from .capsule_clearance import _capsule_axis
 from .constructions import _CAPSULE_COORD_LIMIT_MM, _CAPSULE_MIN_FEATURE_MM
 from .document import WorkbenchError
@@ -37,6 +37,16 @@ def order(edges):
     ) or len({row["entity_id"] for row in edges}) != 4):
         raise WorkbenchError("INVALID_ARGUMENT", "须按明确闭环顺序逐一声明 4 个不同的原对象 ID 与 reverse 布尔值。")
     return tuple((row["entity_id"], row["reverse"]) for row in edges)
+
+
+def normalize_configuration(spec, setup, intent):
+    """One actual S17 declaration contract for both live previews and archives."""
+    if (type(spec) is not dict or spec.get("mode") != "closed_profile"
+            or spec.get("compensation") not in ("inside", "outside") or "work_origin_mm" not in spec):
+        raise WorkbenchError("INVALID_ARGUMENT", "四件长圆须明确闭环、内或外补偿及图纸工件原点。")
+    if "start_near_mm" in spec:
+        raise WorkbenchError("INVALID_START_HINT", "由首个指定原件确定起点，不自动择近。")
+    return toolpath_preview.normalize_design_setup(spec, setup, intent)
 
 
 def _fraction_xy(values):
