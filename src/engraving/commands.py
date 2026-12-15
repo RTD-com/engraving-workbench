@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from .trace_session import TraceSession
 
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
-FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure"}
+FILE_TOOLS = {"import_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "measure_bounds",
     "create_line", "create_circle", "create_polyline", "move_entities", "undo", "redo",
@@ -83,6 +83,13 @@ class Commands:
 
         field = self.relief_preview(path, width_mm, height_mm, z_min_mm, z_max_mm)
         return measure_surface(field, base_z_mm=base_z_mm)
+
+    def relief_crop_png(self, path: Path | str, output_path: Path | str,
+                        left_px: int, top_px: int, width_px: int, height_px: int) -> dict:
+        from .relief import crop_gray_png
+
+        return crop_gray_png(Path(path), Path(output_path), left_px=left_px, top_px=top_px,
+                             width_px=width_px, height_px=height_px)
 
     def get_document(self) -> dict:
         doc = self.document
@@ -1232,7 +1239,7 @@ class Commands:
         try:
             params = arguments.copy()
             if name in FILE_TOOLS:
-                if name in {"relief_export_obj", "relief_measure"}:
+                if name in {"relief_export_obj", "relief_measure", "relief_crop_png"}:
                     workspace = workspace.resolve()
                 supplied = params["path"]
                 if not isinstance(supplied, str) or not supplied.strip():
@@ -1241,7 +1248,7 @@ class Commands:
                 if not path.is_relative_to(workspace):
                     raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请选择当前项目中的路径。")
                 params["path"] = path
-            if name == "relief_export_obj":
+            if name in {"relief_export_obj", "relief_crop_png"}:
                 supplied = params["output_path"]
                 if not isinstance(supplied, str) or not supplied.strip():
                     raise WorkbenchError("INVALID_ARGUMENT", "导出路径必须为非空文字。")

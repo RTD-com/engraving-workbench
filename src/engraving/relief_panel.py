@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap,
 from PySide6.QtWidgets import QDialogButtonBox, QFileDialog, QLabel, QLineEdit, QPushButton, QSpinBox
 
 from .document import WorkbenchError
-from .relief import MAX_SECTION_SAMPLES
+from .relief import MAX_SECTION_SAMPLES, MAX_SIDE
 
 
 def _height_image(data: dict) -> QImage:
@@ -176,6 +176,57 @@ def open_relief_preview(window, *, section=False, export=False, measure=False) -
         save = QPushButton("导出 OBJ")
         save.clicked.connect(save_obj)
         layout.addWidget(save)
+    close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+    close.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
+    close.rejected.connect(dialog.reject)
+    layout.addWidget(close)
+    dialog.open()
+
+
+def open_relief_crop(window) -> None:
+    path, _ = QFileDialog.getOpenFileName(window, "打开灰度高度图", str(window.workspace), "PNG (*.png)")
+    if not path:
+        return
+    widgets = window._command_form("灰度浮雕裁剪 PNG")
+    if widgets is None:
+        return
+    dialog, layout, form = widgets
+    filename = QLabel(Path(path).name)
+    filename.setTextFormat(Qt.TextFormat.PlainText)
+    form.addRow("原图", filename)
+    fields = {}
+    for name, title, minimum, maximum in (("left_px", "左列（从 0 起）", 0, MAX_SIDE - 2),
+                                         ("top_px", "顶行（从 0 起）", 0, MAX_SIDE - 2),
+                                         ("width_px", "宽（像素）", 2, MAX_SIDE),
+                                         ("height_px", "高（像素）", 2, MAX_SIDE)):
+        field = QSpinBox(objectName=name)
+        field.setRange(minimum, maximum)
+        form.addRow(title, field)
+        fields[name] = field
+    help_text = "不缩放、不修改原图。若需保留原采样间距，新物理尺寸 =（新点数 − 1）× 原步距。"
+    summary = QLabel(help_text, objectName="reliefCropSummary")
+    summary.setWordWrap(True)
+    for field in fields.values():
+        field.valueChanged.connect(lambda: summary.setText(help_text))
+    layout.addWidget(summary)
+
+    def save():
+        target, _ = QFileDialog.getSaveFileName(dialog, "裁剪到新的 PNG 文件", str(window.workspace),
+                                                "PNG (*.png)", options=QFileDialog.Option.DontConfirmOverwrite)
+        if not target:
+            return
+        try:
+            result = window.commands.relief_crop_png(path, target, **{k: f.value() for k, f in fields.items()})
+        except WorkbenchError as exc:
+            summary.setText(str(exc))
+            return
+        box = result["crop_pixels"]
+        summary.setText(f"已裁剪：左列 {box['left']} / 顶行 {box['top']}，{box['width']}×{box['height']} 像素。\n"
+                        f"{help_text}")
+
+    button = QPushButton("导出裁剪 PNG")
+    button.clicked.connect(save)
+    layout.addWidget(button)
     close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
     close.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
     close.rejected.connect(dialog.reject)
