@@ -3580,13 +3580,21 @@ class Commands:
             document_id: str, expected_revision: int) -> dict:
         """Nominal cut-only samples of the current complete S21 review, not an active CAM operation."""
         doc = self._write_guard(document_id, expected_revision)
-        drawing = doc.drawing
         capsule_contour_plan.plan_name(name)
-        plan = self._require_capsule_plan(drawing, plan_id, record_hash, name=name)
+        self._require_capsule_plan(doc.drawing, plan_id, record_hash, name=name)
         if not capsule_contour_plan.valid_hash(review_hash):
             raise WorkbenchError("INVALID_ARGUMENT", "须提供当前已核长圆完整复算摘要。")
-        points = planar_playback.probe_coordinates(points_work_xy_mm, max_count=capsule_contour_probe.MAX_POINTS, exact=True)
+        points = capsule_contour_probe.coordinates(points_work_xy_mm)
         snapshot = self._project_capsule_contour_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        return self._probe_project_capsule_contour_snapshot(snapshot, points, review_hash)
+
+    def _probe_project_capsule_contour_snapshot(self, snapshot, points, review_hash):
+        """Evaluate the same already validated S21 snapshot; desktop does not regenerate its path."""
+        _, summary, doc, drawing = snapshot
+        document_id, expected_revision = summary["document_id"], summary["revision"]
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "已核长圆样点复核期间工程变化，不返回任何帧。")
+        plan = self._require_capsule_plan(drawing, summary["plan_id"], summary["record_hash"], name=summary["name"])
         result = capsule_contour_probe.inspect(plan, snapshot, points, document_id, expected_revision, review_hash)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "已核长圆样点复核期间工程变化，不返回任何帧。")

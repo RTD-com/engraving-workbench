@@ -11,6 +11,10 @@ MAX_POINTS = 16
 MAX_REPORT_BYTES = 256 * 1024
 
 
+def coordinates(raw):
+    return planar_playback.probe_coordinates(raw, max_count=MAX_POINTS, exact=True)
+
+
 def _mismatch(message):
     return WorkbenchError("PREVIEW_MISMATCH", message)
 

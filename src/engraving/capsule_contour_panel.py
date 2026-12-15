@@ -5,11 +5,12 @@ from html import escape
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
 from . import cam, capsule_contour_plan, capsule_contour_toolpath
+from .capsule_contour_probe_panel import CapsuleContourProbePanel
 from .document import WorkbenchError
 from .engraving_region_panel import _chosen, _id_text, _picker
 from .geometry import Arc, Line
@@ -210,6 +211,10 @@ class _ContourReview(QWidget):
             for i, step in enumerate(operation.steps[::6]):
                 self.layer.addItem(f"第 {i + 1} 层 · Z {step.end[2]} mm", i)
         self.layer.setEnabled(True)
+
+    def hide_layer(self):
+        self.epoch += 1
+        self.clear_page()
 
     def show_layer(self, *_):
         self.epoch += 1
@@ -597,9 +602,16 @@ def open_saved_capsule_contour_plan(window):
     meta.setAccessibleName("原方案身份、原件方向和来源状态")
     panes.addWidget(meta)
     status = _text(prefix + "Status")
-    review = _ContourReview(window, dialog, active, lambda *args: commands._page_project_capsule_contour_plan(*args),
-                            status, prefix=prefix)
-    panes.addWidget(review)
+    tabs = _named(QTabWidget, "Tabs", prefix=prefix)
+    review = _ContourReview(window, dialog, lambda: active() and tabs.currentIndex() == 0,
+                            lambda *args: commands._page_project_capsule_contour_plan(*args), status, prefix=prefix)
+    probes = CapsuleContourProbePanel(
+        commands, lambda snapshot: active() and tabs.currentIndex() == 1 and review.snapshot is snapshot, _detail, tabs,
+    )
+    tabs.addTab(review, "分层动作")
+    tabs.addTab(probes, "样点复核")
+    tabs.setTabEnabled(1, False)
+    panes.addWidget(tabs)
     panes.setSizes([450, 560])
     layout.addWidget(status)
     bar = QHBoxLayout()
@@ -617,11 +629,19 @@ def open_saved_capsule_contour_plan(window):
     epoch = 0
     busy = False
 
+    def drop_samples():
+        probes.clear_binding()
+        if isValid(tabs):
+            with QSignalBlocker(tabs):
+                tabs.setCurrentIndex(0)
+                tabs.setTabEnabled(1, False)
+
     def clear(*_):
         nonlocal seen, epoch
         epoch += 1
         seen = None
         review.clear()
+        drop_samples()
         change.clear()
         if isValid(meta):
             meta.clear()
@@ -630,7 +650,7 @@ def open_saved_capsule_contour_plan(window):
     def sync():
         if not isValid(inspect):
             return
-        available = bound_form() and not busy and not change.busy and change.pending is None
+        available = bound_form() and tabs.currentIndex() == 0 and not busy and not change.busy and change.pending is None
         inspect.setEnabled(available)
         filled = seen is not None and seen["plan"] is not None
         recalc.setEnabled(available and filled and seen["status"] == "ready_to_recalculate")
@@ -667,6 +687,7 @@ def open_saved_capsule_contour_plan(window):
         stamp, record = epoch, seen["plan"]
         identity = {"plan_id": record["id"], "name": record["name"], "record_hash": record["record_hash"]}
         review.clear()
+        drop_samples()
         status.clear()
         busy = True
         sync()
@@ -683,6 +704,8 @@ def open_saved_capsule_contour_plan(window):
                     or not capsule_contour_plan.valid_hash(summary.get("review_hash"))):
                 raise WorkbenchError("PREVIEW_MISMATCH", "复算结果不属于当前原方案。")
             review.install(frozen, op, report, summary["review_hash"], saved=True)
+            probes.install(frozen)
+            tabs.setTabEnabled(1, True)
         except WorkbenchError as error:
             if stamp == epoch and active():
                 status.setText(f"未得到完整层动作 [{error.code}]：{error}")
@@ -700,7 +723,18 @@ def open_saved_capsule_contour_plan(window):
                      lambda current: commands._remove_project_capsule_contour_plan(
                          record["id"], record["name"], record["record_hash"], **guard, confirmed=True, view_current=current))
 
+    def switch_view(index):
+        if index == 1:
+            review.hide_layer()
+            change.clear()
+            probes.sync()
+        else:
+            probes.clear_result()
+            review.show_layer()
+        sync()
+
     _watch(window, dialog, clear, clear)
+    tabs.currentChanged.connect(switch_view)
     inspect.clicked.connect(read_slot)
     recalc.clicked.connect(recompute)
     remove.clicked.connect(prepare_remove)

@@ -31,16 +31,21 @@ def _mm_values(text, width):
     return numbers
 
 
-def _points(raw):
+def _points(raw, *, max_count=MAX_PROBE_POINTS, exact_integers=False):
     if len(raw) > _MAX_TEXT:
         raise ValueError("样点输入过长，请减少粘贴内容。")
     rows = [(i, line) for i, line in enumerate(raw.splitlines(), 1) if line.strip()]
-    if not 1 <= len(rows) <= MAX_PROBE_POINTS:
-        raise ValueError(f"请明确输入 1 至 {MAX_PROBE_POINTS} 个工件 XY 样点。")
+    if not 1 <= len(rows) <= max_count:
+        raise ValueError(f"请明确输入 1 至 {max_count} 个工件 XY 样点。")
     points = []
     for line, text in rows:
         try:
             xy = _mm_values(text, 2)
+            if xy is not None and exact_integers:
+                decimals = [Decimal(token.strip()) for token in text.replace("，", ",").split(",")]
+                if any(value == value.to_integral_value() and Decimal(float_xy) != value
+                       for value, float_xy in zip(decimals, xy, strict=True)):
+                    raise ValueError
         except (ValueError, OverflowError, InvalidOperation):
             raise ValueError(f"第 {line} 行需要可表示的有限毫米数值。") from None
         if xy is None:
