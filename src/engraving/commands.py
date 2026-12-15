@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, model_suggestion, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_nested, pocket_rectangular_island, pocket_u_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_nested, pocket_rectangular_island, pocket_u_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -117,6 +117,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "cam_refresh_preview", "cam_refresh_commit",
     "get_machining_setup", "preview_machining_setup", "commit_machining_setup",
     "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath",
+    "inspect_ordered_offline_job", "read_ordered_offline_job_steps",
 } | TRACE_TOOLS
 
 
@@ -4473,6 +4474,126 @@ class Commands:
         return {**context, "operation_id": op.operation_id, "offset": offset, "step_count": len(op.steps),
                 "next_offset": end if end < len(op.steps) else None,
                 "steps": [{"index": i, **row.as_dict()} for i, row in enumerate(op.steps[offset:end], offset)]}
+
+    def _ordered_job_planar(self, operation_id, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        matches = [entry for entry in doc.drawing.cam_operations if entry.id == operation_id]
+        if len(matches) > 1:
+            raise WorkbenchError("INVALID_ORDERED_JOB_SOURCE", "原工程存在重复二维工序 ID。")
+        model, context = self._offline_toolpath_model([operation_id], document_id, expected_revision)
+        saved, = matches
+        path, = model.operations
+        parameters = json.loads(saved.settings_json)
+        setup = machining_setup.normalize(json.loads(saved.machining_setup_json), parameters)
+        sha = cam.canonical_digest(model.as_dict())
+        expected = {"document_id": document_id, "revision": expected_revision, "scope": toolpath_model.SCOPE,
+                    "schema_version": toolpath_model.VERSION, "units": "mm",
+                    "model_hash": cam.canonical_digest({"document_id": document_id, "revision": expected_revision,
+                                                        "content_sha256": sha})}
+        if (context != expected or path.operation_id != saved.id or path.source.entity_ids != saved.entity_ids
+                or dict(path.source.parameter_sources) != setup["sources"]
+                or path.tool.as_dict() != setup["tool"] or path.frame.as_dict() != setup["frame"]
+                or not all(ordered_job_review.valid_digest(hash_) for hash_ in (saved.source_hash, saved.dependency_hash))):
+            raise WorkbenchError("INVALID_ORDERED_JOB_SOURCE", "二维刀路与确切工序、设置或模型摘要不符。")
+        warnings = machining_setup.describe(setup, parameters)["warning_codes"]
+        lane = ordered_job_review.Lane(path, parameters["mode"], toolpath_model.SCOPE, context["model_hash"],
+                                       sha, setup["stock"], parameters, tuple(warnings))
+        return ordered_job_review.Group(
+            ordered_job_review.PLANAR, saved.id, context["scope"], context["model_hash"],
+            {"geometry_sha256": saved.source_hash, "dependencies_sha256": saved.dependency_hash, "model_sha256": sha},
+            (lane,),
+        )
+
+    def _ordered_job_pair(self, plan_id, name, record_hash, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        plan = self._require_project_recipe_pair_plan(doc.drawing, plan_id, record_hash, name=name)
+        row = engraving_recipe_pair_preset.project_plan_row(plan)
+        frozen = self._project_recipe_pair_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        raw, report = frozen
+        paths, batch = raw
+        requests = row["preset"]["operations"]
+        summaries = report["operations"]
+        identity = {key: report[key] for key in ("scope", "schema_version", "document_id", "revision",
+                                                 "plan_id", "name", "record_hash", "current_batch_hash")}
+        known = {"scope": "offline_project_recipe_pair_plan_review", "schema_version": 1,
+                 "document_id": document_id, "revision": expected_revision, "plan_id": plan_id, "name": name,
+                 "record_hash": record_hash, "current_batch_hash": batch["batch_hash"]}
+        if (identity != known or report["review_hash"] != cam.canonical_digest(known)
+                or report["status"] != "recalculated" or report["units"] != "mm"
+                or report["active_cam_operation"] is not False or report["machine_ready"] is not False
+                or report["inter_operation_motions_generated"] is not False or summaries != batch["operations"]
+                or len(paths) != 2 or len(summaries) != 2 or len(requests) != 2):
+            raise WorkbenchError("INVALID_ORDERED_JOB_SOURCE", "两道复算不是当前指定的已核方案与整组快照。")
+        handoff = {"document_id": document_id, "expected_revision": expected_revision, "draft_hash": batch["draft_hash"],
+                   "operations": [request | {"recipe_hash": original["recipe_hash"]} |
+                                  ({"region_hash": original["region_hash"]} if request["kind"] != "on_line" else {})
+                                  for request, original in zip(requests, summaries, strict=True)]}
+        self._require_project_pair_paths(raw, handoff)
+        lanes = []
+        for index, (path, original) in enumerate(zip(paths, summaries, strict=True)):
+            scope = "offline_engraving_recipe_toolpath" if requests[index]["kind"] == "on_line" else "offline_engraving_region_toolpath"
+            if (original["scope"] != scope or original["model_scope"] != toolpath_model.SCOPE
+                    or original["units"] != "mm" or original["machine_ready"] is not False):
+                raise WorkbenchError("INVALID_ORDERED_JOB_SOURCE", f"第 {index+1} 道的原独立离线范围未保留。")
+            lanes.append(ordered_job_review.Lane(path, original["kind"], scope, original["model_hash"],
+                                                original["s14_model_hash"], original["stock"], original["parameters"]))
+        return ordered_job_review.Group(
+            ordered_job_review.PAIR, plan_id, report["scope"], report["review_hash"],
+            {"name": name, "record_hash": record_hash, "preset_hash": row["preset"]["preset_hash"],
+             "current_batch_hash": report["current_batch_hash"]},
+            tuple(lanes),
+        )
+
+    def _ordered_offline_job(self, planar_operation_id, plan_id, name, record_hash, source_order,
+                             document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        order = ordered_job_review.order_of(source_order)
+        if not ordered_job_review.valid_id(planar_operation_id):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供真实已存二维工序 ID。")
+        engraving_recipe_pair_preset.project_plan_name(name)
+        self._require_project_recipe_pair_plan(drawing, plan_id, record_hash, name=name)
+        if planar_operation_id == plan_id:
+            raise WorkbenchError("INVALID_ORDERED_JOB_SOURCE", "两个来源不能使用同一记录身份。")
+        sources = []
+        for kind in order:
+            try:
+                source = (self._ordered_job_planar(planar_operation_id, document_id, expected_revision)
+                          if kind == ordered_job_review.PLANAR else
+                          self._ordered_job_pair(plan_id, name, record_hash, document_id, expected_revision))
+            except WorkbenchError as error:
+                label = planar_operation_id if kind == ordered_job_review.PLANAR else plan_id
+                raise WorkbenchError(error.code, f"来源 {kind} {label!r}：{error}") from error
+            except (AttributeError, KeyError, OverflowError, TypeError, ValueError) as error:
+                raise WorkbenchError("INVALID_ORDERED_JOB_SOURCE", f"来源 {kind} 不含完整原工序和离线声明。") from error
+            sources.append(source)
+        report = ordered_job_review.build(document_id, expected_revision, sources)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "整组复核期间原工程已变化，不返回部分来源。")
+        return report
+
+    def inspect_ordered_offline_job(
+        self, planar_operation_id: str, plan_id: str, name: str, record_hash: str, source_order: list[str],
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Review the full ordered group without combining its independent actions."""
+        return self._ordered_offline_job(planar_operation_id, plan_id, name, record_hash, source_order,
+                                         document_id, expected_revision).summary()
+
+    def read_ordered_offline_job_steps(
+        self, planar_operation_id: str, plan_id: str, name: str, record_hash: str, source_order: list[str],
+        document_id: str, expected_revision: int, operation_id: str, review_hash: str, *, offset=0, limit=50,
+    ) -> dict:
+        """Read one original lane after revalidating all three and the ordered whole-review digest."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        ordered_job_review.guard_page(operation_id, review_hash, offset, limit)
+        report = self._ordered_offline_job(planar_operation_id, plan_id, name, record_hash, source_order,
+                                           document_id, expected_revision)
+        page = report.page(operation_id, review_hash, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "动作页形成期间原工程已变化，不返回旧页。")
+        return page
 
     def _eng_write_preflight(self, operation_ids: list[str], document_id: str,
                               expected_revision: int) -> eng_write_preflight.Snapshot:

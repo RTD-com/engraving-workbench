@@ -2388,6 +2388,35 @@ def make_server(workspace: Path) -> MCPServer:
                     offset=offset, limit=limit)
 
     @server.strict_tool
+    def inspect_ordered_offline_job(
+        planar_operation_id: DraftingId, plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest,
+        source_order: Annotated[list[Literal["saved_planar", "reviewed_pair"]], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """仅按明确顺序复核一条当前已存二维与一份已核两道方案；不拼接动作、不输出。"""
+        return call("inspect_ordered_offline_job", planar_operation_id=planar_operation_id, plan_id=plan_id,
+                    name=name, record_hash=record_hash, source_order=source_order, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_ordered_offline_job_steps(
+        planar_operation_id: DraftingId, plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest,
+        source_order: Annotated[list[Literal["saved_planar", "reviewed_pair"]], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt, operation_id: DraftingId,
+        review_hash: ProjectRecipeDigest, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """按本工程整组摘要读某原工序的毫米动作页；后一道失效也不返回先前动作。"""
+        return call("read_ordered_offline_job_steps", planar_operation_id=planar_operation_id, plan_id=plan_id,
+                    name=name, record_hash=record_hash, source_order=source_order, document_id=document_id,
+                    expected_revision=expected_revision, operation_id=operation_id, review_hash=review_hash,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
     def inspect_eng_write_preflight(operation_ids: list[StrictStr], document_id: StrictStr,
                                     expected_revision: NonNegativeInt) -> dict[str, Any]:
         """只读列出已存当前工序尚缺的 ENG 写出证据，保持工程顺序。该入口不能写出文件。"""
