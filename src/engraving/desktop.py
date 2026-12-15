@@ -29,6 +29,7 @@ from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_e
 from .document import WorkbenchError
 from .eng_comparison_panel import MENU_TITLE as ENG_COMPARISON_TITLE, open_eng_comparison
 from .eng_reference import ENG_PAGE
+from .engraving_recipe_pair_panel import MENU_TITLE as ENGRAVING_RECIPE_PAIR_TITLE, open_engraving_recipe_pair
 from .engraving_region_panel import MENU_TITLE as ENGRAVING_REGION_REVIEW_TITLE, open_engraving_region_review
 from .editor_tools import EditorTools
 from .edit_transaction_panel import MENU_TITLE as EDIT_TRANSACTION_TITLE, open_edit_transaction
@@ -293,6 +294,7 @@ class WorkbenchWindow(QMainWindow):
         cam_menu = self.menuBar().addMenu("加工")
         self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
         self._action(cam_menu, ENGRAVING_REGION_REVIEW_TITLE, lambda: open_engraving_region_review(self))
+        self._action(cam_menu, ENGRAVING_RECIPE_PAIR_TITLE, lambda: open_engraving_recipe_pair(self))
         self._action(cam_menu, ROUNDED_BOARD_TITLE, lambda: open_rounded_board_preview(self))
         self._action(cam_menu, ROUNDED_BOARD_ENGRAVE_TITLE,
                      lambda: open_rounded_board_preview(self, with_engraving=True))

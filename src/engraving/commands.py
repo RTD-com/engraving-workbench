@@ -3246,13 +3246,22 @@ class Commands:
                                       document_id: str, expected_revision: int, *, operation_index=0,
                                       offset=0, limit=50, batch_hash: str | None = None) -> dict:
         """Review two separately calculated offline recipes from one current drawing."""
-        doc = self._write_guard(document_id, expected_revision)
-        drawing = doc.drawing
+        self._write_guard(document_id, expected_revision)
+        self._guard_engraving_recipe_pair_page(operation_index, offset, limit, batch_hash)
+        snapshot = self._engraving_recipe_pair_snapshot(assignments, draft_hash, operations, document_id,
+                                                       expected_revision)
+        return self._page_engraving_recipe_pair(snapshot, operation_index, offset, limit, batch_hash)
+
+    @classmethod
+    def _guard_engraving_recipe_pair_page(cls, operation_index, offset, limit, batch_hash):
         if type(operation_index) is not int or not 0 <= operation_index < 2:
             raise WorkbenchError("INVALID_ARGUMENT", "离线复核工序索引须为 0 或 1。")
-        self._guard_design_toolpath_page(offset, limit, batch_hash)
+        cls._guard_design_toolpath_page(offset, limit, batch_hash)
         if batch_hash is None and operation_index:
             raise WorkbenchError("PREVIEW_MISMATCH", "换道须使用首屏的整组摘要。")
+
+    @staticmethod
+    def _check_engraving_recipe_pair_requests(operations):
         rectangle = pocket_rectangular_island.MODE
         fields = {"kind", "recipe", "recipe_hash"}
         schemas = {"on_line": fields, rectangle: fields | {"pocket_id", "island_id", "region_hash"}}
@@ -3269,6 +3278,11 @@ class Commands:
                 raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "配方须明确使用该道工序的同一模式。")
             kinds.add(kind)
 
+    def _engraving_recipe_pair_snapshot(self, assignments, draft_hash, operations, document_id, expected_revision):
+        """Calculate two typed paths once; no geometry, context or movement is shared across them."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._check_engraving_recipe_pair_requests(operations)
         snapshots, reports = [], []
         used_ids = set()
         for index, request in enumerate(operations):
@@ -3303,15 +3317,22 @@ class Commands:
         digest = cam.canonical_digest(identity | {
             "models": [{"kind": row["kind"], "model_hash": row["model_hash"]} for row in reports],
         })
-        if batch_hash is not None and batch_hash != digest:
-            raise WorkbenchError("PREVIEW_MISMATCH", "整组复核的工序、顺序或配方已变化，请重新读首屏。")
-        report = reports[operation_index]
-        page = self._page_design_toolpath(snapshots[operation_index], report, offset, limit, report["model_hash"])
-        return identity | {
+        return tuple(snapshots), identity | {
             "batch_hash": digest, "units": "mm", "step_count": step_count, "operations": reports,
             "same_declared_context": {key: reports[0][key] == reports[1][key] for key in ("stock", "tool", "frame")},
             "machine_ready": False, "supports_save": False, "supports_export": False,
             "inter_operation_motions_generated": False,
+        }
+
+    @classmethod
+    def _page_engraving_recipe_pair(cls, snapshot, operation_index, offset, limit, batch_hash):
+        cls._guard_engraving_recipe_pair_page(operation_index, offset, limit, batch_hash)
+        snapshots, summary = snapshot
+        if batch_hash is not None and batch_hash != summary["batch_hash"]:
+            raise WorkbenchError("PREVIEW_MISMATCH", "整组复核的工序、顺序或配方已变化，请重新读首屏。")
+        operation = summary["operations"][operation_index]
+        page = cls._page_design_toolpath(snapshots[operation_index], operation, offset, limit, operation["model_hash"])
+        return summary | {
             "page": {key: page[key] for key in ("operation_index", "model_hash", "offset", "next_offset", "steps")},
         }
 
