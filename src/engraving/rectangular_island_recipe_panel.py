@@ -142,6 +142,9 @@ def open_recipe_panel(window, context, caption, *, mode):
     else:
         probe_button = button("Toggle", "样点复核…", prefix="rectangularIslandProbe")
         probe_button.setEnabled(False)
+        if mode == ORTHOGONAL_L_PERIMETER_PAIR:
+            cell_button = button("Toggle", "整格复核…", prefix="rectangularIslandCell")
+            cell_button.setEnabled(False)
         footer = QHBoxLayout()
         footer.addStretch()
         close = button("Close", "关闭", footer)
@@ -158,7 +161,7 @@ def open_recipe_panel(window, context, caption, *, mode):
                 and commands.guard() == guard and dialog.isVisible() and window.isVisible()
                 and not dialog.isMinimized() and not window.isMinimized())
 
-    probes = None
+    probes = cells = None
     if tabs is not None:
         from .rectangular_island_probe_panel import RectangularIslandProbePanel
 
@@ -173,6 +176,20 @@ def open_recipe_panel(window, context, caption, *, mode):
 
         probe_button.clicked.connect(open_probes)
 
+        if mode == ORTHOGONAL_L_PERIMETER_PAIR:
+            from .rectangular_island_cell_panel import RectangularIslandCellPanel
+
+            cells = RectangularIslandCellPanel(commands, context, active, tabs)
+            cell_tab = tabs.addTab(cells, "整格复核")
+            tabs.setTabEnabled(cell_tab, False)
+            tabs.currentChanged.connect(lambda _: cells.view_changed())
+
+            def open_cells():
+                if not running and active() and cells.has_preview:
+                    tabs.setCurrentIndex(cell_tab)
+
+            cell_button.clicked.connect(open_cells)
+
     def clear_overlay():
         if isValid(window) and window._operation_form is dialog:
             window.canvas.set_preview()
@@ -185,6 +202,11 @@ def open_recipe_panel(window, context, caption, *, mode):
             if isValid(tabs):
                 tabs.setTabEnabled(1, False)
                 probe_button.setEnabled(False)
+        if cells is not None:
+            cells.clear_preview()
+            if isValid(tabs):
+                tabs.setTabEnabled(cell_tab, False)
+                cell_button.setEnabled(False)
         if isValid(layer):
             with QSignalBlocker(layer):
                 layer.clear()
@@ -248,6 +270,11 @@ def open_recipe_panel(window, context, caption, *, mode):
             tabs.setTabEnabled(1, eligible)
             probe_button.setEnabled(eligible)
             probes.sync()
+        if cells is not None:
+            eligible = ok and cells.has_preview
+            tabs.setTabEnabled(cell_tab, eligible)
+            cell_button.setEnabled(eligible)
+            cells.sync()
 
     def check_recipe():
         nonlocal prepared, running
@@ -341,6 +368,8 @@ def open_recipe_panel(window, context, caption, *, mode):
             show_layer(0)
             if probes is not None and generation == expected and active():
                 probes.set_preview(recipe, recipe_hash, report)
+            if cells is not None and generation == expected and active():
+                cells.set_preview(recipe, recipe_hash, report)
         except WorkbenchError as error:
             if generation == expected and active():
                 prepared = None

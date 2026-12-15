@@ -21,6 +21,16 @@ _MM = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _STATES = {"unreached": "未到达", "contact_only": "仅接触", "lowered": "名义高度降低"}
 
 
+def _mm_values(text, width):
+    values = [value.strip() for value in text.replace("，", ",").split(",")]
+    if len(values) != width or not all(_MM.fullmatch(value) for value in values):
+        return None
+    numbers = [float(value) for value in values]
+    if not all(isfinite(n) and (n != 0.0 or Decimal(value).is_zero()) for n, value in zip(numbers, values, strict=True)):
+        raise ValueError
+    return numbers
+
+
 def _points(raw):
     if len(raw) > _MAX_TEXT:
         raise ValueError("样点输入过长，请减少粘贴内容。")
@@ -29,15 +39,12 @@ def _points(raw):
         raise ValueError(f"请明确输入 1 至 {MAX_PROBE_POINTS} 个工件 XY 样点。")
     points = []
     for line, text in rows:
-        pair = [value.strip() for value in text.replace("，", ",").split(",")]
-        if len(pair) != 2 or not all(_MM.fullmatch(value) for value in pair):
-            raise ValueError(f"第 {line} 行须明确输入工件 X, Y（毫米）。")
         try:
-            xy = [float(value) for value in pair]
-            if not all(isfinite(n) and (n != 0.0 or Decimal(value).is_zero()) for n, value in zip(xy, pair, strict=True)):
-                raise ValueError
+            xy = _mm_values(text, 2)
         except (ValueError, OverflowError, InvalidOperation):
             raise ValueError(f"第 {line} 行需要可表示的有限毫米数值。") from None
+        if xy is None:
+            raise ValueError(f"第 {line} 行须明确输入工件 X, Y（毫米）。")
         points.append(xy)
     return points
 
