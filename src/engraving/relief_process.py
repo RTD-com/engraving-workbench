@@ -222,11 +222,22 @@ def _layer_step(line, stage, index, previous, actual, floor):
 
 def keepout_layer_layout(snapshot):
     """Recheck every frozen keep-out layer against the authentic source, without any XY solve."""
+    return _source_layer_layout(snapshot, relief_finishing.KEEP_OUT_SCOPE, "保留框")
+
+
+def rectangular_single_stage_layout(snapshot):
+    """The mixed-tool review's operand must be a complete standalone rectangular stage."""
+    if len(snapshot.stages) != 1:
+        raise WorkbenchError("PREVIEW_MISMATCH", "矩形单刀阶段须明确使用单独的一条工序。")
+    return _source_layer_layout(snapshot, relief_finishing.SCOPE, "矩形单刀阶段")
+
+
+def _source_layer_layout(snapshot, expected_scope, label):
     source = snapshot.source
-    if source.scope != relief_finishing.KEEP_OUT_SCOPE or not source.steps:
-        raise WorkbenchError("PREVIEW_MISMATCH", "保留框分层需要同一完整原生精加工来源。")
+    if source.scope != expected_scope or not source.steps:
+        raise WorkbenchError("PREVIEW_MISMATCH", f"{label}分层需要同一完整原生精加工来源。")
     if not snapshot.steps or len(snapshot.steps) > MAX_STEPS:
-        raise WorkbenchError("PREVIEW_MISMATCH", "保留框分层动作为空或超限。")
+        raise WorkbenchError("PREVIEW_MISMATCH", f"{label}分层动作为空或超限。")
     first = source.steps[0].start_mm
     safe = source.parameters["safety_z_mm"]
     design = {p[:2]: p[2] for line in source.steps if line.motion == "cut" for p in (line.start_mm, line.end_mm)}
@@ -236,7 +247,7 @@ def keepout_layer_layout(snapshot):
     for plan in snapshot.stages:
         stage = plan.stage
         if stage.enabled != bool(plan.layers):
-            raise WorkbenchError("PREVIEW_MISMATCH", "保留框工序启用状态与实际层不符。")
+            raise WorkbenchError("PREVIEW_MISMATCH", f"{label}工序启用状态与实际层不符。")
         if not stage.enabled:
             continue
         targets = _rough_targets(design, stage) if stage.kind == "rough" else design
@@ -248,23 +259,23 @@ def keepout_layer_layout(snapshot):
             count = len(source.steps) + lead
             if (len(layers) >= MAX_LAYERS or floor is end_marker or cursor + count > len(snapshot.steps)
                     or layer != Layer(index, floor, cursor, count)):
-                raise WorkbenchError("PREVIEW_MISMATCH", "保留框的实际层、深度或动作范围不符。")
+                raise WorkbenchError("PREVIEW_MISMATCH", f"{label}的实际层、深度或动作范围不符。")
             if lead:
                 connection = ProcessStep(ReliefStep("connect", end, first, 0), stage, index)
                 if end[2] != safe or first[2] != safe or snapshot.steps[cursor] != connection:
-                    raise WorkbenchError("PREVIEW_MISMATCH", "保留框跨层只能在声明安全平面虚拟连接。")
+                    raise WorkbenchError("PREVIEW_MISMATCH", f"{label}跨层只能在声明安全平面虚拟连接。")
             actual = design if floor is None else {xy: max(z, floor) for xy, z in targets.items()}
             accepted = snapshot.steps[cursor + lead:cursor + count]
             if any(candidate != _layer_step(line, stage, index, previous, actual, floor)
                    for candidate, line in zip(accepted, source.steps, strict=True)):
-                raise WorkbenchError("PREVIEW_MISMATCH", "保留框真实分层动作与冻结来源或声明名义 Z 不符。")
+                raise WorkbenchError("PREVIEW_MISMATCH", f"{label}真实分层动作与冻结来源或声明名义 Z 不符。")
             layers[cursor] = (plan, layer, lead)
             cursor += count
             previous = actual
         if next(floors, end_marker) is not end_marker:
-            raise WorkbenchError("PREVIEW_MISMATCH", "保留框分层缺少声明的最后一层。")
+            raise WorkbenchError("PREVIEW_MISMATCH", f"{label}分层缺少声明的最后一层。")
     if not layers or cursor != len(snapshot.steps):
-        raise WorkbenchError("PREVIEW_MISMATCH", "保留框的分层动作不完整，不能返回局部结果。")
+        raise WorkbenchError("PREVIEW_MISMATCH", f"{label}的分层动作不完整，不能返回局部结果。")
     return layers
 
 

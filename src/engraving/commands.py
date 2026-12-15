@@ -27,6 +27,7 @@ from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
+from . import relief_two_tools
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -71,6 +72,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
     "preview_relief_finishing", "preview_relief_finishing_l_boundary", "preview_relief_finishing_rectangular_keepout",
     "preview_relief_process", "preview_relief_process_l_boundary", "preview_relief_process_rectangular_keepout",
+    "preview_relief_process_two_tools",
     "cam_commit_relief_process", "cam_read_relief_process",
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
     "cam_commit_relief_process_l_boundary", "cam_read_relief_process_l_boundary",
@@ -607,6 +609,45 @@ class Commands:
                                offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
         return self._page_relief_process(self._relief_process_snapshot, grid_id, spec,
                                          document_id, expected_revision, offset, limit, plan_hash)
+
+    def preview_relief_process_two_tools(
+            self, grid_id: str, spec: dict, phase: str, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        """One neutral page from two independently validated rectangular tool footprints."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if (type(phase) is not str or phase not in relief_two_tools.PHASES
+                or type(offset) is not int or not 0 <= offset <= relief_process.MAX_STEPS
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise WorkbenchError("INVALID_ARGUMENT", "请明确选择粗或精阶段，并声明合法偏移和 1–100 步页长。")
+        if offset and plan_hash is None:
+            raise WorkbenchError("PREVIEW_MISMATCH", "后页必须使用本次双刀复核组摘要。")
+        if plan_hash is not None:
+            self._require_relief_hash(plan_hash)
+        try:
+            relief_job.require_grid_id(grid_id)
+        except ValueError as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+        stock, material, phases = relief_two_tools.parameters(spec)
+        grid = self._height_grid(doc, grid_id)
+        plans = []
+        for setup, stage in phases:
+            try:
+                source = self._relief_finishing_snapshot(grid.id, setup, document_id, expected_revision)
+                plans.append(relief_two_tools.from_source(source, stage, grid, doc.id, expected_revision, setup))
+            except WorkbenchError as error:
+                raise WorkbenchError(error.code, f"{stage.kind} 阶段 {stage.stage_id}：{error}") from error
+            if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+                raise WorkbenchError("STALE_DOCUMENT", "双刀独立试算期间原工程已变化。")
+        snapshot = relief_two_tools.assemble(stock, material, *plans)
+        if plan_hash is not None and plan_hash != snapshot.plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "双刀复核组、设置或实际阶段已变化，请重新读首屏。")
+        if offset > len(snapshot.phases[relief_two_tools.PHASES.index(phase)].snapshot.steps):
+            raise WorkbenchError("INVALID_ARGUMENT", "分页偏移超过所选独立阶段的动作总数。")
+        page = snapshot.page(phase, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "双刀独立试算分页期间原工程已变化。")
+        return page
 
     def preview_relief_process_l_boundary(self, grid_id: str, spec: dict, corner_cutout_work_mm: list[float],
                                           document_id: str, expected_revision: int, *, offset: int = 0,
