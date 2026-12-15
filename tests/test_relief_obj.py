@@ -50,6 +50,8 @@ class ReliefObjTests(unittest.TestCase):
                 self.assertEqual(result["vertex_count"], len(expected))
                 self.assertEqual(result["triangle_count"], 2 * (len(pixels[0]) - 1))
                 self.assertEqual(len(faces), result["triangle_count"])
+                self.assertEqual(faces, ([(1, 3, 4), (1, 4, 2)] if len(pixels[0]) == 2 else
+                                         [(1, 4, 5), (1, 5, 2), (2, 5, 6), (2, 6, 3)]))
                 self.assertEqual(result["bytes_written"], self.target.stat().st_size)
                 self.assertEqual(result["surface"], "open")
                 edges = {}
@@ -90,6 +92,26 @@ class ReliefObjTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), png(((0, 255), (128, 64))))
         self.assertEqual(self.target.read_bytes(), b"keep me")
         self.assertEqual((c.guard(), c.document.drawing), before)
+
+    def test_existing_hard_link_keeps_both_names_and_content(self):
+        original = self.root / "existing.obj"
+        payload = b"# preserve both hard-linked names"
+        original.write_bytes(payload)
+        self.target.hardlink_to(original)
+        identity = original.stat()
+        before = (self.cmd.guard(), self.cmd.document.drawing)
+
+        with self.assertRaises(WorkbenchError) as error:
+            self.cmd.call_local("relief_export_obj",
+                                dict(path=self.source.name, output_path=self.target.name, **SCALE), self.root)
+
+        self.assertEqual(error.exception.code, "RELIEF_OBJ_EXISTS")
+        self.assertTrue(self.target.samefile(original))
+        self.assertEqual(self.target.stat().st_ino, identity.st_ino)
+        self.assertEqual(self.target.read_bytes(), payload)
+        self.assertEqual(original.read_bytes(), payload)
+        self.assertEqual(set(self.root.iterdir()), {self.source, self.target, original})
+        self.assertEqual((self.cmd.guard(), self.cmd.document.drawing), before)
 
     def test_symlink_cannot_redirect_export(self):
         outside = self.base / "new.obj"
