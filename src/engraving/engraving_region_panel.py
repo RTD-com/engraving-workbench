@@ -1,13 +1,21 @@
 """Small desktop entry for the existing strictly read-only region review."""
 
+from fractions import Fraction
+from html import escape
 from json import dumps
 
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton
+from PySide6.QtCore import QSignalBlocker
+
+from PySide6.QtWidgets import (
+    QAbstractItemView, QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
+    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
 from shiboken6 import isValid
 
 from .document import WorkbenchError
 from .engraving_region import MAX_ISLANDS
 from .geometry import positive_radius
+from .pocket_channel_review import SCOPE as CHANNEL_SCOPE
 from .pocket_convex_island import MODE as CONVEX_LINEAR_ISLAND
 from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
 from .pocket_l_perimeter import MODE as ORTHOGONAL_L_PERIMETER, PAIR_MODE as ORTHOGONAL_L_PERIMETER_PAIR
@@ -184,6 +192,229 @@ def _clearance_text(report):
             f"{nearest}\n{comparison}")
 
 
+_CHANNEL_STATES = {
+    "locally_closed": "局部无严格刀具余量",
+    "candidate": "候选：只证一个中心",
+    "unknown": "未知",
+}
+_CHANNEL_REASONS = {
+    "positive_width_at_most_declared_diameter": "原图有正宽，但两侧真边之间没有严格大于刀具半径的中心。",
+    "single_center_strictly_clear": "只核实一个静态中心；不证明可驶入、可穿过或整带可加工。",
+    "frame_coordinate_order_lost": "工件平移或回映有坐标合并，未判定可通过或封闭。",
+    "represented_width_crosses_diameter_threshold": "不同坐标表示跨过刀径阈值，未判定可通过或封闭。",
+    "midpoint_clearance_not_proven": "未证实单个中心对全部原有限边的严格净距。",
+}
+
+
+def _fraction(value):
+    return Fraction(int(value["numerator"]), int(value["denominator"]))
+
+
+class _OrthogonalChannelPanel(QWidget):
+    """A transient table/foreground view of the exact existing Commands report."""
+
+    def __init__(self, window, active, targets):
+        super().__init__(objectName=_PREFIX + "ChannelPanel")
+        self.window, self.active, self.targets = window, active, targets
+        self.owner = object()
+        self.context = self.drawing = self.report = None
+        self.marks = ()
+        self.generation = 0
+        self.running = False
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        fields = QGridLayout()
+        layout.addLayout(fields)
+        self.units = QComboBox(objectName=_PREFIX + "ChannelUnits")
+        self.units.addItem("请选择", None)
+        self.units.addItem("毫米 (mm)", "mm")
+        self.axis = QComboBox(objectName=_PREFIX + "ChannelAxis")
+        self.axis.addItem("请选择", None)
+        self.axis.addItem("X（两壁沿 Y）", "x")
+        self.axis.addItem("Y（两壁沿 X）", "y")
+        self.frame, self.x, self.y, self.diameter = [
+            QLineEdit(objectName=_PREFIX + "Channel" + name) for name in ("Frame", "OriginX", "OriginY", "Diameter")
+        ]
+        self.edits = (self.frame, self.x, self.y, self.diameter)
+        inputs = (("单位", self.units), ("宽度轴", self.axis), ("工件坐标 ID", self.frame),
+                  ("诊断刀径 (mm)", self.diameter), ("图纸原点 X (mm)", self.x), ("图纸原点 Y (mm)", self.y))
+        for i, (name, widget) in enumerate(inputs):
+            row, col = divmod(i, 2)
+            label = QLabel(name)
+            label.setBuddy(widget)
+            fields.addWidget(label, row, 2 * col)
+            fields.addWidget(widget, row, 2 * col + 1)
+            widget.setAccessibleName(name)
+        fields.setColumnStretch(1, 1)
+        fields.setColumnStretch(3, 1)
+        self.run_button = _button("RunChannels", "核查局部窄带")
+        fields.addWidget(self.run_button, 3, 0, 1, 4)
+        self.status = _text(_PREFIX + "ChannelStatus")
+        self.rows = QTableWidget(objectName=_PREFIX + "ChannelRows")
+        self.rows.setColumnCount(3)
+        self.rows.setHorizontalHeaderLabels(("条带与状态", "原图正交宽度", "两侧原墙（边号从 1 起）"))
+        self.rows.verticalHeader().hide()
+        self.rows.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.rows.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.rows.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.rows.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.rows.setMinimumHeight(126)
+        self.rows.setMaximumHeight(190)
+        self.detail = _text(_PREFIX + "ChannelDetail")
+        layout.addWidget(_text(_PREFIX + "ChannelScope", "仅核原正交直边的局部；未判定整区可达、去料或可实切。"
+                               "点一条结果只高亮原边与条带，不改变选区或取景。"))
+        for widget in (self.status, self.rows, self.detail):
+            layout.addWidget(widget)
+        self.rows.hide()
+        self.hide()
+        for widget in self.edits:
+            widget.textChanged.connect(self.changed)
+        for widget in (self.units, self.axis):
+            widget.currentIndexChanged.connect(self.changed)
+        self.rows.currentCellChanged.connect(self.locate)
+        self.run_button.clicked.connect(self.run)
+
+    def _current(self):
+        context = self.context
+        return (context is not None and isValid(self.window) and self.isVisible() and self.active()
+                and context is self.context and self.drawing is self.window.commands.document.drawing
+                and self.targets() == [context["pocket_id"], *context["island_ids"]])
+
+    def sync(self):
+        if isValid(self):
+            self.run_button.setEnabled(not self.running and self._current() and self.units.currentData() is not None
+                                       and self.axis.currentData() is not None and all(w.text().strip() for w in self.edits))
+
+    def clear(self):
+        self.generation += 1
+        self.report, self.marks = None, ()
+        if isValid(self.window.canvas):
+            self.window.canvas.clear_orthogonal_channel_mark(self.owner)
+        if isValid(self.rows):
+            with QSignalBlocker(self.rows):
+                self.rows.setRowCount(0)
+            self.rows.hide()
+            self.status.clear()
+            self.detail.clear()
+
+    def unbind(self):
+        self.context = self.drawing = None
+        self.clear()
+        self.hide()
+        for widget in (self.units, self.axis, *self.edits):
+            with QSignalBlocker(widget):
+                widget.clear() if isinstance(widget, QLineEdit) else widget.setCurrentIndex(0)
+        self.run_button.setEnabled(False)
+
+    def bind(self, context):
+        self.context = context
+        self.drawing = self.window.commands.document.drawing
+
+    def toggle(self):
+        if self.isVisible():
+            self.hide()
+        elif self.context is not None and self.active():
+            self.show()
+            self.sync()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.clear()
+        self.run_button.setEnabled(False)
+
+    def changed(self):
+        self.clear()
+        self.sync()
+
+    def _read_marks(self, report, context):
+        allowed = (context["pocket_id"], *context["island_ids"])
+        vertices = {}
+        for entity_id in allowed:
+            shape = self.window.commands.get_entity(context["document_id"], entity_id)
+            if shape["id"] != entity_id or shape["type"] != "POLYLINE" or shape["closed"] is not True:
+                raise WorkbenchError("STALE_ENGRAVING_REGION", "当前原墙不是同一闭合直边边界。")
+            vertices[entity_id] = shape["vertices"]
+        marks = []
+        for row in report["bands"]:
+            walls = []
+            for wall in row["walls"]:
+                points = vertices[wall["entity_id"]]
+                index = wall["edge_index"]
+                if not 0 <= index < len(points) or points[index][2]:
+                    raise WorkbenchError("STALE_ENGRAVING_REGION", "报告的原有限边已不能定位。")
+                walls.append((tuple(points[index][:2]), tuple(points[(index+1) % len(points)][:2])))
+            box = tuple(float(_fraction(v)) for v in row["open_bounds_xy_mm"]["drawing"])
+            witness = row["nominal_center_witness"]
+            center = (tuple(float(_fraction(v)) for v in witness["drawing_roundtrip_xy_mm"])
+                      if witness is not None and row["status"] == "candidate" else None)
+            marks.append((row["status"], box, tuple(walls), center))
+        return tuple(marks)
+
+    @staticmethod
+    def wall_text(row):
+        return "；".join(f"第 {wall['edge_index'] + 1} 边 ID {_id_text(wall['entity_id'])}" for wall in row["walls"])
+
+    def _present(self, report, marks):
+        self.report, self.marks = report, marks
+        totals = "，".join(f"{label} {report['counts'].get(code, 0)}" for code, label in _CHANNEL_STATES.items())
+        self.status.setText(f"{report['band_count']} 个开条带：{totals}。")
+        with QSignalBlocker(self.rows):
+            self.rows.setRowCount(len(marks))
+            for i, row in enumerate(report["bands"]):
+                width = _fraction(row["width_mm"]["drawing"])
+                texts = (f"{i + 1} · {_CHANNEL_STATES[row['status']]}", f"约 {float(width):.12g} mm", self.wall_text(row))
+                for j, value in enumerate(texts):
+                    cell = QTableWidgetItem(value)
+                    tooltip = (f"原图准确值 {width} mm" if j == 1 else
+                               _CHANNEL_REASONS[row["reason"]] if j == 0 else value)
+                    cell.setToolTip(f"<qt>{escape(tooltip)}</qt>")
+                    self.rows.setItem(i, j, cell)
+            self.rows.setCurrentCell(-1, -1)
+        self.rows.show()
+
+    def run(self):
+        if self.running or not self._current() or not self.run_button.isEnabled():
+            return
+        self.clear()
+        stamp = self.generation
+        try:
+            config = {"units": self.units.currentData(), "width_axis": self.axis.currentData(),
+                      "frame_id": self.frame.text(), "origin_drawing_xy_mm": [float(self.x.text()), float(self.y.text())],
+                      "cutter_diameter_mm": float(self.diameter.text())}
+        except (ValueError, OverflowError):
+            self.status.setText("原点和刀径须明确填写有限毫米数；小数使用点号。")
+            return
+        context = self.context
+        self.running = True
+        self.sync()
+        try:
+            report = self.window.commands.inspect_engraving_orthogonal_channels(**context, **config)
+            if self.generation != stamp or not self._current():
+                return
+            keys = ("document_id", "draft_hash", "region_hash", "pocket_id", "island_ids")
+            if (report["scope"] != CHANNEL_SCOPE or report["revision"] != context["expected_revision"]
+                    or any(report[k] != context[k] for k in keys) or any(report[k] != v for k, v in config.items())):
+                raise WorkbenchError("STALE_ENGRAVING_REGION", "窄带报告不属于当前明确复核的原区、坐标与刀径。")
+            marks = self._read_marks(report, context)
+            if self.generation == stamp and self._current():
+                self._present(report, marks)
+        except (WorkbenchError, KeyError, ValueError, TypeError, IndexError, OverflowError, ZeroDivisionError) as error:
+            if self.generation == stamp and self._current():
+                self.status.setText(f"未诊断：{error}" if isinstance(error, WorkbenchError)
+                                    else "未诊断：不能定位已核结果的原边和条带。")
+        finally:
+            self.running = False
+            self.sync()
+
+    def locate(self, selected, *_):
+        self.window.canvas.clear_orthogonal_channel_mark(self.owner)
+        self.detail.clear()
+        if self._current() and self.report is not None and 0 <= selected < len(self.marks):
+            row = self.report["bands"][selected]
+            self.detail.setText(f"{self.wall_text(row)}\n{_CHANNEL_REASONS[row['reason']]}")
+            self.window.canvas.set_orthogonal_channel_mark(self.owner, self.marks[selected])
+
+
 def open_engraving_region_review(window):
     widgets = window._command_form("区域边界复核（只读）")
     if widgets is None:
@@ -237,10 +468,13 @@ def open_engraving_region_review(window):
     check = _button("Check", "核对边界")
     recipe_button = _button("OpenRecipe", "矩形岛离线配方…")
     recipe_button.hide()
+    channel_button = _button("OpenChannels", "正交窄带诊断…")
+    channel_button.hide()
     close = _button("Close", "关闭")
     buttons.addStretch()
     buttons.addWidget(check)
     buttons.addWidget(recipe_button)
+    buttons.addWidget(channel_button)
     buttons.addWidget(close)
     layout.addLayout(buttons)
     generation = 0
@@ -261,6 +495,10 @@ def open_engraving_region_review(window):
         recipe_context = None
         if isValid(recipe_button):
             recipe_button.hide()
+        if isValid(channel_button):
+            channel_button.hide()
+        if isValid(channels):
+            channels.unbind()
         for label in (result, candidate, clearance):
             if isValid(label):
                 label.clear()
@@ -276,6 +514,9 @@ def open_engraving_region_review(window):
 
     def targets():
         return [_chosen(outer), *map(_chosen, islands)]
+
+    channels = _OrthogonalChannelPanel(window, active, targets)
+    layout.insertWidget(layout.count() - 1, channels)
 
     def sync():
         if not isValid(dialog):
@@ -360,14 +601,12 @@ def open_engraving_region_review(window):
             if generation != expected or not active():
                 return
             mode = review["s18_candidate_mode"]
-            if mode in _BOUND_RECIPE_MODES and (
-                review["topology_valid"] is not True or review["perimeter"]["entity_id"] != a
-                or [row["entity_id"] for row in review["islands"]] != island_ids
-                or any(row["relation"] != "strict_inside" for row in review["islands"])
-                or review["draft_hash"] != intent["draft_hash"] or review["document_id"] != guard["document_id"]
-                or review["revision"] != guard["expected_revision"]
-                or (mode == ORTHOGONAL_U_ISLAND and len(island_ids) != 1)
-            ):
+            exact_targets = (review["topology_valid"] is True and review["perimeter"]["entity_id"] == a
+                             and [row["entity_id"] for row in review["islands"]] == island_ids
+                             and all(row["relation"] == "strict_inside" for row in review["islands"])
+                             and review["draft_hash"] == intent["draft_hash"] and review["document_id"] == guard["document_id"]
+                             and review["revision"] == guard["expected_revision"])
+            if mode in _BOUND_RECIPE_MODES and (not exact_targets or (mode == ORTHOGONAL_U_ISLAND and len(island_ids) != 1)):
                 raise WorkbenchError("STALE_ENGRAVING_REGION", "区域复核不属于当前明确指定的原外框和保留岛。")
             if mode == ORTHOGONAL_L_PERIMETER_PAIR and review["pairs"] != [
                 {"island_ids": island_ids, "relation": "separate"},
@@ -377,10 +616,15 @@ def open_engraving_region_review(window):
             shape = _SHAPES.get(mode)
             candidate.setText(f"S18 形状候选：{shape}。仍需另行复核工艺。" if shape else "S18 形状候选：无。")
             clearance.setText(gap_text)
+            context = dict(assignments=assignments, draft_hash=intent["draft_hash"], pocket_id=a, island_ids=island_ids,
+                           region_hash=review["region_hash"], **guard)
+            if (exact_targets and 1 <= len(island_ids) <= 2 and review["perimeter"]["entity_type"] == "POLYLINE"
+                    and all(row["entity_type"] == "POLYLINE" for row in review["islands"])):
+                channels.bind(context)
+                channel_button.show()
             entry = _REGION_RECIPES.get(mode)
             if review["status"] == "verified" and entry is not None and len(island_ids) == entry[0]:
-                recipe_context = mode, dict(assignments=assignments, draft_hash=intent["draft_hash"], pocket_id=a,
-                                            island_ids=island_ids, region_hash=review["region_hash"], **guard)
+                recipe_context = mode, context
                 recipe_button.setText(entry[1])
                 recipe_button.show()
             if len(island_ids) > 1:
@@ -431,6 +675,7 @@ def open_engraving_region_review(window):
     diameter.textChanged.connect(changed)
     check.clicked.connect(run)
     recipe_button.clicked.connect(open_recipe)
+    channel_button.clicked.connect(channels.toggle)
     close.clicked.connect(dialog.reject)
     dialog.open()
     sync()
