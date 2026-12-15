@@ -38,3 +38,14 @@ MCP 沿用 `cam_inspect`、`cam_preview`，模式 `"cutout_island_pocket"`。给
 预检列出外框与选中的圆岛。计算时先检查圆岛与每条有限斜边、圆岛彼此之间的连续净空；刀径补偿后相切、狭窄、越界或坐标不能可靠表示即整次拒绝。只有外框通过已有单一纵向扫描带检查后才扫描，把扩圆禁入区从每条基段扣除。每段复核原图精确变换、软件实际表示的工件坐标和实际映回图纸的整段外框与圆岛距离。某行失去可验证段或分段在转换后退化时，不返回部分预览。
 
 每段保留外框 ID、零基 `scan_row` 和排序后的 `island_entity_ids`。同行可分为多段，保持原行方向，跨段仅使用原有虚拟安全 Z 空移，不填跨岛切削线。输出标记 `analytic_2d_slanted_circle_islands_clearance`。预览不写工程；按既有流程显式保存工序后，几何变化会使其过期。无岛斜凹、轴对齐凹区和显式嵌套模式行为不变。仅为有限的二维预览，不提供旧审核文件，不证明完整去料、夹具余量或实机安全，也不生成 ENG/NC。
+
+## 独立原 LINE 的斜边凸外域，无岛
+
+以前的 `cam_preview` 加 `mode:"convex_pocket"` 仍用于已有一条直边闭合多段线的图纸。分开的 R12 或原生 `LINE` 不必先合并；现在可用 Commands／登记 MCP 的 `preview_convex_line_region_toolpath(edges, spec, setup, document_id, expected_revision, offset=0, limit=50, model_hash=null)` 单独进行区域清料试算。这不是 S17 的沿边或轮廓补偿。
+
+1. 明确按原闭环顺序给 3–16 件各不相同的 `{"entity_id":"…","reverse":false}`，逐件声明是否反向。只接受至少一条斜边、严格首尾闭合的严格凸外域；不同选择顺序不能代替原序，不吸附或补缝。隐藏、锁定、已分配冲突角色、重复、凹边、弧线、第二边界或岛均不能用于本入口。其他图形不会被自动识别为岛；有需保留的岛时不得用这个无岛入口。
+2. `spec.mode` 用 `"convex_pocket"`，显式给毫米 `work_origin_mm`、`stock_bounds_mm`、`tool_diameter_mm`、`stepover_mm`、`depth_mm`、`max_stepdown_mm` 和虚拟 `safety_z_mm`。按 [S13](s13-machining-setup.md) 给同样的毛坯、平底刀、XY 同向原点、顶面 Z=0 及参数来源；普通清料仅浅于声明料底。不猜原点、步距、进给或转速。区间内移属于区域约束，不接受轮廓式内外补偿选项。
+3. 用原边的有理半平面向内收刀具半径及数值净余量，按正 Y 递增、逐行往返计算每层的有限 X 扫描段。原边在内移后须全部保留有效长度；过窄、尖角塌缩、坐标不可表示、原外域越过声明工件框、实际步距失真等均拒绝全部结果。以原线、实际工件坐标和往返坐标的所有内向半平面严格核对每段两个端点，因此约束整个连续线段（及其理想圆盘）而非点采样，不用外接矩形代扫。最多 250 条扫描行，并沿用 S18 的层数与总动作预算。
+4. `scope` 是 `offline_split_convex_line_region_toolpath`。保留 `source_edges` 和 `outer_geometry_hash`；`scan_rows` 的各行列实际行索引及两端的原边零起索引，对应 S14 动作 `path_ref=[layer,scan_row]`。`boundary_path_anchor_id` 是第一件真实原线 ID，仅供 S14 路径定位，不是说整条划过该原线。分页须同版本、同原线顺序与声明，并带回 `next_offset` 和本次 `model_hash`。各行垂直进退，行间与层间只有明确虚拟安全面连接，不算切削。
+
+报告保守留边，不保证完整去料、可切出尖角、真实刀夹／工装或设备安全。不改 CAD、选区或项目，不保存工序、不写文件、不适用已有设备输出流程。本批没有新桌面表单、真机或原版验收。

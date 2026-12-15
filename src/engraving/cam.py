@@ -647,7 +647,7 @@ def _island_recipe_preview(spec, border, island_ids, lines, verification):
     return _finish_preview(coords, spec, verification)
 
 
-def _finish_preview(coords, spec, verification):
+def _finish_preview(coords, spec, verification, *, depths=None):
     mode = spec["mode"]
     left, bottom, right, top = spec["stock_bounds_mm"]
     paths_with_edges = []
@@ -658,10 +658,13 @@ def _finish_preview(coords, spec, verification):
                                       or bb.max_x > right + EPSILON or bb.max_y > top + EPSILON):
             raise WorkbenchError("OUT_OF_BOUNDS", f"对象 {row['entity_id']} 的刀心超出毛坯检查范围。")
 
-    depth = Decimal(str(spec["depth_mm"]))
-    step = Decimal(str(spec["max_stepdown_mm"]))
-    level_count = int((depth / step).to_integral_value(rounding=ROUND_CEILING))
-    if (level_count > MAX_DEPTH_LEVELS or len(coords) * level_count > MAX_PATHS
+    if depths is None:
+        depth = Decimal(str(spec["depth_mm"]))
+        step = Decimal(str(spec["max_stepdown_mm"]))
+        level_count = int((depth / step).to_integral_value(rounding=ROUND_CEILING))
+    else:
+        level_count = len(depths)
+    if (not 1 <= level_count <= MAX_DEPTH_LEVELS or len(coords) * level_count > MAX_PATHS
             or sum(len(edges) if mode != "drill_points" else _segment_count(geom)
                    for _, geom, _, _, edges in paths_with_edges) * level_count > MAX_OUTPUT_SEGMENTS):
         raise WorkbenchError("TOO_COMPLEX", "离线预览超出层数、路径数或输出段数上限。")
@@ -669,8 +672,9 @@ def _finish_preview(coords, spec, verification):
     safe_z = spec["safety_z_mm"]
     levels = []
     last_xy = None
-    for index in range(1, level_count + 1):
-        z = -float(min(depth, step * index))
+    if depths is None:
+        depths = (-float(min(depth, step * index)) for index in range(1, level_count + 1))
+    for z in depths:
         paths = []
         for row, geom, side, bb, edges in paths_with_edges:
             drilling = mode == "drill_points"

@@ -414,6 +414,19 @@ class SplitCapsuleContourSpec(BaseModel):
     work_origin_mm: DraftingXY
 
 
+class ConvexLineRegionSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    mode: Literal["convex_pocket"]
+    compensation: Literal["none"] = "none"
+    tool_diameter_mm: PositiveFiniteFloat
+    stepover_mm: PositiveFiniteFloat
+    depth_mm: PositiveFiniteFloat
+    max_stepdown_mm: PositiveFiniteFloat
+    safety_z_mm: PositiveFiniteFloat
+    stock_bounds_mm: WorkCellBounds
+    work_origin_mm: DraftingXY
+
+
 class CapsuleCamStageInput(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -2689,6 +2702,19 @@ def make_server(workspace: Path) -> MCPServer:
                     spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
                     document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
                     model_hash=model_hash)
+
+    @server.strict_tool
+    def preview_convex_line_region_toolpath(
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=3, max_length=16)],
+        spec: ConvexLineRegionSpec, setup: dict[str, Any], document_id: StrictStr,
+        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """按原 LINE 明确顺序计算严格凸斜边无岛区域的离线扫描线，不拼 CAD、不保存、不输出。"""
+        return call("preview_convex_line_region_toolpath", edges=[edge.model_dump() for edge in edges],
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset,
+                    limit=limit, model_hash=model_hash)
 
     @server.strict_tool
     def inspect_project_capsule_contour_plan(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:

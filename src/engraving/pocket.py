@@ -283,7 +283,8 @@ def identify_convex(entities: list[Entity]) -> tuple[Entity, list[Point], list[t
     return border, points, planes
 
 
-def _clip_inward(points: list[Point], planes: list[tuple[float, float, float]], inset: float) -> list[Point]:
+def _clip_inward(points, planes, inset):
+    """Clip a convex polygon against affine planes, preserving the caller's numeric type."""
     for nx, ny, k in planes:
         if not points:
             break
@@ -301,6 +302,19 @@ def _clip_inward(points: list[Point], planes: list[tuple[float, float, float]], 
             previous, before = current, after
         points = clipped
     return points
+
+
+def _convex_scan_interval(planes, low, high, y, inset):
+    """Intersect a horizontal row with the same inward half-planes."""
+    for nx, ny, k in planes:
+        required = k + inset - ny * y
+        if nx > 0:
+            low = max(low, required / nx)
+        elif nx < 0:
+            high = min(high, required / nx)
+        elif required > 0:
+            raise WorkbenchError("POCKET_CLEARANCE", "扫描线不在有效工件范围内。")
+    return low, high
 
 
 def convex_raster_lines(points: list[Point], planes: list[tuple[float, float, float]],
@@ -324,15 +338,7 @@ def convex_raster_lines(points: list[Point], planes: list[tuple[float, float, fl
     previous_y = [None, None]
     for row in range(count):
         y = bottom + (top - bottom) * ((row + .5) / count)
-        left, right = min_x, max_x
-        for nx, ny, k in planes:
-            required = k + inset - ny * y
-            if nx > 0:
-                left = max(left, required / nx)
-            elif nx < 0:
-                right = min(right, required / nx)
-            elif required > 0:
-                raise WorkbenchError("POCKET_CLEARANCE", "扫描线不在有效工件范围内。")
+        left, right = _convex_scan_interval(planes, min_x, max_x, y, inset)
         x1, x2, at_y = left + sx, right + sx, y + sy
         for i, (offset, base) in enumerate(frames):
             a, b = x1 + offset[0], x2 + offset[0]
