@@ -110,6 +110,34 @@ type EngravingPairOperationInput = Annotated[
 ]
 
 
+class EngravingPairOnLineDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["on_line"]
+    recipe: dict[str, Any]
+
+
+class EngravingPairSingleIslandDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["rectangular_island_pocket", "orthogonal_l_island_pocket"]
+    pocket_id: DraftingId
+    island_id: DraftingId
+    recipe: dict[str, Any]
+
+
+class EngravingPairTwoRectanglesDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["two_rectangular_islands_pocket"]
+    pocket_id: DraftingId
+    island_ids: Annotated[list[DraftingId], Field(min_length=2, max_length=2)]
+    recipe: dict[str, Any]
+
+
+type EngravingPairDraftInput = Annotated[
+    EngravingPairOnLineDraft | EngravingPairSingleIslandDraft | EngravingPairTwoRectanglesDraft,
+    Field(discriminator="kind"),
+]
+
+
 class SelectionCandidateQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scope: SourceScope
@@ -1712,6 +1740,18 @@ def make_server(workspace: Path) -> MCPServer:
                     assignments=[row.model_dump(exclude_unset=True) for row in assignments],
                     draft_hash=draft_hash, recipe=recipe, recipe_hash=recipe_hash, document_id=document_id,
                     expected_revision=expected_revision, offset=offset, limit=limit, model_hash=model_hash)
+
+    @server.strict_tool
+    def prepare_engraving_recipe_pair(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        operations: Annotated[list[EngravingPairDraftInput], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """准备可粘贴的两道配方交接 JSON：须明确角色、对象、顺序及配方，不试算、保存或导出。"""
+        return call("prepare_engraving_recipe_pair",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments],
+                    operations=[row.model_dump(exclude_unset=True) for row in operations],
+                    document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
     def preview_engraving_recipe_pair(

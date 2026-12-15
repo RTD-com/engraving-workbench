@@ -96,7 +96,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_engraving_recipe", "preview_engraving_recipe_toolpath", "inspect_engraving_region",
     "inspect_engraving_linear_island_clearance", "inspect_engraving_round_island_clearance",
     "inspect_engraving_region_recipe", "preview_engraving_region_toolpath", "inspect_engraving_region_preview_points",
-    "preview_engraving_recipe_pair",
+    "prepare_engraving_recipe_pair", "preview_engraving_recipe_pair",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
@@ -3300,6 +3300,92 @@ class Commands:
             raise WorkbenchError("STALE_DOCUMENT", "样点复核期间图纸已变化，不返回任何帧。")
         return result | {"probe_hash": cam.canonical_digest(result)}
 
+    @staticmethod
+    def _engraving_recipe_pair_handoff_json(value):
+        try:
+            result = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            length = len(result.encode("utf-8"))
+        except (TypeError, ValueError, RecursionError, UnicodeError):
+            raise WorkbenchError("INVALID_ARGUMENT", "两道交接只接受有效 UTF-8 JSON 和有限数值。") from None
+        if length > engraving_recipe.MAX_PAIR_HANDOFF_BYTES:
+            raise WorkbenchError("ENGRAVING_PAIR_HANDOFF_LIMIT", "两道交接不得超过 256 KiB，不能交给现有复核窗口。")
+        return result
+
+    def prepare_engraving_recipe_pair(self, assignments: list[dict], operations: list[dict],
+                                      document_id: str, expected_revision: int) -> dict:
+        """Compile the existing handoff fields, not a toolpath or a permission."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if type(assignments) is not list:
+            raise WorkbenchError("INVALID_ARGUMENT", "两道配方须明确给出当前图纸的角色列表。")
+        self._check_engraving_recipe_pair_requests(operations, prepare=True)
+        # Retain one detached JSON copy through both existing read-only reviews.
+        declaration = json.loads(self._engraving_recipe_pair_handoff_json(
+            {"assignments": assignments, "operations": operations},
+        ))
+        assignments, operations = declaration["assignments"], declaration["operations"]
+
+        def current():
+            if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+                raise WorkbenchError("STALE_DOCUMENT", "准备两道配方期间图纸已变化，不返回交接。")
+
+        guard = {"document_id": document_id, "expected_revision": expected_revision}
+        intent = self.preview_engraving_intent(assignments, **guard, limit=1)
+        current()
+        context = dict(assignments=assignments, draft_hash=intent["draft_hash"], **guard)
+        rows, prepared = [], []
+        for index, request in enumerate(operations):
+            kind, recipe = request["kind"], request["recipe"]
+            row = {"operation_index": index, "kind": kind, "status": "blocked",
+                   "missing_fields": [], "issues": []}
+            updated = dict(request)
+            try:
+                if kind == "on_line":
+                    review = self.inspect_engraving_recipe(**context, recipe=recipe)
+                else:
+                    pocket_id, island_ids = self._engraving_recipe_pair_region_ids(request)
+                    region = self.inspect_engraving_region(
+                        **context, pocket_id=pocket_id, island_ids=island_ids,
+                    )
+                    current()
+                    candidate = region["s18_candidate_mode"]
+                    if region["topology_valid"] is True and candidate is not None and candidate != kind:
+                        raise WorkbenchError("ENGRAVING_REGION_MODE_MISMATCH", "区域核对得到另一种形状；不更换所声明的模式。")
+                    region_hash = region["region_hash"]
+                    updated["region_hash"] = region_hash
+                    review = self.inspect_engraving_region_recipe(
+                        **context, pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,
+                    )
+            except WorkbenchError as error:
+                if error.code in {"STALE_ENGRAVING_INTENT", "STALE_ENGRAVING_REGION", "STALE_ENGRAVING_RECIPE"}:
+                    raise
+                row["issues"].append({"code": error.code, "message": str(error)})
+            else:
+                row["missing_fields"] = review["missing_fields"]
+                row["entity_ids"] = review["entity_ids"]
+                row["status"] = "incomplete" if row["missing_fields"] else "ready_for_preview"
+                if row["status"] == "ready_for_preview":
+                    prepared.append(updated | {"recipe_hash": review["recipe_hash"]})
+            current()
+            rows.append(row)
+
+        handoff = handoff_json = None
+        if len(prepared) == 2:
+            if set(rows[0]["entity_ids"]).intersection(rows[1]["entity_ids"]):
+                raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "两道工序不能共用源对象，不返回交接。")
+            status = "ready_for_preview"
+            handoff = context | {"operations": prepared}
+            self._check_engraving_recipe_pair_requests(prepared)
+            handoff_json = self._engraving_recipe_pair_handoff_json(handoff)
+        else:
+            status = "blocked" if any(row["status"] == "blocked" for row in rows) else "incomplete"
+        current()
+        return {"scope": "offline_engraving_recipe_pair_handoff", "schema_version": 1,
+                "document_id": document_id, "revision": expected_revision, "status": status,
+                "operations": rows, "handoff": handoff, "handoff_json": handoff_json,
+                "toolpath_generated": False, "machine_ready": False, "writes_files": False,
+                "supports_save": False, "supports_export": False}
+
     def preview_engraving_recipe_pair(self, assignments: list[dict], draft_hash: str, operations: list[dict],
                                       document_id: str, expected_revision: int, *, operation_index=0,
                                       offset=0, limit=50, batch_hash: str | None = None) -> dict:
@@ -3341,10 +3427,13 @@ class Commands:
             raise WorkbenchError("PREVIEW_MISMATCH", "换道须使用首屏的整组摘要。")
 
     @staticmethod
-    def _check_engraving_recipe_pair_requests(operations):
+    def _check_engraving_recipe_pair_requests(operations, *, prepare=False):
         rectangle, two_rectangles = pocket_rectangular_island.MODE, pocket_rectangular_island.PAIR_MODE
-        fields = {"kind", "recipe", "recipe_hash"}
-        selection = {"pocket_id", "region_hash"}
+        fields = {"kind", "recipe"}
+        selection = {"pocket_id"}
+        if not prepare:
+            fields.add("recipe_hash")
+            selection.add("region_hash")
         single_island = fields | selection | {"island_id"}
         schemas = {"on_line": fields, rectangle: single_island, pocket_l_island.MODE: single_island,
                    two_rectangles: fields | selection | {"island_ids"}}
@@ -3358,25 +3447,29 @@ class Commands:
             kind = request["kind"]
             if kind in kinds or kind not in schemas or request.keys() != schemas[kind]:
                 raise WorkbenchError("INVALID_ARGUMENT", requirement + "不能缺项、重复或加其他字段。")
-            if type(request["recipe"]) is not dict or request["recipe"].get("mode") != kind:
+            if type(request["recipe"]) is not dict or not prepare and request["recipe"].get("mode") != kind:
                 raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "配方须明确使用该道工序的同一模式。")
             if kind == two_rectangles:
                 islands = request["island_ids"]
                 if type(islands) is not list or len(islands) != 2:
                     raise WorkbenchError("INVALID_ARGUMENT", "双矩形岛工序须按核对顺序明确给出两个保留岛 ID。")
                 engraving_region._object_ids(request["pocket_id"], islands)
-            elif kind == pocket_l_island.MODE:
+            elif kind == pocket_l_island.MODE or prepare and kind == rectangle:
                 engraving_region._object_ids(request["pocket_id"], [request["island_id"]])
             kinds.add(kind)
         if "on_line" not in kinds:
             raise WorkbenchError("INVALID_ARGUMENT", requirement)
 
     @staticmethod
-    def _engraving_recipe_pair_region_args(request):
+    def _engraving_recipe_pair_region_ids(request):
         # Validated single-island requests keep the explicit singular field.
         islands = (request["island_ids"] if request["kind"] == pocket_rectangular_island.PAIR_MODE
                    else [request["island_id"]])
-        return request["pocket_id"], islands, request["region_hash"]
+        return request["pocket_id"], islands
+
+    @classmethod
+    def _engraving_recipe_pair_region_args(cls, request):
+        return *cls._engraving_recipe_pair_region_ids(request), request["region_hash"]
 
     def _engraving_recipe_pair_snapshot(self, assignments, draft_hash, operations, document_id, expected_revision):
         """Calculate two typed paths once; no geometry, context or movement is shared across them."""

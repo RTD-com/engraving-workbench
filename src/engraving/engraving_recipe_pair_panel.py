@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from .document import WorkbenchError
+from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES as MAX_INPUT_BYTES
 from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
 from .pocket_rectangular_island import MODE, PAIR_MODE
 from .relief_finishing_panel import _FormVisibility, _text
@@ -18,7 +19,6 @@ from .relief_finishing_panel import _FormVisibility, _text
 MENU_TITLE = "两道离线配方复核…"
 _PREFIX = "engravingRecipePair"
 PAGE_SIZE = 24
-MAX_INPUT_BYTES = 256 * 1024
 _INPUT_FIELDS = ("assignments", "draft_hash", "operations", "document_id", "expected_revision")
 _NAMES = {"on_line": "沿线", MODE: "矩形岛清料", PAIR_MODE: "双矩形岛清料", ORTHOGONAL_L_ISLAND: "正交 L 岛清料"}
 _MOTIONS = {"approach": "垂直进入", "cut": "切削预览", "retract": "虚拟抬刀", "connect": "虚拟横移"}
@@ -278,7 +278,7 @@ def open_engraving_recipe_pair(window):
     context.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     fields.addWidget(context)
     instructions = _text(_PREFIX + "Instructions",
-                         "粘贴已核对的两道配方的 MCP 请求 JSON（参数对象），包含工程/修订、工艺意图/摘要及有序配方。"
+                         "粘贴已核对的两道配方参数 JSON。可先由 MCP 的 prepare_engraving_recipe_pair 准备，再粘贴返回的 handoff_json。"
                          "不读取文件或替你选对象，不补参数。")
     fields.addWidget(instructions)
     payload = QPlainTextEdit(objectName=_PREFIX + "Input")

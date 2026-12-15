@@ -4,6 +4,8 @@ from . import cam, engraving_intent, engraving_region, machining_setup
 from .document import WorkbenchError
 from .geometry import number, point, positive_radius
 
+MAX_PAIR_HANDOFF_BYTES = 256 * 1024
+
 _CUT_FIELDS = ("depth_mm", "max_stepdown_mm", "safety_z_mm")
 _SETUP_FIELDS = ("stock", "tool", "frame")
 _OPTIONAL_FIELDS = ("feed_mm_min", "spindle_rpm")
