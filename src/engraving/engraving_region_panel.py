@@ -8,6 +8,7 @@ from shiboken6 import isValid
 from .document import WorkbenchError
 from .engraving_region import MAX_ISLANDS
 from .geometry import positive_radius
+from .pocket_rectangular_island import MODE as RECTANGULAR_ISLAND_MODE
 from .relief_finishing_panel import _FormVisibility, _text
 
 MENU_TITLE = "区域边界复核…"
@@ -44,7 +45,7 @@ _SHAPES = {
     "slanted_island_pocket": "斜边凹外框与圆岛",
     "annular_pocket": "同心圆环",
     "eccentric_pocket": "偏心圆岛",
-    "rectangular_island_pocket": "矩形外框与矩形岛（仅限离线试算）",
+    RECTANGULAR_ISLAND_MODE: "矩形外框与矩形岛（仅限离线试算）",
 }
 _TYPES = {"CIRCLE": "圆", "POLYLINE": "多段线", "LINE": "直线", "ARC": "圆弧", "BEZIERPATH": "贝塞尔线"}
 
@@ -204,13 +205,17 @@ def open_engraving_region_review(window):
     layout.addWidget(details)
     buttons = QHBoxLayout()
     check = _button("Check", "核对边界")
+    recipe_button = _button("OpenRecipe", "矩形岛离线配方…")
+    recipe_button.hide()
     close = _button("Close", "关闭")
     buttons.addStretch()
     buttons.addWidget(check)
+    buttons.addWidget(recipe_button)
     buttons.addWidget(close)
     layout.addLayout(buttons)
     generation = 0
     running = False
+    recipe_context = None
 
     def current():
         return (isValid(window) and isValid(dialog) and window._form_is_current(dialog)
@@ -221,8 +226,11 @@ def open_engraving_region_review(window):
                 and not dialog.isMinimized() and not window.isMinimized())
 
     def clear():
-        nonlocal generation
+        nonlocal generation, recipe_context
         generation += 1
+        recipe_context = None
+        if isValid(recipe_button):
+            recipe_button.hide()
         for label in (result, candidate, clearance):
             if isValid(label):
                 label.clear()
@@ -281,7 +289,7 @@ def open_engraving_region_review(window):
         changed()
 
     def run():
-        nonlocal running
+        nonlocal running, recipe_context
         if running or not active() or not check.isEnabled():
             return
         ids = targets()
@@ -325,6 +333,10 @@ def open_engraving_region_review(window):
             shape = _SHAPES.get(review["s18_candidate_mode"])
             candidate.setText(f"S18 形状候选：{shape}。仍需另行复核工艺。" if shape else "S18 形状候选：无。")
             clearance.setText(gap_text)
+            if review["status"] == "verified" and review["s18_candidate_mode"] == RECTANGULAR_ISLAND_MODE:
+                recipe_context = dict(assignments=assignments, draft_hash=intent["draft_hash"], pocket_id=a,
+                                      island_ids=island_ids, region_hash=review["region_hash"], **guard)
+                recipe_button.show()
             if len(island_ids) > 1:
                 details.setPlainText(_multiple_details(review))
                 details.show()
@@ -334,6 +346,14 @@ def open_engraving_region_review(window):
         finally:
             running = False
             sync()
+
+    def open_recipe():
+        if running or not active() or recipe_context is None:
+            return
+        from .rectangular_island_recipe_panel import open_recipe_panel
+        context = recipe_context
+        caption = f"外框 ID {_id_text(context['pocket_id'])}\n保留岛 ID {_id_text(context['island_ids'][0])}"
+        open_recipe_panel(window, context, caption)
 
     dialog._repair_reset = retire
     dialog.preview_hidden.connect(clear)
@@ -353,6 +373,7 @@ def open_engraving_region_review(window):
     remove.clicked.connect(remove_island)
     diameter.textChanged.connect(changed)
     check.clicked.connect(run)
+    recipe_button.clicked.connect(open_recipe)
     close.clicked.connect(dialog.reject)
     dialog.open()
     sync()

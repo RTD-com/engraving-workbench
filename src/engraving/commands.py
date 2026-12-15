@@ -3190,8 +3190,18 @@ class Commands:
                                           island_ids: list[str], region_hash: str, recipe: dict, recipe_hash: str,
                                           document_id: str, expected_revision: int, *,
                                           offset=0, limit=50, model_hash: str | None = None) -> dict:
-        doc = self._write_guard(document_id, expected_revision)
+        self._write_guard(document_id, expected_revision)
         self._guard_design_toolpath_page(offset, limit, model_hash)
+        operation, report = self._engraving_region_toolpath_snapshot(
+            assignments, draft_hash, pocket_id, island_ids, region_hash, recipe, recipe_hash,
+            document_id, expected_revision,
+        )
+        return self._page_design_toolpath(operation, report, offset, limit, model_hash)
+
+    def _engraving_region_toolpath_snapshot(self, assignments, draft_hash, pocket_id, island_ids, region_hash,
+                                            recipe, recipe_hash, document_id, expected_revision):
+        """One complete read-only calculation for desktop and the public paged adapter."""
+        doc = self._write_guard(document_id, expected_revision)
         review, spec, setup = engraving_recipe.review_region(doc, assignments, draft_hash, pocket_id, island_ids,
                                                              region_hash, recipe)
         if type(recipe_hash) is not str or recipe_hash != review["recipe_hash"]:
@@ -3217,11 +3227,11 @@ class Commands:
         context = {"draft_hash": draft_hash, "region_hash": region_hash, "recipe_hash": recipe_hash,
                    "machine_parameters": review["machine_parameters"]}
         bound_hash = cam.canonical_digest(context | {"s14_model_hash": report["model_hash"]})
-        return self._page_design_toolpath(operation, report | context | {
+        return operation, report | context | {
             "scope": "offline_engraving_region_toolpath", "model_hash": bound_hash,
             "s14_model_hash": report["model_hash"], "verification": preview["verification"],
             "pocket_id": pocket_id, "island_ids": list(island_ids), "machine_ready": False,
-        }, offset, limit, model_hash)
+        }
 
     def _offline_toolpath_model(self, operation_ids: list[str], document_id: str, expected_revision: int):
         doc = self._write_guard(document_id, expected_revision)

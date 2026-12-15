@@ -1,0 +1,252 @@
+"""Explicit desktop handoff from a verified rectangular region to its shared offline recipe."""
+
+from PySide6.QtCore import QSignalBlocker
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLineEdit, QPushButton
+from shiboken6 import isValid
+
+from .document import WorkbenchError
+from .engraving_recipe import _REGION_SOURCE_KEYS
+from .geometry import Line, number
+from .machining_setup import OFFLINE_TRIAL_SOURCE
+from .pocket_rectangular_island import MODE
+from .relief_finishing_panel import _FormVisibility, _text
+from .toolpath_model import Motion
+
+_PREFIX = "rectangularIslandRecipe"
+_MISSING = {
+    "stock.stock_id": "毛坯 ID", "stock.bounds_work_mm": "毛坯四边",
+    "stock.thickness_mm": "料厚", "tool.tool_id": "刀具 ID", "tool.diameter_mm": "刀径",
+    "frame.frame_id": "坐标系 ID", "frame.origin_drawing_xy_mm": "图纸工件原点 X/Y",
+    "stepover_mm": "扫描步距", "depth_mm": "总深度", "max_stepdown_mm": "每层上限", "safety_z_mm": "虚拟安全 Z",
+}
+
+
+def open_recipe_panel(window, context, caption):
+    commands = window.commands
+    guard = {key: context[key] for key in ("document_id", "expected_revision")}
+    if commands.guard() != guard:
+        return
+    widgets = window._command_form("矩形岛离线配方（只读）")
+    if widgets is None:
+        return
+    dialog, layout, form = widgets
+    dialog.setObjectName(_PREFIX + "Dialog")
+    dialog.resize(610, 530)
+    layout.insertWidget(0, _text(_PREFIX + "Targets", caption))
+    layout.insertWidget(1, _text(_PREFIX + "Scope",
+                                 "仅离线预览，未验证可加工。方角避让会留余料，不保证完整清料。"
+                                 "单位 mm，平底刀，图纸与工件 XY 同向，毛坯顶面 Z=0。进给和转速未知。"))
+    fields = {}
+
+    def row(title, items):
+        inputs = QHBoxLayout()
+        for name, label in items:
+            field = QLineEdit(objectName=_PREFIX + name)
+            field.setAccessibleName(label)
+            field.setPlaceholderText(label)
+            inputs.addWidget(field, 1)
+            fields[name] = field
+        form.addRow(title, inputs)
+
+    row("标识", (("StockId", "毛坯 ID"), ("ToolId", "刀具 ID"), ("FrameId", "坐标系 ID")))
+    row("毛坯边界（工件 mm）", (("Left", "左"), ("Bottom", "下"), ("Right", "右"), ("Top", "上")))
+    row("原点（图纸 mm）", (("OriginX", "工件 X 原点"), ("OriginY", "工件 Y 原点")))
+    row("毛坯和刀具（mm）", (("Thickness", "料厚"), ("Diameter", "刀径")))
+    row("分层（mm）", (("Depth", "总深度"), ("Stepdown", "每层上限")))
+    row("扫描（mm）", (("Stepover", "扫描步距"), ("SafeZ", "虚拟安全 Z")))
+    source = QCheckBox("本次输入仅为离线试算值，不是已批准工艺。", objectName=_PREFIX + "TrialSource")
+    form.addRow(source)
+    status = _text(_PREFIX + "Status")
+    layout.addWidget(status)
+    layer = QComboBox(objectName=_PREFIX + "Layer")
+    layer.setAccessibleName("要显示的离线深度层")
+    layer.setEnabled(False)
+    form.addRow("画布切线层", layer)
+    buttons = QHBoxLayout()
+    buttons.addStretch()
+
+    def button(name, label):
+        item = QPushButton(label, objectName=_PREFIX + name)
+        item.setAutoDefault(False)
+        item.setDefault(False)
+        buttons.addWidget(item)
+        return item
+
+    inspect = button("Inspect", "核对配方")
+    preview = button("Preview", "试算并显示刀路")
+    close = button("Close", "关闭")
+    preview.setEnabled(False)
+    layout.addLayout(buttons)
+    generation = 0
+    running = False
+    prepared = None
+    layers = ()
+
+    def active():
+        return (isValid(window) and isValid(dialog) and window._form_is_current(dialog)
+                and commands.guard() == guard and dialog.isVisible() and window.isVisible()
+                and not dialog.isMinimized() and not window.isMinimized())
+
+    def clear_overlay():
+        if isValid(window) and window._operation_form is dialog:
+            window.canvas.set_preview()
+
+    def clear_layer():
+        nonlocal layers
+        layers = ()
+        if isValid(layer):
+            with QSignalBlocker(layer):
+                layer.clear()
+            layer.setEnabled(False)
+        clear_overlay()
+
+    def invalidate(*_):
+        nonlocal prepared, generation
+        generation += 1
+        prepared = None
+        clear_layer()
+        if isValid(status):
+            status.clear()
+        if isValid(preview):
+            preview.setEnabled(False)
+
+    def retire():
+        invalidate()
+        if isValid(inspect):
+            inspect.setEnabled(False)
+
+    def use_inputs():
+        def text(key):
+            return fields[key].text().strip() or None
+
+        def mm(key):
+            value = text(key)
+            if value is None:
+                return None
+            try:
+                return number(float(value))
+            except ValueError:
+                raise ValueError(f"{fields[key].accessibleName()}须为有限的毫米数值。") from None
+
+        def coords(*keys):
+            values = [mm(key) for key in keys]
+            return values if None not in values else None
+
+        return {
+            "mode": MODE, "units": "mm", "stepover_mm": mm("Stepover"), "depth_mm": mm("Depth"),
+            "max_stepdown_mm": mm("Stepdown"), "safety_z_mm": mm("SafeZ"),
+            "stock": {"stock_id": text("StockId"), "bounds_work_mm": coords("Left", "Bottom", "Right", "Top"),
+                      "thickness_mm": mm("Thickness")},
+            "tool": {"tool_id": text("ToolId"), "kind": "flat_end", "diameter_mm": mm("Diameter")},
+            "frame": {"frame_id": text("FrameId"), "origin_drawing_xy_mm": coords("OriginX", "OriginY"),
+                      "xy_axes": "drawing_xy_aligned", "z_zero": "stock_top"},
+            "sources": dict.fromkeys(_REGION_SOURCE_KEYS, OFFLINE_TRIAL_SOURCE) if source.isChecked() else {},
+        }
+
+    def sync():
+        if not isValid(dialog):
+            return
+        ok = active() and not running
+        inspect.setEnabled(ok)
+        preview.setEnabled(ok and prepared is not None)
+
+    def check_recipe():
+        nonlocal prepared, running
+        if running or not active():
+            return
+        invalidate()
+        expected = generation
+        running = True
+        sync()
+        try:
+            recipe = use_inputs()
+            result = commands.inspect_engraving_region_recipe(**context, recipe=recipe)
+            if generation != expected or not active():
+                return
+            missing = list(dict.fromkeys(
+                "离线试算值声明" if key.startswith("sources.") else _MISSING.get(key, key)
+                for key in result["missing_fields"]
+            ))
+            if missing:
+                status.setText("缺少：" + "、".join(missing) + "。未计算刀路。")
+            else:
+                prepared = recipe, result["recipe_hash"]
+                status.setText("配方字段齐全，尚未计算刀路。请另点「试算并显示刀路」。")
+        except (ValueError, WorkbenchError) as error:
+            if generation == expected and active():
+                status.setText(f"未核对配方：{error}")
+        finally:
+            running = False
+            sync()
+
+    def show_layer(index):
+        if active() and 0 <= index < len(layers):
+            window._set_form_preview(dialog, layers[index][1])  # Never changes the viewport transform.
+        else:
+            clear_overlay()
+
+    def render_preview():
+        nonlocal prepared, running, layers
+        if running or prepared is None or not active():
+            return
+        recipe, recipe_hash = prepared
+        expected = generation
+        running = True
+        clear_layer()
+        sync()
+        try:
+            operation, report = commands._engraving_region_toolpath_snapshot(
+                **context, recipe=recipe, recipe_hash=recipe_hash,
+            )
+            if generation != expected or not active():
+                return
+            groups = {}
+            ox, oy = operation.frame.origin
+            for step in operation.steps:
+                if not isinstance(step, Motion) or step.motion != "cut":
+                    continue
+                if step.arc is not None or step.path_ref is None or step.start[2] != step.end[2]:
+                    raise WorkbenchError("INVALID_TOOLPATH", "矩形岛预览应只显示固定深度的直线。")
+                z, lines = groups.setdefault(step.path_ref[0], (step.start[2], []))
+                if z != step.start[2]:
+                    raise WorkbenchError("INVALID_TOOLPATH", "同一矩形岛层的深度不一致。")
+                lines.append(Line((step.start[0] + ox, step.start[1] + oy), (step.end[0] + ox, step.end[1] + oy)))
+            if not groups:
+                raise WorkbenchError("INVALID_TOOLPATH", "没有可显示的矩形岛切线。")
+            layers = tuple((z, tuple(lines)) for z, lines in groups.values())
+            with QSignalBlocker(layer):
+                for i, (z, _) in enumerate(layers, 1):
+                    layer.addItem(f"第 {i} 层 · Z {z:g} mm")
+                layer.setCurrentIndex(0)
+            layer.setEnabled(True)
+            status.setText(f"已离线试算 {len(layers)} 层、{report['step_count']} 个动作。"
+                           "画布只显示所选层的切线，不显示虚拟连接。")
+            show_layer(0)
+        except WorkbenchError as error:
+            if generation == expected and active():
+                prepared = None
+                status.setText(f"未生成刀路：{error} 请重新核对配方。")
+        finally:
+            running = False
+            sync()
+
+    dialog._repair_reset = retire
+    dialog.preview_hidden.connect(invalidate)
+    watcher = _FormVisibility(dialog, window, invalidate)
+
+    def detach(_):
+        if isValid(window):
+            window.removeEventFilter(watcher)
+        if isValid(dialog):
+            dialog.removeEventFilter(watcher)
+
+    dialog.finished.connect(detach)
+    for field in fields.values():
+        field.textChanged.connect(invalidate)
+    source.toggled.connect(invalidate)
+    inspect.clicked.connect(check_recipe)
+    preview.clicked.connect(render_preview)
+    layer.currentIndexChanged.connect(show_layer)
+    close.clicked.connect(dialog.reject)
+    dialog.open()
+    sync()
