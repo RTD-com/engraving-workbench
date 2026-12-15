@@ -68,7 +68,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "preview_edit_transaction", "confirm_edit_transaction",
     "resolve_chinese_edit_task", "preview_chinese_edit_task", "confirm_chinese_edit_task", "read_chinese_edit_result",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
-    "preview_relief_finishing", "preview_relief_process", "cam_commit_relief_process", "cam_read_relief_process",
+    "preview_relief_finishing", "preview_relief_finishing_l_boundary", "preview_relief_process", "cam_commit_relief_process", "cam_read_relief_process",
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
     "inspect_eng_write_preflight", "read_eng_write_preflight_steps", "inspect_engraving_recipe_pair_eng_requirements",
     "inspect_relief_playback", "read_relief_playback_frame", "inspect_planar_playback", "read_planar_playback_frame",
@@ -472,6 +472,19 @@ class Commands:
 
     def preview_relief_finishing(self, grid_id: str, spec: dict, document_id: str, expected_revision: int, *,
                                  offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        return self._page_relief_finishing(self._relief_finishing_snapshot, grid_id, spec,
+                                           document_id, expected_revision, offset, limit, plan_hash)
+
+    def preview_relief_finishing_l_boundary(self, grid_id: str, spec: dict, corner_cutout_work_mm: list[float],
+                                            document_id: str, expected_revision: int, *, offset: int = 0,
+                                            limit: int = 50, plan_hash: str | None = None) -> dict:
+        """Independently switch to one explicitly declared L domain; still offline and read-only."""
+        def snapshot(grid_id, spec, document_id, expected_revision):
+            return self._relief_finishing_snapshot(grid_id, spec, document_id, expected_revision,
+                                                   _use_l_boundary=True, corner_cutout_work_mm=corner_cutout_work_mm)
+        return self._page_relief_finishing(snapshot, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash)
+
+    def _page_relief_finishing(self, solve, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash):
         self._write_guard(document_id, expected_revision)
         if (type(grid_id) is not str or not 1 <= len(grid_id) <= 128
                 or type(offset) is not int or not 0 <= offset <= relief_finishing.MAX_CUTS + 3 * relief_finishing.MAX_ROWS
@@ -483,7 +496,7 @@ class Commands:
                                       or any(c not in "0123456789abcdef" for c in plan_hash)):
             raise WorkbenchError("INVALID_ARGUMENT", "需要有效的精加工预览摘要。")
 
-        snapshot = self._relief_finishing_snapshot(grid_id, spec, document_id, expected_revision)
+        snapshot = solve(grid_id, spec, document_id, expected_revision)
         if offset > len(snapshot.steps):
             raise WorkbenchError("INVALID_ARGUMENT", "精加工分页偏移超过动作总数。")
         if plan_hash is not None and plan_hash != snapshot.plan_hash:
@@ -491,17 +504,26 @@ class Commands:
         return snapshot.page(offset, limit)
 
     def _relief_finishing_snapshot(self, grid_id: str, spec: dict, document_id: str,
-                                   expected_revision: int) -> relief_finishing.ReliefSnapshot:
+                                   expected_revision: int, *, _use_l_boundary=False,
+                                   corner_cutout_work_mm=None) -> relief_finishing.ReliefSnapshot:
         """Single shared validated S19 calculation, independently of any viewer."""
         doc = self._write_guard(document_id, expected_revision)
         if type(grid_id) is not str or not 1 <= len(grid_id) <= 128:
             raise WorkbenchError("INVALID_ARGUMENT", "请指定单个有效的高度网格。")
         grid = self._height_grid(doc, grid_id)
+        drawing = doc.drawing
         params = relief_finishing.parameters(spec)
-        boundary_id = "rect:" + cam.canonical_digest({"bounds_work_mm": params["bounds_work_mm"],
-                                                       "frame": params["frame"]})
-        steps = relief_finishing.generate(grid, params)
-        context = {"schema_version": 1, "scope": relief_finishing.SCOPE, "units": "mm",
+        geometry = {"bounds_work_mm": params["bounds_work_mm"], "frame": params["frame"]}
+        if not _use_l_boundary:
+            scope, prefix = relief_finishing.SCOPE, "rect:"
+            steps = relief_finishing.generate(grid, params)
+        else:
+            corner = relief_finishing.corner_parameters(params, corner_cutout_work_mm)
+            scope, prefix = relief_finishing.L_SCOPE, "l-corner:"
+            steps = relief_finishing.generate_l_boundary(grid, params, corner)
+            params["corner_cutout_work_mm"] = geometry["corner_cutout_work_mm"] = corner
+        boundary_id = prefix + cam.canonical_digest(geometry)
+        context = {"schema_version": 1, "scope": scope, "units": "mm",
                    "document_id": doc.id, "revision": doc.revision, "grid_id": grid.id,
                    "boundary_id": boundary_id, "parameters": params}
         digest = cam.canonical_digest({
@@ -509,10 +531,12 @@ class Commands:
             "steps": [step.report(i, grid.id, boundary_id) for i, step in enumerate(steps)],
         })
         cuts = tuple(step for step in steps if step.motion == "cut")
-        self._write_guard(document_id, expected_revision)
+        current = self._write_guard(document_id, expected_revision)
+        if _use_l_boundary and (current is not doc or current.drawing is not drawing):
+            raise WorkbenchError("STALE_DOCUMENT", "L 工件试算期间网格或图纸已变化，不返回部分结果。")
         return relief_finishing.ReliefSnapshot(doc.id, doc.revision, grid.id, boundary_id,
                                                 json.dumps(params, allow_nan=False), digest, steps, len(cuts),
-                                                max(step.residual_upper_mm for step in cuts))
+                                                max(step.residual_upper_mm for step in cuts), scope)
 
     def preview_relief_process(self, grid_id: str, spec: dict, document_id: str, expected_revision: int, *,
                                offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
