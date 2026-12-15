@@ -1,4 +1,7 @@
-"""Explicit trial configuration for one existing S17 on-line preview."""
+"""Explicit trial configuration for the existing offline engraving previews."""
+
+import json
+from math import isfinite
 
 from . import cam, engraving_intent, engraving_region, machining_setup
 from .document import WorkbenchError
@@ -15,6 +18,41 @@ _REGION_SOURCE_KEYS = ("mode", *_CUT_FIELDS, *_SETUP_FIELDS, "stepover_mm")
 _REGION_FIELDS = (set(_FIELDS) - {"entity_ids", "compensation"}) | {"stepover_mm"}
 _SOURCE_VALUES = (*machining_setup.PARAMETER_SOURCES, machining_setup.OFFLINE_TRIAL_SOURCE)
 _SCOPES = {"mode": "on_line", "compensation": "none", "units": "mm"}
+
+
+def load_pair_json(text, *, max_bytes=None):
+    """Decode a bounded finite text used by both paired handoff and preset."""
+    if max_bytes is None:
+        max_bytes = MAX_PAIR_HANDOFF_BYTES
+    if type(text) is not str:
+        raise ValueError("交接须为有效 UTF-8 文本。")
+    if len(text) > max_bytes:
+        raise ValueError("交接 JSON 不得超过 256 KiB。")
+
+    def distinct(pairs):
+        parsed = dict(pairs)
+        if len(parsed) != len(pairs):
+            raise ValueError("JSON 字段不能重复。")
+        return parsed
+
+    def finite(spelling):
+        value = float(spelling)
+        digits = spelling.lower().partition("e")[0]
+        if not isfinite(value) or (value == 0 and any(ch in "123456789" for ch in digits)):
+            raise ValueError("JSON 数值须有限且能表示，非零值不能变成零。")
+        return value
+
+    try:
+        if len(text.encode("utf-8")) > max_bytes:
+            raise ValueError("交接 JSON 不得超过 256 KiB。")
+    except UnicodeError:
+        raise ValueError("交接须为有效 UTF-8 文本。") from None
+    try:
+        parsed = json.loads(text, object_pairs_hook=distinct, parse_float=finite, parse_constant=finite)
+        json.dumps(parsed, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (json.JSONDecodeError, RecursionError, UnicodeError):
+        raise ValueError("请粘贴一个完整、有效的 JSON 对象。") from None
+    return parsed
 
 
 def _invalid(field):

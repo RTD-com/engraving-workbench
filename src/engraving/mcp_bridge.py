@@ -15,6 +15,7 @@ from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
 from .chinese_edit_task import MAX_CLAUSES, TASK_MAX_CHARS
 from .chinese_edit_dxf import MAX_ENTITY_IDS as MAX_CHINESE_DXF_IDS, MAX_FILENAME_CHARS
 from .eng_reference import ENG_MAX_BLOCKS, ENG_MAX_MOTION_OFFSET, ENG_PAGE
+from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES
 from .engraving_intent import EndpointIntent, IntentRole, MAX_ASSIGNMENTS, MAX_PAGE as MAX_INTENT_PAGE
 from .engraving_region import MAX_ISLANDS as MAX_REGION_ISLANDS
 from .edit_transaction import MAX_STEPS as MAX_EDIT_STEPS, MAX_STEP_TARGETS, MAX_XY_MM as MAX_TRANSACTION_XY_MM
@@ -108,6 +109,15 @@ type EngravingPairOperationInput = Annotated[
     EngravingPairOnLineInput | EngravingPairRectangleInput | EngravingPairTwoRectanglesInput | EngravingPairOrthogonalLInput,
     Field(discriminator="kind"),
 ]
+
+
+class EngravingPairHandoffInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)]
+    operations: Annotated[list[EngravingPairOperationInput], Field(min_length=2, max_length=2)]
+    draft_hash: StrictStr
+    document_id: StrictStr
+    expected_revision: NonNegativeInt
 
 
 class EngravingPairOnLineDraft(BaseModel):
@@ -1751,6 +1761,23 @@ def make_server(workspace: Path) -> MCPServer:
         return call("prepare_engraving_recipe_pair",
                     assignments=[row.model_dump(exclude_unset=True) for row in assignments],
                     operations=[row.model_dump(exclude_unset=True) for row in operations],
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def capture_engraving_recipe_pair_preset(
+        handoff: EngravingPairHandoffInput, document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """从当前已核对交接提取可手工保管的两道配方预设文本；不保存文件、路径或工程。"""
+        return call("capture_engraving_recipe_pair_preset", handoff=handoff.model_dump(exclude_unset=True),
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def rebind_engraving_recipe_pair_preset(
+        preset_json: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIR_HANDOFF_BYTES)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """原对象 ID 和几何完全匹配当前图纸才重新核对预设，得到新交接，不试算或写出。"""
+        return call("rebind_engraving_recipe_pair_preset", preset_json=preset_json,
                     document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool

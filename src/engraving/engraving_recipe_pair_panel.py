@@ -1,7 +1,6 @@
 """Review an explicit offline recipe pair on desktop, with no edit or output action."""
 
 import json
-from math import isfinite
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
@@ -11,7 +10,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from .document import WorkbenchError
-from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES as MAX_INPUT_BYTES
+from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES as MAX_INPUT_BYTES, load_pair_json
 from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
 from .pocket_rectangular_island import MODE, PAIR_MODE
 from .relief_finishing_panel import _FormVisibility, _text
@@ -25,29 +24,7 @@ _MOTIONS = {"approach": "垂直进入", "cut": "切削预览", "retract": "虚�
 
 
 def _request(text):
-    def distinct(pairs):
-        parsed = dict(pairs)
-        if len(parsed) != len(pairs):
-            raise ValueError("JSON 字段不能重复。")
-        return parsed
-
-    def finite(spelling):
-        value = float(spelling)
-        digits = spelling.lower().partition("e")[0]
-        if not isfinite(value) or (value == 0 and any(ch in "123456789" for ch in digits)):
-            raise ValueError("JSON 数值须有限且能表示，非零值不能变成零。")
-        return value
-
-    try:
-        if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
-            raise ValueError("交接 JSON 不得超过 256 KiB。")
-    except UnicodeError:
-        raise ValueError("交接须为有效 UTF-8 文本。") from None
-    try:
-        parsed = json.loads(text, object_pairs_hook=distinct, parse_float=finite, parse_constant=finite)
-        json.dumps(parsed, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    except (json.JSONDecodeError, RecursionError, UnicodeError):
-        raise ValueError("请粘贴一个完整、有效的 JSON 对象。") from None
+    parsed = load_pair_json(text, max_bytes=MAX_INPUT_BYTES)
     if type(parsed) is not dict or parsed.keys() != set(_INPUT_FIELDS):
         raise ValueError("交接只接受明确的 assignments、draft_hash、operations、document_id、expected_revision。")
     if type(parsed["document_id"]) is not str or type(parsed["expected_revision"]) is not int:

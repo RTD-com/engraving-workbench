@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_region, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_convex_island, pocket_l_island, pocket_nested, pocket_rectangular_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_convex_island, pocket_l_island, pocket_nested, pocket_rectangular_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -97,6 +97,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_engraving_linear_island_clearance", "inspect_engraving_round_island_clearance",
     "inspect_engraving_region_recipe", "preview_engraving_region_toolpath", "inspect_engraving_region_preview_points",
     "prepare_engraving_recipe_pair", "preview_engraving_recipe_pair",
+    "capture_engraving_recipe_pair_preset", "rebind_engraving_recipe_pair_preset",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
@@ -3385,6 +3386,55 @@ class Commands:
                 "operations": rows, "handoff": handoff, "handoff_json": handoff_json,
                 "toolpath_generated": False, "machine_ready": False, "writes_files": False,
                 "supports_save": False, "supports_export": False}
+
+    def capture_engraving_recipe_pair_preset(self, handoff: dict, document_id: str, expected_revision: int) -> dict:
+        """Keep reviewed input declarations and original geometry identity, never a plan."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if type(handoff) is not dict or handoff.keys() != {"assignments", "operations", "draft_hash",
+                                                           "document_id", "expected_revision"}:
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供核对完成的两道五字段交接。")
+        if (handoff["document_id"] != document_id or type(handoff["expected_revision"]) is not int
+                or handoff["expected_revision"] != expected_revision):
+            raise WorkbenchError("STALE_DOCUMENT", "只可从当前工程和修订的两道交接提取预设。")
+        frozen = json.loads(self._engraving_recipe_pair_handoff_json(handoff))
+        self._check_engraving_recipe_pair_requests(frozen["operations"])
+        assignments = frozen["assignments"]
+        operations = [{key: value for key, value in row.items() if key not in {"recipe_hash", "region_hash"}}
+                      for row in frozen["operations"]]
+        current = self.prepare_engraving_recipe_pair(assignments, operations, document_id, expected_revision)
+        if (current["handoff"] is None or
+                cam.canonical_digest(frozen) != cam.canonical_digest(current["handoff"])):
+            raise WorkbenchError("STALE_ENGRAVING_PAIR_PRESET", "原两道交接不完整或已变化，请先重新核对交接。")
+        sources = engraving_recipe_pair_preset.source_geometry(doc, assignments, frozen["draft_hash"])
+        preset = engraving_recipe_pair_preset.build(assignments, operations, sources)
+        preset_json = self._engraving_recipe_pair_handoff_json(preset)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "提取配方预设期间图纸已变化，不返回旧预设。")
+        return {"scope": "offline_engraving_recipe_pair_preset", "preset": preset, "preset_json": preset_json,
+                "toolpath_generated": False, "machine_ready": False, "writes_files": False,
+                "supports_save": False, "supports_export": False}
+
+    def rebind_engraving_recipe_pair_preset(self, preset_json: str, document_id: str, expected_revision: int) -> dict:
+        """Explicitly match all original stable IDs and geometry, then review the declarations anew."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        preset = engraving_recipe_pair_preset.read(preset_json)
+        assignments, operations = preset["assignments"], preset["operations"]
+        self._check_engraving_recipe_pair_requests(operations, prepare=True)
+        engraving_recipe_pair_preset.require_no_observations(operations)
+        sources = engraving_recipe_pair_preset.source_geometry(doc, assignments)
+        if sources != preset["source_geometry"]:
+            differ = next((key for key in sources if sources[key] != preset["source_geometry"].get(key)), None)
+            suffix = "" if differ is None else f"（原对象 {differ!r}）"
+            raise WorkbenchError("ENGRAVING_PAIR_PRESET_SOURCE_MISMATCH",
+                                 f"当前原对象范围或几何与预设不符{suffix}，不替换对象或返回部分交接。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "匹配配方预设期间图纸已变化，不返回旧交接。")
+        result = self.prepare_engraving_recipe_pair(assignments, operations, document_id, expected_revision)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "复核配方预设期间图纸已变化，不返回旧交接。")
+        return result | {"scope": "offline_engraving_recipe_pair_preset_rebind", "preset_hash": preset["preset_hash"]}
 
     def preview_engraving_recipe_pair(self, assignments: list[dict], draft_hash: str, operations: list[dict],
                                       document_id: str, expected_revision: int, *, operation_index=0,
