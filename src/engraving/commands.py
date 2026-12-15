@@ -27,7 +27,7 @@ from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
-from . import relief_two_tool_playback, relief_two_tools
+from . import convex_line_contour_toolpath, relief_two_tool_playback, relief_two_tools
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -130,6 +130,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "cam_refresh_preview", "cam_refresh_commit",
     "get_machining_setup", "preview_machining_setup", "commit_machining_setup",
     "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath", "preview_capsule_contour_toolpath",
+    "preview_convex_line_contour_toolpath",
     "preview_rectangle_contour_toolpath",
     "inspect_project_capsule_contour_plan", "confirm_project_capsule_contour_plan",
     "read_project_capsule_contour_plan", "remove_project_capsule_contour_plan",
@@ -3950,6 +3951,38 @@ class Commands:
         page = self._page_rectangle_contour_toolpath(snapshot, offset, limit, model_hash)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "四件矩形分页期间原工程已变化，不输出旧页。")
+        return page
+
+    def preview_convex_line_contour_toolpath(
+            self, edges: list[dict], spec: dict, setup: dict, intent: str, document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Current, ordered native convex straight loop with explicit inner or outer flat-end offset."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        ordered = convex_line_contour_toolpath.order(edges)
+        parameters, declaration = convex_line_contour_toolpath.normalize_configuration(spec, setup, intent)
+        ids = [key for key, _ in ordered]
+        entities = self._cam_entities(doc, ids)
+        roles = dict(drawing.contour_roles)
+        layers = {layer.name.casefold(): layer for layer in drawing.layers}
+        for entity in entities:
+            layer = layers[entity.layer.casefold()]
+            if not layer.visible or layer.locked or roles.get(entity.id) not in (None, "outline"):
+                raise WorkbenchError("INVALID_CONVEX_LINE_PROFILE_SOURCE",
+                                     f"原件 {entity.id} 隐藏、锁定或已声明不同的工艺角色。")
+        steps, cuts, evidence = convex_line_contour_toolpath.preview(entities, ordered, parameters)
+        machining_setup.check_geometry(declaration, entities)
+        scope = convex_line_contour_toolpath.SCOPE
+        source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
+        operation, report = self._package_design_toolpath(
+            doc, ids, entities, parameters, declaration, intent, "computed_offline_preview", None,
+            binding={"scope": scope, "source_edges": source_edges}, native_steps=steps,
+        )
+        snapshot = operation, report | evidence | {"scope": scope, "source_edges": source_edges}, cuts
+        page = self._page_split_contour_toolpath(snapshot, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "凸直线闭环试算期间工程已变化，不输出旧页。")
         return page
 
     def _rectangle_contour_toolpath_snapshot(self, edges, spec, setup, intent, document_id, expected_revision):

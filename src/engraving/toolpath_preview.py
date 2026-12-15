@@ -1,9 +1,13 @@
 """Lossless adapter from the existing software preview, not a path generator."""
 
+from dataclasses import dataclass
+from fractions import Fraction as F
+from math import inf, nextafter
+
 from . import cam, machining_setup, toolpath_model
 from .cam import preview_segments
 from .document import WorkbenchError
-from .geometry import geometry_from_dict
+from .geometry import Point, geometry_from_dict
 from .toolpath_model import MAX_OPERATIONS, MAX_STEPS, SCOPE, VERSION, parse_toolpath
 
 
@@ -41,6 +45,57 @@ def order_four_contour_edges(edges):
     ) or len({row["entity_id"] for row in edges}) != 4):
         raise WorkbenchError("INVALID_ARGUMENT", "须按明确闭环顺序逐一声明 4 个不同的原对象 ID 与 reverse 布尔值。")
     return tuple((row["entity_id"], row["reverse"]) for row in edges)
+
+
+@dataclass(frozen=True, slots=True)
+class SplitContourCut:
+    start: Point
+    end: Point
+    edge_indices: tuple[int, ...]
+    center: Point | None = None
+    start_angle: float = 0.
+    sweep: float = 0.
+
+
+def split_contour_depths(parameters, *, precision_code, label):
+    target = -parameters["depth_mm"]
+    limit = F(parameters["max_stepdown_mm"])
+    actual = 0.
+    # The material-layer increment excludes travel from the virtual plane.
+    for _ in range(cam.MAX_DEPTH_LEVELS):
+        exact = max(F(target), F(actual) - limit)
+        following = float(exact)
+        if F(following) < exact:
+            following = nextafter(following, inf)
+        if following >= actual:
+            raise WorkbenchError(precision_code, "在已声明的下切上限内不能表示下一层。")
+        yield following
+        if following == target:
+            return
+        actual = following
+    raise WorkbenchError("TOO_COMPLEX", f"{label}预览超过分层上限。")
+
+
+def split_contour_steps(cuts, ordered, radius, safety_z, depths):
+    steps, sources = [], []
+    for layer, z in enumerate(depths):
+        first = cuts[0].start
+        lane = {"entity_id": ordered[0][0], "path_ref": [layer, 0], "path_closed": True}
+        steps.append(dict(type="line", motion="approach", start_mm=(*first, safety_z), end_mm=(*first, z), **lane))
+        for cut in cuts:
+            arc = cut.center is not None
+            sources.append({"action_index": len(steps), "source_kind": "rounded_corner" if arc else "parallel_edge",
+                            "edge_indices": list(cut.edge_indices),
+                            "entity_ids": [ordered[i][0] for i in cut.edge_indices],
+                            "reversals": [ordered[i][1] for i in cut.edge_indices]})
+            row = dict(type="arc" if arc else "line", motion="cut",
+                       start_mm=(*cut.start, z), end_mm=(*cut.end, z), **lane)
+            if arc:
+                row.update(center_mm=(*cut.center, z), radius_mm=radius,
+                           start_angle_deg=cut.start_angle, sweep_deg=cut.sweep)
+            steps.append(row)
+        steps.append(dict(type="line", motion="retract", start_mm=(*first, z), end_mm=(*first, safety_z), **lane))
+    return steps, sources
 
 
 def _steps(preview, remaining):

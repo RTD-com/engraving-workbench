@@ -2676,6 +2676,20 @@ def make_server(workspace: Path) -> MCPServer:
                     model_hash=model_hash)
 
     @server.strict_tool
+    def preview_convex_line_contour_toolpath(
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=3, max_length=16)],
+        spec: SplitCapsuleContourSpec, setup: dict[str, Any], intent: Literal["profile", "through_cut"],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """只读按指定原 LINE 顺序及方向计算严格凸斜边闭环补偿；不拼接原图、不存工序或输出。"""
+        return call("preview_convex_line_contour_toolpath", edges=[edge.model_dump() for edge in edges],
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    model_hash=model_hash)
+
+    @server.strict_tool
     def inspect_project_capsule_contour_plan(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """只读查看单个工程四件长圆声明及当前原件状态，不计算刀路。"""
         return call("inspect_project_capsule_contour_plan", document_id=document_id, expected_revision=expected_revision)

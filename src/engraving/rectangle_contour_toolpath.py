@@ -1,28 +1,17 @@
 """Exact four-original-LINE rectangle offsets; no CAD join or output."""
 
-from dataclasses import dataclass
 from fractions import Fraction as F
-from math import inf, nextafter
 
 from . import cam, toolpath_preview
 from .document import WorkbenchError
-from .geometry import Line, Point
+from .geometry import Line
+from .toolpath_preview import SplitContourCut as _Cut
 
 SCOPE = "offline_rectangle_contour_toolpath"
 VERIFICATION = "exact_axis_aligned_split_rectangle"
 _XY_LIMIT = 1_000_000
 _MIN_FEATURE = F(cam.EPSILON)
 _ANGLE = {(1, 0): 0., (0, 1): 90., (-1, 0): 180., (0, -1): 270.}
-
-
-@dataclass(frozen=True, slots=True)
-class _Cut:
-    start: Point
-    end: Point
-    edge_indices: tuple[int, ...]
-    center: Point | None = None
-    start_angle: float = 0.
-    sweep: float = 0.
 
 
 def normalize_configuration(spec, setup, intent):
@@ -116,25 +105,6 @@ def _contour(corners, directions, sign, radius, origin, outside):
             yield _Cut(start, points[(i + 1) % 4], (i,))
 
 
-def _depths(parameters):
-    target = -parameters["depth_mm"]
-    limit = F(parameters["max_stepdown_mm"])
-    actual = 0.
-    # Layer-to-layer material depth, not the whole vertical approach from the virtual plane.
-    for _ in range(cam.MAX_DEPTH_LEVELS):
-        exact = max(F(target), F(actual) - limit)
-        following = float(exact)
-        if F(following) < exact:
-            following = nextafter(following, inf)
-        if following >= actual:
-            raise WorkbenchError("RECTANGLE_PROFILE_PRECISION", "在已声明的下切上限内不能表示下一层。")
-        yield following
-        if following == target:
-            return
-        actual = following
-    raise WorkbenchError("TOO_COMPLEX", "四件矩形预览超过分层上限。")
-
-
 def preview(entities, ordered, parameters):
     corners, directions, sign, drawing_bounds = _outline(entities, ordered)
     winding = "clockwise" if sign < 0 else "counterclockwise"
@@ -159,24 +129,10 @@ def preview(entities, ordered, parameters):
     x1, y1, x2, y2 = map(F, work_bounds)
     if not (left <= x1 < x2 <= right and bottom <= y1 < y2 <= top):
         raise WorkbenchError("OUT_OF_BOUNDS", "完整补偿刀心超出明确工件边界。")
-    steps, sources = [], []
-    safety_z = parameters["safety_z_mm"]
-    for layer, z in enumerate(_depths(parameters)):
-        first = cuts[0].start
-        lane = {"entity_id": ordered[0][0], "path_ref": [layer, 0], "path_closed": True}
-        steps.append(dict(type="line", motion="approach", start_mm=(*first, safety_z), end_mm=(*first, z), **lane))
-        for cut in cuts:
-            arc = cut.center is not None
-            sources.append({"action_index": len(steps), "source_kind": "rounded_corner" if arc else "parallel_edge",
-                            "edge_indices": list(cut.edge_indices),
-                            "entity_ids": [ordered[i][0] for i in cut.edge_indices],
-                            "reversals": [ordered[i][1] for i in cut.edge_indices]})
-            row = dict(type="arc" if arc else "line", motion="cut",
-                       start_mm=(*cut.start, z), end_mm=(*cut.end, z), **lane)
-            if arc:
-                row.update(center_mm=(*cut.center, z), radius_mm=r, start_angle_deg=cut.start_angle, sweep_deg=cut.sweep)
-            steps.append(row)
-        steps.append(dict(type="line", motion="retract", start_mm=(*first, z), end_mm=(*first, safety_z), **lane))
+    steps, sources = toolpath_preview.split_contour_steps(
+        cuts, ordered, r, parameters["safety_z_mm"],
+        toolpath_preview.split_contour_depths(parameters, precision_code="RECTANGLE_PROFILE_PRECISION", label="四件矩形"),
+    )
     evidence = {"verification": VERIFICATION, "winding": winding,
                 "corner_policy": "round_quarter_arc" if outside else "exact_inset_intersection",
                 "source_bounds_drawing_xy_mm": list(map(float, drawing_bounds)),
