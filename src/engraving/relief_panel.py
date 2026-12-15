@@ -133,20 +133,29 @@ def open_relief_preview(window, *, section=False, export=False) -> None:
     button.clicked.connect(render)
     layout.addWidget(button)
     if export:
+        base_field = QLineEdit(objectName="base_z_mm")
+        base_field.setPlaceholderText("留空保留开放表面")
+        form.addRow("底面 Z (mm)", base_field)
+        base_field.textChanged.connect(clear)
+
         def save_obj():
             try:
                 scale = {key: float(field.text()) for key, field in fields.items()}
+                base_text = base_field.text().strip()
+                if base_text:
+                    scale["base_z_mm"] = float(base_text)
                 target, _ = QFileDialog.getSaveFileName(dialog, "导出到新的 OBJ 文件", str(window.workspace),
                                                         "Wavefront OBJ (*.obj)",
                                                         options=QFileDialog.Option.DontConfirmOverwrite)
                 if not target:
                     return
                 result = window.commands.relief_export_obj(path, target, **scale)
-                summary.setText(f"已导出 {result['vertex_count']} 顶点 / {result['triangle_count']} 三角面。")
+                surface = "封闭" if result["surface"] == "closed" else "开放"
+                summary.setText(f"已导出{surface}网格：{result['vertex_count']} 顶点 / {result['triangle_count']} 三角面。")
             except (ValueError, WorkbenchError) as exc:
                 summary.setText(str(exc))
 
-        summary.setText("仅导出开放表面。请选择新的 .obj 文件名，不会覆盖已有文件。")
+        summary.setText("填底面 Z 可封底和侧壁，留空则开放。请选择新的 .obj 文件名。")
         save = QPushButton("导出 OBJ")
         save.clicked.connect(save_obj)
         layout.addWidget(save)
