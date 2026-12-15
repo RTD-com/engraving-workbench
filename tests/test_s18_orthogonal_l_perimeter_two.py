@@ -184,7 +184,13 @@ class S18OrthogonalLPerimeterTwoTests(unittest.TestCase):
                          "UNSUPPORTED_PLANAR_PROBE_RECIPE")
         declarations = [{"kind": "on_line", "recipe": {}},
                         {"kind": _MODE, "pocket_id": req["pocket_id"], "island_ids": req["island_ids"], "recipe": recipe}]
-        self.refuse("INVALID_ARGUMENT", c.prepare_engraving_recipe_pair, req["assignments"], declarations, **c.guard())
+        prepared = self.tool("prepare_engraving_recipe_pair", {
+            "assignments": req["assignments"], "operations": declarations, **c.guard(),
+        })
+        self.assertEqual(prepared["status"], "incomplete")
+        self.assertIsNone(prepared["handoff"])
+        self.assertFalse(prepared["toolpath_generated"])
+        self.assertEqual([row["status"] for row in prepared["operations"]], ["incomplete", "ready_for_preview"])
         plain = dict(mode=_MODE, tool_diameter_mm=4., stock_bounds_mm=[-2, -2, 81, 68], depth_mm=1.,
                      max_stepdown_mm=.75, stepover_mm=3.125, safety_z_mm=3.125)
         self.refuse("INVALID_ARGUMENT", c.cam_preview, [req["pocket_id"], *req["island_ids"]], plain, **c.guard())

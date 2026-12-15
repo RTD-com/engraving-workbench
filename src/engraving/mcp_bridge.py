@@ -109,9 +109,13 @@ class EngravingPairTwoRectanglesInput(BaseModel):
     recipe_hash: StrictStr
 
 
+class EngravingPairOrthogonalLPerimeterTwoRectanglesInput(EngravingPairTwoRectanglesInput):
+    kind: Literal["orthogonal_l_perimeter_two_rectangular_islands_pocket"]
+
+
 type EngravingPairOperationInput = Annotated[
     EngravingPairOnLineInput | EngravingPairRectangleInput | EngravingPairTwoRectanglesInput | EngravingPairOrthogonalLInput
-    | EngravingPairOrthogonalLPerimeterInput,
+    | EngravingPairOrthogonalLPerimeterInput | EngravingPairOrthogonalLPerimeterTwoRectanglesInput,
     Field(discriminator="kind"),
 ]
 
@@ -141,7 +145,7 @@ class EngravingPairSingleIslandDraft(BaseModel):
 
 class EngravingPairTwoRectanglesDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["two_rectangular_islands_pocket"]
+    kind: Literal["two_rectangular_islands_pocket", "orthogonal_l_perimeter_two_rectangular_islands_pocket"]
     pocket_id: DraftingId
     island_ids: Annotated[list[DraftingId], Field(min_length=2, max_length=2)]
     recipe: dict[str, Any]

@@ -3530,9 +3530,11 @@ class Commands:
             fields.add("recipe_hash")
             selection.add("region_hash")
         single_island = fields | selection | {"island_id"}
+        two_islands = fields | selection | {"island_ids"}
         schemas = {"on_line": fields, rectangle: single_island, pocket_l_island.MODE: single_island,
-                   pocket_l_perimeter.MODE: single_island, two_rectangles: fields | selection | {"island_ids"}}
-        requirement = "须按顺序明确声明一道沿线与一道受支持的清料（单矩形岛、双矩形岛、单正交 L 岛或正交 L 外框与单矩形岛）。"
+                   pocket_l_perimeter.MODE: single_island, two_rectangles: two_islands,
+                   pocket_l_perimeter.PAIR_MODE: two_islands}
+        requirement = "须按顺序明确声明一道沿线与一道受支持的清料（单矩形岛、双矩形岛、单正交 L 岛或正交 L 外框与一至两个矩形岛）。"
         if type(operations) is not list or len(operations) != 2:
             raise WorkbenchError("INVALID_ARGUMENT", requirement)
         kinds = set()
@@ -3544,7 +3546,7 @@ class Commands:
                 raise WorkbenchError("INVALID_ARGUMENT", requirement + "不能缺项、重复或加其他字段。")
             if type(request["recipe"]) is not dict or not prepare and request["recipe"].get("mode") != kind:
                 raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "配方须明确使用该道工序的同一模式。")
-            if kind == two_rectangles:
+            if kind in (two_rectangles, pocket_l_perimeter.PAIR_MODE):
                 islands = request["island_ids"]
                 if type(islands) is not list or len(islands) != 2:
                     raise WorkbenchError("INVALID_ARGUMENT", "双矩形岛工序须按核对顺序明确给出两个保留岛 ID。")
@@ -3558,13 +3560,43 @@ class Commands:
     @staticmethod
     def _engraving_recipe_pair_region_ids(request):
         # Validated single-island requests keep the explicit singular field.
-        islands = (request["island_ids"] if request["kind"] == pocket_rectangular_island.PAIR_MODE
+        islands = (request["island_ids"]
+                   if request["kind"] in (pocket_rectangular_island.PAIR_MODE, pocket_l_perimeter.PAIR_MODE)
                    else [request["island_id"]])
         return request["pocket_id"], islands
 
     @classmethod
     def _engraving_recipe_pair_region_args(cls, request):
         return *cls._engraving_recipe_pair_region_ids(request), request["region_hash"]
+
+    @staticmethod
+    def _require_pair_l_perimeter_two_source(request, draft_hash, document_id, revision, operation, report):
+        """The two original keepout witnesses belong to this separately calculated region model."""
+        ids = [request["pocket_id"], *request["island_ids"]]
+        hashes = {"draft_hash": draft_hash, "region_hash": request["region_hash"], "recipe_hash": request["recipe_hash"]}
+        expected = hashes | {"scope": "offline_engraving_region_toolpath", "document_id": document_id,
+                             "revision": revision, "entity_ids": ids, "pocket_id": ids[0], "island_ids": ids[1:]}
+        parameters, frame = report.get("parameters"), request["recipe"]["frame"]
+        if (any(report.get(key) != value for key, value in expected.items())
+                or not isinstance(operation, toolpath_model.PathOperation)
+                or report.get("operation_id") != operation.operation_id or report.get("step_count") != len(operation.steps)
+                or operation.source.entity_ids != tuple(ids) or operation.source.kind != toolpath_model.OFFLINE_RECIPE_SOURCE
+                or report.get("source") != operation.source.as_dict()
+                or report.get("frame") != operation.frame.as_dict() or operation.frame.frame_id != frame["frame_id"]
+                or operation.frame.origin != tuple(frame["origin_drawing_xy_mm"])
+                or report.get("tool") != operation.tool.as_dict() or operation.tool.as_dict() != request["recipe"]["tool"]
+                or type(parameters) is not dict or parameters.get("mode") != pocket_l_perimeter.PAIR_MODE
+                or report.get("model_hash") != cam.canonical_digest(
+                    hashes | {"machine_parameters": report.get("machine_parameters"),
+                              "s14_model_hash": report.get("s14_model_hash")},
+                )):
+            raise WorkbenchError("PREVIEW_MISMATCH", "正交 L 外框双岛的切线不属于本次原对象、工件坐标或配方摘要。")
+        if (report.get("verification") != pocket_l_perimeter.PAIR_VERIFICATION
+                or report.get("both_outer_arms_scanned") is not True
+                or report.get("two_sided_island_scan_verified_ids") != ids[1:]
+                or report.get("coverage_verified") is not False or report.get("residual_material_possible") is not True
+                or report.get("machine_ready") is not False):
+            raise WorkbenchError("INVALID_TOOLPATH", "未取得两条原臂和两原矩形岛各自两侧、有序 ID 的可靠切线证据。")
 
     def _engraving_recipe_pair_snapshot(self, assignments, draft_hash, operations, document_id, expected_revision):
         """Calculate two typed paths once; no geometry, context or movement is shared across them."""
@@ -3598,6 +3630,10 @@ class Commands:
                                 or report.get("coverage_verified") is not False
                                 or report.get("residual_material_possible") is not True):
                             raise WorkbenchError("INVALID_TOOLPATH", "未取得本次正交 L 外框两条原臂的可靠离线切线证据。")
+                    if kind == pocket_l_perimeter.PAIR_MODE:
+                        self._require_pair_l_perimeter_two_source(
+                            request, draft_hash, document_id, expected_revision, operation, report,
+                        )
             except WorkbenchError as error:
                 raise WorkbenchError(error.code, f"第 {index+1} 道（{kind}）：{error}") from error
             entity_ids = report["entity_ids"]
