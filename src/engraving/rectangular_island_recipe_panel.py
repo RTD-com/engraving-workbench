@@ -12,9 +12,10 @@ from .geometry import Line, number
 from .machining_setup import OFFLINE_TRIAL_SOURCE
 from .pocket_convex_island import MODE as CONVEX_LINEAR_ISLAND
 from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
+from .pocket_l_perimeter import MODE as ORTHOGONAL_L_PERIMETER, VERIFICATION as L_PERIMETER_VERIFICATION
 from .pocket_rectangular_island import MODE, PAIR_MODE
 from .relief_finishing_panel import _FormVisibility, _text
-from .toolpath_model import Motion
+from .toolpath_model import Motion, OFFLINE_RECIPE_SOURCE
 
 _PREFIX = "rectangularIslandRecipe"
 _MISSING = {
@@ -25,9 +26,28 @@ _MISSING = {
 }
 
 
+def _require_l_perimeter_snapshot(context, recipe, recipe_hash, operation, report):
+    expected = {key: context[key] for key in ("document_id", "draft_hash", "region_hash", "pocket_id", "island_ids")}
+    expected |= {"revision": context["expected_revision"], "recipe_hash": recipe_hash,
+                 "scope": "offline_engraving_region_toolpath", "operation_id": operation.operation_id}
+    ids = (context["pocket_id"], *context["island_ids"])
+    digest, parameters = report.get("model_hash"), report.get("parameters")
+    if (any(report.get(key) != value for key, value in expected.items())
+            or type(parameters) is not dict or parameters.get("mode") != ORTHOGONAL_L_PERIMETER
+            or len(ids) != 2 or operation.source.entity_ids != ids or report.get("step_count") != len(operation.steps)
+            or operation.source.kind != OFFLINE_RECIPE_SOURCE or operation.frame.as_dict() != recipe["frame"]
+            or type(digest) is not str or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)):
+        raise WorkbenchError("PREVIEW_MISMATCH", "L 外框切线不属于当前已核对的原对象、坐标系或配方。")
+    if (report.get("verification") != L_PERIMETER_VERIFICATION or report.get("both_outer_arms_scanned") is not True
+            or report.get("coverage_verified") is not False or report.get("residual_material_possible") is not True
+            or report.get("machine_ready") is not False):
+        raise WorkbenchError("INVALID_TOOLPATH", "未取得正交 L 外框两条原臂的可靠离线切线证据。")
+
+
 def open_recipe_panel(window, context, caption, *, mode):
     names = {MODE: "矩形岛", PAIR_MODE: "双矩形岛",
-             CONVEX_LINEAR_ISLAND: "凸直边岛", ORTHOGONAL_L_ISLAND: "正交 L 岛"}
+             CONVEX_LINEAR_ISLAND: "凸直边岛", ORTHOGONAL_L_ISLAND: "正交 L 岛",
+             ORTHOGONAL_L_PERIMETER: "正交 L 外框与矩形岛"}
     name = names[mode]
     commands = window.commands
     guard = {key: context[key] for key in ("document_id", "expected_revision")}
@@ -53,6 +73,7 @@ def open_recipe_panel(window, context, caption, *, mode):
     limits = {
         CONVEX_LINEAR_ISLAND: "沿原斜边作保守方形外扩，可能留余料，不保证完整覆盖或清料。",
         ORTHOGONAL_L_ISLAND: "外框按刀具内缩，岛的两条原臂分别作保守方形外扩，可能留余料，不保证完整覆盖。",
+        ORTHOGONAL_L_PERIMETER: "真实 L 外框的缺角与原矩形岛都留保守方角缓冲，可能留余料，不保证完整覆盖。",
     }.get(mode, "方角避让会留余料，不保证完整清料。")
     layout.insertWidget(1, _text(_PREFIX + "Scope", "仅离线预览，未验证可加工。" + limits +
                                  "单位 mm，平底刀，图纸与工件 XY 同向，毛坯顶面 Z=0。进给和转速未知。"))
@@ -219,6 +240,13 @@ def open_recipe_panel(window, context, caption, *, mode):
             result = commands.inspect_engraving_region_recipe(**context, recipe=recipe)
             if generation != expected or not active():
                 return
+            if mode == ORTHOGONAL_L_PERIMETER and (
+                result.get("s18_candidate_mode") != mode or result.get("region_hash") != context["region_hash"]
+                or result.get("document_id") != guard["document_id"] or result.get("revision") != guard["expected_revision"]
+                or result.get("draft_hash") != context["draft_hash"]
+                or result.get("entity_ids") != [context["pocket_id"], *context["island_ids"]]
+            ):
+                raise WorkbenchError("STALE_ENGRAVING_RECIPE", "配方核对不属于当前已复核的 L 外框和矩形岛。")
             missing = list(dict.fromkeys(
                 "离线试算值声明" if key.startswith("sources.") else _MISSING.get(key, key)
                 for key in result["missing_fields"]
@@ -258,6 +286,8 @@ def open_recipe_panel(window, context, caption, *, mode):
                 return
             if mode == ORTHOGONAL_L_ISLAND and report.get("concavity_scan_verified") is not True:
                 raise WorkbenchError("INVALID_TOOLPATH", "未证实有离线切线进入原凹角。")
+            if mode == ORTHOGONAL_L_PERIMETER:
+                _require_l_perimeter_snapshot(context, recipe, recipe_hash, operation, report)
             groups = {}
             ox, oy = operation.frame.origin
             for step in operation.steps:
@@ -265,6 +295,8 @@ def open_recipe_panel(window, context, caption, *, mode):
                     continue
                 if step.arc is not None or step.path_ref is None or step.start[2] != step.end[2]:
                     raise WorkbenchError("INVALID_TOOLPATH", f"{name}预览应只显示固定深度的直线。")
+                if mode == ORTHOGONAL_L_PERIMETER and step.entity_id != context["pocket_id"]:
+                    raise WorkbenchError("INVALID_TOOLPATH", "L 外框分层切线不属于当前指定外框。")
                 z, lines = groups.setdefault(step.path_ref[0], (step.start[2], []))
                 if z != step.start[2]:
                     raise WorkbenchError("INVALID_TOOLPATH", f"同一{name}层的深度不一致。")
@@ -277,7 +309,10 @@ def open_recipe_panel(window, context, caption, *, mode):
                     layer.addItem(f"第 {i} 层 · Z {z:g} mm")
                 layer.setCurrentIndex(0)
             layer.setEnabled(True)
-            witness = "本次有切线进入原凹角，不代表完整覆盖。" if mode == ORTHOGONAL_L_ISLAND else ""
+            witness = {
+                ORTHOGONAL_L_ISLAND: "本次有切线进入原凹角，不代表完整覆盖。",
+                ORTHOGONAL_L_PERIMETER: "已验证两条原臂延伸区各有切线，不代表完整覆盖。",
+            }.get(mode, "")
             status.setText(f"已离线试算 {len(layers)} 层、{report['step_count']} 个动作。"
                            "画布只显示所选层的切线，不显示虚拟连接。" + witness)
             show_layer(0)

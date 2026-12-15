@@ -10,6 +10,7 @@ from .engraving_region import MAX_ISLANDS
 from .geometry import positive_radius
 from .pocket_convex_island import MODE as CONVEX_LINEAR_ISLAND
 from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
+from .pocket_l_perimeter import MODE as ORTHOGONAL_L_PERIMETER
 from .pocket_rectangular_island import MODE as RECTANGULAR_ISLAND_MODE, PAIR_MODE as TWO_RECTANGULAR_ISLANDS
 from .relief_finishing_panel import _FormVisibility, _text
 
@@ -44,6 +45,7 @@ _STATUS = {"verified": "已核对", "invalid": "核对未通过", "unsupported":
 _SHAPES = {
     CONVEX_LINEAR_ISLAND: "矩形外框与单个凸直边岛（仅限离线试算）",
     ORTHOGONAL_L_ISLAND: "矩形外框与单个正交 L 岛（仅限离线试算）",
+    ORTHOGONAL_L_PERIMETER: "正交 L 外框与单个矩形岛（仅限离线试算）",
     "pocket_raster": "矩形外框与圆岛",
     "cutout_island_pocket": "缺口外框与圆岛",
     "slanted_island_pocket": "斜边凹外框与圆岛",
@@ -57,6 +59,7 @@ _REGION_RECIPES = {
     TWO_RECTANGULAR_ISLANDS: (2, "双矩形岛离线配方…"),
     CONVEX_LINEAR_ISLAND: (1, "凸直边岛离线配方…"),
     ORTHOGONAL_L_ISLAND: (1, "正交 L 岛离线配方…"),
+    ORTHOGONAL_L_PERIMETER: (1, "正交 L 外框与矩形岛离线配方…"),
 }
 _TYPES = {"CIRCLE": "圆", "POLYLINE": "多段线", "LINE": "直线", "ARC": "圆弧", "BEZIERPATH": "贝塞尔线"}
 
@@ -344,8 +347,16 @@ def open_engraving_region_review(window):
                 gap_text = "未比较刀径：须为支持测距且复核通过的单个保留岛。"
             if generation != expected or not active():
                 return
-            result.setText(_result_text(review))
             mode = review["s18_candidate_mode"]
+            if mode == ORTHOGONAL_L_PERIMETER and (
+                review["topology_valid"] is not True or review["perimeter"]["entity_id"] != a
+                or [row["entity_id"] for row in review["islands"]] != island_ids
+                or any(row["relation"] != "strict_inside" for row in review["islands"])
+                or review["draft_hash"] != intent["draft_hash"] or review["document_id"] != guard["document_id"]
+                or review["revision"] != guard["expected_revision"]
+            ):
+                raise WorkbenchError("STALE_ENGRAVING_REGION", "区域复核不属于当前的 L 外框和矩形岛对象。")
+            result.setText(_result_text(review))
             shape = _SHAPES.get(mode)
             candidate.setText(f"S18 形状候选：{shape}。仍需另行复核工艺。" if shape else "S18 形状候选：无。")
             clearance.setText(gap_text)
@@ -368,12 +379,18 @@ def open_engraving_region_review(window):
     def open_recipe():
         if running or not active() or recipe_context is None:
             return
-        from .rectangular_island_recipe_panel import open_recipe_panel
         mode, context = recipe_context
-        labels = [f"外框 ID {_id_text(context['pocket_id'])}"]
+        if mode == ORTHOGONAL_L_PERIMETER and list(targets()) != [context["pocket_id"], *context["island_ids"]]:
+            clear()
+            sync()
+            return
+        from .rectangular_island_recipe_panel import open_recipe_panel
+        rim_name = "正交 L 外框" if mode == ORTHOGONAL_L_PERIMETER else "外框"
+        island_name = "矩形保留岛" if mode == ORTHOGONAL_L_PERIMETER else "保留岛"
+        labels = [f"{rim_name} ID {_id_text(context['pocket_id'])}"]
         for index, island_id in enumerate(context["island_ids"], 1):
             suffix = f" {index}" if mode == TWO_RECTANGULAR_ISLANDS else ""
-            labels.append(f"保留岛{suffix} ID {_id_text(island_id)}")
+            labels.append(f"{island_name}{suffix} ID {_id_text(island_id)}")
         open_recipe_panel(window, context, "\n".join(labels), mode=mode)
 
     dialog._repair_reset = retire
