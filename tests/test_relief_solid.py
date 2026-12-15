@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import defaultdict
-from math import fsum, inf, nextafter
+from math import fsum, inf, nextafter, ulp
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -64,23 +64,37 @@ class ReliefSolidTests(unittest.TestCase):
                 self.assertAlmostEqual(fsum(tetrahedra), 40 * 20 * (7 if flat else 22))
                 self.output.unlink()
 
-    def test_decimal_minimum_base_thickness(self):
-        self.input.write_bytes(png(((0, 0), (0, 0))))
+    def test_decimal_minimum_base_thickness_agrees_with_readonly_measurement(self):
         c = Commands()
+        original = png(((0, 0), (0, 0)))
+        self.input.write_bytes(original)
+        before = c.get_document(), c.document.drawing
         for i, (top, base) in enumerate(((0.7, 0.699999), (-0.699999, -0.7), (999999.0, 999998.999999))):
             options = dict(path=self.input.name, width_mm=2, height_mm=3, z_min_mm=top, z_max_mm=top + 1)
             for clearance in (base, nextafter(base, -inf)):
                 with self.subTest(top=top, base=clearance):
-                    out = self.root / f"threshold-{i}-{clearance}.obj"
-                    args = options | {"base_z_mm": clearance, "output_path": out.name}
-                    c.call_local("relief_export_obj", args, self.root)
+                    out = self.root / f"threshold-{i}-{str(clearance)}.obj"
+                    args = options | {"base_z_mm": clearance}
+                    measured = c.call_local("relief_measure", args, self.root)
+                    self.assertFalse(out.exists())
+                    exported = c.call_local("relief_export_obj", args | {"output_path": out.name}, self.root)
                     vertices, _ = read_mesh(out)
-                    self.assertEqual((min(v[2] for v in vertices), max(v[2] for v in vertices)), (clearance, top))
-            thin = options | {"base_z_mm": nextafter(base, inf), "output_path": "thin.obj"}
-            with self.assertRaises(WorkbenchError) as ex:
-                c.call_local("relief_export_obj", thin, self.root)
-            self.assertEqual(ex.exception.code, "INVALID_RELIEF_BASE")
-            self.assertFalse((self.root / "thin.obj").exists())
+                    self.assertEqual((exported["surface"], min(v[2] for v in vertices), max(v[2] for v in vertices)),
+                                     ("closed", clearance, top))
+                    self.assertEqual(measured["top_area_mm2"], 6)
+                    self.assertEqual(measured["volume_mm3"], 6 * (top - clearance))
+                    self.assertAlmostEqual(measured["volume_mm3"], 6e-6, delta=6 * (ulp(top) + ulp(clearance)))
+            existing = set(self.root.iterdir())
+            thin = options | {"base_z_mm": nextafter(base, inf)}
+            for tool in ("relief_measure", "relief_export_obj"):
+                params = thin | {"output_path": f"too-thin-{i}.obj"} if tool.endswith("obj") else thin
+                with self.subTest(top=top, tool=tool):
+                    with self.assertRaises(WorkbenchError) as rejected:
+                        c.call_local(tool, params, self.root)
+                    self.assertEqual(rejected.exception.code, "INVALID_RELIEF_BASE")
+                    self.assertEqual(set(self.root.iterdir()), existing)
+        self.assertEqual(self.input.read_bytes(), original)
+        self.assertEqual((c.get_document(), c.document.drawing), before)
 
     def test_invalid_base_destination_and_open_compatibility(self):
         c = Commands()

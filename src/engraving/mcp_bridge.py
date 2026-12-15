@@ -143,6 +143,14 @@ def make_server(workspace: Path) -> MCPServer:
         return call("relief_export_obj", path=path, output_path=output_path, width_mm=width_mm,
                     height_mm=height_mm, z_min_mm=z_min_mm, z_max_mm=z_max_mm, base_z_mm=base_z_mm)
 
+    @server.strict_tool
+    def relief_measure(path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                       z_min_mm: StrictFloat, z_max_mm: StrictFloat,
+                       base_z_mm: StrictFloat | None = None) -> dict[str, Any]:
+        """量测灰度浮雕网格范围和上表面积；有底面才按三角网格计算体积。只读。"""
+        return call("relief_measure", path=path, width_mm=width_mm, height_mm=height_mm,
+                    z_min_mm=z_min_mm, z_max_mm=z_max_mm, base_z_mm=base_z_mm)
+
     @server.tool(structured_output=True)
     def get_selection(document_id: str) -> dict[str, Any]:
         """读取当前画布的选区及对象 ID、类型。"""
