@@ -1779,6 +1779,21 @@ def make_server(workspace: Path) -> MCPServer:
                     document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def inspect_engraving_orthogonal_channels(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId, island_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=2)],
+        region_hash: StrictStr, document_id: str, expected_revision: NonNegativeInt,
+        units: Literal["mm"], width_axis: Literal["x", "y"], frame_id: DraftingId,
+        origin_drawing_xy_mm: DraftingXY, cutter_diameter_mm: PositiveFiniteFloat,
+    ) -> dict[str, Any]:
+        """只读辨别已核正交原边间局部窄带；明确刀径和工件原点，不证明可进入或出刀路。"""
+        return call("inspect_engraving_orthogonal_channels",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, document_id=document_id,
+                    expected_revision=expected_revision, units=units, width_axis=width_axis, frame_id=frame_id,
+                    origin_drawing_xy_mm=origin_drawing_xy_mm, cutter_diameter_mm=cutter_diameter_mm)
+
+    @server.strict_tool
     def inspect_engraving_linear_island_clearance(
         assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
         draft_hash: StrictStr, pocket_id: DraftingId, island_id: DraftingId,

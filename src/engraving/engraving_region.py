@@ -6,7 +6,7 @@ from fractions import Fraction
 from itertools import combinations
 
 from . import (
-    cam, engraving_intent, pocket, pocket_convex_island, pocket_cutout_islands, pocket_l_island,
+    cam, engraving_intent, pocket, pocket_channel_review, pocket_convex_island, pocket_cutout_islands, pocket_l_island,
     pocket_l_perimeter, pocket_rectangular_island,
     pocket_slanted, pocket_slanted_islands, pocket_u_island, regions,
 )
@@ -241,11 +241,13 @@ def _inspect(doc, assignments, draft_hash, pocket_id, island_ids):
         issue("UNSUPPORTED_PERIMETER_GEOMETRY", pocket_id)
         unsupported = True
 
+    child_rings = []
     if linear_pair:
         child, _ = children[0]
         result = islands[0]
         result.update(perimeter_edge_index=None, island_edge_index=None)
         child_edges, problem = _polygon(child.geometry, "岛")
+        child_rings.append(child_edges)
         if problem:
             issue("ISLAND_" + problem, child.id)
             unsupported |= problem == "ANALYTIC_RING_NOT_VERIFIED"
@@ -258,6 +260,7 @@ def _inspect(doc, assignments, draft_hash, pocket_id, island_ids):
         for (child, _), result in zip(children, islands, strict=True):
             result.update(perimeter_edge_index=None, island_edge_index=None)
             child_ring, problem = _polygon(child.geometry, "岛")
+            child_rings.append(child_ring)
             if problem:
                 issue("ISLAND_" + problem, child.id)
                 unsupported |= problem == "ANALYTIC_RING_NOT_VERIFIED"
@@ -308,7 +311,7 @@ def _inspect(doc, assignments, draft_hash, pocket_id, island_ids):
         "toolpath_generated": False, "machine_ready": False,
     }
 
-    linear_edges = (edges, child_edges) if linear_pair and valid is True else None
+    linear_edges = (edges, *child_rings) if (linear_pair or rectangle_pair) and valid is True else None
     return output | {"region_hash": cam.canonical_digest(output)}, linear_edges, round_gap
 
 
@@ -316,11 +319,16 @@ def inspect(doc, assignments, draft_hash, pocket_id, island_ids):
     return _inspect(doc, assignments, draft_hash, pocket_id, island_ids)[0]
 
 
-def _bound_region(doc, assignments, draft_hash, pocket_id, island_id, region_hash):
-    result = _inspect(doc, assignments, draft_hash, pocket_id, [island_id])
+def _bound_region(doc, assignments, draft_hash, pocket_id, island_ids, region_hash):
+    result = _inspect(doc, assignments, draft_hash, pocket_id, island_ids)
     if type(region_hash) is not str or region_hash != result[0]["region_hash"]:
         raise _error("STALE_ENGRAVING_REGION", "当前外框或保留岛复核已变化，请重新核对本区域。")
     return result
+
+
+def inspect_orthogonal_channels(doc, assignments, draft_hash, pocket_id, island_ids, region_hash, **settings):
+    region, rings, _ = _bound_region(doc, assignments, draft_hash, pocket_id, island_ids, region_hash)
+    return pocket_channel_review.inspect(region, rings, **settings)
 
 
 def _cutter_diameter(value):
@@ -336,7 +344,7 @@ def _ratio(value):
 
 def inspect_linear_island_clearance(doc, assignments, draft_hash, pocket_id, island_id, region_hash,
                                     cutter_diameter_mm):
-    region, rings, _ = _bound_region(doc, assignments, draft_hash, pocket_id, island_id, region_hash)
+    region, rings, _ = _bound_region(doc, assignments, draft_hash, pocket_id, [island_id], region_hash)
     if rings is None:
         raise _error("ENGRAVING_REGION_NOT_ELIGIBLE", "只测量已核实严格包含的一对原生闭合直边环。")
 
@@ -400,7 +408,7 @@ def _round_gap_approx(gap):
 
 def inspect_round_island_clearance(doc, assignments, draft_hash, pocket_id, island_id, region_hash,
                                    cutter_diameter_mm):
-    region, _, gap = _bound_region(doc, assignments, draft_hash, pocket_id, island_id, region_hash)
+    region, _, gap = _bound_region(doc, assignments, draft_hash, pocket_id, [island_id], region_hash)
     if gap is None:
         raise _error("ENGRAVING_REGION_NOT_ELIGIBLE", "只测量已核实严格位于原生直边或圆形外框内的单个原生圆岛。")
     diameter = _cutter_diameter(cutter_diameter_mm)

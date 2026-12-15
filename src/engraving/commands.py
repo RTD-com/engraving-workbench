@@ -101,6 +101,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours", "preview_engraving_intent",
     "inspect_engraving_recipe", "preview_engraving_recipe_toolpath", "inspect_engraving_region",
     "inspect_engraving_linear_island_clearance", "inspect_engraving_round_island_clearance",
+    "inspect_engraving_orthogonal_channels",
     "inspect_engraving_region_recipe", "preview_engraving_region_toolpath", "inspect_engraving_region_preview_points",
     "inspect_engraving_region_preview_cells", "inspect_engraving_region_preview_cell_union",
     "prepare_engraving_recipe_pair", "preview_engraving_recipe_pair",
@@ -2990,6 +2991,22 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         result = engraving_region.inspect(doc, assignments, draft_hash, pocket_id, island_ids)
         self._write_guard(document_id, expected_revision)
+        return result
+
+    def inspect_engraving_orthogonal_channels(
+            self, assignments: list[dict], draft_hash: str, pocket_id: str, island_ids: list[str], region_hash: str,
+            document_id: str, expected_revision: int, *, units: str, width_axis: str, frame_id: str,
+            origin_drawing_xy_mm: list[float], cutter_diameter_mm: float) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if type(island_ids) is not list or not 1 <= len(island_ids) <= 2:
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确列出一个或两个原保留岛。")
+        result = engraving_region.inspect_orthogonal_channels(
+            doc, assignments, draft_hash, pocket_id, island_ids, region_hash, units=units, width_axis=width_axis,
+            frame_id=frame_id, origin_drawing_xy_mm=origin_drawing_xy_mm, cutter_diameter_mm=cutter_diameter_mm,
+        )
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "通道核对期间工程已变化，不返回旧几何结果。")
         return result
 
     def inspect_engraving_linear_island_clearance(
