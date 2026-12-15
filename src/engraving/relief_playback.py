@@ -183,6 +183,10 @@ class KeepoutPlaybackSnapshot:
     sample_state_sha256: str
     candidate_checks: int
 
+    @property
+    def bounds(self):
+        return tuple(self.source.preview.source.parameters["bounds_work_mm"])
+
     def identity(self):
         source = self.source.preview.source
         excluded = sum(point is _KEEPOUT_EXCLUDED for point in self.frames[0].points)

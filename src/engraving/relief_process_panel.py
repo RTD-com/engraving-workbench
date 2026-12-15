@@ -7,7 +7,7 @@ from uuid import uuid4
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
@@ -734,8 +734,27 @@ def _open_saved_process(window, row, guard, *, operation_type):
         return (is_current() and dialog.isVisible() and window.isVisible()
                 and not dialog.isMinimized() and not window.isMinimized())
 
-    review = ProcessReview(is_active)
-    layout.addWidget(review, 1)
+    tabs = probes = None
+
+    def process_tab_active():
+        return tabs is None or tabs.currentIndex() == 0
+
+    review = ProcessReview(lambda: is_active() and process_tab_active())
+    if keepout:
+        from .relief_keepout_probe_panel import KeepoutProbePanel
+
+        tabs = QTabWidget(objectName="reliefProcessSavedTabs")
+        tabs.addTab(review, "粗精分层")
+
+        def points_active(saved):
+            return is_active() and tabs.currentIndex() == 1 and review.snapshot is saved
+
+        probes = KeepoutProbePanel(commands, guard, points_active, tabs)
+        tabs.addTab(probes, "工件 XY 样点")
+        tabs.setTabEnabled(1, False)
+        layout.addWidget(tabs, 1)
+    else:
+        layout.addWidget(review, 1)
     error = _text("error")
     layout.addWidget(error)
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -758,7 +777,7 @@ def _open_saved_process(window, row, guard, *, operation_type):
 
     def sync_read_buttons():
         if isValid(load) and isValid(recalc):
-            current = not running and is_current()
+            current = not running and is_current() and process_tab_active()
             load.setEnabled(current and can_load)
             recalc.setEnabled(current and can_recalc)
 
@@ -773,19 +792,20 @@ def _open_saved_process(window, row, guard, *, operation_type):
         nonlocal generation
         generation += 1
         cancel_refresh()
+        bind_probes(None)
         review.clear()
         error.clear()
         sync_read_buttons()
 
     def load_view(refreshing):
         nonlocal pending, running
-        if running or not (can_recalc if refreshing else can_load) or not is_active():
+        if running or not (can_recalc if refreshing else can_load) or not is_active() or not process_tab_active():
             return
         running = True
         ticket = generation + 1
 
         def may_show():
-            return ticket == generation and is_active()
+            return ticket == generation and is_active() and process_tab_active()
 
         try:
             clear()
@@ -833,6 +853,8 @@ def _open_saved_process(window, row, guard, *, operation_type):
                 return
             if review.snapshot is not snapshot:
                 return
+            if keepout and not refreshing:
+                bind_probes(snapshot)
             if refreshing and updated != old:
                 pending = snapshot, digest
                 apply.setEnabled(True)
@@ -851,14 +873,15 @@ def _open_saved_process(window, row, guard, *, operation_type):
 
     def confirm():
         nonlocal running
-        if running or not is_active() or pending is None or review.snapshot is not pending[0] or not apply.isEnabled():
+        if (running or not is_active() or not process_tab_active() or pending is None
+                or review.snapshot is not pending[0] or not apply.isEnabled()):
             return
         snapshot, token = pending
         ticket = generation + 1
         running = True
 
         def may_confirm():
-            return ticket == generation and is_active()
+            return ticket == generation and is_active() and process_tab_active()
 
         try:
             clear()
@@ -895,8 +918,26 @@ def _open_saved_process(window, row, guard, *, operation_type):
             else:
                 window.status.setText("已更新原浮雕工序，可撤销；重新打开可查看已存预览。")
 
-    _ownership(window, dialog, clear, review, error, status, load, recalc, apply)
-    review.keepout_invalidated.connect(cancel_refresh)
+    def bind_probes(saved):
+        if probes is not None:
+            probes.bind(saved)
+            tabs.setTabEnabled(1, saved is not None)
+
+    def tab_changed(_):
+        probes.retire()
+        sync_read_buttons()
+
+    def retire_bad_page():
+        cancel_refresh()
+        bind_probes(None)
+
+    _ownership(window, dialog, clear, review, error, status, load, recalc, apply,
+               *((tabs, *probes.controls()) if probes is not None else ()))
+    if tabs is not None:
+        tabs.currentChanged.connect(tab_changed)
+        review.keepout_invalidated.connect(retire_bad_page)
+    else:
+        review.keepout_invalidated.connect(cancel_refresh)
     load.clicked.connect(lambda checked=False: load_view(False))
     recalc.clicked.connect(lambda checked=False: load_view(True))
     apply.clicked.connect(confirm)

@@ -1115,7 +1115,10 @@ class Commands:
         return self._relief_playback_l_boundary_snapshot(operation_id, spec, document_id, expected_revision).summary()
 
     def _relief_playback_keepout_snapshot(self, operation_id: str, spec: dict, document_id: str,
-                                          expected_revision: int) -> relief_playback.KeepoutPlaybackSnapshot:
+                                          expected_revision: int, *,
+                                          reviewed: relief_job.SavedReliefSnapshot | None = None
+                                          ) -> relief_playback.KeepoutPlaybackSnapshot:
+        """Use the same v16 checks for a fresh MCP read or a desktop's already reviewed snapshot."""
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         if type(spec) is not dict or spec.keys() != {"points_work_mm"}:
@@ -1128,8 +1131,8 @@ class Commands:
             raise WorkbenchError("STALE_OPERATION", "保留框浮雕工序已过期；请按原声明重算并明确确认。")
         setup, stages = relief_process.parameters(info["parameters"])
         relief_playback.keepout_point_domain(points, setup["bounds_work_mm"])
-        saved = self._read_saved_relief_snapshot(operation_id, document_id, expected_revision,
-                                                 expected_type=KeepoutReliefOperation)
+        saved = reviewed if reviewed is not None else self._read_saved_relief_snapshot(
+            operation_id, document_id, expected_revision, expected_type=KeepoutReliefOperation)
         if (not isinstance(saved, relief_job.SavedReliefSnapshot) or saved.scope != relief_job.KEEP_OUT_SAVED_SCOPE
                 or saved.operation_id != operation.id or not isinstance(saved.preview, relief_process.ProcessSnapshot)):
             raise WorkbenchError("PREVIEW_MISMATCH", "保留框播放必须来自同一已存保留框工序。")
