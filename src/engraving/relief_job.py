@@ -55,6 +55,13 @@ class SavedTwoToolReliefSnapshot:
         }
 
 
+def two_tool_refresh_page(preview, operation_id, refresh_hash, phase, offset, limit):
+    return preview.page(phase, offset, limit) | {
+        "scope": TWO_TOOL_REFRESH_SCOPE, "operation_id": operation_id, "review_only": True,
+        "plan_hash": refresh_hash,
+    }
+
+
 def require_grid_id(grid_id: str) -> None:
     if type(grid_id) is not str or re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", grid_id) is None:
         raise ValueError("浮雕工序需要一个有效的高度网格 ID。")

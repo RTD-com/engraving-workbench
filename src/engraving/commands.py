@@ -794,6 +794,11 @@ class Commands:
     def cam_commit_relief_process_two_tools(self, grid_id: str, spec: dict, document_id: str, expected_revision: int,
                                            plan_hash: str, request_id: str) -> dict:
         """Confirm a complete current S20 group as one non-executable recipe, never as actions."""
+        return self._confirm_two_tool_relief_recipe(grid_id, spec, document_id, expected_revision, plan_hash,
+                                                    request_id)
+
+    def _confirm_two_tool_relief_recipe(self, grid_id, spec, document_id, expected_revision, plan_hash,
+                                        request_id, *, still_current=None):
         doc = self._check(document_id)
         if (type(request_id) is not str or not 1 <= len(request_id) <= 128 or not request_id.strip()
                 or type(expected_revision) is not int or expected_revision < 0):
@@ -821,8 +826,9 @@ class Commands:
             raise WorkbenchError("PREVIEW_MISMATCH", "双刀复核组已变化，请从当前完整预览单独确认。")
         operation = TwoToolReliefOperation(uuid4().hex, request_id, plan_hash, relief_job.source_hash(grid),
                                           grid_id, settings, config, config)
-        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
-            raise WorkbenchError("STALE_DOCUMENT", "双刀保存确认期间原工程已变化。")
+        if ((still_current is not None and not still_current())
+                or self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing):
+            raise WorkbenchError("STALE_DOCUMENT", "双刀保存确认期间工程或窗口已变化。")
         doc.edit(replace(drawing, cam_operations=(*drawing.cam_operations, operation)))
         self._changed()
         return {"operation_id": operation.id, "revision": doc.revision, "replayed": False}
@@ -1190,10 +1196,7 @@ class Commands:
         if refresh_hash is not None and refresh_hash != digest:
             raise WorkbenchError("PREVIEW_MISMATCH", "原双刀项目、网格或候选组已变化，请重新核对。")
         self._two_tool_offset(snapshot, phase, offset)
-        page = snapshot.page(phase, offset, limit) | {
-            "scope": relief_job.TWO_TOOL_REFRESH_SCOPE, "operation_id": operation.id, "review_only": True,
-            "plan_hash": digest,
-        }
+        page = relief_job.two_tool_refresh_page(snapshot, operation.id, digest, phase, offset, limit)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "双刀重算候选分页期间原工程已变化。")
         return {**info, "document_id": doc.id, "revision": doc.revision, "refresh_hash": digest,
@@ -1201,13 +1204,18 @@ class Commands:
 
     def cam_refresh_relief_process_two_tools_commit(
             self, operation_id: str, *, document_id: str, expected_revision: int, refresh_hash: str) -> dict:
+        return self._confirm_two_tool_relief_refresh(operation_id, document_id, expected_revision, refresh_hash)
+
+    def _confirm_two_tool_relief_refresh(self, operation_id, document_id, expected_revision, refresh_hash, *,
+                                        still_current=None):
         self._require_relief_hash(refresh_hash)
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         operation, updated, _, _, digest = self._refresh_saved_two_tool_relief(operation_id, document_id,
                                                                                expected_revision)
-        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
-            raise WorkbenchError("STALE_DOCUMENT", "双刀重算确认期间原工程已变化。")
+        if ((still_current is not None and not still_current())
+                or self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing):
+            raise WorkbenchError("STALE_DOCUMENT", "双刀重算确认期间工程或窗口已变化。")
         return self._apply_relief_refresh(doc, operation, updated, digest, refresh_hash)
 
     def _apply_relief_refresh(self, doc, operation, updated, digest, refresh_hash):

@@ -61,7 +61,7 @@ from .relief_process_panel import (
     MENU_TITLE as RELIEF_PROCESS_TITLE, open_relief_process, open_saved_keepout_relief_process,
     open_saved_l_relief_process, open_saved_relief_process,
 )
-from .relief_two_tool_panel import MENU_TITLE as RELIEF_TWO_TOOL_TITLE, open_relief_two_tool
+from .relief_two_tool_panel import MENU_TITLE as RELIEF_TWO_TOOL_TITLE, open_relief_two_tool, open_saved_two_tool_relief
 from .selection_candidates_panel import MENU_TITLE as SELECTION_CANDIDATES_TITLE, open_selection_candidates
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .toolpath_panel import MENU_TITLE as TOOLPATH_TITLE, open_toolpath_panel
@@ -1488,7 +1488,8 @@ class WorkbenchWindow(QMainWindow):
                 open_saved_keepout_relief_process(self, row, guard)
             return
         if row["kind"] == TWO_TOOL_RELIEF_OPERATION_KIND:
-            self.status.setText("双刀条目仅供离线复核；当前通过专用 Commands／MCP 分相读取。")
+            if self.commands.document is doc and self._context_stamp() == chooser_context:
+                open_saved_two_tool_relief(self, row, guard)
             return
         panel = self._make_cam_panel()
         if panel is None:

@@ -100,6 +100,7 @@ class TwoToolDesktopTests(unittest.TestCase):
         self.assert_cleared(self.review(dialog))
         self.assertFalse(self.tabs(dialog).isTabEnabled(1))
         self.assertFalse(self.phase(dialog).isEnabled())
+        self.assertFalse(self.control(dialog, QPushButton, "Save").isEnabled())
         self.assertEqual(self.label(dialog, "RoughSummary"), "")
         self.assertEqual(self.label(dialog, "FinishSummary"), "")
 
@@ -117,7 +118,9 @@ class TwoToolDesktopTests(unittest.TestCase):
                 self.assertEqual(self.tabs(dialog).currentIndex(), 0)
                 self.assertIsNone(self.control(dialog, QComboBox, "Grid").currentData())
                 self.assertEqual([f.text() for f in dialog.findChildren(QLineEdit)], [""] * 26)
-                self.assertFalse(any("保存" in b.text() or "输出" in b.text() for b in dialog.findChildren(QPushButton)))
+                self.assertFalse(any("输出" in b.text() for b in dialog.findChildren(QPushButton)))
+                confirm = self.control(dialog, QPushButton, "Save")
+                self.assertFalse(confirm.isEnabled())
                 self.check_empty(dialog)
                 with patch.object(self.c, "_relief_two_tool_snapshot", wraps=self.c._relief_two_tool_snapshot) as compute:
                     self.prepare(dialog).click()
@@ -131,6 +134,7 @@ class TwoToolDesktopTests(unittest.TestCase):
                         self.assertEqual(actual_s19.call_count, 2)
                     compute.assert_called_once_with(grid.id, spec, **self.c.guard())
                     self.assertEqual(self.tabs(dialog).currentIndex(), 1)
+                    self.assertTrue(confirm.isEnabled())
                     self.assertIsNone(self.phase(dialog).currentData())
                     review = self.review(dialog)
                     self.assert_cleared(review)

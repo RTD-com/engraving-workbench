@@ -7,10 +7,11 @@ from struct import pack
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtWidgets import QListWidget
+from PySide6.QtWidgets import QLabel, QListWidget
 
 from engraving import cam, relief_job, relief_process, relief_two_tools, storage
 from engraving.document import TwoToolReliefOperation, WorkbenchError
+from engraving.relief_two_tool_panel import SAVED_DIALOG_TITLE
 import test_s18_r12_mixed_island_pair as mixed
 import test_s19_relief_rectangular_keepout as geometry
 import test_s20_two_tool_relief as core
@@ -380,7 +381,10 @@ class ExistingTwoToolListTests(unittest.TestCase):
         with (patch("engraving.desktop.QInputDialog.getItem", side_effect=choose),
               patch.object(self.window, "_make_cam_panel", side_effect=AssertionError("not a planar operation"))):
             self.action("查看保存的工序…").trigger()
-        self.assertIn("仅供离线复核", self.window.status.text())
+        saved = self.window._operation_form
+        self.assertEqual(saved.windowTitle(), SAVED_DIALOG_TITLE)
+        self.assertEqual(saved.findChild(QLabel, "reliefTwoToolOperationId").text(), oid)
+        saved.reject()
         self.assertEqual(self.document_state(), before)
         self.assertEqual(list(self.root.iterdir()), [])
 
