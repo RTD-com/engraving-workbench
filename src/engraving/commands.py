@@ -4573,6 +4573,15 @@ class Commands:
         self, name: str, handoff: dict, batch_hash: str, document_id: str, expected_revision: int, *,
         confirmed: bool, expected_plan_id: str | None = None, expected_record_hash: str | None = None,
     ) -> dict:
+        return self._confirm_project_mixed_recipe_pair_plan(
+            name, handoff, batch_hash, document_id, expected_revision, confirmed=confirmed,
+            expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash,
+        )
+
+    def _confirm_project_mixed_recipe_pair_plan(
+        self, name, handoff, batch_hash, document_id, expected_revision, *, confirmed,
+        expected_plan_id=None, expected_record_hash=None, view_current=None,
+    ):
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         archive = engraving_recipe_pair_preset
@@ -4608,6 +4617,8 @@ class Commands:
         snapshot = self._verified_project_mixed_pair(doc, frozen, entities, islands)
         if batch_hash != snapshot[1]["batch_hash"]:
             raise WorkbenchError("PREVIEW_MISMATCH", "当前真实两道模型或逐层见证不同，未存入混合方案。")
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_CONFIRMATION", "原混合方案确认窗口已失效，未存入方案。")
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "确认混合已核方案期间原图已变化。")
         changed = plan != old
@@ -4625,6 +4636,16 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         self._guard_engraving_recipe_pair_page(operation_index, offset, limit, review_hash)
+        frozen = self._project_mixed_recipe_pair_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        page = self._page_project_mixed_recipe_pair_plan(frozen, operation_index, offset, limit, review_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "分页期间原混合方案的工程已改变，不返回任何一页。")
+        return page
+
+    def _project_mixed_recipe_pair_plan_snapshot(self, plan_id, name, record_hash, document_id, expected_revision):
+        """One frozen full-pair recalculation for both MCP and the current desktop view."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
         engraving_recipe_pair_preset.project_plan_name(name)
         plan = self._require_project_mixed_pair(drawing, plan_id, record_hash, name=name)
         row = mixed_recipe_pair_plan.entry(plan)
@@ -4649,26 +4670,34 @@ class Commands:
         identity = {"scope": mixed_recipe_pair_plan.REVIEW_SCOPE, "schema_version": 1,
                     "document_id": document_id, "revision": expected_revision, "plan_id": plan_id, "name": name,
                     "record_hash": record_hash, "current_batch_hash": summary["batch_hash"]}
-        actual = cam.canonical_digest(identity)
-        if review_hash is not None and review_hash != actual:
-            raise WorkbenchError("PREVIEW_MISMATCH", "混合方案旧页的当前模型、原证据或修订已变化。")
-        page = self._page_engraving_recipe_pair(snapshot, operation_index, offset, limit, summary["batch_hash"])
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "复算混合已核方案期间原图已变化，不返回任何一页。")
-        return identity | {
-            "review_hash": actual, "status": "recalculated", "units": "mm", "toolpath_generated": True,
+        result = identity | {
+            "review_hash": cam.canonical_digest(identity), "status": "recalculated", "units": "mm", "toolpath_generated": True,
             "operations": summary["operations"], "step_count": summary["step_count"],
             "same_declared_context": summary["same_declared_context"], "inter_operation_motions_generated": False,
             "machine_ready": False, "writes_files": False, "active_cam_operation": False, "supports_export": False,
-            "page": page["page"],
         }
+        return snapshot, result
+
+    @classmethod
+    def _page_project_mixed_recipe_pair_plan(cls, frozen, operation_index, offset, limit, review_hash):
+        if frozen[1].get("scope") != mixed_recipe_pair_plan.REVIEW_SCOPE:
+            raise WorkbenchError("PREVIEW_MISMATCH", "复算快照不是混合已核方案，未显示旧动作。")
+        return cls._page_project_recipe_pair_plan(frozen, operation_index, offset, limit, review_hash)
 
     def remove_project_mixed_recipe_pair_plan(self, plan_id: str, name: str, record_hash: str,
                                               document_id: str, expected_revision: int) -> dict:
+        return self._remove_project_mixed_recipe_pair_plan(plan_id, name, record_hash, document_id, expected_revision)
+
+    def _remove_project_mixed_recipe_pair_plan(self, plan_id, name, record_hash, document_id, expected_revision, *,
+                                               view_current=None):
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         engraving_recipe_pair_preset.project_plan_name(name)
         self._require_project_mixed_pair(drawing, plan_id, record_hash, name=name)
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_CONFIRMATION", "原混合方案移除窗口已失效，未移除记录。")
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "移除混合已核方案期间原图已变化。")
         doc.edit(replace(drawing, recipe_pair_plan=None))

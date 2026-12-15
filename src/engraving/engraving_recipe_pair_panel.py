@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
+from . import mixed_recipe_pair_plan
 from .document import WorkbenchError
 from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES as MAX_INPUT_BYTES, load_pair_json
 from .engraving_recipe_pair_builder import PairRecipeBuilder
@@ -257,9 +258,11 @@ class _PairReview(QWidget):
             # Only values from the guarded page, already bound to this batch
             # and this lane's actual model; no UI path inference.
             self._mixed_layers = {row["layer_index"]: row for row in witness["layers"]}
+            action_note = ("此页只复核；可另到混合双岛已核方案页确认。"
+                           if self._digest_key == "batch_hash" else "这些是本次按原声明新算的见证。")
             limits = (f"\n矩形岛 {_json(witness['rectangular_island_id'])}；L 岛 {_json(witness['orthogonal_l_island_id'])}。"
                       f"{len(witness['layers'])} 层各有分隔两岛的同排三段与进入原 L 岛凹角的切线。"
-                      "本页只作临时复核，不提供预设、工程存入或 ENG 缺项。")
+                      + action_note + "没有预设或 ENG 缺项。")
         self.info.setText(
             f"原对象：{ids}\n"
             f"坐标系 {_json(frame['frame_id'])}，原点在图纸 ({_coords(frame['origin_drawing_xy_mm'])}) mm；"
@@ -317,20 +320,27 @@ class _PairReview(QWidget):
 
 
 _PLAN_PREFIX = _PREFIX + "Plan"
+_MIXED_PLAN_PREFIX = _PREFIX + "MixedPlan"
 _PLAN_ACTIONS = {"store": "存入", "replace": "替换", "remove": "移除"}
 _PLAN_READ_SCOPE = "offline_project_recipe_pair_plan_review"
 
 
-def _project_plan_report_text(result):
+def _project_plan_report_text(result, *, mixed=False):
     record = result["plan"]
     if result["status"] == "different_variant":
-        return "当前槽是混合双岛已核方案，请使用其专用 MCP 复核入口；不是本页的原单矩形岛方案。"
+        return ("已核槽由原单矩形岛方案占用；请到「工程已核方案」查看。不能从混合页替换或移除。"
+                if mixed else "已核槽由混合双岛方案占用；请到「混合双岛已核方案」查看，不是本页的单矩形岛方案。")
     if record is None:
-        return "当前工程没有已核两道离线方案。"
+        return "当前工程没有已核混合双岛离线方案。" if mixed else "当前工程没有已核两道离线方案。"
     text = [f"名称：{json.dumps(record['name'], ensure_ascii=False)}", f"方案 ID：{record['id']}",
             f"记录摘要：{record['record_hash']}",
             ("原来源匹配。尚未计算本次动作，另点重算。" if result["status"] == "ready_to_recalculate" else
              "已核方案来源失效，不能读取动作。可复核新试算后明确替换，或移除本记录。")]
+    if mixed:
+        mixed_labels = {"rectangle": "原矩形岛", "orthogonal_l": "原正交 L 岛"}
+        for index, island in enumerate(record["islands"], 1):
+            text.append(f"原岛 {index}：{mixed_labels[island['shape']]} {_json(island['entity_id'])}")
+        text.append("按原道序：" + " → ".join(_NAMES[row["kind"]] for row in record["operations"]) + "。")
     for row in result["source_issues"]:
         code, entity = row["code"], row["entity_id"]
         suffix = f" · 原对象 {_json(entity)}" if entity is not None else ""
@@ -344,8 +354,14 @@ def _project_plan_report_text(result):
 class _SavedPairPlan(QWidget):
     """Distinct plan slot and one read-only recalculation after an explicit click."""
 
-    def __init__(self, commands, guard, active, trial, refresh, committed_here):
+    def __init__(self, commands, guard, active, trial, refresh, committed_here, *, mixed=False):
         super().__init__()
+        self._mixed = mixed
+        prefix = _MIXED_PLAN_PREFIX if mixed else _PLAN_PREFIX
+        if mixed:
+            self._scope, self._read_scope = mixed_recipe_pair_plan.SCOPE, mixed_recipe_pair_plan.REVIEW_SCOPE
+        else:
+            self._scope, self._read_scope = PROJECT_PLAN_SCOPE, _PLAN_READ_SCOPE
         self._c, self._guard, self._trial = commands, guard, trial
         self._active = lambda: active(self)
         self._refresh, self._committed_here = refresh, committed_here
@@ -356,26 +372,27 @@ class _SavedPairPlan(QWidget):
         root.addWidget(self.stack, 1)
         self.overview = QWidget()
         view = QVBoxLayout(self.overview)
-        view.addWidget(_text(_PLAN_PREFIX + "Instructions",
-            "已核方案与配方草稿分开。存入或替换须有本窗口刚完成的沿线＋矩形外框单矩形岛试算。"
-            "试算不能含进给或转速记录；确认只改内存，另用普通保存或另存为。"))
-        self.inspect = _button("Inspect", "读取工程已核方案", prefix=_PLAN_PREFIX)
+        recipe_type = "沿线＋矩形与正交 L 混合双岛" if mixed else "沿线＋矩形外框单矩形岛"
+        view.addWidget(_text(prefix + "Instructions",
+            f"已核方案与配方草稿分开。存入或替换须有本窗口刚完成的{recipe_type}试算。"
+            "不能含进给或转速记录。两种方案共用一槽，确认仅改内存；另用普通保存或另存为。"))
+        self.inspect = _button("Inspect", "读取混合已核方案" if mixed else "读取工程已核方案", prefix=prefix)
         view.addWidget(self.inspect, alignment=Qt.AlignmentFlag.AlignLeft)
-        self.report = QPlainTextEdit(objectName=_PLAN_PREFIX + "Report", readOnly=True)
+        self.report = QPlainTextEdit(objectName=prefix + "Report", readOnly=True)
         self.report.setAccessibleName("工程已核方案名称、原身份摘要与来源状态")
         view.addWidget(self.report, 1)
-        self.name = QLineEdit(objectName=_PLAN_PREFIX + "Name")
+        self.name = QLineEdit(objectName=prefix + "Name")
         self.name.setMaxLength(PROJECT_DRAFT_NAME_LIMIT)
         self.name.setPlaceholderText("手填要存入或替换的方案名称（不是路径）")
         self.name.setAccessibleName("要存入或替换的已核方案名称")
         view.addWidget(self.name)
-        self.status = _text(_PLAN_PREFIX + "Status")
+        self.status = _text(prefix + "Status")
         view.addWidget(self.status)
         options = QHBoxLayout()
-        self.stage = {"store": _button("StageSave", "准备存入方案", prefix=_PLAN_PREFIX),
-                      "replace": _button("StageReplace", "准备替换方案", prefix=_PLAN_PREFIX),
-                      "remove": _button("StageRemove", "准备移除方案", prefix=_PLAN_PREFIX)}
-        self.recalculate = _button("Recalculate", "重算并只读查看两道", prefix=_PLAN_PREFIX)
+        self.stage = {"store": _button("StageSave", "准备存入方案", prefix=prefix),
+                      "replace": _button("StageReplace", "准备替换方案", prefix=prefix),
+                      "remove": _button("StageRemove", "准备移除方案", prefix=prefix)}
+        self.recalculate = _button("Recalculate", "重算并只读查看两道", prefix=prefix)
         for mode, button in self.stage.items():
             options.addWidget(button)
             button.clicked.connect(lambda _checked=False, action=mode: self.prepare(action))
@@ -383,17 +400,18 @@ class _SavedPairPlan(QWidget):
         options.addStretch(1)
         view.addLayout(options)
         ask = QHBoxLayout()
-        self.confirm = _button("Confirm", "确认更改", prefix=_PLAN_PREFIX)
-        self.cancel = _button("Cancel", "取消更改", prefix=_PLAN_PREFIX)
+        self.confirm = _button("Confirm", "确认更改", prefix=prefix)
+        self.cancel = _button("Cancel", "取消更改", prefix=prefix)
         ask.addWidget(self.confirm)
         ask.addWidget(self.cancel)
         ask.addStretch(1)
         view.addLayout(ask)
         self.stack.addWidget(self.overview)
 
-        self.result = _PairReview(self._can_browse, commands._page_project_recipe_pair_plan, prefix=_PLAN_PREFIX,
+        page = commands._page_project_mixed_recipe_pair_plan if mixed else commands._page_project_recipe_pair_plan
+        self.result = _PairReview(self._can_browse, page, prefix=prefix,
                                   digest_key="review_hash", digest_label="本次复算摘要")
-        self.back = _button("Back", "返回工程方案记录（清除本次动作）", prefix=_PLAN_PREFIX)
+        self.back = _button("Back", "返回工程方案记录（清除本次动作）", prefix=prefix)
         self.result.layout().addWidget(self.back, alignment=Qt.AlignmentFlag.AlignLeft)
         self.stack.addWidget(self.result)
         self.name.textChanged.connect(self._field_changed)
@@ -415,7 +433,10 @@ class _SavedPairPlan(QWidget):
                 or not valid_record_hash(summary.get("batch_hash"))):
             return "当前试算摘要不对应原交接与工程修订。"
         try:
-            check_project_plan_trial(handoff["operations"])
+            if self._mixed:
+                mixed_recipe_pair_plan.check_pair(handoff["operations"])
+            else:
+                check_project_plan_trial(handoff["operations"])
         except WorkbenchError as error:
             return str(error)
         return ""
@@ -500,14 +521,21 @@ class _SavedPairPlan(QWidget):
         ticket = self.epoch
         with self._working():
             try:
-                result = self._c.inspect_project_recipe_pair_plan(**self._guard)
+                read = (self._c.inspect_project_mixed_recipe_pair_plan if self._mixed
+                        else self._c.inspect_project_recipe_pair_plan)
+                result = read(**self._guard)
                 if not self._live(ticket):
                     return
-                if result.get("scope") != PROJECT_PLAN_SCOPE or not self._matches_guard(result):
-                    raise WorkbenchError("STALE_DOCUMENT", "已核方案状态不属于当前工程修订。")
+                if result.get("scope") != self._scope or not self._matches_guard(result):
+                    raise WorkbenchError("STALE_DOCUMENT", "已核方案状态不属于当前工程修订或类型。")
+                record = result["plan"]
+                if record is not None and record.get("variant") != (mixed_recipe_pair_plan.VARIANT if self._mixed else None):
+                    raise WorkbenchError("PREVIEW_MISMATCH", "已核槽记录不属于此方案类型。")
+                text = _project_plan_report_text(result, mixed=self._mixed)
                 self.seen = result
-                self.report.setPlainText(_project_plan_report_text(result))
-                self._slot_message()
+                self.report.setPlainText(text)
+                if self._live(ticket) and self.seen is result:
+                    self._slot_message()
             except WorkbenchError as error:
                 if self._live(ticket):
                     self.status.setText(f"未读取已核方案 [{error.code}]：{error}")
@@ -523,7 +551,12 @@ class _SavedPairPlan(QWidget):
         try:
             if trial is not None:
                 request, snapshot = trial
-                self._c._require_project_pair_paths(snapshot, request)
+                if self._mixed:
+                    # Validate the already visible batch and witness digest;
+                    # only the later explicit confirmation recalculates.
+                    self._c._page_engraving_recipe_pair(snapshot, 0, 0, 1, snapshot[1]["batch_hash"])
+                else:
+                    self._c._require_project_pair_paths(snapshot, request)
         except WorkbenchError as error:
             if self._live(ticket):
                 self.status.setText(f"未准备存入已核方案 [{error.code}]：{error}")
@@ -554,18 +587,18 @@ class _SavedPairPlan(QWidget):
             try:
                 record = seen["plan"]
                 if mode == "remove":
-                    result = self._c._remove_project_recipe_pair_plan(
-                        record["id"], name, record["record_hash"], **self._guard, view_current=current,
-                    )
+                    remove = (self._c._remove_project_mixed_recipe_pair_plan if self._mixed
+                              else self._c._remove_project_recipe_pair_plan)
+                    result = remove(record["id"], name, record["record_hash"], **self._guard, view_current=current)
                 else:
                     replace_guard = {} if record is None else {
                         "expected_plan_id": record["id"], "expected_record_hash": record["record_hash"],
                     }
                     request, snapshot = trial
-                    result = self._c._confirm_project_recipe_pair_plan(
-                        name, request, snapshot[1]["batch_hash"], **self._guard, confirmed=True,
-                        view_current=current, **replace_guard,
-                    )
+                    confirm = (self._c._confirm_project_mixed_recipe_pair_plan if self._mixed
+                               else self._c._confirm_project_recipe_pair_plan)
+                    result = confirm(name, request, snapshot[1]["batch_hash"], **self._guard, confirmed=True,
+                                     view_current=current, **replace_guard)
                 if result["changed"]:
                     if self._committed_here(result):
                         self.status.setText(f"已在工程内存{_PLAN_ACTIONS[mode]}方案，未写盘。"
@@ -586,19 +619,23 @@ class _SavedPairPlan(QWidget):
         self.result.clear()
         with self._working():
             try:
-                frozen = self._c._project_recipe_pair_plan_snapshot(
-                    record["id"], record["name"], record["record_hash"], **self._guard,
-                )
+                snapshot = (self._c._project_mixed_recipe_pair_plan_snapshot if self._mixed
+                            else self._c._project_recipe_pair_plan_snapshot)
+                frozen = snapshot(record["id"], record["name"], record["record_hash"], **self._guard)
                 if not self._live(ticket) or self.seen is not seen:
                     return
                 summary = frozen[1]
-                if (not self._matches_guard(summary) or summary.get("scope") != _PLAN_READ_SCOPE
+                if (not self._matches_guard(summary) or summary.get("scope") != self._read_scope
                         or (summary.get("plan_id"), summary.get("name"), summary.get("record_hash"))
                             != (record["id"], record["name"], record["record_hash"])
                         or not valid_record_hash(summary.get("review_hash"))):
                     raise WorkbenchError("PREVIEW_MISMATCH", "复算快照不属于当前方案与工程。")
                 self.stack.setCurrentWidget(self.result)
+                if not self._live(ticket) or self.seen is not seen or self.stack.currentWidget() is not self.result:
+                    return
                 self.result.install(frozen, heading="按已存原声明新算的两道动作（只读，不是历史刀路或设备输出）。")
+                if not self._live(ticket) and isValid(self.result) and self.result.snapshot is frozen:
+                    self.result.clear()
             except WorkbenchError as error:
                 if not self._live(ticket) or self.seen is not seen:
                     return
@@ -621,6 +658,7 @@ def open_engraving_recipe_pair(window):
                   "不拼接、不保存加工工序、不导出，未验证可加工。草稿或已核方案须另行明确操作，不自动写盘。")
     layout.addWidget(scope)
     tabs = QTabWidget(objectName=_PREFIX + "Tabs")
+    tabs.setUsesScrollButtons(True)
     layout.addWidget(tabs, 1)
     intake = QWidget()
     fields = QVBoxLayout(intake)
@@ -736,8 +774,17 @@ def open_engraving_recipe_pair(window):
     draft_tab = tabs.addTab(draft_view, "工程配方草稿")
     draft_seen = draft_pending = draft_rebound = None
     draft_epoch = 0
+    plan_panes = {}
+
+    def plan_busy():
+        return any(pane.busy for pane in plan_panes.values())
+
+    def plan_active(pane):
+        return (current() and not running and tabs.currentWidget() is pane
+                and not any(other.busy for other in plan_panes.values() if other is not pane))
+
     builder = PairRecipeBuilder(commands, guard,
-                                lambda panel: current() and not running and not plan.busy and tabs.currentWidget() is panel,
+                                lambda panel: current() and not running and not plan_busy() and tabs.currentWidget() is panel,
                                 lambda text: load_handoff(text, builder_tab))
     builder_tab = tabs.addTab(builder, "表单准备交接")
 
@@ -754,9 +801,10 @@ def open_engraving_recipe_pair(window):
                 and result["document_id"] == doc.id and result["revision"] == doc.revision
                 and doc.revision == guard["expected_revision"] + 1)
 
-    plan = _SavedPairPlan(commands, guard, lambda pane: current() and not running and tabs.currentWidget() is pane,
-                          trial_for_plan, lambda: refresh(), committed_here)
-    plan_tab = tabs.addTab(plan, "工程已核方案")
+    plan = _SavedPairPlan(commands, guard, plan_active, trial_for_plan, lambda: refresh(), committed_here)
+    plan_panes[tabs.addTab(plan, "工程已核方案")] = plan
+    mixed_plan = _SavedPairPlan(commands, guard, plan_active, trial_for_plan, lambda: refresh(), committed_here, mixed=True)
+    plan_panes[tabs.addTab(mixed_plan, "混合双岛已核方案")] = mixed_plan
 
     def sync_draft(enabled):
         active = enabled and tabs.currentIndex() == draft_tab
@@ -800,7 +848,8 @@ def open_engraving_recipe_pair(window):
         prepared = rebound = reviewed_trial = None
         if isValid(dialog):
             clear_draft()
-            plan.clear()
+            for pane in plan_panes.values():
+                pane.clear()
             clear_eng()
             builder.invalidate()
             review.clear()
@@ -822,12 +871,13 @@ def open_engraving_recipe_pair(window):
             status.setText(notice)
             preset_status.setText(notice)
             draft_status.setText(notice)
-            plan.status.setText(notice)
+            for pane in plan_panes.values():
+                pane.status.setText(notice)
             builder.retire()
 
     def refresh():
         if isValid(dialog):
-            enabled = owned() and not running and not plan.busy
+            enabled = owned() and not running and not plan_busy()
             inspect.setEnabled(enabled)
             calculate.setEnabled(enabled and prepared is not None)
             copy_preset.setEnabled(enabled and prepared is not None and not _mixed_trial(prepared))
@@ -835,12 +885,13 @@ def open_engraving_recipe_pair(window):
             load_rebound.setEnabled(enabled and rebound is not None)
             check_eng.setEnabled(enabled and prepared is not None and not _mixed_trial(prepared) and review.snapshot is not None)
             sync_draft(enabled and current())
-            plan.sync()
+            for pane in plan_panes.values():
+                pane.sync()
             builder.sync()
 
     def inspect_request():
         nonlocal prepared, running
-        if running or plan.busy or not current():
+        if running or plan_busy() or not current():
             return
         invalidate()
         ticket = generation
@@ -890,7 +941,7 @@ def open_engraving_recipe_pair(window):
     def copy_checked_preset():
         nonlocal running
         settings = prepared
-        if running or plan.busy or settings is None or _mixed_trial(settings) or not current() or tabs.currentIndex() != 0:
+        if running or plan_busy() or settings is None or _mixed_trial(settings) or not current() or tabs.currentIndex() != 0:
             return
         ticket = generation, tab_epoch
 
@@ -924,7 +975,7 @@ def open_engraving_recipe_pair(window):
 
     def rebind_from_text():
         nonlocal rebound, running
-        if running or plan.busy or not current() or tabs.currentIndex() != preset_tab:
+        if running or plan_busy() or not current() or tabs.currentIndex() != preset_tab:
             return
         text = preset_input.toPlainText()
         if not text.strip():
@@ -961,7 +1012,7 @@ def open_engraving_recipe_pair(window):
 
     def load_handoff(text, tab):
         nonlocal running
-        if running or plan.busy or text is None or not current() or tabs.currentIndex() != tab:
+        if running or plan_busy() or text is None or not current() or tabs.currentIndex() != tab:
             return
         running = True
         try:
@@ -993,7 +1044,7 @@ def open_engraving_recipe_pair(window):
 
     def read_project_draft():
         nonlocal draft_seen, running
-        if running or plan.busy or not still_draft(draft_ticket()) or not draft_inspect.isEnabled():
+        if running or plan_busy() or not still_draft(draft_ticket()) or not draft_inspect.isEnabled():
             return
         clear_draft()
         ticket = draft_ticket()
@@ -1027,7 +1078,7 @@ def open_engraving_recipe_pair(window):
     def prepare_project_draft_change(mode):
         nonlocal draft_pending, draft_rebound
         button = draft_replace if mode == "replace" else draft_remove
-        if running or plan.busy or not still_draft(draft_ticket()) or not button.isEnabled():
+        if running or plan_busy() or not still_draft(draft_ticket()) or not button.isEnabled():
             return
         draft_pending, draft_rebound = (mode, draft_seen), None
         name = draft_seen["draft"]["name"]
@@ -1041,7 +1092,7 @@ def open_engraving_recipe_pair(window):
         # Create has its own explicit button; changing an existing record is a
         # distinct two-click action scoped to the exact previously read record.
         ticket, seen, settings = draft_ticket(), draft_seen, prepared
-        if running or plan.busy or seen is None or not still_draft(ticket):
+        if running or plan_busy() or seen is None or not still_draft(ticket):
             return
         if mode == "store":
             if not draft_store.isEnabled():
@@ -1084,7 +1135,7 @@ def open_engraving_recipe_pair(window):
     def rebind_project_draft():
         nonlocal draft_rebound, running
         ticket, seen = draft_ticket(), draft_seen
-        if running or plan.busy or seen is None or not still_draft(ticket) or not draft_rebind.isEnabled():
+        if running or plan_busy() or seen is None or not still_draft(ticket) or not draft_rebind.isEnabled():
             return
         draft_rebound = None
         draft_report.setPlainText(_project_draft_report_text(seen))
@@ -1129,14 +1180,15 @@ def open_engraving_recipe_pair(window):
             draft_status.setText("已离开草稿页。未确认或未载入的结果已清除。")
             if draft_seen is not None:
                 draft_report.setPlainText(_project_draft_report_text(draft_seen))
-        sync_draft(owned() and not running and not plan.busy and current())
-        if index != plan_tab:
-            plan.clear()
-        plan.sync()
+        sync_draft(owned() and not running and not plan_busy() and current())
+        for pane_index, pane in plan_panes.items():
+            if index != pane_index:
+                pane.clear()
+            pane.sync()
 
     def compute():
         nonlocal running, prepared, reviewed_trial
-        if running or plan.busy or prepared is None or not current():
+        if running or plan_busy() or prepared is None or not current():
             return
         ticket = generation
         settings = prepared
@@ -1168,7 +1220,7 @@ def open_engraving_recipe_pair(window):
     def diagnose_eng():
         nonlocal running
         snapshot, settings = review.snapshot, prepared
-        if running or plan.busy or snapshot is None or settings is None or _mixed_trial(settings) or not current() or tabs.currentIndex() != 1:
+        if running or plan_busy() or snapshot is None or settings is None or _mixed_trial(settings) or not current() or tabs.currentIndex() != 1:
             return
         ticket = generation
 
