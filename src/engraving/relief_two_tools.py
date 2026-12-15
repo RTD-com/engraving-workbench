@@ -123,3 +123,27 @@ def assemble(stock_id, material_id, rough, finish):
                                   "material_id": material_id, "phases": [phase.report() for phase in phases],
                                   "stock_transition_verified": False, "inter_phase_connection": None})
     return TwoToolPreview(stock_id, material_id, phases, digest)
+
+
+def require_native_binding(snapshot, grid, spec, document_id, revision):
+    """Recheck both declared operands and their full digest before a saved review boundary."""
+    stock, material, declarations = parameters(spec)
+    if (not isinstance(snapshot, TwoToolPreview) or len(snapshot.phases) != len(declarations)
+            or (snapshot.stock_id, snapshot.material_id) != (stock, material)):
+        raise WorkbenchError("PREVIEW_MISMATCH", "双刀复核组不属于原毛坯及明确的两道配方。")
+    for phase, (setup, stage) in zip(snapshot.phases, declarations, strict=True):
+        process = phase.snapshot
+        source = process.source
+        boundary = relief_finishing.boundary_identity(setup)
+        if ((source.document_id, source.revision, source.grid_id) != (document_id, revision, grid.id)
+                or source.scope != relief_finishing.SCOPE or source.keepout_witnesses
+                or source.parameters != setup or source.boundary_id != boundary
+                or len(process.stages) != 1 or process.stages[0].stage != stage
+                or source.plan_hash != relief_finishing.plan_identity(document_id, revision, grid,
+                    source.scope, boundary, setup, source.steps)
+                or process.plan_hash != relief_process.plan_identity(source, process.stages, process.steps)
+                or phase.phase_hash != phase_identity(process)):
+            raise WorkbenchError("PREVIEW_MISMATCH", f"双刀 {stage.kind} 阶段与原网格、刀具和完整动作摘要不符。")
+        relief_process.rectangular_single_stage_layout(process)
+    if snapshot.plan_hash != assemble(stock, material, *snapshot.phases).plan_hash:
+        raise WorkbenchError("PREVIEW_MISMATCH", "双刀完整分相复核组摘要不符。")

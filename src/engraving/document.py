@@ -88,6 +88,11 @@ class KeepoutReliefOperation(ReliefOperation):
     keepout_work_mm: tuple[float, float, float, float] = field(kw_only=True)
 
 
+@dataclass(frozen=True, slots=True)
+class TwoToolReliefOperation(ReliefOperation):
+    """One confirmed pair of independent offline declarations, never a runnable path."""
+
+
 type SavedCamOperation = CamOperation | ReliefOperation
 
 

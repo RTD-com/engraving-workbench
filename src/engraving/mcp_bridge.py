@@ -842,6 +842,44 @@ def make_server(workspace: Path) -> MCPServer:
                     document_id=document_id, expected_revision=expected_revision, refresh_hash=refresh_hash)
 
     @server.strict_tool
+    def cam_commit_relief_process_two_tools(
+        grid_id: DraftingId, spec: dict[str, Any], document_id: StrictStr, expected_revision: NonNegativeInt,
+        plan_hash: StrictStr, request_id: StrictStr,
+    ) -> dict[str, Any]:
+        """确认完整双刀组；只将同一网格上两道原声明作为离线复核项加入工程内存。"""
+        return call("cam_commit_relief_process_two_tools", grid_id=grid_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision, plan_hash=plan_hash, request_id=request_id)
+
+    @server.strict_tool
+    def cam_read_relief_process_two_tools(
+        operation_id: StrictStr, phase: Literal["rough", "finish"], document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """重新核对这项已存双刀的全部相；仅在全部有效时分页所选相。"""
+        return call("cam_read_relief_process_two_tools", operation_id=operation_id, phase=phase,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    plan_hash=plan_hash)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_two_tools_preview(
+        operation_id: StrictStr, phase: Literal["rough", "finish"], document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        refresh_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """按原网格和原双刀声明只读重算，返回完整组的专用确认摘要。"""
+        return call("cam_refresh_relief_process_two_tools_preview", operation_id=operation_id, phase=phase,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    refresh_hash=refresh_hash)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_two_tools_commit(
+        operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt, refresh_hash: StrictStr,
+    ) -> dict[str, Any]:
+        """确认精确匹配的完整重算；只更新原网格依赖，不写盘或产生设备动作。"""
+        return call("cam_refresh_relief_process_two_tools_commit", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision, refresh_hash=refresh_hash)
+
+    @server.strict_tool
     def inspect_relief_playback(operation_id: StrictStr, spec: dict[str, Any], document_id: StrictStr,
                                 expected_revision: NonNegativeInt) -> dict[str, Any]:
         """只读计算有效保存浮雕工序的名义圆刀采样点逐层播放，不模拟实物或运行设备。"""

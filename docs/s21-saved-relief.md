@@ -53,3 +53,12 @@
 3. 若原网格数据变化且原声明仍匹配，先点「重算预览」。候选沿用原网格、闭框和阶段，仅供复核；另点「确认更新原工序」才按本次摘要更新来源，保留原工序 ID 和次序，仍不写盘。改参（包括改回原值）、工程或选区变化、关闭、隐藏、最小化和换命令均清除旧表、图、见证和未提交确认。
 
 桌面与专用 Commands／MCP 使用同一来源、分层和确认校验。S14 二维、既有 S22 播放、S23/ENG 和设备输出仍不接这个类型。当前离线复核不证明完整覆盖、真实去料、Windows 原生或实机验收。
+
+## 保存双刀离线复核配方
+
+1. 用 [S20 矩形双刀独立试算](s20-relief-process.md#矩形浮雕双刀独立试算)核对两道，另外调用 `cam_commit_relief_process_two_tools(grid_id, spec, document_id, expected_revision, plan_hash, request_id)`。必须使用当前同一网格、原声明及**完整 S20 组摘要**，不能用其中一相、另一工序、已存分页或重算确认摘要。两相重新全部通过才一次加入工程内存；同一创建请求和原摘要、原声明的重试只回读已存 ID，不改变启停、依赖或排序。
+2. 工序列表标为 `kind: "relief_process_two_tools"`、`review_only: true`、`machine_ready: false`。两相是一个离线复核项，沿用通用启停、排序、删除和撤销／重做。**仅存在该类记录才选工程格式 v17**，仍可同存 v11–v16 的草稿、已核方案、长圆和其他浮雕；删除最后一项后按剩余内容用原版本。普通工程「保存」或「另存为」才写盘。只存同一原网格 ID、同一毛坯及材质标签、完整的两套声明、原创建与依赖摘要及状态；不存轨迹、分层动作、计算后表面、后处理或设备权限。
+3. 重开后使用 `cam_read_relief_process_two_tools(operation_id, phase, document_id, expected_revision, offset=0, limit=50, plan_hash=null)`。有效且已启用时才按原网格和旧声明重算两相；任一相失败都没有局部页。每页最多 100 步，显式选择 `phase: "rough"|"finish"`。返回两相摘要以及所选相的动作，序号各相独立；续页使用本次 `offline_saved_relief_two_tool_review` 的 `plan_hash`，不混用 S20 试算摘要、其他工序或重开前的旧摘要。精相仍从原始料顶核对下切，不推断粗刀已去料。
+4. 原网格缺失、停用或存档依赖改变不能领取旧路径。若原网格仍在、原配方未被改写，可先调 `cam_refresh_relief_process_two_tools_preview(operation_id, phase, document_id, expected_revision, offset=0, limit=50, refresh_hash=null)`，按原配置试算完整候选并经 `refresh_hash` 继续翻阅；页属于 `offline_saved_relief_two_tool_refresh_review`，尚未更新。核对两相后另调 `cam_refresh_relief_process_two_tools_commit(operation_id, document_id, expected_revision, refresh_hash)`。仅通过完整同版本复算才重新绑定原网格来源；保留原 ID、排序、配置和创建请求。没有变化不增加工程修订；失败、过期、错类型或配方失配不更新，不自动写盘。
+
+本阶段只有专用 Commands／登记 MCP，旧桌面工序列表只作命名和状态标识。旧单刀保存、S14、旧 S22 播放、S23 预检和 S24 参考路径比较均不消费这个复核项。两相之间没有运动、物理转移、已去料信用或换刀指令，不是设备路径。
