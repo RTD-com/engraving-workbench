@@ -3,18 +3,23 @@
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from fractions import Fraction as F
+from hashlib import sha256
 from math import ceil, isfinite, isqrt
+from struct import Struct
 
 from . import cam, relief_finishing, relief_process
 from .document import WorkbenchError
-from .relief_job import SavedReliefSnapshot
+from .relief_job import L_SAVED_SCOPE, SavedReliefSnapshot
 
 SCOPE = "offline_saved_relief_point_playback"
+L_SCOPE = "offline_saved_relief_l_boundary_point_playback"
+L_DOMAIN = "outer_rectangle_minus_closed_corner"
 SCHEMA = 1
 MAX_POINTS = 4096
 MAX_POINT_TESTS = 600_000
 _MAX_LAYER_FRAMES = relief_process.MAX_LAYERS
 _ROOT_BITS = 48
+_SAMPLE_STATE = Struct("<dii")  # Work Z and first/last action; -2/-2 reserved for the closed cutout.
 type ExactXYZ = tuple[F, F, F]
 
 
@@ -46,12 +51,27 @@ class PointState:
         return self
 
     def report(self, index, x_axis, y_axis):
-        iy, ix = divmod(index, len(x_axis))
-        return {"index": index, "x_index": ix, "y_index": iy, "xy_mm": [float(x_axis[ix]), float(y_axis[iy])],
-                "z_mm": self.z_mm,
+        return {**_sample_position(index, x_axis, y_axis), "z_mm": self.z_mm,
                 "status": self.status,
                 "first_contact_action_index": self.first_contact_action_index,
                 "last_lowering_action_index": self.last_lowering_action_index}
+
+
+def _sample_position(index, x_axis, y_axis):
+    iy, ix = divmod(index, len(x_axis))
+    return {"index": index, "x_index": ix, "y_index": iy, "xy_mm": [float(x_axis[ix]), float(y_axis[iy])]}
+
+
+@dataclass(frozen=True, slots=True)
+class _ExcludedPoint:
+    """An addressable sampling slot with no initial or later stock state."""
+
+    def report(self, index, x_axis, y_axis):
+        return {**_sample_position(index, x_axis, y_axis), "z_mm": None, "status": "excluded_cutout",
+                "first_contact_action_index": None, "last_lowering_action_index": None}
+
+
+_EXCLUDED = _ExcludedPoint()
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,17 +82,28 @@ class Frame:
     layer_index: int | None
     first_action_index: int | None
     last_action_index: int | None
-    points: tuple[PointState, ...]
+    points: tuple[PointState | _ExcludedPoint, ...]
 
     def report(self):
-        lowered = sum(point.z_mm < 0 for point in self.points)
-        contact = sum(point.first_contact_action_index is not None for point in self.points)
+        return self._report(self.points)
+
+    def _report(self, evaluated):
+        lowered = sum(point.z_mm < 0 for point in evaluated)
+        contact = sum(point.first_contact_action_index is not None for point in evaluated)
         return {"frame_index": self.frame_index, "stage_id": self.stage_id, "stage_kind": self.stage_kind,
                 "layer_index": self.layer_index, "first_action_index": self.first_action_index,
                 "last_action_index": self.last_action_index,
                 "completed_action_count": 0 if self.last_action_index is None else self.last_action_index + 1,
-                "unreached_count": len(self.points) - contact, "contact_only_count": contact - lowered,
-                "lowered_count": lowered, "min_z_mm": min(point.z_mm for point in self.points)}
+                "unreached_count": len(evaluated) - contact, "contact_only_count": contact - lowered,
+                "lowered_count": lowered, "min_z_mm": min((point.z_mm for point in evaluated), default=None)}
+
+
+@dataclass(frozen=True, slots=True)
+class _MaskedFrame(Frame):
+    def report(self):
+        evaluated = tuple(p for p in self.points if p is not _EXCLUDED)
+        return self._report(evaluated) | {"evaluated_count": len(evaluated),
+                                         "excluded_count": len(self.points) - len(evaluated)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +148,22 @@ class PlaybackSnapshot(PlaybackFrames):
                 "safety_z_mm": params["safety_z_mm"], "model": "conservative_nominal_flat_end_point_samples",
                 "coverage_verified": False, "physical_verified": False, "frame_count": len(self.frames),
                 "sampling": self.sampling()}
+
+
+@dataclass(frozen=True, slots=True)
+class LPlaybackSnapshot(PlaybackSnapshot):
+    corner: tuple[float, float, float, float]
+    sample_state_sha256: str
+
+    def identity(self):
+        sampling = self.sampling()
+        masked = sum(point is _EXCLUDED for point in self.frames[0].points)
+        sampling.update(domain=L_DOMAIN, evaluated_point_count=sampling["point_count"] - masked,
+                        excluded_point_count=masked)
+        return PlaybackSnapshot.identity(self) | {"scope": L_SCOPE, "sampling": sampling,
+                                                  "source_scope": self.source.scope,
+                                                  "corner_cutout_work_mm": list(self.corner),
+                                                  "sample_state_sha256": self.sample_state_sha256}
 
 
 def parameters(spec, *, error_code="INVALID_RELIEF_PLAYBACK_SETUP"):
@@ -181,7 +228,7 @@ def _path_error(saved, stage, layer, index, raw, reason, *, code="INVALID_RELIEF
                          f" · 工件 XYZ {raw}：{reason}", location, reason)
 
 
-def _validate(saved: SavedReliefSnapshot, bounds, radius, bottom, safe) -> tuple[_Layer, ...]:
+def _validate(saved: SavedReliefSnapshot, bounds, radius, bottom, safe, *, closed_cutout=None) -> tuple[_Layer, ...]:
     """Check every finite segment, its actual work frame and routing before playback."""
     steps = saved.steps
     if not 1 <= len(steps) <= relief_process.MAX_STEPS:
@@ -252,6 +299,14 @@ def _validate(saved: SavedReliefSnapshot, bounds, radius, bottom, safe) -> tuple
                     active_row, cut = None, False
                 else:
                     reject("含不支持的动作；不能当作切削或空移。")
+                if closed_cutout is not None and kind in ("approach", "cut"):
+                    x, u = sorted((a[0], b[0]))
+                    # Approach is a stationary disk in XY. A straight cut's
+                    # entire disk sweep fits the same verified S19 rectangle.
+                    try:
+                        relief_finishing._l_swept_box((x, x), (u, u), (a[1], a[1]), radius, bounds, closed_cutout)
+                    except WorkbenchError:
+                        reject("完整入刀或切削扫掠不能进入或接触 L 工件的闭缺角或外边。")
                 previous = b
                 motions.append((kind, a, b))
             if active_row is not None or previous[2] != safe:
@@ -308,12 +363,12 @@ class _Raster:
     """Shared bounded point grid, contact evidence and frame production."""
     x_axis: tuple[F, ...]
     y_axis: tuple[F, ...]
-    states: list[PointState]
+    states: list[PointState | _ExcludedPoint]
     frames: list[Frame]
     checks: int = 0
 
     @classmethod
-    def create(cls, bounds, spacing):
+    def create(cls, bounds, spacing, *, closed_cutout=None):
         left, low, right, high = bounds
         sx, sy = map(F, spacing)
         # Small fixed reserve before converting the requested-grid centers to
@@ -324,8 +379,15 @@ class _Raster:
             raise WorkbenchError("RELIEF_PLAYBACK_LIMIT",
                                  f"离线播放最多采样 {MAX_POINTS} 点；请明确增大采样间距。")
         x_axis, y_axis = _centers(left, right, nx, sx), _centers(low, high, ny, sy)
-        states = [PointState()] * (nx * ny)
-        return cls(x_axis, y_axis, states, [Frame(0, None, None, None, None, None, tuple(states))])
+        original = PointState()
+        if closed_cutout is None:
+            states = [original] * (nx * ny)
+            frame_type = Frame
+        else:
+            a, b, c, d = closed_cutout
+            states = [_EXCLUDED if a <= x <= c and b <= y <= d else original for y in y_axis for x in x_axis]
+            frame_type = _MaskedFrame
+        return cls(x_axis, y_axis, states, [frame_type(0, None, None, None, None, None, tuple(states))])
 
     def sweep(self, box, radius, action_index, depth_at):
         xmin, ymin, xmax, ymax = box
@@ -338,19 +400,76 @@ class _Raster:
         for iy in ys:
             y = self.y_axis[iy]
             for ix in xs:
+                index = iy * nx + ix
+                point = self.states[index]
+                if point is _EXCLUDED:
+                    continue
                 depth = depth_at(self.x_axis[ix], y, rr)
                 if depth is None:
                     continue
-                index = iy * nx + ix
-                self.states[index] = self.states[index].after_contact(depth, action_index)
+                self.states[index] = point.after_contact(depth, action_index)
         return True
 
     def finish_layer(self, stage_id, stage_kind, layer_index, first, last):
-        self.frames.append(Frame(len(self.frames), stage_id, stage_kind, layer_index,
-                                 first, last, tuple(self.states)))
+        self.frames.append(type(self.frames[0])(len(self.frames), stage_id, stage_kind, layer_index,
+                                                first, last, tuple(self.states)))
 
 
 def build(saved: SavedReliefSnapshot, spacing: tuple[float, float]) -> PlaybackSnapshot:
+    if saved.scope == L_SAVED_SCOPE or saved.preview.source.scope == relief_finishing.L_SCOPE:
+        raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "原矩形浮雕播放不接收已存 L 工序。")
+    return _build(saved, spacing, use_l_boundary=False)
+
+
+def build_l(saved: SavedReliefSnapshot, spacing: tuple[float, float]) -> LPlaybackSnapshot:
+    if saved.scope != L_SAVED_SCOPE or saved.preview.source.scope != relief_finishing.L_SCOPE:
+        raise WorkbenchError("PREVIEW_MISMATCH", "L 工件播放必须来自明确已存的 L 形浮雕工序。")
+    return _build(saved, spacing, use_l_boundary=True)
+
+
+def _masked_state_digest(frames):
+    checksum = sha256()
+    for frame in frames:
+        for point in frame.points:
+            if point is _EXCLUDED:
+                checksum.update(_SAMPLE_STATE.pack(0., -2, -2))
+            else:
+                first, last = point.first_contact_action_index, point.last_lowering_action_index
+                checksum.update(_SAMPLE_STATE.pack(point.z_mm, -1 if first is None else first, -1 if last is None else last))
+    return checksum.hexdigest()
+
+
+def _validate_l_lineage(saved, layers, safe):
+    """Each layer must keep the original S19 strokes, not another path in the same L."""
+    source = saved.preview.source.steps
+    for group in layers:
+        stage, layer = group.stage, group.layer
+        start = layer.first_step_index
+
+        def reject(index, reason):
+            line = saved.steps[index].line
+            raise _path_error(saved, stage, layer.layer_index, index, (line.start_mm, line.end_mm), reason)
+
+        prefix = len(group.motions) - len(source)
+        if prefix not in (0, 1) or (prefix and (start == 0 or group.motions[0][0] != "connect")):
+            reject(start, "L 分层不符合原 S19 动作数，至多只能另有一条层间虚拟连接。")
+        floor = layer.floor_z_mm
+        if (stage.kind == "finish" and floor is not None
+                or stage.kind == "rough" and (type(floor) not in (int, float) or not isfinite(floor) or floor >= 0)):
+            reject(start, "L 分层的粗层或精层 Z 声明无效。")
+        for index, original in enumerate(source, start=start + prefix):
+            step = saved.steps[index].line
+            if ((step.motion, step.row_index, step.span_index) != (original.motion, original.row_index, original.span_index)
+                    or step.start_mm[:2] != original.start_mm[:2] or step.end_mm[:2] != original.end_mm[:2]):
+                reject(index, "L 分层动作不是同序原 S19 切段或连接的同一工件 XY。")
+            old = original.start_mm[2], original.end_mm[2]
+            expected = old if stage.kind == "finish" else tuple(
+                z if z == safe else max(floor, relief_finishing._up(F(z) + F(stage.allowance_mm))) for z in old)
+            if (step.start_mm[2], step.end_mm[2]) != expected:
+                reject(index, "L 分层的实际 Z 不等于原精加工高度或该粗层的保守余量。")
+
+
+def _build(saved, spacing, *, use_l_boundary):
     params = saved.preview.source.parameters
     try:
         if (params["tool"]["kind"] != "flat_end" or params["frame"]["z_zero"] != "stock_top"
@@ -364,8 +483,20 @@ def build(saved: SavedReliefSnapshot, spacing: tuple[float, float]) -> PlaybackS
         raise _path_error(saved, None, None, None, None, "已保存的刀具、工件坐标或边界不可解析。") from error
     if not (radius > 0 and bottom < 0 < safe and left < right and low < high):
         raise _path_error(saved, None, None, None, None, "工件边界、刀具、料顶/料底或虚拟安全 Z 无效。")
-    raster = _Raster.create((left, low, right, high), spacing)
-    layers = _validate(saved, (left, low, right, high), radius, bottom, safe)
+    domain = None
+    if use_l_boundary:
+        try:
+            corner = tuple(relief_finishing.corner_parameters(params, params["corner_cutout_work_mm"]))
+        except (KeyError, WorkbenchError) as error:
+            raise _path_error(saved, None, None, None, None, "L 工件的原缺角不可解析。") from error
+        domain = tuple(map(F, corner))
+    work = left, low, right, high
+    raster = _Raster.create(work, spacing, closed_cutout=domain)
+    layers = _validate(saved, work, radius, bottom, safe, closed_cutout=domain)
+    if use_l_boundary:
+        _validate_l_lineage(saved, layers, safe)
+        if saved.preview.plan_hash != relief_process.plan_identity(saved.preview.source, saved.preview.stages, saved.steps):
+            raise WorkbenchError("PREVIEW_MISMATCH", "真实 L 工序分层和动作已变化，不能生成部分播放结果。")
     for layer in layers:
         start = layer.layer.first_step_index
         for i, (kind, a, b) in enumerate(layer.motions, start=start):
@@ -379,7 +510,13 @@ def build(saved: SavedReliefSnapshot, spacing: tuple[float, float]) -> PlaybackS
         raster.finish_layer(layer.stage.stage_id, layer.stage.kind, layer.layer.layer_index,
                             start, start + layer.layer.step_count - 1)
     x_axis, y_axis, frames = raster.x_axis, raster.y_axis, raster.frames
-    digest = cam.canonical_digest({"schema": SCHEMA, "scope": SCOPE, "source_plan_hash": saved.plan_hash,
-                                   "spacing": spacing, "axes": [list(map(float, x_axis)), list(map(float, y_axis))],
-                                   "frames": [frame.report() for frame in frames]})
+    declaration = {"schema": SCHEMA, "scope": L_SCOPE if use_l_boundary else SCOPE, "source_plan_hash": saved.plan_hash,
+                   "spacing": spacing, "axes": [list(map(float, x_axis)), list(map(float, y_axis))],
+                   "frames": [frame.report() for frame in frames]}
+    if use_l_boundary:
+        checksum = _masked_state_digest(frames)
+        declaration.update(domain=L_DOMAIN, corner_cutout_work_mm=corner, sample_state_sha256=checksum)
+        return LPlaybackSnapshot(cam.canonical_digest(declaration), spacing, bounds, x_axis, y_axis,
+                                 tuple(frames), raster.checks, saved, corner, checksum)
+    digest = cam.canonical_digest(declaration)
     return PlaybackSnapshot(digest, spacing, bounds, x_axis, y_axis, tuple(frames), raster.checks, saved)

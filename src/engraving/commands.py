@@ -75,6 +75,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "cam_refresh_relief_process_l_boundary_preview", "cam_refresh_relief_process_l_boundary_commit",
     "inspect_eng_write_preflight", "read_eng_write_preflight_steps", "inspect_engraving_recipe_pair_eng_requirements",
     "inspect_relief_playback", "read_relief_playback_frame", "inspect_planar_playback", "read_planar_playback_frame",
+    "inspect_relief_playback_l_boundary", "read_relief_playback_l_boundary_frame",
     "inspect_planar_playback_cells", "inspect_planar_playback_cell_union",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
@@ -845,15 +846,62 @@ class Commands:
                                expected_revision: int) -> dict:
         return self._relief_playback_snapshot(operation_id, spec, document_id, expected_revision).summary()
 
+    def _relief_playback_l_boundary_snapshot(self, operation_id: str, spec: dict, document_id: str,
+                                             expected_revision: int) -> relief_playback.LPlaybackSnapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        spacing = relief_playback.parameters(spec)
+        _, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                expected_type=LReliefOperation)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "L 浮雕工序已过期；请重算预览并确认。")
+        saved = self._read_saved_relief_snapshot(operation_id, document_id, expected_revision,
+                                                expected_type=LReliefOperation)
+        if (not isinstance(saved, relief_job.SavedReliefSnapshot) or saved.scope != relief_job.L_SAVED_SCOPE
+                or saved.operation_id != operation_id or not isinstance(saved.preview, relief_process.ProcessSnapshot)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "L 播放必须来自同一已存 L 浮雕工序。")
+        source = saved.preview.source
+        params = info["parameters"]["setup"] | {"corner_cutout_work_mm": info["corner_cutout_work_mm"]}
+        _, stages = relief_process.parameters(info["parameters"])
+        if (not isinstance(source, relief_finishing.ReliefSnapshot) or source.scope != relief_finishing.L_SCOPE
+                or (source.document_id, source.revision, source.grid_id) != (document_id, expected_revision, grid.id)
+                or source.parameters != params or source.boundary_id != relief_finishing.boundary_identity(params)
+                or tuple(plan.stage for plan in saved.preview.stages) != stages
+                or saved.plan_hash != relief_job.saved_plan_identity(operation, saved.preview.plan_hash, saved.scope)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "L 播放的工件、网格、原缺角或已存动作来源不符。")
+        self._require_relief_l_view_plan(source, document_id, expected_revision)
+        playback = relief_playback.build_l(saved, spacing)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "L 浮雕样点计算期间工程已变化。")
+        if (not isinstance(playback, relief_playback.LPlaybackSnapshot) or playback.source is not saved
+                or playback.corner != operation.corner_cutout_work_mm or playback.spacing != spacing):
+            raise WorkbenchError("PREVIEW_MISMATCH", "L 浮雕样点模型不属于本次已存工序、原缺角和采样间距。")
+        return playback
+
+    def inspect_relief_playback_l_boundary(self, operation_id: str, spec: dict, document_id: str,
+                                           expected_revision: int) -> dict:
+        return self._relief_playback_l_boundary_snapshot(operation_id, spec, document_id, expected_revision).summary()
+
     def read_relief_playback_frame(self, operation_id: str, spec: dict, frame_index: int, playback_hash: str,
                                   document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50) -> dict:
+        return self._page_relief_playback(self._relief_playback_snapshot, operation_id, spec, frame_index, playback_hash,
+                                          document_id, expected_revision, offset, limit)
+
+    def read_relief_playback_l_boundary_frame(self, operation_id: str, spec: dict, frame_index: int, playback_hash: str,
+                                              document_id: str, expected_revision: int, *, offset: int = 0,
+                                              limit: int = 50) -> dict:
+        return self._page_relief_playback(self._relief_playback_l_boundary_snapshot, operation_id, spec, frame_index,
+                                          playback_hash, document_id, expected_revision, offset, limit)
+
+    def _page_relief_playback(self, solve, operation_id, spec, frame_index, playback_hash,
+                              document_id, expected_revision, offset, limit):
         self._write_guard(document_id, expected_revision)
         if (type(frame_index) is not int or not 0 <= frame_index <= relief_process.MAX_LAYERS
                 or type(offset) is not int or not 0 <= offset <= relief_playback.MAX_POINTS
                 or type(limit) is not int or not 1 <= limit <= 100):
             raise WorkbenchError("INVALID_ARGUMENT", "请指定有效的浮雕播放帧、分页偏移和每页点数（1 至 100）。")
         self._require_relief_hash(playback_hash)
-        snapshot = self._relief_playback_snapshot(operation_id, spec, document_id, expected_revision)
+        snapshot = solve(operation_id, spec, document_id, expected_revision)
         if snapshot.playback_hash != playback_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "工序、工程版本或采样设置已变化，请重新读取播放摘要。")
         if frame_index >= len(snapshot.frames) or offset > len(snapshot.frames[frame_index].points):

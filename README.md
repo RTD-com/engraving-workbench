@@ -140,7 +140,7 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 [S21：工程内离线配方草稿](docs/s21-project-recipe-pair-draft.md)可用 Commands/MCP 明确存入、替换或移除一份具名的两道预设。桌面可从「加工 → 两道离线配方复核… → 工程配方草稿」[读取、存入或确认替换／移除](docs/s21-project-recipe-pair-draft.md#在原两道配方窗口使用)。只保存设置与原对象指纹，不增加加工工序、不自动写盘；重开后明确重绑并载入，再另行核对与试算。
 
-[S22：已存浮雕的逐层样点复核](docs/s22-relief-playback.md)可在「加工 → 浮雕分层播放…」按明确毫米间距播放、跳层及定位样点对应动作；Commands/MCP 共用同一帧数据。不代表连续覆盖、实物去料或设备安全。
+[S22：已存浮雕的逐层样点复核](docs/s22-relief-playback.md)可在「加工 → 浮雕分层播放…」按明确毫米间距查看已存矩形工序；Commands/MCP 共用同一帧。另用[专用 L 形工序样点入口](docs/s22-relief-playback.md#已存-l-形浮雕的明确样点)复核已存 L 形工序，闭缺角全部不评估。不代表连续覆盖、实物去料或设备安全。
 
 [S22：已存二维工序的逐层样点复核](docs/s22-planar-playback.md)可在「加工 → 二维工序分层播放…」按层播放和定位样点，回查直线或带方向圆弧的真实工件坐标；Commands/MCP 共用同一 S13/S14 快照。只评估名义离散样点，不支持钻孔、设备或原版验证。
 

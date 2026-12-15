@@ -716,6 +716,25 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision)
 
     @server.strict_tool
+    def inspect_relief_playback_l_boundary(
+        operation_id: StrictStr, spec: dict[str, Any], document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只读已存 L 形浮雕的名义样点逐层复核；闭缺角无料面值，不运行设备。"""
+        return call("inspect_relief_playback_l_boundary", operation_id=operation_id, spec=spec,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_relief_playback_l_boundary_frame(
+        operation_id: StrictStr, spec: dict[str, Any], frame_index: NonNegativeInt, playback_hash: StrictStr,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """按已存 L 形播放摘要分页，只读同一工序的当前层样点与未评估缺角。"""
+        return call("read_relief_playback_l_boundary_frame", operation_id=operation_id, spec=spec,
+                    frame_index=frame_index, playback_hash=playback_hash, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit)
+
+    @server.strict_tool
     def read_relief_playback_frame(
         operation_id: StrictStr, spec: dict[str, Any], frame_index: NonNegativeInt, playback_hash: StrictStr,
         document_id: StrictStr, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
