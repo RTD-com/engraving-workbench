@@ -7,19 +7,22 @@ from hashlib import sha256
 from math import ceil, isfinite, isqrt
 from struct import Struct
 
-from . import cam, relief_finishing, relief_process
+from . import cam, relief_finishing, relief_keepout, relief_process
 from .document import WorkbenchError
-from .relief_job import L_SAVED_SCOPE, SavedReliefSnapshot
+from .relief_job import KEEP_OUT_SAVED_SCOPE, L_SAVED_SCOPE, SAVED_SCOPE, SavedReliefSnapshot
 
 SCOPE = "offline_saved_relief_point_playback"
 L_SCOPE = "offline_saved_relief_l_boundary_point_playback"
 L_DOMAIN = "outer_rectangle_minus_closed_corner"
+KEEP_OUT_SCOPE = "offline_saved_relief_rectangular_keepout_point_playback"
+KEEP_OUT_DOMAIN = "outer_rectangle_minus_closed_keepout"
+MAX_KEEP_OUT_POINTS = 64
 SCHEMA = 1
 MAX_POINTS = 4096
 MAX_POINT_TESTS = 600_000
 _MAX_LAYER_FRAMES = relief_process.MAX_LAYERS
 _ROOT_BITS = 48
-_SAMPLE_STATE = Struct("<dii")  # Work Z and first/last action; -2/-2 reserved for the closed cutout.
+_SAMPLE_STATE = Struct("<dii")  # Work Z and first/last action; -2/-2 reserved for an excluded point.
 type ExactXYZ = tuple[F, F, F]
 
 
@@ -66,12 +69,15 @@ def _sample_position(index, x_axis, y_axis):
 class _ExcludedPoint:
     """An addressable sampling slot with no initial or later stock state."""
 
+    status: str
+
     def report(self, index, x_axis, y_axis):
-        return {**_sample_position(index, x_axis, y_axis), "z_mm": None, "status": "excluded_cutout",
+        return {**_sample_position(index, x_axis, y_axis), "z_mm": None, "status": self.status,
                 "first_contact_action_index": None, "last_lowering_action_index": None}
 
 
-_EXCLUDED = _ExcludedPoint()
+_EXCLUDED = _ExcludedPoint("excluded_cutout")
+_KEEPOUT_EXCLUDED = _ExcludedPoint("excluded_keepout")
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +107,7 @@ class Frame:
 @dataclass(frozen=True, slots=True)
 class _MaskedFrame(Frame):
     def report(self):
-        evaluated = tuple(p for p in self.points if p is not _EXCLUDED)
+        evaluated = tuple(p for p in self.points if isinstance(p, PointState))
         return self._report(evaluated) | {"evaluated_count": len(evaluated),
                                          "excluded_count": len(self.points) - len(evaluated)}
 
@@ -164,6 +170,61 @@ class LPlaybackSnapshot(PlaybackSnapshot):
                                                   "source_scope": self.source.scope,
                                                   "corner_cutout_work_mm": list(self.corner),
                                                   "sample_state_sha256": self.sample_state_sha256}
+
+
+@dataclass(frozen=True, slots=True)
+class KeepoutPlaybackSnapshot:
+    playback_hash: str
+    source: SavedReliefSnapshot
+    points_work_mm: tuple[tuple[float, float], ...]
+    keepout: tuple[float, float, float, float]
+    frames: tuple[_MaskedFrame, ...]
+    source_action_indices: tuple[int | None, ...]
+    sample_state_sha256: str
+    candidate_checks: int
+
+    def identity(self):
+        source = self.source.preview.source
+        excluded = sum(point is _KEEPOUT_EXCLUDED for point in self.frames[0].points)
+        return {"schema_version": SCHEMA, "scope": KEEP_OUT_SCOPE, "units": "mm",
+                "document_id": source.document_id, "revision": source.revision,
+                "operation_id": self.source.operation_id, "grid_id": source.grid_id, "boundary_id": source.boundary_id,
+                "source_scope": self.source.scope, "source_plan_hash": self.source.plan_hash,
+                "preview_plan_hash": self.source.preview.plan_hash, "source_s19_plan_hash": source.plan_hash,
+                "playback_hash": self.playback_hash, "sample_state_sha256": self.sample_state_sha256,
+                "tool": source.parameters["tool"], "work_frame": source.parameters["frame"],
+                "stock_thickness_mm": source.parameters["stock_thickness_mm"],
+                "safety_z_mm": source.parameters["safety_z_mm"], "keepout_work_mm": list(self.keepout),
+                "sampling": {"domain": KEEP_OUT_DOMAIN, "bounds_work_mm": source.parameters["bounds_work_mm"],
+                             "points_work_mm": [list(point) for point in self.points_work_mm],
+                             "point_count": len(self.points_work_mm), "excluded_point_count": excluded,
+                             "evaluated_point_count": len(self.points_work_mm) - excluded},
+                "model": "conservative_nominal_flat_end_point_samples", "frame_count": len(self.frames),
+                "coverage_verified": False, "physical_verified": False, "machine_ready": False, "writes_files": False}
+
+    def summary(self):
+        return self.identity() | {"frames": [frame.report() for frame in self.frames],
+                                  "candidate_checks": self.candidate_checks}
+
+    def page(self, frame_index, offset, limit):
+        frame = self.frames[frame_index]
+        end = offset + limit
+        samples, cited = [], set()
+        for i, point in enumerate(frame.points[offset:end], offset):
+            if point is _KEEPOUT_EXCLUDED:
+                status, z, first, last = point.status, None, None, None
+            else:
+                status, z = point.status, point.z_mm
+                first, last = point.first_contact_action_index, point.last_lowering_action_index
+                cited.update(index for index in (first, last) if index is not None)
+            samples.append({"index": i, "xy_mm": list(self.points_work_mm[i]), "z_mm": z, "status": status,
+                            "first_contact_action_index": first, "last_lowering_action_index": last})
+        finishing = self.source.preview.source
+        actions = [self.source.steps[index].report(index, finishing.grid_id, finishing.boundary_id)
+                   | {"source_s19_action_index": self.source_action_indices[index]} for index in sorted(cited)]
+        return self.identity() | {"frame": frame.report(), "offset": offset,
+                                  "next_offset": end if end < len(frame.points) else None,
+                                  "samples": samples, "cited_actions": actions}
 
 
 def _closed_cutout_mask(x_axis, y_axis, closed_cutout):
@@ -233,7 +294,8 @@ def _path_error(saved, stage, layer, index, raw, reason, *, code="INVALID_RELIEF
                          f" · 工件 XYZ {raw}：{reason}", location, reason)
 
 
-def _validate(saved: SavedReliefSnapshot, bounds, radius, bottom, safe, *, closed_cutout=None) -> tuple[_Layer, ...]:
+def _validate(saved: SavedReliefSnapshot, bounds, radius, bottom, safe, *,
+              closed_cutout=None, closed_keepout=None) -> tuple[_Layer, ...]:
     """Check every finite segment, its actual work frame and routing before playback."""
     steps = saved.steps
     if not 1 <= len(steps) <= relief_process.MAX_STEPS:
@@ -312,6 +374,12 @@ def _validate(saved: SavedReliefSnapshot, bounds, radius, bottom, safe, *, close
                         relief_finishing._l_swept_box((x, x), (u, u), (a[1], a[1]), radius, bounds, closed_cutout)
                     except WorkbenchError:
                         reject("完整入刀或切削扫掠不能进入或接触 L 工件的闭缺角或外边。")
+                if closed_keepout is not None and kind in ("approach", "cut"):
+                    x, u = sorted((a[0], b[0]))
+                    try:
+                        relief_keepout._sweep((x, x), (u, u), (a[1], a[1]), radius, bounds, closed_keepout)
+                    except WorkbenchError:
+                        reject("完整入刀或切削扫掠不能进入或接触原闭保留框或外边。")
                 previous = b
                 motions.append((kind, a, b))
             if active_row is not None or previous[2] != safe:
@@ -420,8 +488,8 @@ class _Raster:
 
 
 def build(saved: SavedReliefSnapshot, spacing: tuple[float, float]) -> PlaybackSnapshot:
-    if saved.scope == L_SAVED_SCOPE or saved.preview.source.scope == relief_finishing.L_SCOPE:
-        raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "原矩形浮雕播放不接收已存 L 工序。")
+    if saved.scope != SAVED_SCOPE or saved.preview.source.scope != relief_finishing.SCOPE:
+        raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "原矩形浮雕播放只接收已存的未分区矩形工序。")
     return _build(saved, spacing, use_l_boundary=False)
 
 
@@ -435,7 +503,7 @@ def _masked_state_digest(frames):
     checksum = sha256()
     for frame in frames:
         for point in frame.points:
-            if point is _EXCLUDED:
+            if isinstance(point, _ExcludedPoint):
                 checksum.update(_SAMPLE_STATE.pack(0., -2, -2))
             else:
                 first, last = point.first_contact_action_index, point.last_lowering_action_index
@@ -525,7 +593,7 @@ def _validate_l_lineage(saved, layers, safe):
                 reject(index, "L 分层的实际 Z 不等于原精加工高度或该粗层的保守余量。")
 
 
-def _build(saved, spacing, *, use_l_boundary):
+def _stock(saved):
     params = saved.preview.source.parameters
     try:
         if (params["tool"]["kind"] != "flat_end" or params["frame"]["z_zero"] != "stock_top"
@@ -539,6 +607,12 @@ def _build(saved, spacing, *, use_l_boundary):
         raise _path_error(saved, None, None, None, None, "已保存的刀具、工件坐标或边界不可解析。") from error
     if not (radius > 0 and bottom < 0 < safe and left < right and low < high):
         raise _path_error(saved, None, None, None, None, "工件边界、刀具、料顶/料底或虚拟安全 Z 无效。")
+    return bounds, (left, low, right, high), radius, bottom, safe
+
+
+def _build(saved, spacing, *, use_l_boundary):
+    bounds, work, radius, bottom, safe = _stock(saved)
+    params = saved.preview.source.parameters
     domain = None
     if use_l_boundary:
         try:
@@ -546,7 +620,6 @@ def _build(saved, spacing, *, use_l_boundary):
         except (KeyError, WorkbenchError) as error:
             raise _path_error(saved, None, None, None, None, "L 工件的原缺角不可解析。") from error
         domain = tuple(map(F, corner))
-    work = left, low, right, high
     raster = _Raster.create(work, spacing, closed_cutout=domain)
     layers = _validate(saved, work, radius, bottom, safe, closed_cutout=domain)
     if use_l_boundary:
@@ -572,3 +645,60 @@ def _build(saved, spacing, *, use_l_boundary):
         return LPlaybackSnapshot(digest, spacing, bounds, x_axis, y_axis, tuple(frames), raster.checks, saved, corner, checksum)
     digest = _playback_identity(saved, spacing, x_axis, y_axis, frames)
     return PlaybackSnapshot(digest, spacing, bounds, x_axis, y_axis, tuple(frames), raster.checks, saved)
+
+
+def keepout_point_domain(points, bounds):
+    """Check the literal evaluation domain before any path generation."""
+    left, low, right, high = map(F, bounds)
+    positions = tuple((F(x), F(y)) for x, y in points)
+    for index, (x, y) in enumerate(positions):
+        if not left <= x <= right or not low <= y <= high:
+            raise WorkbenchError("INVALID_ARGUMENT", f"第 {index+1} 个样点在声明的工件外矩形之外。")
+    return positions
+
+
+def build_keepout(saved: SavedReliefSnapshot, points: tuple[tuple[float, float], ...]) -> KeepoutPlaybackSnapshot:
+    """Evaluate just the caller's explicit positions after the entire v16 path passes."""
+    source = saved.preview.source
+    if saved.scope != KEEP_OUT_SAVED_SCOPE or source.scope != relief_finishing.KEEP_OUT_SCOPE:
+        raise WorkbenchError("PREVIEW_MISMATCH", "保留框播放必须来自明确已存的同类浮雕工序。")
+    _, work, radius, bottom, safe = _stock(saved)
+    params = source.parameters
+    keepout = tuple(relief_keepout.parameters(params, params.get("keepout_work_mm")))
+    a, b, c, d = inner = tuple(map(F, keepout))
+    evaluated = []
+    states = []
+    for index, (x, y) in enumerate(keepout_point_domain(points, work)):
+        if a <= x <= c and b <= y <= d:
+            states.append(_KEEPOUT_EXCLUDED)
+        else:
+            evaluated.append((index, x, y))
+            states.append(PointState())
+    layers = _validate(saved, work, radius, bottom, safe, closed_keepout=inner)
+    layout = relief_process.keepout_layer_layout(saved.preview)
+    if saved.preview.plan_hash != relief_process.plan_identity(source, saved.preview.stages, saved.steps):
+        raise WorkbenchError("PREVIEW_MISMATCH", "保留框真实分层与其冻结摘要不匹配。")
+    checks = len(evaluated) * sum(kind in ("approach", "cut") for layer in layers for kind, _, _ in layer.motions)
+    if checks > MAX_POINT_TESTS:
+        raise WorkbenchError("RELIEF_PLAYBACK_LIMIT", "明确样点与真实切段的工作量超限，请减少样点。")
+    frames = [_MaskedFrame(0, None, None, None, None, None, tuple(states))]
+    references = []
+    rr = radius * radius
+    for group in layers:
+        start = group.layer.first_step_index
+        _, _, lead = layout[start]
+        references.extend((None if index < lead else index - lead) for index in range(len(group.motions)))
+        for index, (kind, start_xyz, end_xyz) in enumerate(group.motions, start):
+            if kind in ("approach", "cut"):
+                for slot, x, y in evaluated:
+                    depth = _covered_depth(kind, start_xyz, end_xyz, x, y, rr)
+                    if depth is not None:
+                        states[slot] = states[slot].after_contact(depth, index)
+        frames.append(_MaskedFrame(len(frames), group.stage.stage_id, group.stage.kind, group.layer.layer_index,
+                                   start, start + group.layer.step_count - 1, tuple(states)))
+    checksum = _masked_state_digest(frames)
+    digest = cam.canonical_digest({"schema": SCHEMA, "scope": KEEP_OUT_SCOPE, "domain": KEEP_OUT_DOMAIN,
+                                   "source_plan_hash": saved.plan_hash, "keepout_work_mm": keepout,
+                                   "points_work_mm": points, "frames": [frame.report() for frame in frames],
+                                   "source_s19_indices": references, "sample_state_sha256": checksum})
+    return KeepoutPlaybackSnapshot(digest, saved, points, keepout, tuple(frames), tuple(references), checksum, checks)

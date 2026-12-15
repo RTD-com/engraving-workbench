@@ -34,3 +34,10 @@
 2. 先在原外矩形按原规则生成实际可表示的等分中心，槽号仍按从低 Y 到高 Y、行内从低 X 到高 X 排列。域取**外矩形除去整个闭缺角**，实数比较使用实际发布的工件 XY；恰好位于缺角内边上的采样槽也保守排除，不用容差把它移到另一侧。排除槽保留位置和索引，所有帧报 `status: "excluded_cutout"`、`z_mm: null` 与两个动作索引均为 null。它不是料顶、未切点或已扫到点，不参与最小深度；若粗间距使所有中心都在闭缺角，最小深度也为 null。
 3. `sampling.point_count` 包含所有槽，包括 `excluded_point_count`；另列 `evaluated_point_count` 和每帧的 `excluded_count`、`evaluated_count`。仅有效样点可用圆盘全段、连续变 Z 规则降低其名义高度并引用真实动作。回读原 S19 同序有限 XY、实际粗精 Z 及闭缺角全扫掠，虚拟连接与抬刀不参与降低。整次验证原工序和动作尾部后才建立任何可读取帧；预算计所有槽及候选检查，按原上限。
 4. `playback_hash` 另绑定名义样点实现的每帧实际高度和原动作证据，`sample_state_sha256` 用来区分该逐帧状态，不代表真实毛坯或连续覆盖。没有隐含路径、未评估域插值、写文件、机床操作或放行。原矩形播放与旧摘要不变。
+
+## 已存矩形保留框的明确工件 XY 样点
+
+1. 确认当前[已存且启用的矩形保留框浮雕工序](s21-saved-relief.md#明确存入矩形保留框浮雕配方)，调用 `inspect_relief_playback_rectangular_keepout(operation_id, spec, document_id, expected_revision)`。本入口只接受 `spec: {"points_work_mm": [[x, y], ...]}`。明确提供 **1–64 个互不重复、有限、可表示的工件毫米坐标**，按输入顺序编号；不自动布点，也不重新填写网格、保留框、原点或刀具。毛坯外的点整次拒绝。实际表示的原外边可采样，但闭保留框内及边界（含角）一律为 `excluded_keepout`，无名义 Z、接触或降低动作。不用容差移动样点；框外的相邻可表示点属于评估域，但不一定会被切削扫到。
+2. 摘要的范围为 `offline_saved_relief_rectangular_keepout_point_playback`。报告保留原工序、网格、`work_frame`、闭框和已存复核／S20／S19 摘要。用同一版本、工序、原样点列表和本次 `playback_hash` 调用 `read_relief_playback_rectangular_keepout_frame(operation_id, spec, frame_index, playback_hash, document_id, expected_revision, offset=0, limit=50)`，每页至多 100 项。帧 0 是样点名义原料状态，随后每个已启用的实际粗／精层各有一帧。排除点不计入未扫到数，也不参与最小深度；全部排除时最小深度为 null。
+3. 只有真正通过校验的入刀或有限切段才可能给出名义接触或降低。沿用同一个连续圆盘和变 Z 的保守计算；虚拟横移和抬刀即使经过点上方也不计。页内 `cited_actions` 按原动作编号列出本页接触或降低引用的去重 S20 动作，给其实际工件 XYZ、所属阶段和层、对应 `source_s19_action_index`。编号从 0 开始；早于本帧的动作可仍是累计状态的证据。
+4. 先核全路径及末段、原网格、边界、真实阶段、实际动作和输入范围，再返回任何结果（含第 0 帧或全排除）。停用、缺失、过期、错序、坏层或超工作量都不返回部分结果。逐帧状态摘要包括真实接触和降低证据。未请求的点不评估；不做连续覆盖、实料去除、设备安全或机床验证，不写盘、不输出，原矩形／L 播放和 S23 阻断保持不变。本项只新增 Commands／登记 MCP，无桌面入口。

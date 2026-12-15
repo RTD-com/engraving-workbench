@@ -80,6 +80,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_eng_write_preflight", "read_eng_write_preflight_steps", "inspect_engraving_recipe_pair_eng_requirements",
     "inspect_relief_playback", "read_relief_playback_frame", "inspect_planar_playback", "read_planar_playback_frame",
     "inspect_relief_playback_l_boundary", "read_relief_playback_l_boundary_frame",
+    "inspect_relief_playback_rectangular_keepout", "read_relief_playback_rectangular_keepout_frame",
     "inspect_planar_playback_cells", "inspect_planar_playback_cell_union",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
@@ -1113,6 +1114,51 @@ class Commands:
                                            expected_revision: int) -> dict:
         return self._relief_playback_l_boundary_snapshot(operation_id, spec, document_id, expected_revision).summary()
 
+    def _relief_playback_keepout_snapshot(self, operation_id: str, spec: dict, document_id: str,
+                                          expected_revision: int) -> relief_playback.KeepoutPlaybackSnapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if type(spec) is not dict or spec.keys() != {"points_work_mm"}:
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确声明唯一的工件样点参数 points_work_mm。")
+        points = planar_playback.probe_coordinates(spec["points_work_mm"],
+                                                    max_count=relief_playback.MAX_KEEP_OUT_POINTS, exact=True)
+        _, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=KeepoutReliefOperation)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "保留框浮雕工序已过期；请按原声明重算并明确确认。")
+        setup, stages = relief_process.parameters(info["parameters"])
+        relief_playback.keepout_point_domain(points, setup["bounds_work_mm"])
+        saved = self._read_saved_relief_snapshot(operation_id, document_id, expected_revision,
+                                                 expected_type=KeepoutReliefOperation)
+        if (not isinstance(saved, relief_job.SavedReliefSnapshot) or saved.scope != relief_job.KEEP_OUT_SAVED_SCOPE
+                or saved.operation_id != operation.id or not isinstance(saved.preview, relief_process.ProcessSnapshot)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "保留框播放必须来自同一已存保留框工序。")
+        source = saved.preview.source
+        declared = setup | {"keepout_work_mm": list(operation.keepout_work_mm)}
+        if (not isinstance(source, relief_finishing.ReliefSnapshot) or source.scope != relief_finishing.KEEP_OUT_SCOPE
+                or (source.document_id, source.revision, source.grid_id) != (document_id, expected_revision, grid.id)
+                or source.parameters != declared or source.boundary_id != relief_finishing.boundary_identity(declared)
+                or tuple(plan.stage for plan in saved.preview.stages) != stages
+                or saved.plan_hash != relief_job.saved_plan_identity(operation, saved.preview.plan_hash, saved.scope)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "保留框播放的网格、原声明、阶段或已存来源不符。")
+        self._require_relief_keepout_view_plan(source, document_id, expected_revision)
+        snapshot = relief_playback.build_keepout(saved, points)
+        if (not isinstance(snapshot, relief_playback.KeepoutPlaybackSnapshot) or snapshot.source is not saved
+                or snapshot.keepout != operation.keepout_work_mm or snapshot.points_work_mm != points):
+            raise WorkbenchError("PREVIEW_MISMATCH", "保留框名义样点不属于本次已存工序或明确坐标。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "保留框名义样点计算期间工程已变化。")
+        return snapshot
+
+    def inspect_relief_playback_rectangular_keepout(self, operation_id: str, spec: dict, document_id: str,
+                                                    expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        summary = self._relief_playback_keepout_snapshot(operation_id, spec, document_id, expected_revision).summary()
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "保留框名义样点摘要期间工程已变化。")
+        return summary
+
     def read_relief_playback_frame(self, operation_id: str, spec: dict, frame_index: int, playback_hash: str,
                                   document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50) -> dict:
         return self._page_relief_playback(self._relief_playback_snapshot, operation_id, spec, frame_index, playback_hash,
@@ -1124,9 +1170,17 @@ class Commands:
         return self._page_relief_playback(self._relief_playback_l_boundary_snapshot, operation_id, spec, frame_index,
                                           playback_hash, document_id, expected_revision, offset, limit)
 
+    def read_relief_playback_rectangular_keepout_frame(
+            self, operation_id: str, spec: dict, frame_index: int, playback_hash: str, document_id: str,
+            expected_revision: int, *, offset: int = 0, limit: int = 50) -> dict:
+        return self._page_relief_playback(self._relief_playback_keepout_snapshot, operation_id, spec, frame_index,
+                                          playback_hash, document_id, expected_revision, offset, limit,
+                                          check_projection=True)
+
     def _page_relief_playback(self, solve, operation_id, spec, frame_index, playback_hash,
-                              document_id, expected_revision, offset, limit):
-        self._write_guard(document_id, expected_revision)
+                              document_id, expected_revision, offset, limit, *, check_projection=False):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing if check_projection else None
         if (type(frame_index) is not int or not 0 <= frame_index <= relief_process.MAX_LAYERS
                 or type(offset) is not int or not 0 <= offset <= relief_playback.MAX_POINTS
                 or type(limit) is not int or not 1 <= limit <= 100):
@@ -1137,7 +1191,11 @@ class Commands:
             raise WorkbenchError("PREVIEW_MISMATCH", "工序、工程版本或采样设置已变化，请重新读取播放摘要。")
         if frame_index >= len(snapshot.frames) or offset > len(snapshot.frames[frame_index].points):
             raise WorkbenchError("INVALID_ARGUMENT", "帧序号或点偏移超出此播放模型。")
-        return snapshot.page(frame_index, offset, limit)
+        page = snapshot.page(frame_index, offset, limit)
+        if check_projection and (self._write_guard(document_id, expected_revision) is not doc
+                                 or doc.drawing is not drawing):
+            raise WorkbenchError("STALE_DOCUMENT", "保留框名义样点分页期间工程已变化。")
+        return page
 
     def _saved_planar_playback_source(self, operation_id: str, document_id: str,
                                       expected_revision: int) -> planar_playback.Source:
