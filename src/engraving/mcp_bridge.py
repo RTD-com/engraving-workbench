@@ -145,10 +145,19 @@ class EngravingTrialPairMixedIslandsInput(EngravingPairTwoRectanglesInput):
     kind: Literal["mixed_rectangular_l_islands_pocket"]
 
 
+class EngravingTrialPairSplitConvexInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["split_convex_line_pocket"]
+    edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=3, max_length=16)]
+    region_hash: ProjectRecipeDigest
+    recipe: dict[str, Any]
+    recipe_hash: ProjectRecipeDigest
+
+
 type EngravingTrialPairOperationInput = Annotated[
     EngravingPairOnLineInput | EngravingPairRectangleInput | EngravingPairTwoRectanglesInput | EngravingPairOrthogonalLInput
     | EngravingPairOrthogonalUInput | EngravingPairOrthogonalLPerimeterInput
-    | EngravingPairOrthogonalLPerimeterTwoRectanglesInput | EngravingTrialPairMixedIslandsInput,
+    | EngravingPairOrthogonalLPerimeterTwoRectanglesInput | EngravingTrialPairMixedIslandsInput | EngravingTrialPairSplitConvexInput,
     Field(discriminator="kind"),
 ]
 
@@ -213,8 +222,15 @@ class EngravingPairTwoRectanglesDraft(BaseModel):
     recipe: dict[str, Any]
 
 
+class EngravingPairSplitConvexDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["split_convex_line_pocket"]
+    edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=3, max_length=16)]
+    recipe: dict[str, Any]
+
+
 type EngravingPairDraftInput = Annotated[
-    EngravingPairOnLineDraft | EngravingPairSingleIslandDraft | EngravingPairTwoRectanglesDraft,
+    EngravingPairOnLineDraft | EngravingPairSingleIslandDraft | EngravingPairTwoRectanglesDraft | EngravingPairSplitConvexDraft,
     Field(discriminator="kind"),
 ]
 

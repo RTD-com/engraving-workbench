@@ -4460,15 +4460,21 @@ class Commands:
         return self._package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview)
 
     @staticmethod
-    def _package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview,
-                                 *, binding=None, native_steps=None):
-        request_id = cam.canonical_digest({
+    def _design_toolpath_request_id(doc, geometry_hash, parameters, declaration, intent, source_kind, binding):
+        return cam.canonical_digest({
             "scope": "offline_design_toolpath_preview_v1", "document_id": doc.id, "revision": doc.revision,
-            "geometry_hash": cam.geometry_fingerprint(entities), "parameters": parameters,
+            "geometry_hash": geometry_hash, "parameters": parameters,
             "machining_setup": declaration, "intent": intent,
             **({"source_kind": source_kind} if source_kind != "computed_offline_preview" else {}),
             **({"binding": binding} if binding is not None else {}),
         })
+
+    @staticmethod
+    def _package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview,
+                                 *, binding=None, native_steps=None):
+        request_id = Commands._design_toolpath_request_id(
+            doc, cam.geometry_fingerprint(entities), parameters, declaration, intent, source_kind, binding,
+        )
         operation_id = f"preview:{request_id}"
         model = (toolpath_preview.from_previews(((operation_id, entity_ids, declaration, preview),), source_kind=source_kind)
                  if native_steps is None else toolpath_preview.from_native_steps(
@@ -4846,7 +4852,7 @@ class Commands:
         drawing = doc.drawing
         if type(assignments) is not list:
             raise WorkbenchError("INVALID_ARGUMENT", "两道配方须明确给出当前图纸的角色列表。")
-        self._check_engraving_recipe_pair_requests(operations, prepare=True, allow_mixed=True)
+        self._check_engraving_recipe_pair_requests(operations, prepare=True, allow_mixed=True, allow_split_convex=True)
         # Retain one detached JSON copy through both existing read-only reviews.
         declaration = json.loads(self._engraving_recipe_pair_handoff_json(
             {"assignments": assignments, "operations": operations},
@@ -4871,6 +4877,11 @@ class Commands:
             try:
                 if kind == "on_line":
                     review = self.inspect_engraving_recipe(**context, recipe=recipe)
+                elif kind == engraving_recipe.SPLIT_CONVEX_PAIR_KIND:
+                    review, _, _ = engraving_recipe.review_split_convex_region(
+                        doc, assignments, intent["draft_hash"], request["edges"], recipe,
+                    )
+                    updated["region_hash"] = review["region_hash"]
                 else:
                     pocket_id, island_ids = self._engraving_recipe_pair_region_ids(request)
                     region = self.inspect_engraving_region(
@@ -4915,7 +4926,7 @@ class Commands:
                 raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "两道工序不能共用源对象，不返回交接。")
             status = "ready_for_preview"
             handoff = context | {"operations": prepared}
-            self._check_engraving_recipe_pair_requests(prepared, allow_mixed=True)
+            self._check_engraving_recipe_pair_requests(prepared, allow_mixed=True, allow_split_convex=True)
             handoff_json = self._engraving_recipe_pair_handoff_json(handoff)
         else:
             status = "blocked" if any(row["status"] == "blocked" for row in rows) else "incomplete"
@@ -5630,14 +5641,62 @@ class Commands:
                 or report.get("machine_ready") is not False):
             raise WorkbenchError("INVALID_TOOLPATH", "未取得两条原臂和两原矩形岛各自两侧、有序 ID 的可靠切线证据。")
 
+    def _split_convex_pair_lane(self, doc, assignments, draft_hash, request, document_id, expected_revision):
+        """Reuse the admitted S18 calculation and verify its exact original-edge binding."""
+        edges = request["edges"]
+        review, spec, setup = engraving_recipe.review_split_convex_region(
+            doc, assignments, draft_hash, edges, request["recipe"], region_hash=request["region_hash"],
+        )
+        if request["recipe_hash"] != review["recipe_hash"]:
+            raise WorkbenchError("STALE_ENGRAVING_RECIPE", "无岛斜凸清料的当前声明已变，须重新准备。")
+        if review["missing_fields"]:
+            raise WorkbenchError("ENGRAVING_RECIPE_INCOMPLETE", "无岛清料缺少明确设置：" + "、".join(review["missing_fields"]))
+        parameters, declared = pocket_split_convex.normalize(spec, setup)
+        operation, report = self._convex_line_region_toolpath_snapshot(edges, spec, setup, document_id, expected_revision)
+        ids = review["entity_ids"]
+        if not isinstance(operation, toolpath_model.PathOperation) or not operation.steps:
+            raise WorkbenchError("PREVIEW_MISMATCH", "无岛斜凸清料没有完整的 S14 实际动作。")
+        roles = dict(doc.drawing.contour_roles)
+        binding = {"scope": pocket_split_convex.SCOPE, "source_edges": edges, "source_roles": [roles.get(key) for key in ids],
+                   "verification": pocket_split_convex.VERIFICATION, "scan_rows": report.get("scan_rows")}
+        intent, kind = "clear_split_convex_region", toolpath_model.OFFLINE_RECIPE_SOURCE
+        request_id = self._design_toolpath_request_id(
+            doc, review["outer_geometry_hash"], parameters, declared, intent, kind, binding,
+        )
+        expected = {"scope": pocket_split_convex.SCOPE, "document_id": document_id, "revision": expected_revision,
+                    "intent": intent, "operation_id": f"preview:{request_id}", "entity_ids": ids,
+                    "source_edges": edges, "island_ids": [], "boundary_path_anchor_id": ids[0],
+                    "outer_geometry_hash": review["outer_geometry_hash"], "outer_winding": review["outer_winding"],
+                    "parameters": parameters, "frame": declared["frame"], "stock": declared["stock"], "tool": declared["tool"],
+                    "source": operation.source.as_dict(), "step_count": len(operation.steps), "machine_ready": False,
+                    "unresolved_process_parameters": ["feed", "spindle"]}
+        model = toolpath_model.Toolpath((operation,))
+        wire = model.as_dict()
+        toolpath_model.parse_toolpath(wire)
+        s14_hash = cam.canonical_digest(wire)
+        if (any(report.get(key) != value for key, value in expected.items())
+                or operation.operation_id != expected["operation_id"]
+                or operation.source.kind != kind or operation.source.entity_ids != tuple(ids)
+                or dict(operation.source.parameter_sources) != declared["sources"]
+                or operation.tool.as_dict() != declared["tool"] or operation.frame.as_dict() != declared["frame"]
+                or report.get("model_hash") != s14_hash):
+            raise WorkbenchError("PREVIEW_MISMATCH", "原 LINE、工件坐标、扫描端来源或完整模型摘要不匹配。")
+        engraving_recipe.verify_split_convex_witness(operation, report)
+        context = {key: review[key] for key in ("draft_hash", "region_hash", "recipe_hash", "machine_parameters")}
+        bound = report | context | {"s14_model_hash": s14_hash,
+                                    "model_hash": cam.canonical_digest(context | {"s14_model_hash": s14_hash})}
+        bound["split_convex_pair_witness_hash"] = engraving_recipe.split_convex_witness_hash(bound)
+        return operation, bound, len(model.to_json().encode("utf-8"))
+
     def _engraving_recipe_pair_snapshot(self, assignments, draft_hash, operations, document_id, expected_revision):
         """Calculate two typed paths once; no geometry, context or movement is shared across them."""
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
-        self._check_engraving_recipe_pair_requests(operations, allow_mixed=True)
+        self._check_engraving_recipe_pair_requests(operations, allow_mixed=True, allow_split_convex=True)
         snapshots, reports = [], []
         used_ids = set()
-        verify_both = any(row["kind"] == pocket_mixed_islands.MODE for row in operations)
+        split_kind = engraving_recipe.SPLIT_CONVEX_PAIR_KIND
+        verify_both = any(row["kind"] in (pocket_mixed_islands.MODE, split_kind) for row in operations)
         if verify_both:
             detached = json.loads(self._engraving_recipe_pair_handoff_json({
                 "assignments": assignments, "operations": operations, "draft_hash": draft_hash,
@@ -5651,6 +5710,10 @@ class Commands:
             try:
                 if kind == "on_line":
                     operation, report = self._engraving_recipe_toolpath_snapshot(assignments, draft_hash, *tail)
+                elif kind == split_kind:
+                    operation, report, size = self._split_convex_pair_lane(
+                        doc, assignments, draft_hash, request, document_id, expected_revision,
+                    )
                 else:
                     operation, report = self._engraving_region_toolpath_snapshot(
                         assignments, draft_hash, *self._engraving_recipe_pair_region_args(request), *tail,
@@ -5686,7 +5749,9 @@ class Commands:
                         )
                 if verify_both:
                     context = {"document_id": document_id, "expected_revision": expected_revision, "draft_hash": draft_hash}
-                    if kind == pocket_mixed_islands.MODE:
+                    if kind == split_kind:
+                        total_bytes += size
+                    elif kind == pocket_mixed_islands.MODE:
                         ids = [request["pocket_id"], *request["island_ids"]]
                         context |= {key: request[key] for key in ("pocket_id", "island_ids", "region_hash")}
                         entities = self._cam_entities(doc, ids)
@@ -5709,7 +5774,7 @@ class Commands:
                             context, request["recipe"], request["recipe_hash"], kind, operation, report,
                         )
                     if total_bytes > toolpath_model.MAX_JSON_BYTES:
-                        raise WorkbenchError("TOOLPATH_LIMIT", "混合岛两道实际模型合计超过 16 MiB。")
+                        raise WorkbenchError("TOOLPATH_LIMIT", "两道实际模型合计超过 16 MiB。")
             except WorkbenchError as error:
                 raise WorkbenchError(error.code, f"第 {index+1} 道（{kind}）：{error}") from error
             entity_ids = report["entity_ids"]
@@ -5748,6 +5813,11 @@ class Commands:
                         or cam.canonical_digest(witness) != digest):
                     raise WorkbenchError("PREVIEW_MISMATCH", "混合岛真实切线见证已失效，未返回任何道的动作。")
                 lane["mixed_island_pair_witness_hash"] = digest
+            elif row["kind"] == engraving_recipe.SPLIT_CONVEX_PAIR_KIND:
+                digest = engraving_recipe.split_convex_witness_hash(row)
+                if row.get("split_convex_pair_witness_hash") != digest:
+                    raise WorkbenchError("PREVIEW_MISMATCH", "无岛斜凸区域的原线或扫描见证已失效。")
+                lane["split_convex_pair_witness_hash"] = digest
             models.append(lane)
         return cam.canonical_digest(identity | {"models": models})
 
@@ -5757,15 +5827,23 @@ class Commands:
         snapshots, summary = snapshot
         if batch_hash is not None and batch_hash != summary["batch_hash"]:
             raise WorkbenchError("PREVIEW_MISMATCH", "整组复核的工序、顺序或配方已变化，请重新读首屏。")
-        if any(row["kind"] == pocket_mixed_islands.MODE for row in summary["operations"]):
+        split = any(row["kind"] == engraving_recipe.SPLIT_CONVEX_PAIR_KIND for row in summary["operations"])
+        if split or any(row["kind"] == pocket_mixed_islands.MODE for row in summary["operations"]):
             identity = {key: summary[key] for key in ("scope", "schema_version", "document_id", "revision", "draft_hash")}
             if cls._engraving_recipe_pair_batch_digest(identity, summary["operations"]) != summary["batch_hash"]:
-                raise WorkbenchError("PREVIEW_MISMATCH", "混合岛整组见证或道序已变化，未返回任何动作。")
+                raise WorkbenchError("PREVIEW_MISMATCH", "整组见证或道序已变化，未返回任何动作。")
+        if split and (len(snapshots) != 2 or len(summary["operations"]) != 2 or any(
+                summary.get(key) is not False for key in ("machine_ready", "supports_save", "supports_export",
+                                                          "inter_operation_motions_generated")) or any(
+                cam.canonical_digest(toolpath_model.Toolpath((path,)).as_dict()) != row.get("s14_model_hash")
+                for path, row in zip(snapshots, summary["operations"], strict=True))):
+            raise WorkbenchError("PREVIEW_MISMATCH", "原两道动作与当前完整离线模型不匹配。")
         operation = summary["operations"][operation_index]
         page = cls._page_design_toolpath(snapshots[operation_index], operation, offset, limit, operation["model_hash"])
-        return summary | {
+        result = summary | {
             "page": {key: page[key] for key in ("operation_index", "model_hash", "offset", "next_offset", "steps")},
         }
+        return deepcopy(result) if split else result
 
     def _offline_toolpath_model(self, operation_ids: list[str], document_id: str, expected_revision: int):
         doc = self._write_guard(document_id, expected_revision)

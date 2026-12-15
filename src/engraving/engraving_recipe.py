@@ -4,13 +4,15 @@ import json
 from math import isfinite
 
 from . import (
-    cam, engraving_intent, engraving_region, machining_setup, pocket_l_island, pocket_l_perimeter,
-    pocket_mixed_islands, pocket_rectangular_island, pocket_u_island, toolpath_model,
+    cam, convex_line_contour_toolpath, engraving_intent, engraving_region, machining_setup, pocket,
+    pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_rectangular_island, pocket_split_convex,
+    pocket_u_island, toolpath_model,
 )
 from .document import WorkbenchError
 from .geometry import number, point, positive_radius
 
 MAX_PAIR_HANDOFF_BYTES = 256 * 1024
+SPLIT_CONVEX_PAIR_KIND = "split_convex_line_pocket"
 
 _CUT_FIELDS = ("depth_mm", "max_stepdown_mm", "safety_z_mm")
 _SETUP_FIELDS = ("stock", "tool", "frame")
@@ -97,7 +99,7 @@ def _millimeters(value):
     return n
 
 
-def _trial_fields(recipe, *, region=False):
+def _trial_fields(recipe, *, region=False, split_convex=False):
     if region:
         fields = _mapping(recipe, _REGION_FIELDS, "recipe")
         source_keys = _REGION_SOURCE_KEYS
@@ -123,7 +125,8 @@ def _trial_fields(recipe, *, region=False):
         return {key: take(obj, key, validator, parent=name+".") for key, validator in schema.items()}
 
     if region:
-        milling = {"mode": take(fields, "mode", _choice(*engraving_region.S18_CANDIDATE_MODES)),
+        modes = (SPLIT_CONVEX_PAIR_KIND,) if split_convex else engraving_region.S18_CANDIDATE_MODES
+        milling = {"mode": take(fields, "mode", _choice(*modes)),
                    "units": take(fields, "units", _choice("mm")),
                    "stepover_mm": take(fields, "stepover_mm", _millimeters)}
     else:
@@ -219,6 +222,97 @@ def review_region(doc, assignments, draft_hash, pocket_id, island_ids, region_ha
     return report, spec, setup
 
 
+def review_split_convex_region(doc, assignments, draft_hash, edges, recipe, *, region_hash=None):
+    """Bind one complete native split-line rim to the same explicit role handoff."""
+    intent = engraving_intent.snapshot(doc, assignments, draft_hash)
+    ordered = convex_line_contour_toolpath.order(edges)
+    ids = [key for key, _ in ordered]
+    by_id = {row["entity_id"]: row for row in intent["rows"]}
+    if any(row["role"] == "island" for row in by_id.values()) or (
+            {key for key, row in by_id.items() if row["role"] == "pocket"} != set(ids)):
+        raise WorkbenchError("ENGRAVING_RECIPE_TARGET", "无岛清料须把每一条原边明确标为 pocket，不可有其它口袋边或保留岛。")
+    for key in ids:
+        role = by_id[key]
+        if (role["endpoint_intent"] != "keep" or not role["layer_visible"] or role["layer_locked"]
+                or role["stored_contour_role"] not in (None, "outline", "region")):
+            raise WorkbenchError("ENGRAVING_RECIPE_TARGET", f"原 LINE {key} 的端点意图、可见性、锁定或已存角色不允许清料。")
+    wanted = set(ids)
+    entities = {entity.id: entity for entity in doc.drawing.entities if entity.id in wanted}
+    sources = [entities[key] for key in ids]
+    # Each LINE is open by itself. Only the native chain in the supplied
+    # orientation must close, exactly, with no proposed closure accepted.
+    _, _, winding = convex_line_contour_toolpath._outline(sources, ordered)
+    binding = {"scope": "offline_split_convex_pair_region", "document_id": intent["document_id"],
+               "revision": intent["revision"], "draft_hash": draft_hash, "source_edges": edges,
+               "outer_geometry_hash": cam.geometry_fingerprint(sources), "entity_ids": ids,
+               "outer_winding": "clockwise" if winding < 0 else "counterclockwise"}
+    current = cam.canonical_digest(binding)
+    if region_hash is not None and region_hash != current:
+        raise WorkbenchError("STALE_ENGRAVING_REGION", "原 LINE、顺序、方向或图纸摘要改变，须重新准备。")
+    fields, observations, missing = _trial_fields(recipe, region=True, split_convex=True)
+    if fields["tool"]["diameter_mm"] is not None and fields["stepover_mm"] is not None:
+        if fields["stepover_mm"] > fields["tool"]["diameter_mm"]:
+            raise WorkbenchError("INVALID_STEPOVER", "区域扫描步距不得超过明确刀径。")
+    report = binding | {"region_hash": current, "configuration": fields, "missing_fields": missing,
+                        "machine_parameters": observations, "machine_ready": False, "toolpath_generated": False}
+    report["recipe_hash"] = cam.canonical_digest(report)
+    if missing:
+        return report, None, None
+    spec, setup = _machining_declarations(fields)
+    return report, spec | {"mode": pocket_split_convex.MODE}, setup
+
+
+def verify_split_convex_witness(operation, report):
+    """Check original scan-row references against the entire typed region model."""
+    metadata, n = report.get("scan_rows"), report.get("row_count")
+    if (type(n) is not int or not 1 <= n <= pocket.MAX_SCAN_ROWS or type(metadata) is not list or len(metadata) != n
+            or report.get("verification") != pocket_split_convex.VERIFICATION
+            or report.get("scanline_axis") != "work_x"
+            or report.get("cutter_clearance_proof") != "strict_original_and_represented_inward_halfplanes"
+            or report.get("coverage_verified") is not False or report.get("residual_material_possible") is not True
+            or report.get("toolpath_exportable") is not False or report.get("writes_files") is not False):
+        raise WorkbenchError("INVALID_TOOLPATH", "无岛斜凸区域缺少完整的真实扫描见证。")
+    ids = operation.source.entity_ids
+    for index, row in enumerate(metadata):
+        if (type(row) is not dict or row.keys() != {"scan_row", "start_edge_indices", "end_edge_indices"}
+                or type(row["scan_row"]) is not int or row["scan_row"] != index):
+            raise WorkbenchError("INVALID_TOOLPATH", "无岛斜凸区域扫描索引不符。")
+        for key in ("start_edge_indices", "end_edge_indices"):
+            values = row[key]
+            if (type(values) is not list or not 1 <= len(values) <= 2
+                    or any(type(i) is not int or not 0 <= i < len(ids) for i in values)
+                    or values != sorted(set(values))):
+                raise WorkbenchError("INVALID_TOOLPATH", "扫描端点不属于当前依次声明的原 LINE。")
+    rows = []
+    safe = report["parameters"]["safety_z_mm"]
+    for step in operation.steps:
+        if (not isinstance(step, toolpath_model.Motion) or step.entity_id != ids[0]
+                or step.arc is not None or step.path_closed is not False or step.path_ref is None
+                or step.motion not in ("approach", "cut", "retract", "connect")
+                or (step.motion == "connect" and (step.start[2] != safe or step.end[2] != safe))):
+            raise WorkbenchError("INVALID_TOOLPATH", "区域类型、原线锚点或虚拟安全面动作不符。")
+        if step.motion == "cut":
+            row = step.path_ref[1]
+            if step.start[1:] != step.end[1:] or step.start[0] == step.end[0] or (
+                    (step.start[0] < step.end[0]) != (row % 2 == 0)):
+                raise WorkbenchError("INVALID_TOOLPATH", "无岛区域扫描切线没有遵守原行方向。")
+            rows.append(step.path_ref)
+    if (not rows or rows[-1][0] >= cam.MAX_DEPTH_LEVELS or len(rows) != n*(rows[-1][0]+1)
+            or any(ref != divmod(i, n) for i, ref in enumerate(rows))):
+        raise WorkbenchError("INVALID_TOOLPATH", "无岛斜凸区域未按原层及扫描行提供完整切段。")
+
+
+def split_convex_witness_hash(report):
+    """Bind all returned original-edge and scan-row metadata, distinct from the ordinary lane digest."""
+    keys = ("s14_model_hash", "model_hash", "region_hash", "outer_geometry_hash", "source_edges", "scan_rows",
+            "scope", "verification", "row_count", "outer_winding", "boundary_path_anchor_id", "cutter_clearance_proof",
+            "scanline_axis", "coverage_verified", "residual_material_possible", "machine_ready", "writes_files",
+            "toolpath_exportable")
+    if any(key not in report for key in keys):
+        raise WorkbenchError("PREVIEW_MISMATCH", "无岛斜凸区域缺少当前整组见证。")
+    return cam.canonical_digest({"scope": "offline_split_convex_pair_scan_witness", **{k: report[k] for k in keys}})
+
+
 def require_u_island_snapshot(context, recipe, recipe_hash, operation, report):
     """Bind the typed U model and conservative evidence to the reviewed declaration."""
     if not isinstance(operation, toolpath_model.PathOperation):
@@ -298,7 +392,7 @@ def require_mixed_island_snapshot(context, recipe, recipe_hash, operation, repor
     return bytes_used
 
 
-def check_pair_requests(operations, *, prepare=False, allow_mixed=False):
+def check_pair_requests(operations, *, prepare=False, allow_mixed=False, allow_split_convex=False):
     rectangle, two_rectangles = pocket_rectangular_island.MODE, pocket_rectangular_island.PAIR_MODE
     fields = {"kind", "recipe"}
     selection = {"pocket_id"}
@@ -312,9 +406,13 @@ def check_pair_requests(operations, *, prepare=False, allow_mixed=False):
                pocket_l_perimeter.PAIR_MODE: two_islands}
     if allow_mixed:
         schemas[pocket_mixed_islands.MODE] = two_islands
+    if allow_split_convex:
+        schemas[SPLIT_CONVEX_PAIR_KIND] = fields | {"edges"} | (set() if prepare else {"region_hash"})
     requirement = "须按顺序明确声明一道沿线与一道受支持的清料（单矩形岛、双矩形岛、单正交 L／U 岛或正交 L 外框与一至两个矩形岛）。"
     if allow_mixed:
         requirement += "临时交接与试算也接受原矩形外框内一矩形与一正交 L 岛。"
+    if allow_split_convex:
+        requirement += "临时交接与试算也接受明确顺序与方向的斜凸原线无岛外域。"
     if type(operations) is not list or len(operations) != 2:
         raise WorkbenchError("INVALID_ARGUMENT", requirement)
     kinds = set()
@@ -326,7 +424,13 @@ def check_pair_requests(operations, *, prepare=False, allow_mixed=False):
             raise WorkbenchError("INVALID_ARGUMENT", requirement + "不能缺项、重复或加其他字段。")
         if type(request["recipe"]) is not dict or not prepare and request["recipe"].get("mode") != kind:
             raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "配方须明确使用该道工序的同一模式。")
-        if kind in (two_rectangles, pocket_l_perimeter.PAIR_MODE, pocket_mixed_islands.MODE):
+        if kind == SPLIT_CONVEX_PAIR_KIND:
+            convex_line_contour_toolpath.order(request["edges"])
+            if not prepare and any(type(request[key]) is not str or len(request[key]) != 64
+                                   or any(c not in "0123456789abcdef" for c in request[key])
+                                   for key in ("region_hash", "recipe_hash")):
+                raise WorkbenchError("INVALID_ARGUMENT", "须提供经准备的原 LINE 无岛区域与配方完整摘要。")
+        elif kind in (two_rectangles, pocket_l_perimeter.PAIR_MODE, pocket_mixed_islands.MODE):
             islands = request["island_ids"]
             if type(islands) is not list or len(islands) != 2:
                 raise WorkbenchError("INVALID_ARGUMENT", "双岛工序须按核对顺序明确给出两个保留岛 ID。")
