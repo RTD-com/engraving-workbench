@@ -76,7 +76,11 @@ class S18PairBuilderDesktopTests(unittest.TestCase):
     def click(self, name):
         QTest.mouseClick(self.widget(name), Qt.MouseButton.LeftButton)
 
-    def targets(self, ids, *, reverse=False, trace=("Arc", "Bulge", "Line")):
+    def targets(self, ids, *, reverse=False, trace=("Arc", "Bulge", "Line"), mode=_MODE, islands=("Keep",)):
+        shape = self.widget("Mode", QComboBox)
+        index = shape.findData(mode)
+        self.assertGreaterEqual(index, 0)
+        shape.setCurrentIndex(index)
         self.widget("Order", QComboBox).setCurrentIndex(int(reverse))
         for key in trace:
             picker = self.widget("TracePicker", QComboBox)
@@ -87,7 +91,8 @@ class S18PairBuilderDesktopTests(unittest.TestCase):
                 picker.setEditText(ids[key])
             self.click("TraceAdd")
         self.widget("Outer", QComboBox).setCurrentIndex(self.widget("Outer", QComboBox).findData(ids["Rim"]))
-        self.widget("Island", QComboBox).setEditText(ids["Keep"])
+        for slot, key in zip(("Island", "Island2"), islands, strict=False):
+            self.widget(slot, QComboBox).setEditText(ids[key])
 
     def params(self, raw):
         for operation in raw["operations"]:
@@ -113,6 +118,7 @@ class S18PairBuilderDesktopTests(unittest.TestCase):
         view, initial = self.window.canvas.transform(), self.state()
         self.builder()
         self.assertEqual(self.widget("Order", QComboBox).currentIndex(), -1)
+        self.assertEqual(self.widget("Mode", QComboBox).currentIndex(), -1)
         self.assertTrue(all(not self.widget(key, QComboBox).currentText() for key in ("TracePicker", "Outer", "Island")))
         self.assertEqual(self.widget("TraceList", QListWidget).count(), 0)
         self.assertEqual(self.widget("TracePicker", QComboBox).findData(ids["Locked"]), -1)

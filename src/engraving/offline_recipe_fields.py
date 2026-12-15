@@ -2,6 +2,7 @@
 
 from decimal import Decimal, InvalidOperation
 
+from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLineEdit
 
 from .engraving_recipe import _REGION_SOURCE_KEYS, _SOURCE_KEYS
@@ -53,6 +54,13 @@ class TrialRecipeFields:
         for field in self.fields.values():
             field.textChanged.connect(listener)
         self.source.toggled.connect(listener)
+
+    def clear(self):
+        for field in self.fields.values():
+            with QSignalBlocker(field):
+                field.clear()
+        with QSignalBlocker(self.source):
+            self.source.setChecked(False)
 
     def recipe(self, mode, *, entity_ids=None):
         def text(key):

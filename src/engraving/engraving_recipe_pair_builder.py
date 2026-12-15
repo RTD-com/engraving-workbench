@@ -1,4 +1,4 @@
-"""Manually assemble one trace and one rectangular-island handoff, without path work."""
+"""Assemble one explicit paired recipe handoff, without path work."""
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
@@ -8,18 +8,30 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from .document import WorkbenchError
-from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES, load_pair_json
+from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES, load_pair_json, pair_region_ids
 from .engraving_region_panel import _chosen, _fill_picker, _id_text, _picker
 from .offline_recipe_fields import TrialRecipeFields, missing_field_label
-from .pocket_rectangular_island import MODE
+from .pocket_l_island import MODE as L_ISLAND
+from .pocket_l_perimeter import MODE as L_PERIMETER, PAIR_MODE as L_PERIMETER_TWO
+from .pocket_rectangular_island import MODE as RECTANGLE, PAIR_MODE as RECTANGLE_TWO
+from .pocket_u_island import MODE as U_ISLAND
 from .relief_finishing_panel import _text
 
 _PREFIX = "engravingPairBuilder"
 _TRACE = "on_line"
+_REGION_FIRST = "region"
 _TRACE_TYPES = {"LINE", "ARC", "POLYLINE"}
 _TRACE_LIMIT = 16
 _INVENTORY_LIMIT = 100
-_TITLES = {_TRACE: "沿线", MODE: "矩形外框与单矩形岛清料"}
+_REGIONS = {
+    RECTANGLE: ("矩形外框与单矩形岛", 1),
+    RECTANGLE_TWO: ("矩形外框与双矩形岛", 2),
+    L_ISLAND: ("矩形外框与单正交 L 岛", 1),
+    U_ISLAND: ("矩形外框与单正交 U 岛", 1),
+    L_PERIMETER: ("正交 L 外框与单矩形岛", 1),
+    L_PERIMETER_TWO: ("正交 L 外框与双矩形岛", 2),
+}
+_TITLES = {_TRACE: "沿线", **{mode: label + "清料" for mode, (label, _) in _REGIONS.items()}}
 _STATES = {"blocked": "受阻", "incomplete": "缺项", "ready_for_preview": "可供人工复核"}
 
 
@@ -38,7 +50,7 @@ class PairRecipeBuilder(QWidget):
         self._choices_loaded = False
         page = QVBoxLayout(self)
         page.addWidget(_text(_PREFIX + "Scope",
-            "仅准备一道有向沿线与一道矩形外框内的单矩形岛清料。按角色主动选原对象，不读取画布选区。"
+            "仅准备一道有向沿线与一道明确选定的清料配方。主动填原对象，不读取画布选区。"
             "两道各自填写毫米、平底刀、同向工件 XY 与毛坯顶面 Z=0；沿线不偏置。进给与转速不填写，保持未知。"))
         scroll = QScrollArea(widgetResizable=True)
         content = QWidget()
@@ -46,14 +58,22 @@ class PairRecipeBuilder(QWidget):
         target = QFormLayout()
         fields.addLayout(target)
         self._order = QComboBox(objectName=_PREFIX + "Order")
-        self._order.setPlaceholderText("请选择两道顺序（不会预选模式）")
-        self._order.addItem("先沿线，后矩形外框与单矩形岛清料", _TRACE)
-        self._order.addItem("先矩形外框与单矩形岛清料，后沿线", MODE)
+        self._order.setPlaceholderText("请选择两道顺序")
+        self._order.addItem("先沿线，后清料", _TRACE)
+        self._order.addItem("先清料，后沿线", _REGION_FIRST)
         self._order.setCurrentIndex(-1)
         target.addRow("配方组合顺序", self._order)
+        self._mode = QComboBox(objectName=_PREFIX + "Mode")
+        self._mode.setPlaceholderText("请选择原外框与保留岛组合")
+        for mode, (label, _) in _REGIONS.items():
+            self._mode.addItem(label, mode)
+        self._mode.setCurrentIndex(-1)
+        target.addRow("清料模式", self._mode)
         self._trace_picker = _picker("TracePicker", (), prefix=_PREFIX)
         self._outer = _picker("Outer", (), prefix=_PREFIX)
         self._island = _picker("Island", (), prefix=_PREFIX)
+        self._island2 = _picker("Island2", (), prefix=_PREFIX)
+        self._islands = (self._island, self._island2)
         trace_row = QHBoxLayout()
         trace_row.addWidget(self._trace_picker, 1)
         add = _button("TraceAdd", "加入沿线对象")
@@ -66,22 +86,29 @@ class PairRecipeBuilder(QWidget):
         remove = _button("TraceRemove", "移除选中的原 ID")
         target.addRow(remove)
         target.addRow("口袋外框角色", self._outer)
-        target.addRow("保留岛角色", self._island)
-        for widget, label in ((self._order, "配方组合顺序"), (self._trace_picker, "沿线原对象"),
-                              (self._outer, "口袋外框原对象"), (self._island, "保留岛原对象")):
+        target.addRow("保留岛 1 原 ID", self._island)
+        target.addRow("保留岛 2 原 ID", self._island2)
+        self._target_form = target
+        for widget, label in ((self._order, "配方组合顺序"), (self._mode, "清料模式"),
+                              (self._trace_picker, "沿线原对象"), (self._outer, "口袋外框原对象"),
+                              (self._island, "第一个原保留岛"), (self._island2, "第二个原保留岛")):
             widget.setAccessibleName(label)
+        self._mode_note = _text(_PREFIX + "ModeNote")
+        fields.addWidget(self._mode_note)
         self._inventory_note = _text(_PREFIX + "Inventory")
         fields.addWidget(self._inventory_note)
-        parameters = QTabWidget(objectName=_PREFIX + "ParameterTabs")
-        self._recipes = {}
-        for mode in (_TRACE, MODE):
+        self._parameters = QTabWidget(objectName=_PREFIX + "ParameterTabs")
+        for key, trace in (("Trace", True), ("Region", False)):
             form_view = QWidget()
             form = QFormLayout(form_view)
-            prefix = _PREFIX + ("Trace" if mode == _TRACE else "Region")
-            self._recipes[mode] = TrialRecipeFields(form, prefix, trace=mode == _TRACE)
-            self._recipes[mode].connect_changed(self.invalidate)
-            parameters.addTab(form_view, _TITLES[mode] + "参数")
-        fields.addWidget(parameters)
+            inputs = TrialRecipeFields(form, _PREFIX + key, trace=trace)
+            inputs.connect_changed(self.invalidate)
+            if trace:
+                self._trace_recipe = inputs
+            else:
+                self._region_recipe = inputs
+            self._parameters.addTab(form_view, "沿线参数" if trace else "清料参数")
+        fields.addWidget(self._parameters)
         scroll.setWidget(content)
         page.addWidget(scroll, 1)
         self._status = _text(_PREFIX + "Status")
@@ -105,10 +132,30 @@ class PairRecipeBuilder(QWidget):
         self._copy.clicked.connect(self._copy_checked)
         self._use.clicked.connect(self._use_checked)
         self._order.currentIndexChanged.connect(self.invalidate)
-        for picker in (self._trace_picker, self._outer, self._island):
+        self._mode.currentIndexChanged.connect(self._change_mode)
+        for picker in (self._trace_picker, self._outer, *self._islands):
             picker.editTextChanged.connect(self.invalidate)
             picker.currentIndexChanged.connect(self.invalidate)
+        self._change_mode()
+
+    def _change_mode(self, *_):
         self.invalidate()
+        mode = self._mode.currentData()
+        label, count = _REGIONS.get(mode, ("", 0))
+        for picker in (self._outer, *self._islands):
+            with QSignalBlocker(picker):
+                picker.setCurrentIndex(-1)
+                picker.clearEditText()
+        self._region_recipe.clear()
+        self._outer.setEnabled(count > 0)
+        self._island.setEnabled(count > 0)
+        self._target_form.setRowVisible(self._island2, count == 2)
+        self._island2.setEnabled(count == 2)
+        self._parameters.setTabEnabled(1, count > 0)
+        reason = ("请按第 1、2 项明确指定两个保留岛，交接保留这个顺序。" if count == 2 else
+                  "请明确指定一个保留岛。" if count == 1 else "请先明确选择清料模式。")
+        self._mode_note.setText((f"{label}。" if label else "") + reason +
+                               "更换模式会清空外框、所有岛、清料参数及其离线声明；沿线不变。")
 
     def _current(self):
         return isValid(self) and self._active(self)
@@ -160,8 +207,8 @@ class PairRecipeBuilder(QWidget):
         allowed = {layer["name"].casefold() for layer in layers["layers"]
                    if not (layer["off"] or layer["frozen"] or layer["locked"])}
         sources = [row for row in inventory["entities"] if row["layer"].casefold() in allowed]
-        for picker, types in ((self._trace_picker, _TRACE_TYPES), (self._outer, {"POLYLINE"}),
-                              (self._island, {"POLYLINE"})):
+        for picker in (self._trace_picker, self._outer, *self._islands):
+            types = _TRACE_TYPES if picker is self._trace_picker else {"POLYLINE"}
             with QSignalBlocker(picker):
                 _fill_picker(picker, (row for row in sources if row["type"] in types))
         self._choices_loaded = True
@@ -199,14 +246,18 @@ class PairRecipeBuilder(QWidget):
         if not self._current() or self._busy:
             return
         self.invalidate()
-        first = self._order.currentData()
-        outer, island, tracing = _chosen(self._outer), _chosen(self._island), self._trace_ids()
-        missing = [label for value, label in ((first in _TITLES, "配方组合顺序"), (tracing, "至少一个沿线原 ID"),
-                                              (outer, "外框原 ID"), (island, "保留岛原 ID")) if not value]
+        first, mode = self._order.currentData(), self._mode.currentData()
+        count = _REGIONS.get(mode, ("", 0))[1]
+        outer, tracing = _chosen(self._outer), self._trace_ids()
+        islands = [_chosen(picker) for picker in self._islands[:count]]
+        required = [(first in (_TRACE, _REGION_FIRST), "配方组合顺序"), (count, "清料模式"),
+                    (tracing, "至少一个沿线原 ID"), (outer, "外框原 ID")]
+        required.extend((key, f"保留岛 {i} 原 ID") for i, key in enumerate(islands, 1))
+        missing = [label for value, label in required if not value]
         if missing:
             self._status.setText("交接未齐全：" + "、".join(missing) + "。未计算刀路。")
             return
-        keys = [outer, island, *tracing]
+        keys = [outer, *islands, *tracing]
         if len(keys) != len(set(keys)) or any(len(key) > 128 for key in keys):
             self._status.setText("交接受阻：同一原对象不能重复或同时承担沿线、外框或保留岛角色。未计算刀路。")
             return
@@ -219,17 +270,19 @@ class PairRecipeBuilder(QWidget):
                 if (source["type"] not in _TRACE_TYPES
                         or (source["type"] == "POLYLINE" and source["closed"] is not False)):
                     raise ValueError(f"沿线对象 {_id_text(key)} 须为原直线、真圆弧或开放直弧多段线。")
-            assignments = [{"entity_id": outer, "role": "pocket"}, {"entity_id": island, "role": "island"},
+            assignments = [{"entity_id": outer, "role": "pocket"},
+                           *({"entity_id": key, "role": "island"} for key in islands),
                            *({"entity_id": key, "role": "on_line"} for key in tracing)]
             recipes = {}
-            for mode in (_TRACE, MODE):
+            for kind, inputs in ((_TRACE, self._trace_recipe), (mode, self._region_recipe)):
                 try:
-                    recipes[mode] = self._recipes[mode].recipe(mode, entity_ids=tracing)
+                    recipes[kind] = inputs.recipe(kind, entity_ids=tracing)
                 except ValueError as error:
-                    raise ValueError(f"{_TITLES[mode]}：{error}") from None
+                    raise ValueError(f"{_TITLES[kind]}：{error}") from None
+            selector = {"island_ids": islands} if count == 2 else {"island_id": islands[0]}
             operations = [{"kind": _TRACE, "recipe": recipes[_TRACE]},
-                          {"kind": MODE, "pocket_id": outer, "island_id": island, "recipe": recipes[MODE]}]
-            if first == MODE:
+                          {"kind": mode, "pocket_id": outer, "recipe": recipes[mode], **selector}]
+            if first == _REGION_FIRST:
                 operations.reverse()
             if ticket != self._epoch or not self._current():
                 return
@@ -264,8 +317,18 @@ class PairRecipeBuilder(QWidget):
                     or any(row["status"] != "ready_for_preview" for row in rows)):
                 raise WorkbenchError("PREVIEW_MISMATCH", "已准备的交接与表单指定的原对象或离线参数不符。")
         lines = []
-        for i, row in enumerate(rows, 1):
+        for i, (row, request) in enumerate(zip(rows, operations, strict=True), 1):
             detail = [f"第 {i} 道（{_TITLES[row['kind']]}）：{_STATES[row['status']]}。"]
+            if row["status"] == "ready_for_preview":
+                if row["kind"] == _TRACE:
+                    expected = request["recipe"]["entity_ids"]
+                else:
+                    outer, islands = pair_region_ids(request)
+                    expected = [outer, *islands]
+                    detail.append(f"外框原 ID {_id_text(outer)}；" + "；".join(
+                        f"保留岛 {index} 原 ID {_id_text(key)}" for index, key in enumerate(islands, 1)) + "。")
+                if row.get("entity_ids") != expected:
+                    raise WorkbenchError("PREVIEW_MISMATCH", "原对象核对结果不属于本次表单指定的 ID 顺序。")
             if row["missing_fields"]:
                 detail.append("缺少：" + "、".join(dict.fromkeys(map(missing_field_label, row["missing_fields"]))) + "。")
             detail.extend(f"[{issue['code']}] {issue['message']}" for issue in row["issues"])
