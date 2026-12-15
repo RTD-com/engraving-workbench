@@ -172,6 +172,13 @@ def make_server(workspace: Path) -> MCPServer:
         return call("relief_level_paths", path=path, width_mm=width_mm, height_mm=height_mm,
                     z_min_mm=z_min_mm, z_max_mm=z_max_mm, level_z_mm=level_z_mm)
 
+    @server.strict_tool
+    def relief_export_level_dxf(path: str, output_path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                                z_min_mm: StrictFloat, z_max_mm: StrictFloat, level_z_mm: StrictFloat) -> dict[str, Any]:
+        """将无分岔的非空等高线投影到 XY，导出新 R12 DXF，不改工程。"""
+        return call("relief_export_level_dxf", path=path, output_path=output_path, width_mm=width_mm,
+                    height_mm=height_mm, z_min_mm=z_min_mm, z_max_mm=z_max_mm, level_z_mm=level_z_mm)
+
     @server.tool(structured_output=True)
     def get_selection(document_id: str) -> dict[str, Any]:
         """读取当前画布的选区及对象 ID、类型。"""
