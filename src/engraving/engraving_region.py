@@ -7,7 +7,7 @@ from itertools import combinations
 
 from . import (
     cam, engraving_intent, pocket, pocket_convex_island, pocket_cutout_islands, pocket_l_island,
-    pocket_rectangular_island,
+    pocket_l_perimeter, pocket_rectangular_island,
     pocket_slanted, pocket_slanted_islands, regions,
 )
 from .document import WorkbenchError
@@ -27,6 +27,7 @@ _S18_IDENTIFIERS = {
     pocket_rectangular_island.PAIR_MODE: pocket_rectangular_island.identify_pair,
     pocket_convex_island.MODE: pocket_convex_island.identify,
     pocket_l_island.MODE: pocket_l_island.identify,
+    pocket_l_perimeter.MODE: pocket_l_perimeter.identify,
 }
 S18_CANDIDATE_MODES = tuple(_S18_IDENTIFIERS)
 _EPS = Fraction(EPSILON)
@@ -179,7 +180,8 @@ def _between_islands(a, b):
 def _shape_candidate(entities):
     edge = entities[0].geometry
     if len(entities) == 2 and all(isinstance(item.geometry, Polyline) for item in entities):
-        cases = (pocket_rectangular_island.MODE, pocket_convex_island.MODE, pocket_l_island.MODE)
+        cases = (pocket_rectangular_island.MODE, pocket_convex_island.MODE,
+                 pocket_l_island.MODE, pocket_l_perimeter.MODE)
     elif pocket_rectangular_island.native_rectangle_pair(entities):
         cases = (pocket_rectangular_island.PAIR_MODE,)
     elif any(not isinstance(item.geometry, Circle) for item in entities[1:]):
