@@ -1,9 +1,10 @@
 """Small desktop entry for the existing strictly read-only region review."""
 
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QPushButton
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLineEdit, QPushButton
 from shiboken6 import isValid
 
 from .document import WorkbenchError
+from .geometry import positive_radius
 from .relief_finishing_panel import _FormVisibility, _text
 
 MENU_TITLE = "区域边界复核…"
@@ -83,6 +84,16 @@ def _result_text(report):
     return f"{status}：{detail}"
 
 
+def _clearance_text(report):
+    sign = {"less": "小于", "equal": "等于", "greater": "大于"}.get(report["gap_vs_cutter"])
+    comparison = (f"间距{sign}声明刀径 {report['cutter_diameter_mm']} mm。"
+                  if sign else "未声明刀径，未比较。")
+    return (f"图纸最小边距：约 {report['minimum_gap_mm_approx']} mm\n"
+            f"最近原边：外框第 {report['perimeter_edge_index'] + 1} 边 · "
+            f"保留岛第 {report['island_edge_index'] + 1} 边（原图顺序）\n"
+            f"{comparison}")
+
+
 def open_engraving_region_review(window):
     widgets = window._command_form("区域边界复核（只读）")
     if widgets is None:
@@ -99,13 +110,19 @@ def open_engraving_region_review(window):
         form.addRow(title, field)
         field.setAccessibleName(title)
         form.labelForField(field).setBuddy(field)
+    diameter = QLineEdit(objectName=_PREFIX + "Diameter")
+    diameter.setPlaceholderText("留空仅测直边间距")
+    diameter.setAccessibleName("比较刀径（mm，可选）")
+    form.addRow(diameter.accessibleName(), diameter)
+    form.labelForField(diameter).setBuddy(diameter)
     if inventory["next_offset"] is not None:
         layout.addWidget(_text(_PREFIX + "Inventory", "列表显示当前图纸前 100 个对象；可粘贴其它对象的完整 ID。"))
-    layout.addWidget(_text(_PREFIX + "Scope", "仅核拓扑，不生成刀路、未验证可加工。不会补线或修改原图。"))
+    layout.addWidget(_text(_PREFIX + "Scope", "仅核图纸拓扑与直边间距，不生成刀路、未验证可加工。不会补线或修改原图。"))
     result = _text(_PREFIX + "Result")
     candidate = _text(_PREFIX + "Candidate")
-    layout.addWidget(result)
-    layout.addWidget(candidate)
+    clearance = _text(_PREFIX + "Clearance")
+    for label in (result, candidate, clearance):
+        layout.addWidget(label)
     buttons = QHBoxLayout()
     check = _button("Check", "核对边界")
     close = _button("Close", "关闭")
@@ -127,9 +144,9 @@ def open_engraving_region_review(window):
     def clear():
         nonlocal generation
         generation += 1
-        if isValid(result) and isValid(candidate):
-            result.clear()
-            candidate.clear()
+        for label in (result, candidate, clearance):
+            if isValid(label):
+                label.clear()
 
     def retire():
         clear()
@@ -152,6 +169,7 @@ def open_engraving_region_review(window):
         a, b = _chosen(outer), _chosen(island)
         if not a or not b or a == b:
             return
+        diameter_text = diameter.text().strip()
         clear()
         expected = generation
         running = True
@@ -164,9 +182,32 @@ def open_engraving_region_review(window):
             review = commands.inspect_engraving_region(assignments, intent["draft_hash"], a, [b], **guard)
             if generation != expected or not active():
                 return
+            island_review, = review["islands"]
+            gap_text = ""
+            # Only the existing native closed straight-ring branch exposes original island edge indices.
+            if (review["status"] == "verified" and island_review["relation"] == "strict_inside"
+                    and "island_edge_index" in island_review):
+                try:
+                    value = positive_radius(float(diameter_text)) if diameter_text else None
+                except ValueError:
+                    gap_text = "暂未测量：比较刀径须为有限正毫米数；可清空后仅测间距。"
+                else:
+                    try:
+                        gap = commands.inspect_engraving_linear_island_clearance(
+                            assignments, intent["draft_hash"], a, b, review["region_hash"], **guard,
+                            cutter_diameter_mm=value,
+                        )
+                        gap_text = _clearance_text(gap)
+                    except WorkbenchError as error:
+                        gap_text = f"暂未测量：{error}"
+            elif diameter_text:
+                gap_text = "未比较刀径：仅支持复核通过的一对原生闭合直边环。"
+            if generation != expected or not active():
+                return
             result.setText(_result_text(review))
             shape = _SHAPES.get(review["s18_candidate_mode"])
             candidate.setText(f"S18 形状候选：{shape}。仍需另行复核工艺。" if shape else "S18 形状候选：无。")
+            clearance.setText(gap_text)
         except WorkbenchError as error:
             if generation == expected and active():
                 result.setText(f"暂不可核对：{error}")
@@ -189,6 +230,7 @@ def open_engraving_region_review(window):
     for field in (outer, island):
         field.editTextChanged.connect(changed)
         field.currentIndexChanged.connect(changed)
+    diameter.textChanged.connect(changed)
     check.clicked.connect(run)
     close.clicked.connect(dialog.reject)
     dialog.open()

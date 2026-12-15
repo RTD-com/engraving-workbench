@@ -1,5 +1,6 @@
 """Actual Qt machining menu; the established read-only region Commands do the work."""
 
+from math import inf, nextafter
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,10 +11,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QPushButton
 
 from engraving.desktop import WorkbenchWindow
-from engraving.document import Document
+from engraving.document import Document, WorkbenchError
 
 
 class EngravingRegionReviewDesktopTests(unittest.TestCase):
@@ -78,8 +79,11 @@ class EngravingRegionReviewDesktopTests(unittest.TestCase):
     def text(self, dialog, name="Result"):
         return self.widget(dialog, QLabel, name).text()
 
+    def diameter(self, dialog):
+        return self.widget(dialog, QLineEdit, "Diameter")
+
     def no_report(self, dialog):
-        self.assertEqual((self.text(dialog), self.text(dialog, "Candidate")), ("", ""))
+        self.assertEqual([self.text(dialog, key) for key in ("Result", "Candidate", "Clearance")], ["", "", ""])
 
     def test_real_menu_explicit_choices_commands_hash_and_separate_candidate(self):
         rim, straight, circle, *_ = self.geometry()
@@ -90,7 +94,7 @@ class EngravingRegionReviewDesktopTests(unittest.TestCase):
         outer, inner = self.fields(dialog)
         review = self.widget(dialog, QPushButton, "Check")
         scope = self.text(dialog, "Scope")
-        self.assertIn("仅核拓扑，不生成刀路、未验证可加工", scope)
+        self.assertIn("仅核图纸拓扑与直边间距，不生成刀路、未验证可加工", scope)
         self.assertEqual((outer.currentIndex(), inner.currentIndex(), outer.currentText(), inner.currentText()),
                          (-1, -1, "", ""))
         self.assertIsNone(outer.completer())
@@ -247,4 +251,101 @@ class EngravingRegionReviewDesktopTests(unittest.TestCase):
         self.no_report(dialog)
         self.check(dialog)
         self.assertIn("已核对", self.text(dialog))
+        self.assertEqual(self.state(), before)
+
+    def test_actual_desktop_gap_uses_bound_commands_and_exact_diameter_relation(self):
+        rim, island, *_ = self.geometry()
+        self.c.select_entities([rim, island])
+        before = self.state()
+        guard = self.c.guard()
+        assignments = [{"entity_id": rim, "role": "pocket"}, {"entity_id": island, "role": "island"}]
+        draft_hash = self.c.preview_engraving_intent(assignments, **guard)["draft_hash"]
+        region_hash = self.c.inspect_engraving_region(assignments, draft_hash, rim, [island], **guard)["region_hash"]
+        dialog = self.open()
+        self.assertEqual(self.diameter(dialog).text(), "")
+        self.ready(dialog, rim, island)
+        real = self.c.inspect_engraving_linear_island_clearance
+        with patch.object(self.c, "inspect_engraving_linear_island_clearance", wraps=real) as calls:
+            calls.assert_not_called()  # Neither the last canvas selection nor field edits trigger calculations.
+            self.check(dialog)
+            calls.assert_called_once_with(assignments, draft_hash, rim, island, region_hash, **guard,
+                                          cutter_diameter_mm=None)
+            self.assertIn("未声明刀径，未比较", self.text(dialog, "Clearance"))
+            for value, text in ((nextafter(5.0, 0), "大于"), (5.0, "等于"), (nextafter(5.0, inf), "小于")):
+                with self.subTest(value=value):
+                    self.diameter(dialog).setText(str(value))
+                    self.no_report(dialog)
+                    self.check(dialog)
+                    calls.assert_called_with(assignments, draft_hash, rim, island, region_hash, **guard,
+                                              cutter_diameter_mm=value)
+                    comparison = self.text(dialog, "Clearance")
+                    self.assertIn("图纸最小边距：约 5 mm", comparison)
+                    self.assertIn("外框第 4 边 · 保留岛第 1 边（原图顺序）", comparison)
+                    self.assertIn(f"间距{text}声明刀径 {value} mm", comparison)
+            self.assertEqual(calls.call_count, 4)
+        self.assertIn("未验证可加工", self.text(dialog, "Scope"))
+        self.assertEqual(self.state(), before)
+
+    def test_gap_not_called_for_ineligible_or_bad_input_and_no_stale_number_after_error(self):
+        rim, island, circle, crossing, open_ring = self.geometry()
+        before = self.state()
+        dialog = self.open()
+        self.ready(dialog, rim, island)
+        self.check(dialog)
+        self.assertIn("约 5 mm", self.text(dialog, "Clearance"))
+        with patch.object(self.c, "inspect_engraving_linear_island_clearance") as fn:
+            for value in ("abc", "-0.25", "0", "inf", "nan", "1e-999"):
+                with self.subTest(value=value):
+                    self.diameter(dialog).setText(value)
+                    self.no_report(dialog)
+                    self.check(dialog)
+                    self.assertIn("已核对", self.text(dialog))
+                    self.assertIn("须为有限正毫米数", self.text(dialog, "Clearance"))
+                    self.assertNotIn("约 5 mm", self.text(dialog, "Clearance"))
+            self.diameter(dialog).setText("5")
+            for pair, expected in (((rim, circle), "矩形外框与圆岛"), ((rim, crossing), "核对未通过"),
+                                   ((open_ring, island), "暂不可核对")):
+                self.ready(dialog, *pair)
+                self.check(dialog)
+                self.assertIn(expected, self.text(dialog) + self.text(dialog, "Candidate"))
+                self.assertIn("未比较刀径", self.text(dialog, "Clearance"))
+            fn.assert_not_called()
+        self.ready(dialog, rim, island)
+        with patch.object(self.c, "inspect_engraving_linear_island_clearance",
+                          side_effect=WorkbenchError("STALE_ENGRAVING_REGION", "区域需重新复核")):
+            self.check(dialog)
+        self.assertEqual(self.text(dialog, "Clearance"), "暂未测量：区域需重新复核")
+        self.assertEqual(self.state(), before)
+
+    def test_late_gap_after_diameter_aba_or_visibility_change_does_not_show(self):
+        rim, island, *_ = self.geometry()
+        before = self.state()
+        dialog = self.open()
+        self.ready(dialog, rim, island)
+        self.diameter(dialog).setText("5")
+        self.check(dialog)
+        self.diameter(dialog).setText("6")
+        self.diameter(dialog).setText("5")
+        self.no_report(dialog)
+        real = self.c.inspect_engraving_linear_island_clearance
+
+        def change_and_return(*args, **kwargs):
+            report = real(*args, **kwargs)
+            self.diameter(dialog).setText("6")
+            self.diameter(dialog).setText("5")
+            return report
+
+        def hide_and_return(*args, **kwargs):
+            report = real(*args, **kwargs)
+            dialog.hide()
+            dialog.show()
+            return report
+
+        for effect in (change_and_return, hide_and_return):
+            with patch.object(self.c, "inspect_engraving_linear_island_clearance", side_effect=effect) as seen:
+                self.check(dialog)
+                seen.assert_called_once()
+            self.no_report(dialog)
+        self.check(dialog)
+        self.assertIn("等于声明刀径", self.text(dialog, "Clearance"))
         self.assertEqual(self.state(), before)
