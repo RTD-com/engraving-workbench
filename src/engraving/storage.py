@@ -19,9 +19,9 @@ from ezdxf.lldxf.const import DXFError, POLYLINE_CLOSED, POLYLINE_GENERATE_LINET
 
 from .document import (
     MAX_PROJECT_METADATA_ROWS, PROJECT_UNITS, CamOperation, Drawing, DrawingGroup, DrawingSource,
-    Entity, LReliefOperation, Layer, ReliefOperation, WorkbenchError, validate_project_metadata,
+    Entity, LReliefOperation, Layer, ReliefOperation, SavedMixedRecipePairPlan, WorkbenchError, validate_project_metadata,
 )
-from . import capsule_contour_plan, engraving_recipe_pair_preset
+from . import capsule_contour_plan, engraving_recipe_pair_preset, mixed_recipe_pair_plan
 from .height_grid import read_grid_rows
 from .machining_setup import check_shared_identities, normalize as normalize_machining_setup
 from .dxf_blocks import (
@@ -594,7 +594,7 @@ def read_project(path: Path) -> Drawing:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
-        if type(version) is not int or not 1 <= version <= 14 or data["units"] != PROJECT_UNITS:
+        if type(version) is not int or not 1 <= version <= 15 or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
         if version < 3 and "cam_operations" in data:
             raise ValueError("保存的加工工序需要工程格式 v3。")
@@ -614,9 +614,9 @@ def read_project(path: Path) -> Drawing:
             has_draft = version == 11 or version >= 12 and "recipe_pair_draft" in data
             fields = (_RECIPE_PAIR_DRAFT_FIELDS if has_draft else _ROLE_FIELDS if version >= 7
                       else _HEIGHT_FIELDS if version == 6 else _METADATA_FIELDS)
-            if version == 13 or version >= 14 and "recipe_pair_plan" in data:
+            if version in (13, 15) or version == 14 and "recipe_pair_plan" in data:
                 fields = fields | {"recipe_pair_plan"}
-            if version == 14:
+            if version == 14 or (version == 15 and "capsule_contour_plan" in data):
                 fields = fields | {"capsule_contour_plan"}
             _require_fields(data, fields)
             if type(data["layers"]) is not list or type(data["entities"]) is not list:
@@ -752,9 +752,11 @@ def read_project(path: Path) -> Drawing:
                 raise ValueError(str(error)) from error
         plan = capsule = None
         try:
-            if "recipe_pair_plan" in data:
+            if version == 15:
+                plan = mixed_recipe_pair_plan.read(data["recipe_pair_plan"])
+            elif "recipe_pair_plan" in data:
                 plan = engraving_recipe_pair_preset.read_project_plan(data["recipe_pair_plan"])
-            if version == 14:
+            if version == 14 or (version == 15 and "capsule_contour_plan" in data):
                 capsule = capsule_contour_plan.read(data["capsule_contour_plan"])
         except WorkbenchError as error:
             raise ValueError(str(error)) from error
@@ -921,9 +923,10 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
         draft = None if drawing.recipe_pair_draft is None else engraving_recipe_pair_preset.project_draft_row(
             drawing.recipe_pair_draft,
         )
-        plan = None if drawing.recipe_pair_plan is None else engraving_recipe_pair_preset.project_plan_row(
-            drawing.recipe_pair_plan,
-        )
+        saved_plan = drawing.recipe_pair_plan
+        mixed = type(saved_plan) is SavedMixedRecipePairPlan
+        plan = (mixed_recipe_pair_plan.entry(saved_plan) if mixed else
+                engraving_recipe_pair_preset.project_plan_row(saved_plan) if saved_plan is not None else None)
         capsule = None if drawing.capsule_contour_plan is None else capsule_contour_plan.entry(drawing.capsule_contour_plan)
     except (WorkbenchError, TypeError, ValueError, OverflowError, RecursionError) as error:
         raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
@@ -936,7 +939,7 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
     has_cam_state = any(not operation.enabled or operation.dependency_hash is not None for operation in drawing.cam_operations)
     metadata = (capsule is not None or plan is not None or draft is not None or has_relief or has_cam_state or has_setup or has_roles or has_grids
                 or has_beziers or bool(drawing.groups or drawing.sources))
-    version = (14 if capsule is not None else 13 if plan is not None else 12 if has_l_relief else 11 if draft is not None else 10 if has_relief
+    version = (15 if mixed else 14 if capsule is not None else 13 if plan is not None else 12 if has_l_relief else 11 if draft is not None else 10 if has_relief
                else 9 if has_cam_state else 8 if has_setup
                else 7 if has_roles else 6 if has_grids else 5 if has_beziers
                else 4 if metadata else 3 if drawing.cam_operations else 2)

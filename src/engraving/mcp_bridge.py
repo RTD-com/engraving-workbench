@@ -160,6 +160,15 @@ class EngravingPairHandoffInput(BaseModel):
     expected_revision: NonNegativeInt
 
 
+type EngravingMixedPlanOperationInput = Annotated[
+    EngravingPairOnLineInput | EngravingTrialPairMixedIslandsInput, Field(discriminator="kind"),
+]
+
+
+class EngravingMixedPlanHandoffInput(EngravingPairHandoffInput):
+    operations: Annotated[list[EngravingMixedPlanOperationInput], Field(min_length=2, max_length=2)]
+
+
 class EngravingPairOnLineDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal["on_line"]
@@ -2055,6 +2064,45 @@ def make_server(workspace: Path) -> MCPServer:
     ) -> dict[str, Any]:
         """明确移除准确指定的已核方案槽；不删图纸、草稿、工序或磁盘文件。"""
         return call("remove_project_recipe_pair_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_project_mixed_recipe_pair_plan(document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """读取混合双岛已核方案原声明与失效状态，不重算或写出。"""
+        return call("inspect_project_mixed_recipe_pair_plan", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_project_mixed_recipe_pair_plan(
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        handoff: EngravingMixedPlanHandoffInput, batch_hash: ProjectRecipeDigest, document_id: StrictStr,
+        expected_revision: NonNegativeInt, confirmed: StrictBool, expected_plan_id: ProjectRecipeDraftId | None = None,
+        expected_record_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """对真实两道混合试算另行确认，只存原配方声明到当前工程内存。"""
+        return call("confirm_project_mixed_recipe_pair_plan", name=name, handoff=handoff.model_dump(exclude_unset=True),
+                    batch_hash=batch_hash, document_id=document_id, expected_revision=expected_revision,
+                    confirmed=confirmed, expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash)
+
+    @server.strict_tool
+    def read_project_mixed_recipe_pair_plan(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        operation_index: Annotated[StrictInt, Field(ge=0, le=1)] = 0, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50,
+        review_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """重新计算两道原离线模型和逐层混合岛见证；完整通过后才读一页。"""
+        return call("read_project_mixed_recipe_pair_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, operation_index=operation_index,
+                    offset=offset, limit=limit, review_hash=review_hash)
+
+    @server.strict_tool
+    def remove_project_mixed_recipe_pair_plan(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按明确混合方案身份移除内存记录，不删原图、旧草稿、工序或文件。"""
+        return call("remove_project_mixed_recipe_pair_plan", plan_id=plan_id, name=name, record_hash=record_hash,
                     document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool

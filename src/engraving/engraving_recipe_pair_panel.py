@@ -259,7 +259,7 @@ class _PairReview(QWidget):
             self._mixed_layers = {row["layer_index"]: row for row in witness["layers"]}
             limits = (f"\n矩形岛 {_json(witness['rectangular_island_id'])}；L 岛 {_json(witness['orthogonal_l_island_id'])}。"
                       f"{len(witness['layers'])} 层各有分隔两岛的同排三段与进入原 L 岛凹角的切线。"
-                      "只临时复核，不提供预设、工程存入或 ENG 缺项。")
+                      "本页只作临时复核，不提供预设、工程存入或 ENG 缺项。")
         self.info.setText(
             f"原对象：{ids}\n"
             f"坐标系 {_json(frame['frame_id'])}，原点在图纸 ({_coords(frame['origin_drawing_xy_mm'])}) mm；"
@@ -323,6 +323,8 @@ _PLAN_READ_SCOPE = "offline_project_recipe_pair_plan_review"
 
 def _project_plan_report_text(result):
     record = result["plan"]
+    if result["status"] == "different_variant":
+        return "当前槽是混合双岛已核方案，请使用其专用 MCP 复核入口；不是本页的原单矩形岛方案。"
     if record is None:
         return "当前工程没有已核两道离线方案。"
     text = [f"名称：{json.dumps(record['name'], ensure_ascii=False)}", f"方案 ID：{record['id']}",
@@ -424,6 +426,7 @@ class _SavedPairPlan(QWidget):
         active = self._active() and not self.busy and self.stack.currentWidget() is self.overview
         seen = self.seen is not None
         filled = seen and self.seen["plan"] is not None
+        empty = seen and self.seen["status"] == "empty"
         pending = self.pending is not None
         try:
             project_plan_name(self.name.text())
@@ -431,7 +434,7 @@ class _SavedPairPlan(QWidget):
         except WorkbenchError:
             named = False
         issue = self._trial_issue(self._trial()) if active else ""
-        for mode, can_change in (("store", seen and not filled and named), ("replace", filled and named), ("remove", filled)):
+        for mode, can_change in (("store", empty and named), ("replace", filled and named), ("remove", filled)):
             widget = self.stage[mode]
             widget.setToolTip(issue if mode != "remove" else "只移除当前方案记录，不动工序或图纸。")
             widget.setEnabled(active and can_change and not pending and (mode == "remove" or not issue))

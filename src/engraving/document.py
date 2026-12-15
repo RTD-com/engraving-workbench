@@ -105,6 +105,16 @@ class SavedRecipePairPlan:
 
 
 @dataclass(frozen=True, slots=True)
+class SavedMixedRecipePairPlan:
+    """Isolated S21 record in the same slot; no portable preset or cached motion."""
+
+    id: str
+    name: str
+    declaration_json: str
+    record_hash: str
+
+
+@dataclass(frozen=True, slots=True)
 class SavedCapsuleContourPlan:
     """One verified offline four-source recipe, never cached motion or active CAM."""
 
@@ -161,7 +171,7 @@ class Drawing:
     height_grids: tuple[HeightGrid, ...] = ()
     contour_roles: tuple[tuple[str, str], ...] = ()
     recipe_pair_draft: SavedRecipePairDraft | None = None
-    recipe_pair_plan: SavedRecipePairPlan | None = None
+    recipe_pair_plan: SavedRecipePairPlan | SavedMixedRecipePairPlan | None = None
     capsule_contour_plan: SavedCapsuleContourPlan | None = None
 
     def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
@@ -203,7 +213,8 @@ def validate_project_metadata(drawing: Drawing) -> None:
     validate_grids(drawing.height_grids, (item.id for item in drawing.entities))
     if drawing.recipe_pair_draft is not None and not isinstance(drawing.recipe_pair_draft, SavedRecipePairDraft):
         raise ValueError("工程离线配方草稿记录无效。")
-    if drawing.recipe_pair_plan is not None and not isinstance(drawing.recipe_pair_plan, SavedRecipePairPlan):
+    if (drawing.recipe_pair_plan is not None
+            and not isinstance(drawing.recipe_pair_plan, (SavedRecipePairPlan, SavedMixedRecipePairPlan))):
         raise ValueError("工程已核离线方案记录无效。")
     if drawing.capsule_contour_plan is not None and not isinstance(drawing.capsule_contour_plan, SavedCapsuleContourPlan):
         raise ValueError("工程四件长圆离线方案记录无效。")

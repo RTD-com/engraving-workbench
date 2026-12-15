@@ -15,14 +15,14 @@ from uuid import uuid4
 from ezdxf.lldxf.validator import is_valid_layer_name
 
 from .document import (
-    CONTOUR_ROLES, MAX_PROJECT_METADATA_ROWS, CamOperation, Document, Drawing, DrawingGroup, Entity, LReliefOperation, Layer, ReliefOperation, WorkbenchError,
+    CONTOUR_ROLES, MAX_PROJECT_METADATA_ROWS, CamOperation, Document, Drawing, DrawingGroup, Entity, LReliefOperation, Layer, ReliefOperation, SavedMixedRecipePairPlan, WorkbenchError,
 )
 from .geometry import (
     Arc, Circle, Geometry, Line, Polyline, Vertex, bounds_of, combined_bounds, geometry_dict, geometry_from_dict,
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -110,6 +110,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "remove_project_recipe_pair_draft", "rebind_project_recipe_pair_draft",
     "inspect_project_recipe_pair_plan", "confirm_project_recipe_pair_plan",
     "read_project_recipe_pair_plan", "remove_project_recipe_pair_plan",
+    "inspect_project_mixed_recipe_pair_plan", "confirm_project_mixed_recipe_pair_plan",
+    "read_project_mixed_recipe_pair_plan", "remove_project_mixed_recipe_pair_plan",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
@@ -4271,6 +4273,9 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         row, issues, count = None, [], 0
+        if type(drawing.recipe_pair_plan) is SavedMixedRecipePairPlan:
+            # Legacy review and ordered comparisons must not see this as an eligible source.
+            return self._project_recipe_pair_plan_metadata(doc) | {"status": "different_variant"}
         if drawing.recipe_pair_plan is not None:
             row = engraving_recipe_pair_preset.project_plan_row(drawing.recipe_pair_plan)
             issues, count = engraving_recipe_pair_preset.project_plan_source_issues(doc, row)
@@ -4286,6 +4291,8 @@ class Commands:
         plan = drawing.recipe_pair_plan
         if plan is None or plan.id != plan_id or plan.record_hash != record_hash or (name is not None and plan.name != name):
             raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN", "当前方案与已核对的身份、名称或记录摘要不符。")
+        if type(plan) is SavedMixedRecipePairPlan:
+            raise WorkbenchError("UNSUPPORTED_PROJECT_RECIPE_PLAN", "混合已核方案不属于原单矩形岛复核或有序对照范围。")
         return plan
 
     @staticmethod
@@ -4478,6 +4485,194 @@ class Commands:
             raise WorkbenchError("STALE_DOCUMENT", "移除已核方案期间图纸已变化。")
         doc.edit(replace(drawing, recipe_pair_plan=None))
         result = self._project_recipe_pair_plan_metadata(doc) | {"changed": True}
+        self._changed()
+        return result
+
+    @staticmethod
+    def _project_mixed_pair_metadata(doc, row=None, *, issues=(), count=0, occupied=False):
+        return {
+            "scope": mixed_recipe_pair_plan.SCOPE, "schema_version": 1,
+            "document_id": doc.id, "revision": doc.revision, "plan": row,
+            "status": ("different_variant" if occupied else "empty" if row is None
+                       else "stale" if count else "ready_to_recalculate"),
+            "source_issues": list(issues), "source_issue_count": count, "toolpath_generated": False,
+            "machine_ready": False, "writes_files": False, "active_cam_operation": False,
+            "supports_export": False,
+        }
+
+    def inspect_project_mixed_recipe_pair_plan(self, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        plan = drawing.recipe_pair_plan
+        if type(plan) is not SavedMixedRecipePairPlan:
+            return self._project_mixed_pair_metadata(doc, occupied=plan is not None)
+        row = mixed_recipe_pair_plan.entry(plan)
+        issues, count = mixed_recipe_pair_plan.source_issues(doc, row)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "核对混合已核方案期间原图已变化。")
+        return self._project_mixed_pair_metadata(doc, row, issues=issues, count=count)
+
+    @staticmethod
+    def _require_project_mixed_pair(drawing, plan_id, record_hash, *, name=None):
+        archive = engraving_recipe_pair_preset
+        if not archive.valid_draft_id(plan_id) or not archive.valid_record_hash(record_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供原混合方案 ID 和原记录摘要。")
+        plan = drawing.recipe_pair_plan
+        if plan is None or (plan.id, plan.record_hash) != (plan_id, record_hash) or (name is not None and plan.name != name):
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN", "当前混合方案身份、名称或记录摘要不符。")
+        if type(plan) is not SavedMixedRecipePairPlan:
+            raise WorkbenchError("UNSUPPORTED_PROJECT_RECIPE_PLAN", "此原方案不是矩形／正交 L 混合双岛方案，不能相互替换。")
+        return plan
+
+    def _verified_project_mixed_pair(self, doc, handoff, entities, islands):
+        """Verify both real source-bound lanes and reproduce the mixed per-layer witnesses."""
+        snapshot = self._engraving_recipe_pair_snapshot(**handoff)
+        if type(snapshot) is not tuple or len(snapshot) != 2 or type(snapshot[1]) is not dict:
+            raise WorkbenchError("INVALID_TOOLPATH", "混合方案须有真实的两道离线模型。")
+        paths, summary = snapshot
+        summaries = summary.get("operations")
+        identity = {"scope": "offline_engraving_recipe_pair", "schema_version": 1, "document_id": doc.id,
+                    "revision": doc.revision, "draft_hash": handoff["draft_hash"]}
+        if (type(paths) is not tuple or len(paths) != 2 or any(type(path) is not toolpath_model.PathOperation for path in paths)
+                or type(summaries) is not list or len(summaries) != 2 or any(type(row) is not dict for row in summaries)
+                or any(summary.get(k) != v for k, v in identity.items())
+                or summary.get("step_count") != sum(len(p.steps) for p in paths)
+                or summary["step_count"] > toolpath_model.MAX_STEPS
+                or any(summary.get(key) is not False for key in ("machine_ready", "inter_operation_motions_generated",
+                                                               "supports_save", "supports_export"))):
+            raise WorkbenchError("PREVIEW_MISMATCH", "混合已核方案须有完整两道原离线模型。")
+        total_bytes = 0
+        context = {key: handoff[key] for key in ("draft_hash", "document_id", "expected_revision")}
+        for index, (op, path, report) in enumerate(zip(handoff["operations"], paths, summaries, strict=True)):
+            recipe, recipe_hash, kind = op["recipe"], op["recipe_hash"], op["kind"]
+            if (report.get("operation_index"), report.get("kind")) != (index, kind):
+                raise WorkbenchError("PREVIEW_MISMATCH", "混合已核方案的实际原工序顺序不符。")
+            if kind == "on_line":
+                total_bytes += engraving_recipe.require_trial_pair_model(context, recipe, recipe_hash, kind, path, report)
+                continue
+            mixed_context = context | {key: op[key] for key in ("pocket_id", "island_ids", "region_hash")}
+            roles = {item["entity_id"]: item["shape"] for item in islands}
+            total_bytes += engraving_recipe.require_mixed_island_snapshot(mixed_context, recipe, recipe_hash, path, report, roles)
+            witness = {
+                "scope": "offline_mixed_island_pair_cut_witnesses", "schema_version": 1,
+                "source_model_hash": report["model_hash"], "island_ids": op["island_ids"],
+                "rectangular_island_id": report["rectangular_island_id"], "orthogonal_l_island_id": report["orthogonal_l_island_id"],
+                "layers": pocket_mixed_islands.require_pair_cut_witnesses(
+                    entities, path, report["stock"], report["parameters"]["safety_z_mm"]),
+            }
+            if (report.get("mixed_island_pair_witnesses") != witness
+                    or report.get("mixed_island_pair_witness_hash") != cam.canonical_digest(witness)):
+                raise WorkbenchError("PREVIEW_MISMATCH", "逐层实际切段已无法证明原同排三段和 L 岛凹角。")
+        if total_bytes > toolpath_model.MAX_JSON_BYTES:
+            raise WorkbenchError("TOOLPATH_LIMIT", "混合已核方案的完整模型超过 16 MiB。")
+        if self._engraving_recipe_pair_batch_digest(identity, summary["operations"]) != summary["batch_hash"]:
+            raise WorkbenchError("PREVIEW_MISMATCH", "混合已核方案的真实整组模型摘要不符。")
+        return snapshot
+
+    def confirm_project_mixed_recipe_pair_plan(
+        self, name: str, handoff: dict, batch_hash: str, document_id: str, expected_revision: int, *,
+        confirmed: bool, expected_plan_id: str | None = None, expected_record_hash: str | None = None,
+    ) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        archive = engraving_recipe_pair_preset
+        if confirmed is not True:
+            raise WorkbenchError("PROJECT_RECIPE_PLAN_CONFIRMATION_REQUIRED", "混合已核方案须对当前两道试算另行明确确认。")
+        archive.project_plan_name(name)
+        if not archive.valid_record_hash(batch_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供当前完整混合两道试算摘要。")
+        if expected_plan_id is None and expected_record_hash is None:
+            if drawing.recipe_pair_plan is not None:
+                raise WorkbenchError("PROJECT_RECIPE_PLAN_EXISTS", "已核方案槽非空，不能自动覆盖或跨种类替换。")
+            old = None
+        else:
+            old = self._require_project_mixed_pair(drawing, expected_plan_id, expected_record_hash)
+        if type(handoff) is not dict or handoff.keys() != {"assignments", "draft_hash", "operations",
+                                                            "document_id", "expected_revision"}:
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供混合方案的完整原五字段交接。")
+        frozen = json.loads(self._engraving_recipe_pair_handoff_json(handoff))
+        if (frozen["document_id"] != document_id or type(frozen["expected_revision"]) is not int
+                or frozen["expected_revision"] != expected_revision):
+            raise WorkbenchError("STALE_DOCUMENT", "原混合交接不属于当前工程或修订。")
+        mixed_recipe_pair_plan.check_pair(frozen["operations"])
+        op = mixed_recipe_pair_plan.mixed_operation(frozen["operations"])
+        entities = self._cam_entities(doc, [op["pocket_id"], *op["island_ids"]])
+        islands = mixed_recipe_pair_plan.island_sources(entities)
+        sources = archive.source_geometry(doc, frozen["assignments"], frozen["draft_hash"])
+        plan = mixed_recipe_pair_plan.build(old.id if old else uuid4().hex, name, frozen, sources,
+                                            dict(drawing.contour_roles), islands)
+        row = mixed_recipe_pair_plan.entry(plan)
+        issues, count = mixed_recipe_pair_plan.source_issues(doc, row)
+        if count:
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE", f"混合方案原对象不能存入：{issues[0]['code']}。")
+        snapshot = self._verified_project_mixed_pair(doc, frozen, entities, islands)
+        if batch_hash != snapshot[1]["batch_hash"]:
+            raise WorkbenchError("PREVIEW_MISMATCH", "当前真实两道模型或逐层见证不同，未存入混合方案。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "确认混合已核方案期间原图已变化。")
+        changed = plan != old
+        if changed:
+            doc.edit(replace(drawing, recipe_pair_plan=plan))
+        result = self._project_mixed_pair_metadata(doc, row) | {"changed": changed}
+        if changed:
+            self._changed()
+        return result
+
+    def read_project_mixed_recipe_pair_plan(
+        self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+        operation_index=0, offset=0, limit=50, review_hash: str | None = None,
+    ) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_engraving_recipe_pair_page(operation_index, offset, limit, review_hash)
+        engraving_recipe_pair_preset.project_plan_name(name)
+        plan = self._require_project_mixed_pair(drawing, plan_id, record_hash, name=name)
+        row = mixed_recipe_pair_plan.entry(plan)
+        issues, count = mixed_recipe_pair_plan.source_issues(doc, row)
+        if count:
+            error = issues[0]
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE",
+                                 f"混合方案原对象 {error['entity_id']!r} 已失效 [{error['code']}]。")
+        prepared = self.prepare_engraving_recipe_pair(row["assignments"], row["operations"], document_id, expected_revision)
+        handoff = prepared["handoff"]
+        if handoff is None:
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE", "当前两道原配置不能重绑，不返回任何一页。")
+        if (handoff.get("document_id") != document_id or handoff.get("expected_revision") != expected_revision
+                or handoff.get("assignments") != row["assignments"]
+                or [{k: v for k, v in op.items() if k not in ("recipe_hash", "region_hash")}
+                    for op in handoff["operations"]] != row["operations"]):
+            raise WorkbenchError("PREVIEW_MISMATCH", "重绑必须保留已核原对象、两道顺序与配方，未返回任何一页。")
+        op = mixed_recipe_pair_plan.mixed_operation(handoff["operations"])
+        entities = self._cam_entities(doc, [op["pocket_id"], *op["island_ids"]])
+        snapshot = self._verified_project_mixed_pair(doc, handoff, entities, row["islands"])
+        _, summary = snapshot
+        identity = {"scope": mixed_recipe_pair_plan.REVIEW_SCOPE, "schema_version": 1,
+                    "document_id": document_id, "revision": expected_revision, "plan_id": plan_id, "name": name,
+                    "record_hash": record_hash, "current_batch_hash": summary["batch_hash"]}
+        actual = cam.canonical_digest(identity)
+        if review_hash is not None and review_hash != actual:
+            raise WorkbenchError("PREVIEW_MISMATCH", "混合方案旧页的当前模型、原证据或修订已变化。")
+        page = self._page_engraving_recipe_pair(snapshot, operation_index, offset, limit, summary["batch_hash"])
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "复算混合已核方案期间原图已变化，不返回任何一页。")
+        return identity | {
+            "review_hash": actual, "status": "recalculated", "units": "mm", "toolpath_generated": True,
+            "operations": summary["operations"], "step_count": summary["step_count"],
+            "same_declared_context": summary["same_declared_context"], "inter_operation_motions_generated": False,
+            "machine_ready": False, "writes_files": False, "active_cam_operation": False, "supports_export": False,
+            "page": page["page"],
+        }
+
+    def remove_project_mixed_recipe_pair_plan(self, plan_id: str, name: str, record_hash: str,
+                                              document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        engraving_recipe_pair_preset.project_plan_name(name)
+        self._require_project_mixed_pair(drawing, plan_id, record_hash, name=name)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "移除混合已核方案期间原图已变化。")
+        doc.edit(replace(drawing, recipe_pair_plan=None))
+        result = self._project_mixed_pair_metadata(doc) | {"changed": True}
         self._changed()
         return result
 
