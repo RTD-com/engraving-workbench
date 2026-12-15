@@ -163,7 +163,7 @@ class S18RectangularIslandRecipeTests(unittest.TestCase):
         outer = self.polygon(corners((0, 0, 52, 48)))
         inward = self.polygon(corners((13, 9, 36, 29)))
         touching = self.polygon(corners((0, 9, 36, 29)))
-        skew = self.polygon([(11, 13), (27, 15), (28, 34), (13, 32)])
+        concave = self.polygon([(11, 13), (27, 15), (19, 20), (28, 34), (13, 32)])
         curved = self.polygon([(13, 9, .125), (36, 9), (36, 29), (13, 29)])
         unclosed = self.polygon([(13, 9), (36, 9), (36, 29), (13, 29), (13, 9.125)], closed=False)
         round_island = self.circle(25, 24, 4)
@@ -171,7 +171,7 @@ class S18RectangularIslandRecipeTests(unittest.TestCase):
         before = self.state()
         with patch.object(pocket_rectangular_island, "raster_lines",
                           side_effect=AssertionError("missing or stale input must not generate a path")) as kernel:
-            for children, annotations in (([touching], None), ([skew], None), ([curved], None),
+            for children, annotations in (([touching], None), ([concave], None), ([curved], None),
                                           ([inward, round_island], None),
                                           ([unclosed], [mark(outer, "pocket"),
                                             mark(unclosed, "island", endpoint_intent="preview_close", max_gap_mm=.25)])):

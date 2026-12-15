@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_region, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_nested, pocket_rectangular_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_region, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_convex_island, pocket_nested, pocket_rectangular_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -3211,14 +3211,15 @@ class Commands:
                                             recipe, recipe_hash, document_id, expected_revision):
         """One complete read-only calculation for desktop and the public paged adapter."""
         doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
         review, spec, setup = engraving_recipe.review_region(doc, assignments, draft_hash, pocket_id, island_ids,
                                                              region_hash, recipe)
         if type(recipe_hash) is not str or recipe_hash != review["recipe_hash"]:
             raise WorkbenchError("STALE_ENGRAVING_RECIPE", "当前区域配方已改变，请重新核对全部字段。")
         if review["missing_fields"]:
             raise WorkbenchError("ENGRAVING_RECIPE_INCOMPLETE", "几何试算必需字段尚缺：" + "、".join(review["missing_fields"]))
-        rectangular_island = spec["mode"] in pocket_rectangular_island.OFFLINE_MODES
-        parameters = cam.parameters(spec, allow_offline_recipe=rectangular_island)
+        mode = spec["mode"]
+        parameters = cam.parameters(spec, allow_offline_recipe=mode in cam.OFFLINE_ISLAND_RECIPE_MODES)
         try:
             declared = machining_setup.normalize(setup, parameters, allow_offline_trial=True)
         except (KeyError, TypeError, ValueError, OverflowError) as error:
@@ -3228,15 +3229,23 @@ class Commands:
         ids = review["entity_ids"]
         entities = self._cam_entities(doc, ids)
         machining_setup.check_geometry(declared, entities)
-        previewer = cam.preview_rectangular_island_recipe if rectangular_island else cam.preview
-        preview = previewer(entities, parameters)
+        if mode == pocket_convex_island.MODE:
+            preview = cam.preview_convex_linear_island_recipe(entities, parameters)
+        elif mode in pocket_rectangular_island.OFFLINE_MODES:
+            preview = cam.preview_rectangular_island_recipe(entities, parameters)
+        else:
+            preview = cam.preview(entities, parameters)
         operation, report = self._package_design_toolpath(doc, ids, entities, parameters, declared, "clear_reviewed_region",
                                                           toolpath_model.OFFLINE_RECIPE_SOURCE, preview)
-        self._write_guard(document_id, expected_revision)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "区域试算期间图纸已变化，不返回任何刀路。")
         context = {"draft_hash": draft_hash, "region_hash": region_hash, "recipe_hash": recipe_hash,
                    "machine_parameters": review["machine_parameters"]}
         bound_hash = cam.canonical_digest(context | {"s14_model_hash": report["model_hash"]})
-        return operation, report | context | {
+        limits = ({"coverage_verified": False, "residual_material_possible": True,
+                   "keepout_buffer": "convex_polygon_minkowski_square"}
+                  if mode == pocket_convex_island.MODE else {})
+        return operation, report | context | limits | {
             "scope": "offline_engraving_region_toolpath", "model_hash": bound_hash,
             "s14_model_hash": report["model_hash"], "verification": preview["verification"],
             "pocket_id": pocket_id, "island_ids": list(island_ids), "machine_ready": False,

@@ -8,6 +8,7 @@ from shiboken6 import isValid
 from .document import WorkbenchError
 from .engraving_region import MAX_ISLANDS
 from .geometry import positive_radius
+from .pocket_convex_island import MODE as CONVEX_LINEAR_ISLAND
 from .pocket_rectangular_island import MODE as RECTANGULAR_ISLAND_MODE, PAIR_MODE as TWO_RECTANGULAR_ISLANDS
 from .relief_finishing_panel import _FormVisibility, _text
 
@@ -40,6 +41,7 @@ _REGION_DIAGNOSTICS = {
 _PAIR_RELATIONS = {"separate": "相离", "touching": "相切", "overlap_or_nested": "重叠或套叠"}
 _STATUS = {"verified": "已核对", "invalid": "核对未通过", "unsupported": "暂不可核对"}
 _SHAPES = {
+    CONVEX_LINEAR_ISLAND: "矩形外框与单个凸直边岛（配方试算由 Commands/MCP 提供）",
     "pocket_raster": "矩形外框与圆岛",
     "cutout_island_pocket": "缺口外框与圆岛",
     "slanted_island_pocket": "斜边凹外框与圆岛",

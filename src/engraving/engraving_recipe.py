@@ -151,7 +151,7 @@ def _machining_declarations(fields):
 def review_region(doc, assignments, draft_hash, pocket_id, island_ids, region_hash, recipe):
     verified = engraving_region.inspect(doc, assignments, draft_hash, pocket_id, island_ids)
     if type(region_hash) is not str or region_hash != verified["region_hash"]:
-        raise WorkbenchError("STALE_ENGRAVING_REGION", "当前外框或圆岛复核已变化，请重新核对本区域。")
+        raise WorkbenchError("STALE_ENGRAVING_REGION", "当前外框或保留岛复核已变化，请重新核对本区域。")
     eligible = verified["s18_candidate_mode"]
     if verified["topology_valid"] is not True or eligible not in engraving_region.S18_CANDIDATE_MODES:
         raise WorkbenchError("ENGRAVING_REGION_NOT_ELIGIBLE", "必须是已通过复核的原闭合区域，且有受支持的 S18 候选。")

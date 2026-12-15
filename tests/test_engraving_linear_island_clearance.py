@@ -163,7 +163,8 @@ class EngravingLinearIslandClearanceTests(unittest.TestCase):
                     "island_ids": [island], "recipe": {"mode": "pocket_raster"},
                 }
                 denied = await server.call_tool("inspect_engraving_region_recipe", recipe)
-                self.assertEqual(denied.structured_content["error"]["code"], "ENGRAVING_REGION_NOT_ELIGIBLE")
+                # The convex shape has its own opt-in offline mode, never circular or inferred.
+                self.assertEqual(denied.structured_content["error"]["code"], "ENGRAVING_REGION_MODE_MISMATCH")
                 path.assert_not_called()
 
         asyncio.run(checks())
