@@ -147,7 +147,7 @@ class EngravingRegionReviewDesktopTests(unittest.TestCase):
         self.assertIn("最近的外框边：第 ", self.text(dialog))
         self.assertEqual(self.state(), before)
 
-    def test_two_explicit_rectangles_show_the_shared_candidate_but_no_single_island_recipe(self):
+    def test_two_explicit_rectangles_show_only_their_shared_recipe_entry(self):
         rim = self.polygon([(0, 0), (70, 0), (70, 52), (0, 52)])
         a = self.polygon([(9, 11), (24, 11), (24, 27), (9, 27)])
         b = self.polygon([(40, 18), (61, 18), (61, 34), (40, 34)])
@@ -165,10 +165,13 @@ class EngravingRegionReviewDesktopTests(unittest.TestCase):
         self.assertIn(a, details)
         self.assertIn(b, details)
         self.assertIn("相离", details)
-        self.assertTrue(self.widget(dialog, QPushButton, "OpenRecipe").isHidden())
+        recipe = self.widget(dialog, QPushButton, "OpenRecipe")
+        self.assertTrue(recipe.isVisible())
+        self.assertEqual(recipe.text(), "双矩形岛离线配方…")
         self.assertFalse(self.diameter(dialog).isEnabled())
         second.setEditText(a)
         self.no_report(dialog)
+        self.assertTrue(recipe.isHidden())
         self.assertFalse(self.widget(dialog, QPushButton, "Check").isEnabled())
         self.assertEqual(self.state(), before)
 

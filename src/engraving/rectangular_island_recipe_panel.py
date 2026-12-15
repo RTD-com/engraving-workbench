@@ -1,5 +1,7 @@
 """Explicit desktop handoff from a verified rectangular region to its shared offline recipe."""
 
+from decimal import Decimal, InvalidOperation
+
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLineEdit, QPushButton
 from shiboken6 import isValid
@@ -8,7 +10,7 @@ from .document import WorkbenchError
 from .engraving_recipe import _REGION_SOURCE_KEYS
 from .geometry import Line, number
 from .machining_setup import OFFLINE_TRIAL_SOURCE
-from .pocket_rectangular_island import MODE
+from .pocket_rectangular_island import MODE, PAIR_MODE
 from .relief_finishing_panel import _FormVisibility, _text
 from .toolpath_model import Motion
 
@@ -21,12 +23,13 @@ _MISSING = {
 }
 
 
-def open_recipe_panel(window, context, caption):
+def open_recipe_panel(window, context, caption, *, mode):
+    titles = {MODE: "矩形岛离线配方（只读）", PAIR_MODE: "双矩形岛离线配方（只读）"}
     commands = window.commands
     guard = {key: context[key] for key in ("document_id", "expected_revision")}
     if commands.guard() != guard:
         return
-    widgets = window._command_form("矩形岛离线配方（只读）")
+    widgets = window._command_form(titles[mode])
     if widgets is None:
         return
     dialog, layout, form = widgets
@@ -124,16 +127,19 @@ def open_recipe_panel(window, context, caption):
             if value is None:
                 return None
             try:
-                return number(float(value))
-            except ValueError:
-                raise ValueError(f"{fields[key].accessibleName()}须为有限的毫米数值。") from None
+                parsed = number(float(value))
+                if parsed == 0.0 and not Decimal(value).is_zero():
+                    raise ValueError("非零输入不能舍成零")
+                return parsed
+            except (InvalidOperation, ValueError):
+                raise ValueError(f"{fields[key].accessibleName()}须为可表示的有限毫米数值。") from None
 
         def coords(*keys):
             values = [mm(key) for key in keys]
             return values if None not in values else None
 
         return {
-            "mode": MODE, "units": "mm", "stepover_mm": mm("Stepover"), "depth_mm": mm("Depth"),
+            "mode": mode, "units": "mm", "stepover_mm": mm("Stepover"), "depth_mm": mm("Depth"),
             "max_stepdown_mm": mm("Stepdown"), "safety_z_mm": mm("SafeZ"),
             "stock": {"stock_id": text("StockId"), "bounds_work_mm": coords("Left", "Bottom", "Right", "Top"),
                       "thickness_mm": mm("Thickness")},

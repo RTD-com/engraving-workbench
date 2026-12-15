@@ -46,7 +46,11 @@ _SHAPES = {
     "annular_pocket": "同心圆环",
     "eccentric_pocket": "偏心圆岛",
     RECTANGULAR_ISLAND_MODE: "矩形外框与矩形岛（仅限离线试算）",
-    TWO_RECTANGULAR_ISLANDS: "矩形外框与两个矩形岛（配方试算用 MCP）",
+    TWO_RECTANGULAR_ISLANDS: "矩形外框与两个矩形岛（仅限离线试算）",
+}
+_RECTANGULAR_RECIPES = {
+    RECTANGULAR_ISLAND_MODE: (1, "矩形岛离线配方…"),
+    TWO_RECTANGULAR_ISLANDS: (2, "双矩形岛离线配方…"),
 }
 _TYPES = {"CIRCLE": "圆", "POLYLINE": "多段线", "LINE": "直线", "ARC": "圆弧", "BEZIERPATH": "贝塞尔线"}
 
@@ -335,12 +339,15 @@ def open_engraving_region_review(window):
             if generation != expected or not active():
                 return
             result.setText(_result_text(review))
-            shape = _SHAPES.get(review["s18_candidate_mode"])
+            mode = review["s18_candidate_mode"]
+            shape = _SHAPES.get(mode)
             candidate.setText(f"S18 形状候选：{shape}。仍需另行复核工艺。" if shape else "S18 形状候选：无。")
             clearance.setText(gap_text)
-            if review["status"] == "verified" and review["s18_candidate_mode"] == RECTANGULAR_ISLAND_MODE:
-                recipe_context = dict(assignments=assignments, draft_hash=intent["draft_hash"], pocket_id=a,
-                                      island_ids=island_ids, region_hash=review["region_hash"], **guard)
+            entry = _RECTANGULAR_RECIPES.get(mode)
+            if review["status"] == "verified" and entry is not None and len(island_ids) == entry[0]:
+                recipe_context = mode, dict(assignments=assignments, draft_hash=intent["draft_hash"], pocket_id=a,
+                                            island_ids=island_ids, region_hash=review["region_hash"], **guard)
+                recipe_button.setText(entry[1])
                 recipe_button.show()
             if len(island_ids) > 1:
                 details.setPlainText(_multiple_details(review))
@@ -356,9 +363,12 @@ def open_engraving_region_review(window):
         if running or not active() or recipe_context is None:
             return
         from .rectangular_island_recipe_panel import open_recipe_panel
-        context = recipe_context
-        caption = f"外框 ID {_id_text(context['pocket_id'])}\n保留岛 ID {_id_text(context['island_ids'][0])}"
-        open_recipe_panel(window, context, caption)
+        mode, context = recipe_context
+        labels = [f"外框 ID {_id_text(context['pocket_id'])}"]
+        for index, island_id in enumerate(context["island_ids"], 1):
+            suffix = f" {index}" if mode == TWO_RECTANGULAR_ISLANDS else ""
+            labels.append(f"保留岛{suffix} ID {_id_text(island_id)}")
+        open_recipe_panel(window, context, "\n".join(labels), mode=mode)
 
     dialog._repair_reset = retire
     dialog.preview_hidden.connect(clear)
