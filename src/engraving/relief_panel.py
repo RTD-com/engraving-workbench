@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap, qRgb
-from PySide6.QtWidgets import QDialogButtonBox, QFileDialog, QLabel, QLineEdit, QPushButton, QSpinBox
+from PySide6.QtWidgets import QCheckBox, QDialogButtonBox, QFileDialog, QLabel, QLineEdit, QPushButton, QSpinBox
 
 from .document import WorkbenchError
 from .relief import MAX_SECTION_SAMPLES, MAX_SIDE
@@ -63,8 +63,19 @@ def _level_plot(data: dict) -> QPixmap:
         painter.drawRect(QRectF(left, bottom - height * scale, width * scale, height * scale))
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(QColor("#28669a"), 2))
-        for a, b in data["segments_mm"]:
+        for a, b in data.get("segments_mm", ()):
             painter.drawLine(xy(a), xy(b))
+        if "paths" in data:
+            for item in data["paths"]:
+                points = item["points_mm"]
+                path = QPainterPath(xy(points[0]))
+                for p in points[1:]:
+                    path.lineTo(xy(p))
+                painter.drawPath(path)
+            painter.setBrush(QColor("#ed9e4d"))
+            painter.setPen(Qt.PenStyle.NoPen)
+            for node in data["junctions"]:
+                painter.drawEllipse(xy(node["xy_mm"]), 4, 4)
     finally:
         painter.end()
     return graph
@@ -116,6 +127,9 @@ def open_relief_preview(window, *, section=False, export=False, measure=False, l
         level_field = QLineEdit("1.5", objectName="level_z_mm")
         form.addRow("等高面 Z (mm)", level_field)
         level_field.textChanged.connect(clear)
+        joined = QCheckBox("拼接线段，标出分岔", objectName="levelJoined")
+        form.addRow(joined)
+        joined.toggled.connect(clear)
 
     if export or measure:
         base_field = QLineEdit(objectName="base_z_mm")
@@ -134,7 +148,8 @@ def open_relief_preview(window, *, section=False, export=False, measure=False, l
         try:
             scale = options() if measure else {key: float(field.text()) for key, field in fields.items()}
             if level:
-                data = window.commands.relief_level_preview(path, **scale, level_z_mm=float(level_field.text()))
+                action = window.commands.relief_level_paths if joined.isChecked() else window.commands.relief_level_preview
+                data = action(path, **scale, level_z_mm=float(level_field.text()))
             elif measure:
                 data = window.commands.relief_measure(path, **scale)
             elif section:
@@ -151,6 +166,9 @@ def open_relief_preview(window, *, section=False, export=False, measure=False, l
             preview.setPixmap(_level_plot(data))
             segment_count = data["segment_count"]
             line_text = f"{segment_count} 条线段" if segment_count else "没有线段"
+            if "paths" in data:
+                closed = sum(item["closed"] for item in data["paths"])
+                line_text += f" · {data['path_count']} 条路径 / {closed} 个闭环 / {len(data['junctions'])} 个分岔"
             summary.setText(f"Z = {data['level_z_mm']:.8g} mm · {line_text}\n"
                             f"共面三角形 {data['coplanar_triangle_count']} 个（只画边界，不填充）。仅预览。")
             return

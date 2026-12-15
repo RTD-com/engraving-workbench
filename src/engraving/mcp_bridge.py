@@ -165,6 +165,13 @@ def make_server(workspace: Path) -> MCPServer:
         return call("relief_level_preview", path=path, width_mm=width_mm, height_mm=height_mm,
                     z_min_mm=z_min_mm, z_max_mm=z_max_mm, level_z_mm=level_z_mm)
 
+    @server.strict_tool
+    def relief_level_paths(path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                           z_min_mm: StrictFloat, z_max_mm: StrictFloat, level_z_mm: StrictFloat) -> dict[str, Any]:
+        """连接单层等高线段为折线或闭环；分岔拆开并返回节点，不写工程。"""
+        return call("relief_level_paths", path=path, width_mm=width_mm, height_mm=height_mm,
+                    z_min_mm=z_min_mm, z_max_mm=z_max_mm, level_z_mm=level_z_mm)
+
     @server.tool(structured_output=True)
     def get_selection(document_id: str) -> dict[str, Any]:
         """读取当前画布的选区及对象 ID、类型。"""
