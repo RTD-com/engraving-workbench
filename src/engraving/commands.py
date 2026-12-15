@@ -96,6 +96,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_engraving_recipe", "preview_engraving_recipe_toolpath", "inspect_engraving_region",
     "inspect_engraving_linear_island_clearance", "inspect_engraving_round_island_clearance",
     "inspect_engraving_region_recipe", "preview_engraving_region_toolpath",
+    "preview_engraving_recipe_pair",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
@@ -3160,8 +3161,16 @@ class Commands:
     def preview_engraving_recipe_toolpath(self, assignments: list[dict], draft_hash: str, recipe: dict,
                                          recipe_hash: str, document_id: str, expected_revision: int, *,
                                          offset=0, limit=50, model_hash: str | None = None) -> dict:
-        doc = self._write_guard(document_id, expected_revision)
+        self._write_guard(document_id, expected_revision)
         self._guard_design_toolpath_page(offset, limit, model_hash)
+        operation, report = self._engraving_recipe_toolpath_snapshot(
+            assignments, draft_hash, recipe, recipe_hash, document_id, expected_revision,
+        )
+        return self._page_design_toolpath(operation, report, offset, limit, model_hash)
+
+    def _engraving_recipe_toolpath_snapshot(self, assignments, draft_hash, recipe, recipe_hash,
+                                            document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
         review, spec, setup = engraving_recipe.review(doc, assignments, draft_hash, recipe)
         if type(recipe_hash) is not str or recipe_hash != review["recipe_hash"]:
             raise WorkbenchError("STALE_ENGRAVING_RECIPE", "配置已改变，请重新核对全部字段。")
@@ -3172,10 +3181,10 @@ class Commands:
         self._write_guard(document_id, expected_revision)
         context = {"draft_hash": draft_hash, "recipe_hash": recipe_hash, "machine_parameters": review["machine_parameters"]}
         bound_hash = cam.canonical_digest(context | {"s14_model_hash": report["model_hash"]})
-        return self._page_design_toolpath(operation, report | context | {
+        return operation, report | context | {
             "scope": "offline_engraving_recipe_toolpath", "model_hash": bound_hash,
             "s14_model_hash": report["model_hash"], "machine_ready": False,
-        }, offset, limit, model_hash)
+        }
 
     def inspect_engraving_region_recipe(self, assignments: list[dict], draft_hash: str, pocket_id: str,
                                         island_ids: list[str], region_hash: str, recipe: dict,
@@ -3231,6 +3240,79 @@ class Commands:
             "scope": "offline_engraving_region_toolpath", "model_hash": bound_hash,
             "s14_model_hash": report["model_hash"], "verification": preview["verification"],
             "pocket_id": pocket_id, "island_ids": list(island_ids), "machine_ready": False,
+        }
+
+    def preview_engraving_recipe_pair(self, assignments: list[dict], draft_hash: str, operations: list[dict],
+                                      document_id: str, expected_revision: int, *, operation_index=0,
+                                      offset=0, limit=50, batch_hash: str | None = None) -> dict:
+        """Review two separately calculated offline recipes from one current drawing."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if type(operation_index) is not int or not 0 <= operation_index < 2:
+            raise WorkbenchError("INVALID_ARGUMENT", "离线复核工序索引须为 0 或 1。")
+        self._guard_design_toolpath_page(offset, limit, batch_hash)
+        if batch_hash is None and operation_index:
+            raise WorkbenchError("PREVIEW_MISMATCH", "换道须使用首屏的整组摘要。")
+        rectangle = pocket_rectangular_island.MODE
+        fields = {"kind", "recipe", "recipe_hash"}
+        schemas = {"on_line": fields, rectangle: fields | {"pocket_id", "island_id", "region_hash"}}
+        if type(operations) is not list or len(operations) != 2:
+            raise WorkbenchError("INVALID_ARGUMENT", "须按顺序明确声明一道沿线与一道矩形岛工序。")
+        kinds = set()
+        for request in operations:
+            if type(request) is not dict or type(request.get("kind")) is not str:
+                raise WorkbenchError("INVALID_ARGUMENT", "每道工序须明确给出类型和已核对配方。")
+            kind = request["kind"]
+            if kind in kinds or kind not in schemas or request.keys() != schemas[kind]:
+                raise WorkbenchError("INVALID_ARGUMENT", "须按顺序声明一道沿线与一道矩形岛，不能缺项、重复或加其他字段。")
+            if type(request["recipe"]) is not dict or request["recipe"].get("mode") != kind:
+                raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "配方须明确使用该道工序的同一模式。")
+            kinds.add(kind)
+
+        snapshots, reports = [], []
+        used_ids = set()
+        for index, request in enumerate(operations):
+            kind = request["kind"]
+            tail = request["recipe"], request["recipe_hash"], document_id, expected_revision
+            try:
+                if kind == "on_line":
+                    operation, report = self._engraving_recipe_toolpath_snapshot(assignments, draft_hash, *tail)
+                else:
+                    operation, report = self._engraving_region_toolpath_snapshot(
+                        assignments, draft_hash, request["pocket_id"], [request["island_id"]],
+                        request["region_hash"], *tail,
+                    )
+            except WorkbenchError as error:
+                raise WorkbenchError(error.code, f"第 {index+1} 道（{kind}）：{error}") from error
+            entity_ids = report["entity_ids"]
+            if used_ids.intersection(entity_ids):
+                raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "两道工序不能共用源对象，不返回部分结果。")
+            used_ids.update(entity_ids)
+            snapshots.append(operation)
+            reports.append({"operation_index": index, "kind": kind, **report})
+
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "复核期间图纸已变化，不返回部分结果。")
+        step_count = sum(row["step_count"] for row in reports)
+        if step_count > toolpath_model.MAX_STEPS:
+            raise WorkbenchError("TOOLPATH_LIMIT", "两道复核的动作总数超过离线查看上限，不返回部分结果。")
+        identity = {
+            "scope": "offline_engraving_recipe_pair", "schema_version": 1, "document_id": doc.id,
+            "revision": doc.revision, "draft_hash": draft_hash,
+        }
+        digest = cam.canonical_digest(identity | {
+            "models": [{"kind": row["kind"], "model_hash": row["model_hash"]} for row in reports],
+        })
+        if batch_hash is not None and batch_hash != digest:
+            raise WorkbenchError("PREVIEW_MISMATCH", "整组复核的工序、顺序或配方已变化，请重新读首屏。")
+        report = reports[operation_index]
+        page = self._page_design_toolpath(snapshots[operation_index], report, offset, limit, report["model_hash"])
+        return identity | {
+            "batch_hash": digest, "units": "mm", "step_count": step_count, "operations": reports,
+            "same_declared_context": {key: reports[0][key] == reports[1][key] for key in ("stock", "tool", "frame")},
+            "machine_ready": False, "supports_save": False, "supports_export": False,
+            "inter_operation_motions_generated": False,
+            "page": {key: page[key] for key in ("operation_index", "model_hash", "offset", "next_offset", "steps")},
         }
 
     def _offline_toolpath_model(self, operation_ids: list[str], document_id: str, expected_revision: int):

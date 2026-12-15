@@ -72,6 +72,27 @@ class EngravingIntentInput(BaseModel):
     max_gap_mm: PositiveFiniteFloat | None = None
 
 
+class EngravingPairOnLineInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["on_line"]
+    recipe: dict[str, Any]
+    recipe_hash: StrictStr
+
+
+class EngravingPairRectangleInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["rectangular_island_pocket"]
+    pocket_id: DraftingId
+    island_id: DraftingId
+    region_hash: StrictStr
+    recipe: dict[str, Any]
+    recipe_hash: StrictStr
+
+
+type EngravingPairOperationInput = Annotated[EngravingPairOnLineInput | EngravingPairRectangleInput,
+                                             Field(discriminator="kind")]
+
+
 class SelectionCandidateQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scope: SourceScope
@@ -1658,6 +1679,22 @@ def make_server(workspace: Path) -> MCPServer:
                     assignments=[row.model_dump(exclude_unset=True) for row in assignments],
                     draft_hash=draft_hash, recipe=recipe, recipe_hash=recipe_hash, document_id=document_id,
                     expected_revision=expected_revision, offset=offset, limit=limit, model_hash=model_hash)
+
+    @server.strict_tool
+    def preview_engraving_recipe_pair(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr,
+        operations: Annotated[list[EngravingPairOperationInput], Field(min_length=2, max_length=2)],
+        document_id: str, expected_revision: NonNegativeInt,
+        operation_index: Annotated[StrictInt, Field(ge=0, le=1)] = 0, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50, batch_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """同一图纸上按声明顺序复核沿线及矩形岛两道离线配方；没有跨工序动作、保存或导出。"""
+        return call("preview_engraving_recipe_pair",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    operations=[row.model_dump(exclude_unset=True) for row in operations],
+                    document_id=document_id, expected_revision=expected_revision, operation_index=operation_index,
+                    offset=offset, limit=limit, batch_hash=batch_hash)
 
     @server.strict_tool
     def preview_contour_repair(spec: dict[str, Any], document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
