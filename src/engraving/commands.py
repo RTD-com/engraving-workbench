@@ -3234,7 +3234,7 @@ class Commands:
             preview = cam.preview_convex_linear_island_recipe(entities, parameters)
         elif mode == pocket_l_island.MODE:
             preview = cam.preview_orthogonal_l_island_recipe(entities, parameters)
-        elif mode == pocket_l_perimeter.MODE:
+        elif mode in (pocket_l_perimeter.MODE, pocket_l_perimeter.PAIR_MODE):
             preview = cam.preview_orthogonal_l_perimeter_recipe(entities, parameters)
         elif mode in pocket_rectangular_island.OFFLINE_MODES:
             preview = cam.preview_rectangular_island_recipe(entities, parameters)
@@ -3257,6 +3257,10 @@ class Commands:
         elif mode == pocket_l_perimeter.MODE:
             limits = {"coverage_verified": False, "residual_material_possible": True,
                       "keepout_buffer": pocket_l_perimeter.BUFFER, "both_outer_arms_scanned": True}
+        elif mode == pocket_l_perimeter.PAIR_MODE:
+            limits = {"coverage_verified": False, "residual_material_possible": True,
+                      "keepout_buffer": pocket_l_perimeter.PAIR_BUFFER, "both_outer_arms_scanned": True,
+                      "two_sided_island_scan_verified_ids": list(island_ids)}
         return operation, report | context | limits | {
             "scope": "offline_engraving_region_toolpath", "model_hash": bound_hash,
             "s14_model_hash": report["model_hash"], "verification": preview["verification"],

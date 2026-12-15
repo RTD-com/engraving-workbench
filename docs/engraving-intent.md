@@ -88,7 +88,7 @@ CLI/桌面没有新增绘制或保存入口。Commands 与已注册 MCP 共用�
 | `outside` | 两条边界不接触，且任何一条都不包含另一条。 |
 | `encloses_perimeter` | 角色反转：所谓岛反而包住了外框。 |
 
-交叉或接触可定位 `perimeter_edge_index`、`island_edge_index`（按原图顶点顺序，从零开始）；其它关系这两项为空。严格通过仅说明拓扑，不代表能靠刀或清料。轴对齐矩形外框内一个原矩形岛、受限的单个斜边凸岛或单凹角正交 L 岛，以及正交 L 外框内一个原矩形岛，可成为各自的试算候选。其他单个直边岛组合的 `s18_candidate_mode` 仍为 `null`。本步不另存工序或导出。已有圆岛识别和试算行为不变。
+交叉或接触可定位 `perimeter_edge_index`、`island_edge_index`（按原图顶点顺序，从零开始）；其它关系这两项为空。严格通过仅说明拓扑，不代表能靠刀或清料。轴对齐矩形外框内一个原矩形岛、受限的单个斜边凸岛或单凹角正交 L 岛，以及正交 L 外框内一个原矩形岛，可成为各自的试算候选。正交 L 外框内两个原矩形岛另有明确的双岛模式。其他单个直边岛组合的 `s18_candidate_mode` 仍为 `null`。本步不另存工序或导出。已有圆岛识别和试算行为不变。
 
 ### 测量单个直边岛的最小间距
 
@@ -112,7 +112,7 @@ CLI/桌面没有新增绘制或保存入口。Commands 与已注册 MCP 共用�
 
 ### 只对已核且受支持的区域试算清料
 
-一组明确的圆岛和原闭合外框，或下述单/双矩形保留岛、单个斜边凸岛、正交 L 岛或正交 L 外框内一矩形岛模式，通过拓扑复核且得到非空的 `s18_candidate_mode` 后，才能另填配方。该步不把拓扑“通过”当作真实可加工。允许的模式限 `pocket_raster`、`cutout_island_pocket`、`slanted_island_pocket`、`annular_pocket`、`eccentric_pocket`、`rectangular_island_pocket`、`two_rectangular_islands_pocket`、`convex_linear_island_pocket`、`orthogonal_l_island_pocket` 与 `orthogonal_l_perimeter_rectangular_island_pocket`。任意曲边、任意嵌套或未闭合边界不会被近似或自动修补。
+一组明确的圆岛和原闭合外框，或下述单/双矩形保留岛、单个斜边凸岛、正交 L 岛或正交 L 外框内一至两个明确矩形岛模式，通过拓扑复核且得到非空的 `s18_candidate_mode` 后，才能另填配方。该步不把拓扑“通过”当作真实可加工。允许的模式限 `pocket_raster`、`cutout_island_pocket`、`slanted_island_pocket`、`annular_pocket`、`eccentric_pocket`、`rectangular_island_pocket`、`two_rectangular_islands_pocket`、`convex_linear_island_pocket`、`orthogonal_l_island_pocket`、`orthogonal_l_perimeter_rectangular_island_pocket` 与 `orthogonal_l_perimeter_two_rectangular_islands_pocket`。任意曲边、任意嵌套或未闭合边界不会被近似或自动修补。
 
 1. 调用 `inspect_engraving_region_recipe(assignments, draft_hash, pocket_id, island_ids, region_hash, recipe, document_id, expected_revision)`。使用原区域复核的相同 IDs 和摘要；配方内不可另传选区或补偿。明确给出同一个 `mode`、`units: "mm"`、上表所述 `stock/tool/frame`、`depth_mm/max_stepdown_mm/safety_z_mm`，再给出 `stepover_mm`。步距须为明确正数，不能超过声明刀径。 `sources` 明确为 `mode`、`stock`、`tool`、`frame`、`depth_mm`、`max_stepdown_mm`、`safety_z_mm`、`stepover_mm` 逐项填写来源；可用 `offline_trial_value` 记临时假设。S18 模式自身的刀具补偿不另选，不能关闭对保留岛的保护。可选的进给/转速仍只作独立记录。本步列全几何缺项、返回 `recipe_hash`，不会运行 CAM。
 2. 用相同配置、区域与草案摘要，加上回传的 `recipe_hash` 调用 `preview_engraving_region_toolpath`。整组先按照现有 S13、S18 校验明确坐标、毛坯、工具和扫描步距，再实际计算。切深必须小于声明料厚。如果轮廓和岛在图上是合法拓扑，但刀具补偿后无法保留间隙、扫描带或可信路径，全部拒绝，不能少切一部分后当作通过。区域、配方或工程变化后重新核对，用 `model_hash`、`next_offset` 读取同一结果的动作页。
@@ -184,6 +184,15 @@ CLI/桌面没有新增绘制或保存入口。Commands 与已注册 MCP 共用�
 - 从空白栏位填写毫米毛坯、刀具、坐标系各自 ID 和相应尺寸、工件原点、总深／每层上限、步距、虚拟安全 Z，勾选「本次输入仅为离线试算值」。分别点「核对配方」和「试算并显示刀路」；几何、角色、工艺或摘要不合都不留旧路径。没有默认进给或转速。
 - 成功后只画所选深度层真实已验的有限切段，工件端点回映图纸，不画虚拟空移、不调取景。换层只读同一冻结模型，不重算。显示两条原臂延伸区都有切线证据，方角仍可能留料，**并非完整覆盖或可实切**。
 - 改回参数或选区、换图/修订、切换命令、关闭/隐藏或最小化全部清掉旧准备或叠图，再看须重新核对。本次成功试算后可另开同窗「样点复核」，手填工件毫米点、按层读名义高度和原动作号。这不证明完整覆盖，仍无保存、文件或设备动作。
+
+### 正交 L 外框内两个矩形岛
+
+`orthogonal_l_perimeter_two_rectangular_islands_pocket` 只接受一个原生闭合、六顶点无凸度的轴对齐正交 L 外框及恰两个不同的原生闭合四顶点轴对齐矩形岛。两个岛必须分别严格包含于**真实 L 外框**，且彼此严格相离；不收录附近对象，不接圆、斜边、开口或更多岛，也不把缺角当作可切的外接矩形。支持四个朝向及顺逆顶点序。
+
+1. 同一图纸和修订下，明确给出 `pocket_id`、按要复核的顺序填写的两个 `island_ids` 以及原角色。用 `inspect_engraving_region` 查每个岛对原外框的关系和两岛间关系；接触、交叉、套叠、越入缺角或原角色/图层不符不得进入该模式。之后用新的区域摘要，明确把 `recipe.mode` 填为上述模式；同样声明毫米、平底刀、工件坐标与毛坯、切深／层深、步距、虚拟安全 Z 及来源，先核配方，再另做 `preview_engraving_region_toolpath`。不猜进给、转速或默认原点。
+2. 真实缺角和两原矩形岛各保留方角缓冲。岛与各原有边界、缺角之间以及两岛之间均必须保有严格正的补偿通道；两个缓冲岛至少在 X 或 Y 一轴严格分离，不用对角距离放行。按几何位置在同一扫描行扣除各原岛约束：同排经过两岛必须保留三条有限切段，不能吞掉缝隙或抹成一条贯穿线。按输入顺序绑定原 ID 和摘要；换序时重新核对，不改变实际扫描几何。
+3. 每个完整切段须在精确/实际工件坐标和回映原图中保持对原 6 条外框边及两个岛各 4 条有限边的严格刀具净距，并保持步距；空移仍只在声明虚拟安全 Z。还须分别证明原外框两条独有臂区各有实际切段，且每个岛自身内部高度有实际、严格位于其左、右的相邻切段，工件与回映都须通过。不足间隙、表示失精、扫描段丢失、超限或证据不足整次拒绝，不返部分刀路。
+4. `verification: "analytic_2d_l_perimeter_two_rectangular_islands_square_clearance"`、`both_outer_arms_scanned: true` 和按原声明顺序返回的 `two_sided_island_scan_verified_ids` 只说明上述实际切段证据。方角与离散行可能留料，`coverage_verified: false`、`residual_material_possible: true`。仅 Commands/MCP 单道离线复核，不加入桌面试算、成对工序、样点或普通 CAM；不改图纸、文件或工序，不保存、出 ENG/NC 或接设备。Windows 原生、原版、仿真和实切留本地验收。
 
 ### 两个矩形保留岛的保守扫描
 

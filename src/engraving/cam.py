@@ -29,7 +29,7 @@ POCKET_MODES = ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_po
                 "convex_pocket", "notched_pocket", "corner_pocket", pocket_cutout_islands.MODE, pocket_nested.MODE, pocket_slanted.MODE, pocket_slanted_islands.MODE)
 MODES = ("on_line", "closed_profile", *POCKET_MODES, "drill_points")
 OFFLINE_ISLAND_RECIPE_MODES = (*pocket_rectangular_island.OFFLINE_MODES, pocket_convex_island.MODE,
-                               pocket_l_island.MODE, pocket_l_perimeter.MODE)
+                               pocket_l_island.MODE, pocket_l_perimeter.MODE, pocket_l_perimeter.PAIR_MODE)
 
 
 def canonical_digest(data: object) -> str:
@@ -594,15 +594,18 @@ def preview_orthogonal_l_island_recipe(entities: list[Entity], spec: dict) -> di
 
 
 def preview_orthogonal_l_perimeter_recipe(entities: list[Entity], spec: dict) -> dict:
-    """Try a native L rim and one rectangular island only from a declared offline recipe."""
+    """Try a native L rim and explicitly selected rectangles only as an offline recipe."""
     spec = parameters(spec, allow_offline_recipe=True)
-    if spec["mode"] != pocket_l_perimeter.MODE:
+    args = entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]), spec["stock_bounds_mm"]
+    if spec["mode"] == pocket_l_perimeter.MODE:
+        rim, island, lines = pocket_l_perimeter.raster_lines(*args)
+        ids, verification = [island.id], pocket_l_perimeter.VERIFICATION
+    elif spec["mode"] == pocket_l_perimeter.PAIR_MODE:
+        rim, islands, lines = pocket_l_perimeter.raster_pair_lines(*args)
+        ids, verification = [island.id for island in islands], pocket_l_perimeter.PAIR_VERIFICATION
+    else:
         raise WorkbenchError("INVALID_ARGUMENT", "该试算仅接受明确的正交 L 外框与矩形岛模式。")
-    rim, island, lines = pocket_l_perimeter.raster_lines(
-        entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"],
-        tuple(spec["work_origin_mm"]), spec["stock_bounds_mm"],
-    )
-    return _island_recipe_preview(spec, rim, [island.id], lines, pocket_l_perimeter.VERIFICATION)
+    return _island_recipe_preview(spec, rim, ids, lines, verification)
 
 
 def _island_recipe_preview(spec, border, island_ids, lines, verification):

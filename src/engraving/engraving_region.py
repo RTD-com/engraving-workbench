@@ -28,6 +28,7 @@ _S18_IDENTIFIERS = {
     pocket_convex_island.MODE: pocket_convex_island.identify,
     pocket_l_island.MODE: pocket_l_island.identify,
     pocket_l_perimeter.MODE: pocket_l_perimeter.identify,
+    pocket_l_perimeter.PAIR_MODE: pocket_l_perimeter.identify_pair,
 }
 S18_CANDIDATE_MODES = tuple(_S18_IDENTIFIERS)
 _EPS = Fraction(EPSILON)
@@ -184,6 +185,8 @@ def _shape_candidate(entities):
                  pocket_l_island.MODE, pocket_l_perimeter.MODE)
     elif pocket_rectangular_island.native_rectangle_pair(entities):
         cases = (pocket_rectangular_island.PAIR_MODE,)
+    elif pocket_l_perimeter.native_rectangle_pair(entities):
+        cases = (pocket_l_perimeter.PAIR_MODE,)
     elif any(not isinstance(item.geometry, Circle) for item in entities[1:]):
         return None
     elif isinstance(edge, Circle):
@@ -219,7 +222,9 @@ def _inspect(doc, assignments, draft_hash, pocket_id, island_ids):
     edges, circle = None, None
     linear_pair = (len(children) == 1 and _native_linear_ring(rim.geometry)
                    and _native_linear_ring(children[0][0].geometry))
-    rectangle_pair = pocket_rectangular_island.native_rectangle_pair([e for e, _ in selected])
+    bound_entities = [e for e, _ in selected]
+    rectangle_pair = (pocket_rectangular_island.native_rectangle_pair(bound_entities)
+                      or pocket_l_perimeter.native_rectangle_pair(bound_entities))
     unsupported = False
     if not perimeter["source_closed"]:
         issue("PERIMETER_NOT_NATIVE_CLOSED", pocket_id)
@@ -292,7 +297,7 @@ def _inspect(doc, assignments, draft_hash, pocket_id, island_ids):
                 issue("ISLAND_PAIR_" + relation.upper(), *targets)
 
     valid = None if unsupported else not diagnostics
-    mode = _shape_candidate([e for e, _ in selected]) if valid is True else None
+    mode = _shape_candidate(bound_entities) if valid is True else None
     output = {
         "scope": "offline_engraving_region_review", "units": "mm", "schema_version": 1,
         "document_id": intent["document_id"], "revision": intent["revision"], "draft_hash": draft_hash,
