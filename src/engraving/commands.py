@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_nested, pocket_rectangular_island, pocket_u_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_nested, pocket_rectangular_island, pocket_u_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -118,7 +118,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_export_audit_json", "cam_commit", "cam_get", "cam_list", "cam_check_setup", "cam_reorder", "cam_set_enabled", "cam_delete",
     "cam_refresh_preview", "cam_refresh_commit",
     "get_machining_setup", "preview_machining_setup", "commit_machining_setup",
-    "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath",
+    "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath", "preview_capsule_contour_toolpath",
     "inspect_ordered_offline_job", "read_ordered_offline_job_steps",
     "inspect_ordered_offline_job_eng_requirements",
 } | TRACE_TOOLS
@@ -3402,6 +3402,43 @@ class Commands:
         self._write_guard(document_id, expected_revision)
         return self._page_design_toolpath(operation, report, offset, limit, model_hash)
 
+    def preview_capsule_contour_toolpath(
+            self, edges: list[dict], spec: dict, setup: dict, intent: str, document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Compute one explicitly ordered native four-source capsule; never join or save CAD objects."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        ordered = capsule_contour_toolpath.order(edges)
+        if (type(spec) is not dict or spec.get("mode") != "closed_profile"
+                or spec.get("compensation") not in ("inside", "outside") or "work_origin_mm" not in spec):
+            raise WorkbenchError("INVALID_ARGUMENT", "四件长圆须明确闭环、内或外补偿及图纸工件原点。")
+        if "start_near_mm" in spec:
+            raise WorkbenchError("INVALID_START_HINT", "由首个指定原件确定起点，不自动择近。")
+        ids = [key for key, _ in ordered]
+        entities = self._cam_entities(doc, ids)
+        roles = dict(drawing.contour_roles)
+        layers = {layer.name.casefold(): layer for layer in drawing.layers}
+        for entity in entities:
+            layer = layers[entity.layer.casefold()]
+            if not layer.visible or layer.locked or roles.get(entity.id) not in (None, "outline"):
+                raise WorkbenchError("INVALID_CAPSULE_PROFILE_SOURCE",
+                                     f"原件 {entity.id} 隐藏、锁定或已声明不同的工艺角色。")
+        parameters, declaration = self._design_toolpath_setup(spec, setup, intent)
+        preview, pieces, evidence = capsule_contour_toolpath.preview(entities, ordered, parameters)
+        machining_setup.check_geometry(declaration, entities)
+        source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
+        operation, report = self._package_design_toolpath(
+            doc, ids, entities, parameters, declaration, intent, "computed_offline_preview", preview,
+            binding={"scope": capsule_contour_toolpath.SCOPE, "source_edges": source_edges},
+        )
+        cuts = capsule_contour_toolpath.cut_sources(operation, pieces, ordered)
+        result = self._page_design_toolpath(operation, report, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "四件长圆预览期间原工程已变化，不输出旧页。")
+        return result | evidence | {"scope": capsule_contour_toolpath.SCOPE, "source_edges": source_edges,
+                                    "cut_sources": [row for row in cuts if offset <= row["action_index"] < offset + limit]}
+
     @staticmethod
     def _guard_design_toolpath_page(offset, limit, model_hash):
         if (type(offset) is not int or not 0 <= offset <= toolpath_model.MAX_STEPS
@@ -3418,6 +3455,13 @@ class Commands:
                 or any(type(key) is not str or not key for key in entity_ids)):
             raise WorkbenchError("INVALID_ARGUMENT", "请明确给出非空的设计对象 ID 列表。")
         entities = self._cam_entities(doc, entity_ids)
+        parameters, declaration = self._design_toolpath_setup(spec, setup, intent, source_kind=source_kind)
+        preview = cam.preview(entities, parameters)
+        machining_setup.check_geometry(declaration, entities)
+        return self._package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview)
+
+    @staticmethod
+    def _design_toolpath_setup(spec, setup, intent, *, source_kind="computed_offline_preview"):
         parameters = cam.parameters(spec)
         mode = parameters["mode"]
         if mode not in ("on_line", "closed_profile"):
@@ -3439,17 +3483,17 @@ class Commands:
         elif not depth < bottom:
             raise WorkbenchError("INVALID_CONTOUR_DEPTH", "沿线或普通轮廓的深度必须小于声明的毛坯厚度。")
 
-        preview = cam.preview(entities, parameters)
-        machining_setup.check_geometry(declaration, entities)
-        return self._package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview)
+        return parameters, declaration
 
     @staticmethod
-    def _package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview):
+    def _package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview,
+                                 *, binding=None):
         request_id = cam.canonical_digest({
             "scope": "offline_design_toolpath_preview_v1", "document_id": doc.id, "revision": doc.revision,
             "geometry_hash": cam.geometry_fingerprint(entities), "parameters": parameters,
             "machining_setup": declaration, "intent": intent,
             **({"source_kind": source_kind} if source_kind != "computed_offline_preview" else {}),
+            **({"binding": binding} if binding is not None else {}),
         })
         operation_id = f"preview:{request_id}"
         model = toolpath_preview.from_previews(((operation_id, entity_ids, declaration, preview),), source_kind=source_kind)

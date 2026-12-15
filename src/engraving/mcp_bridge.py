@@ -71,6 +71,12 @@ type WorkCellBounds = Annotated[list[StrictInt | FiniteFloat], Field(min_length=
 type PolylineVertexInput = Annotated[list[FiniteFloat], Field(min_length=2, max_length=3)]
 
 
+class CapsuleContourEdgeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entity_id: DraftingId
+    reverse: StrictBool
+
+
 class EngravingIntentInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     entity_id: DraftingId
@@ -348,6 +354,19 @@ class CamPreviewInput(BaseModel):
     safety_z_mm: Annotated[StrictFloat, Field(gt=0)]
     stock_bounds_mm: Annotated[Position, Field(min_length=4, max_length=4)]
     work_origin_mm: TracePixelPoint = Field(default_factory=lambda: [0.0, 0.0])
+
+
+class SplitCapsuleContourSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    mode: Literal["closed_profile"]
+    compensation: Literal["inside", "outside"]
+    direction: Literal["preserve", "clockwise", "counterclockwise"] = "preserve"
+    tool_diameter_mm: PositiveFiniteFloat
+    depth_mm: PositiveFiniteFloat
+    max_stepdown_mm: PositiveFiniteFloat
+    safety_z_mm: PositiveFiniteFloat
+    stock_bounds_mm: WorkCellBounds
+    work_origin_mm: DraftingXY
 
 
 class CapsuleCamStageInput(BaseModel):
@@ -2382,6 +2401,20 @@ def make_server(workspace: Path) -> MCPServer:
     ) -> dict[str, Any]:
         """从明确选中的设计和声明设置生成有序的只读 S14 线弧。续页需要同一 model_hash；不保存工序或生成机床文件。"""
         return call("preview_design_toolpath", entity_ids=entity_ids,
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    model_hash=model_hash)
+
+    @server.strict_tool
+    def preview_capsule_contour_toolpath(
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=4, max_length=4)],
+        spec: SplitCapsuleContourSpec, setup: dict[str, Any], intent: Literal["profile", "through_cut"],
+        document_id: str, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """只读计算明确四段原件的轴向长圆内/外轮廓；不连接原图、不保存或写出刀路。"""
+        return call("preview_capsule_contour_toolpath", edges=[edge.model_dump() for edge in edges],
                     spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
                     document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
                     model_hash=model_hash)
