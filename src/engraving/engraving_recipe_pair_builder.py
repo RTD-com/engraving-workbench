@@ -13,6 +13,7 @@ from .engraving_region_panel import _chosen, _fill_picker, _id_text, _picker
 from .offline_recipe_fields import TrialRecipeFields, missing_field_label
 from .pocket_l_island import MODE as L_ISLAND
 from .pocket_l_perimeter import MODE as L_PERIMETER, PAIR_MODE as L_PERIMETER_TWO
+from .pocket_mixed_islands import MODE as MIXED_ISLANDS
 from .pocket_rectangular_island import MODE as RECTANGLE, PAIR_MODE as RECTANGLE_TWO
 from .pocket_u_island import MODE as U_ISLAND
 from .relief_finishing_panel import _text
@@ -30,7 +31,9 @@ _REGIONS = {
     U_ISLAND: ("矩形外框与单正交 U 岛", 1),
     L_PERIMETER: ("正交 L 外框与单矩形岛", 1),
     L_PERIMETER_TWO: ("正交 L 外框与双矩形岛", 2),
+    MIXED_ISLANDS: ("矩形外框与矩形／正交 L 混合岛", 2),
 }
+_MIXED_SHAPES = {"rectangle": "原矩形岛", "orthogonal_l": "原正交 L 岛"}
 _TITLES = {_TRACE: "沿线", **{mode: label + "清料" for mode, (label, _) in _REGIONS.items()}}
 _STATES = {"blocked": "受阻", "incomplete": "缺项", "ready_for_preview": "可供人工复核"}
 
@@ -152,8 +155,11 @@ class PairRecipeBuilder(QWidget):
         self._target_form.setRowVisible(self._island2, count == 2)
         self._island2.setEnabled(count == 2)
         self._parameters.setTabEnabled(1, count > 0)
-        reason = ("请按第 1、2 项明确指定两个保留岛，交接保留这个顺序。" if count == 2 else
-                  "请明确指定一个保留岛。" if count == 1 else "请先明确选择清料模式。")
+        if mode == MIXED_ISLANDS:
+            reason = "请按第 1、2 项明确指定一个原矩形岛和一个原正交 L 岛，任一顺序均可；交接不会重排。"
+        else:
+            reason = ("请按第 1、2 项明确指定两个保留岛，交接保留这个顺序。" if count == 2 else
+                      "请明确指定一个保留岛。" if count == 1 else "请先明确选择清料模式。")
         self._mode_note.setText((f"{label}。" if label else "") + reason +
                                "更换模式会清空外框、所有岛、清料参数及其离线声明；沿线不变。")
 
@@ -306,7 +312,7 @@ class PairRecipeBuilder(QWidget):
                 or [row["kind"] for row in rows] != [row["kind"] for row in operations]
                 or any(result.get(key) is not False for key in ("toolpath_generated", "writes_files", "machine_ready"))):
             raise WorkbenchError("PREVIEW_MISMATCH", "交接不是当前工程、顺序的未试算结果。")
-        handoff_text = None
+        handoff_text = handoff = None
         if state == "ready_for_preview":
             handoff_text = result["handoff_json"]
             handoff = load_pair_json(handoff_text, max_bytes=MAX_PAIR_HANDOFF_BYTES)
@@ -325,8 +331,22 @@ class PairRecipeBuilder(QWidget):
                 else:
                     outer, islands = pair_region_ids(request)
                     expected = [outer, *islands]
+                    labels = [""] * len(islands)
+                    if row["kind"] == MIXED_ISLANDS:
+                        source = row.get("mixed_island_source")
+                        if (type(source) is not dict or source.keys() != {"region_hash", "islands"}
+                                or type(source["islands"]) is not list or len(source["islands"]) != len(islands)
+                                or any(type(item) is not dict or item.keys() != {"entity_id", "shape"}
+                                       or type(item["shape"]) is not str for item in source["islands"])
+                                or [item["entity_id"] for item in source["islands"]] != islands
+                                or {item["shape"] for item in source["islands"]} != _MIXED_SHAPES.keys()
+                                or row["operation_index"] != i-1
+                                or handoff is not None and source["region_hash"] != handoff["operations"][i-1]["region_hash"]):
+                            raise WorkbenchError("PREVIEW_MISMATCH", "未取得与当前区域摘要及岛序相符的两种原岛形状。")
+                        labels = [f"（{_MIXED_SHAPES[item['shape']]}）" for item in source["islands"]]
                     detail.append(f"外框原 ID {_id_text(outer)}；" + "；".join(
-                        f"保留岛 {index} 原 ID {_id_text(key)}" for index, key in enumerate(islands, 1)) + "。")
+                        f"保留岛 {index} 原 ID {_id_text(key)}{label}"
+                        for index, (key, label) in enumerate(zip(islands, labels, strict=True), 1)) + "。")
                 if row.get("entity_ids") != expected:
                     raise WorkbenchError("PREVIEW_MISMATCH", "原对象核对结果不属于本次表单指定的 ID 顺序。")
             if row["missing_fields"]:

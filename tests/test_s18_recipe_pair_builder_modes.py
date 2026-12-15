@@ -21,6 +21,7 @@ _COUNTS = {
     "orthogonal_u_island_pocket": 1,
     "orthogonal_l_perimeter_rectangular_island_pocket": 1,
     "orthogonal_l_perimeter_two_rectangular_islands_pocket": 2,
+    "mixed_rectangular_l_islands_pocket": 2,
 }
 
 

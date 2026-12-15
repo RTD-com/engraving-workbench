@@ -4052,6 +4052,7 @@ class Commands:
             row = {"operation_index": index, "kind": kind, "status": "blocked",
                    "missing_fields": [], "issues": []}
             updated = dict(request)
+            mixed_source = None
             try:
                 if kind == "on_line":
                     review = self.inspect_engraving_recipe(**context, recipe=recipe)
@@ -4069,6 +4070,15 @@ class Commands:
                     review = self.inspect_engraving_region_recipe(
                         **context, pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,
                     )
+                    if kind == pocket_mixed_islands.MODE and not review["missing_fields"]:
+                        # Use the same native geometry proof, never the chooser order,
+                        # layer name, or vertex count alone to label either original.
+                        shape = pocket_mixed_islands.identify(self._cam_entities(doc, [pocket_id, *island_ids]))
+                        mixed_source = {
+                            "region_hash": region_hash,
+                            "islands": [{"entity_id": key, "shape": "rectangle" if i == shape.rectangle_index else "orthogonal_l"}
+                                        for i, key in enumerate(island_ids)],
+                        }
             except WorkbenchError as error:
                 if error.code in {"STALE_ENGRAVING_INTENT", "STALE_ENGRAVING_REGION", "STALE_ENGRAVING_RECIPE"}:
                     raise
@@ -4078,6 +4088,8 @@ class Commands:
                 row["entity_ids"] = review["entity_ids"]
                 row["status"] = "incomplete" if row["missing_fields"] else "ready_for_preview"
                 if row["status"] == "ready_for_preview":
+                    if mixed_source is not None:
+                        row["mixed_island_source"] = mixed_source
                     prepared.append(updated | {"recipe_hash": review["recipe_hash"]})
             current()
             rows.append(row)

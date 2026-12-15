@@ -198,6 +198,7 @@ class _PairReview(QWidget):
 
     def clear(self):
         self.snapshot = self.offset = self.next_offset = None
+        self._mixed_layers = {}
         with QSignalBlocker(self.operation):
             self.operation.clear()
         with QSignalBlocker(self.table):
@@ -250,8 +251,12 @@ class _PairReview(QWidget):
             ORTHOGONAL_L_PERIMETER: "\n两条原臂延伸区都有离线切线；方角缓冲可能留余料，不代表完整覆盖。",
             ORTHOGONAL_L_PERIMETER_PAIR: "\n两条原臂和两个原矩形岛各自两侧都有离线切线；可能留余料，不代表完整覆盖。",
         }.get(summary["kind"], "")
+        self._mixed_layers = {}
         if summary["kind"] == MIXED_ISLANDS:
             witness = summary["mixed_island_pair_witnesses"]
+            # Only values from the guarded page, already bound to this batch
+            # and this lane's actual model; no UI path inference.
+            self._mixed_layers = {row["layer_index"]: row for row in witness["layers"]}
             limits = (f"\n矩形岛 {_json(witness['rectangular_island_id'])}；L 岛 {_json(witness['orthogonal_l_island_id'])}。"
                       f"{len(witness['layers'])} 层各有分隔两岛的同排三段与进入原 L 岛凹角的切线。"
                       "只临时复核，不提供预设、工程存入或 ENG 缺项。")
@@ -298,8 +303,16 @@ class _PairReview(QWidget):
         if item is None or not self.table.selectedItems():
             self.detail.clear()
             return
-        self.detail.setPlainText("工件 XYZ 按本工序坐标系；Z 为离线设计值。\n" +
-                                json.dumps(item.data(Qt.ItemDataRole.UserRole), ensure_ascii=True, indent=2))
+        step = item.data(Qt.ItemDataRole.UserRole)
+        ref = step.get("path_ref")
+        witness = self._mixed_layers.get(ref[0]) if ref else None
+        text = "工件 XYZ 按本工序坐标系；Z 为离线设计值。\n"
+        if witness is not None:
+            actions = "、".join(str(index + 1) for index in witness["cut_action_indices"])
+            text += (f"本层混合岛几何见证：Z={witness['depth_mm']} mm，同排 Y={witness['work_y_mm']} mm，"
+                     f"三条切段为道内动作 {actions}（按 X 排列），"
+                     f"原 L 凹角切段为动作 {witness['concavity_action_index'] + 1}（与表格同序号）。\n")
+        self.detail.setPlainText(text + json.dumps(step, ensure_ascii=True, indent=2))
 
 
 
