@@ -234,8 +234,8 @@ class S18OrthogonalLPerimeterTests(unittest.TestCase):
         self.assertIsNone(pair["handoff"])
         self.assertIn("entity_ids", pair["operations"][0]["missing_fields"])
         probe = {key: value for key, value in args.items() if key != "limit"}
-        self.refuse("UNSUPPORTED_PLANAR_PROBE_RECIPE", self.c.inspect_engraving_region_preview_points,
-                    **probe, model_hash=preview["model_hash"], points_work_xy_mm=[[13., 16.]])
+        self.refuse("PLANAR_PROBE_OUTSIDE_STOCK", self.c.inspect_engraving_region_preview_points,
+                    **probe, model_hash=preview["model_hash"], points_work_xy_mm=[[-10., 16.]])
         with patch.object(kernel, "_contains_cut", return_value=False):
             self.assertEqual(self.tool(PREVIEW, args, error=True)["code"], "POCKET_CLEARANCE")
         self.refuse("TOO_COMPLEX", self.read, recipe | {"stepover_mm": .001}, context, limit=1)

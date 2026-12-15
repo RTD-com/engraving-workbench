@@ -1722,12 +1722,12 @@ def make_server(workspace: Path) -> MCPServer:
     def inspect_engraving_region_preview_points(
         assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
         draft_hash: StrictStr, pocket_id: DraftingId,
-        island_ids: Annotated[list[DraftingId], Field(min_length=2, max_length=2)],
+        island_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=2)],
         region_hash: StrictStr, recipe: dict[str, Any], recipe_hash: StrictStr, model_hash: StrictStr,
         points_work_xy_mm: Annotated[list[DraftingXY], Field(min_length=1, max_length=MAX_PROBE_POINTS)],
         document_id: StrictStr, expected_revision: NonNegativeInt,
     ) -> dict[str, Any]:
-        """以当前双矩形岛刀路摘要复核明确的工件 XY 样点；逐层名义点，不保存或操作设备。"""
+        """以当前明确的双矩形岛或正交 L 外框与单矩形岛模型摘要复核工件 XY 样点；逐层名义点，不保存或操作设备。"""
         return call("inspect_engraving_region_preview_points",
                     assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
                     pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,

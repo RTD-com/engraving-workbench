@@ -1,4 +1,4 @@
-"""Read-only point tables for an already previewed dual-rectangle recipe."""
+"""Read-only point tables for an already previewed eligible region recipe."""
 
 from decimal import Decimal, InvalidOperation
 from math import isfinite
