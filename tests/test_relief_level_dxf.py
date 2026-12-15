@@ -1,13 +1,16 @@
 """Read exported R12 drawings independently and compare the two entry points."""
 
 import asyncio
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import ezdxf
 
+from engraving import storage
 from engraving.commands import Commands
 from engraving.document import WorkbenchError
 from test_relief import png
@@ -73,6 +76,63 @@ class ReliefLevelDxfTests(unittest.TestCase):
         self.assertEqual(set(self.root.iterdir()), {self.path, self.target})
         self.assertEqual(self.target.read_bytes(), b"existing")
         self.assertEqual((c.guard(), c.document.drawing), before)
+
+    def test_closed_loops_export_only_if_they_do_not_share_a_junction(self):
+        from engraving.local_ipc import LocalCommandServer
+        from engraving.mcp_bridge import make_server
+
+        c = self.c
+        selected = c.create_line((2, 3), (5, 9), **c.guard())["entity_id"]
+        c.select_entities([selected])
+        before = (c.guard(), c.document.drawing, c.document.selection, c.document.selection_epoch)
+        scale = SCALE | {"width_mm": 64, "height_mm": 32}
+        a = {"path": self.path.name, "output_path": self.target.name, **scale, "level_z_mm": 50}
+        flat = (0, 0, 0, 0, 0)
+        peak = (0, 0, 100, 0, 0)
+        separated = png((flat, peak, flat, peak, flat))
+        self.path.write_bytes(separated)
+
+        # Use the registered tool and real local dispatch, not a socket or fake exporter.
+        def dispatch(workspace, tool, arguments):
+            request = bytearray(json.dumps({"tool": tool, "arguments": arguments}).encode())
+            return LocalCommandServer._execute(SimpleNamespace(workspace=workspace, commands=c), request)
+
+        async def export(name):
+            with patch("engraving.mcp_bridge.request_tool", side_effect=dispatch):
+                return (await make_server(self.root).call_tool("relief_export_level_dxf",
+                                                               a | {"output_path": name})).structured_content
+
+        report = asyncio.run(export(self.target.name))["result"]
+        self.assertEqual((report["path_count"], report["closed_count"]), (2, 2))
+        # The two peaks meet Z=50 halfway to their six triangle neighbors, with pitch 16×8 mm.
+        contours = [
+            [(24, 8), (24, 12), (32, 12), (40, 8), (40, 4), (32, 4)],
+            [(24, 24), (24, 28), (32, 28), (40, 24), (40, 20), (32, 20)],
+        ]
+        self.assertEqual(read_paths(self.target), ("AC1009", [
+            ("POLYLINE", "RELIEF_LEVEL_XY", True, [(x, y, 0) for x, y in contour]) for contour in contours
+        ]))
+        with self.assertRaises(WorkbenchError) as exc:
+            storage.read_dxf(self.target)
+        self.assertEqual(exc.exception.code, "UNIT_REQUIRED")
+        self.assertEqual([(row.layer, row.geometry.closed, [v.xy for v in row.geometry.vertices])
+                          for row in storage.read_dxf(self.target, "mm").entities],
+                         [("RELIEF_LEVEL_XY", True, contour) for contour in contours])
+        original_export = self.target.read_bytes()
+        self.assertEqual(self.path.read_bytes(), separated)
+
+        touching = png((flat, peak, (0, 0, 50, 0, 0), peak, flat))
+        self.path.write_bytes(touching)
+        joined = c.relief_level_paths(self.path, **scale, level_z_mm=50)
+        self.assertEqual([row["closed"] for row in joined["paths"]], [True, True])
+        self.assertEqual(joined["junctions"], [{"xy_mm": [32, 16], "degree": 4}])
+        denied = asyncio.run(export("must-not-create.dxf"))
+        self.assertFalse(denied["ok"])
+        self.assertEqual(denied["error"]["code"], "RELIEF_LEVEL_BRANCHES")
+        self.assertEqual(set(self.root.iterdir()), {self.path, self.target})
+        self.assertEqual(self.target.read_bytes(), original_export)
+        self.assertEqual(self.path.read_bytes(), touching)
+        self.assertEqual((c.guard(), c.document.drawing, c.document.selection, c.document.selection_epoch), before)
 
     def test_desktop_and_mcp_export_same_dxf_geometry(self):
         from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QLineEdit, QPushButton
