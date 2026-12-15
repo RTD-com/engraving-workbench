@@ -2465,6 +2465,35 @@ def make_server(workspace: Path) -> MCPServer:
                     document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit)
 
     @server.strict_tool
+    def compare_eng_reference_to_ordered_job(
+        path: StrictStr, spec: dict[str, Any], planar_operation_id: DraftingId, plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest,
+        source_order: Annotated[list[Literal["saved_planar", "reviewed_pair"]], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt, review_hash: ProjectRecipeDigest,
+    ) -> dict[str, Any]:
+        """只读比较当前三道独立原动作与明示的三个参考切片，不导入、不推定设备运动。"""
+        return call("compare_eng_reference_to_ordered_job", path=path, spec=spec, planar_operation_id=planar_operation_id,
+                    plan_id=plan_id, name=name, record_hash=record_hash, source_order=source_order,
+                    document_id=document_id, expected_revision=expected_revision, review_hash=review_hash)
+
+    @server.strict_tool
+    def read_ordered_job_eng_comparison_rows(
+        path: StrictStr, spec: dict[str, Any], planar_operation_id: DraftingId, plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest,
+        source_order: Annotated[list[Literal["saved_planar", "reviewed_pair"]], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt, review_hash: ProjectRecipeDigest,
+        comparison_hash: ProjectRecipeDigest, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """按同一三道来源和字面参考的摘要逐行读取，不补零、不补动作或写文件。"""
+        return call("read_ordered_job_eng_comparison_rows", path=path, spec=spec, planar_operation_id=planar_operation_id,
+                    plan_id=plan_id, name=name, record_hash=record_hash, source_order=source_order,
+                    document_id=document_id, expected_revision=expected_revision, review_hash=review_hash,
+                    comparison_hash=comparison_hash, offset=offset, limit=limit)
+
+    @server.strict_tool
     def get_machining_setup(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """读逐工序的毛坯、刀具、工件坐标与声明来源；历史记录未声明时返回 unknown。"""
         return call("get_machining_setup", operation_id=operation_id, document_id=document_id,

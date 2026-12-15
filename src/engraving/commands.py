@@ -50,6 +50,7 @@ FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_re
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
     "compare_eng_reference", "read_eng_comparison_rows",
+    "compare_eng_reference_to_ordered_job", "read_ordered_job_eng_comparison_rows",
     "preview_chinese_edit_dxf", "confirm_chinese_edit_dxf", "read_chinese_edit_dxf",
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
     "verify_extended_trace_offline_audit", "compare_jdp_dxf_extended_open_chain",
@@ -4699,6 +4700,58 @@ class Commands:
         comparison = self._eng_comparison(path, spec, document_id, expected_revision, workspace=workspace)
         if comparison.comparison_hash != comparison_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "参考文件、工序/工程或明确映射已变化，请重新读取摘要。")
+        return comparison.page(offset, limit)
+
+    def _ordered_job_eng_comparison(
+        self, path, spec, planar_operation_id, plan_id, name, record_hash, source_order,
+        document_id, expected_revision, review_hash, *, workspace,
+    ) -> eng_reference_compare.Snapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if not eng_reference_compare.hash_value(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须使用当前 S14 三道顺序复核摘要。")
+        configuration = eng_reference_compare.ordered_parameters(spec)
+        frozen = self._ordered_offline_job(planar_operation_id, plan_id, name, record_hash, source_order,
+                                           document_id, expected_revision)
+        source = eng_reference_compare.bind_ordered_source(
+            frozen, configuration, document_id, expected_revision, review_hash,
+        )
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "对照原工序期间原工程已变化。")
+        reference = eng_reference_compare.read_reference(workspace, path)
+        result = eng_reference_compare.build_ordered(reference, source, configuration)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "对照期间原工程已变化，不返回任何结果。")
+        result.assert_current()
+        return result
+
+    def compare_eng_reference_to_ordered_job(
+        self, path: Path | str, spec: dict, planar_operation_id: str, plan_id: str, name: str, record_hash: str,
+        source_order: list[str], document_id: str, expected_revision: int, review_hash: str, *, workspace: Path,
+    ) -> dict:
+        """Compare only explicitly chosen supported records to the three original neutral lanes."""
+        comparison = self._ordered_job_eng_comparison(
+            path, spec, planar_operation_id, plan_id, name, record_hash, source_order,
+            document_id, expected_revision, review_hash, workspace=workspace,
+        )
+        return comparison.summary()
+
+    def read_ordered_job_eng_comparison_rows(
+        self, path: Path | str, spec: dict, planar_operation_id: str, plan_id: str, name: str, record_hash: str,
+        source_order: list[str], document_id: str, expected_revision: int, review_hash: str, comparison_hash: str,
+        *, workspace: Path, offset: int = 0, limit: int = 50,
+    ) -> dict:
+        """Page the exact complete comparison without reusing prior identities or results."""
+        if (not eng_reference_compare.hash_value(comparison_hash)
+                or type(offset) is not int or not 0 <= offset <= eng_reference_compare.MAX_ROWS
+                or type(limit) is not int or not 1 <= limit <= eng_reference_compare.MAX_PAGE):
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定三道比较摘要、合法行偏移和每页 1 至 100 行。")
+        comparison = self._ordered_job_eng_comparison(
+            path, spec, planar_operation_id, plan_id, name, record_hash, source_order,
+            document_id, expected_revision, review_hash, workspace=workspace,
+        )
+        if comparison.comparison_hash != comparison_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "参考文件、原三道顺序或明确映射已变化，请重新读取摘要。")
         return comparison.page(offset, limit)
 
     def cam_check_setup(self, *, document_id: str, expected_revision: int) -> dict:

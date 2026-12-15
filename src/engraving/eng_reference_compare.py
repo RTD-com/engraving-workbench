@@ -1,4 +1,4 @@
-"""Read-only ordinal comparison of explicitly mapped S15 and saved S23 evidence."""
+"""Read-only ordinal comparison of S15 evidence and explicit saved or ordered slices."""
 
 from collections import Counter
 from contextlib import ExitStack
@@ -12,10 +12,11 @@ from pathlib import Path, PureWindowsPath
 import re
 import stat
 
-from . import cam, eng_motion, eng_reference, eng_write_preflight
+from . import cam, eng_motion, eng_reference, eng_write_preflight, ordered_job_review, toolpath_model
 from .document import WorkbenchError
 
 SCOPE = "offline_eng_reference_comparison"
+ORDERED_SCOPE = "offline_ordered_job_eng_reference_comparison"
 VERSION = 1
 ALIGNMENT = "aligned_xyz_translation"
 MAX_FILE_BYTES = 16 * 1024 * 1024
@@ -79,45 +80,83 @@ def _index(value, low, high):
     return value
 
 
+@dataclass(frozen=True, slots=True)
+class OrderedSpecification:
+    pairs: tuple[Pair, ...]
+    tolerances: tuple[tuple[float, float], ...]
+
+    def report(self):
+        return {"units": "mm", "pairs": [
+            pair.report() | {"position_tolerance_mm": distance, "angle_tolerance_deg": angle}
+            for pair, (distance, angle) in zip(self.pairs, self.tolerances, strict=True)]}
+
+
+def _tolerances(item):
+    return (_number(item["position_tolerance_mm"], 0., 1.),
+            _number(item["angle_tolerance_deg"], 0., 5.))
+
+
+def _parse_pairs(items, *, independent):
+    if type(items) is not list or (len(items) != 3 if independent else not 1 <= len(items) <= MAX_PAIRS):
+        raise ValueError("须分别为三道原工序明确给出一个区间。" if independent else
+                         f"须明确列出 1 至 {MAX_PAIRS} 对区间。")
+    fields = set(Pair.__dataclass_fields__)
+    if independent:
+        fields.update(("position_tolerance_mm", "angle_tolerance_deg"))
+    pairs, tolerances, count = [], [], 0
+    last_ref = None
+    for index, item in enumerate(items):
+        try:
+            if type(item) is not dict or item.keys() != fields:
+                raise ValueError("映射字段缺少或包含未知字段。")
+            block = _index(item["block_index"], 0, eng_reference.ENG_MAX_BLOCKS - 1)
+            start = _index(item["record_start"], 0, eng_reference.ENG_MAX_MOTION_OFFSET)
+            n = _index(item["record_count"], 1, MAX_ROWS)
+            at = _index(item["action_start"], 0, eng_write_preflight.MAX_ACTIONS - 1)
+            m = _index(item["action_count"], 1, MAX_ROWS)
+            if not all(eng_write_preflight.valid_id(item[k]) for k in ("operation_id", "work_frame_id")):
+                raise ValueError("须明确完整工序和工件坐标系标识。")
+            if item["alignment"] != ALIGNMENT:
+                raise ValueError("只接受显式同手性同向 XYZ 平移，不拟合、不反射或换算。")
+            shift = item["reference_to_work_mm"]
+            if type(shift) is not list or len(shift) != 3:
+                raise ValueError("须明确参考→工件 XYZ 三个毫米平移值。")
+            shift = tuple(_number(v, -1.e9, 1.e9) for v in shift)
+            if last_ref is not None and (block, start) < last_ref:
+                raise ValueError("参考块与所选记录必须按原序且互不重叠。")
+            if independent:
+                if last_ref is not None and block == last_ref[0]:
+                    raise ValueError("本三道对照须各选一个独立参考块，不拆用同一个块。")
+                tolerances.append(_tolerances(item))
+            last_ref = block, start + n
+            pairs.append(Pair(block, start, n, item["operation_id"], at, m, item["work_frame_id"], ALIGNMENT, shift))
+            count += max(n, m)
+        except (ValueError, OverflowError) as error:
+            raise ValueError(f"映射 {index}：{error}") from error
+    if count > MAX_ROWS:
+        raise WorkbenchError("ENG_COMPARE_LIMIT", f"明确的映射最多比较 {MAX_ROWS} 行。")
+    return tuple(pairs), tuple(tolerances)
+
+
 def parameters(spec):
     try:
         if (type(spec) is not dict
                 or spec.keys() != {"units", "position_tolerance_mm", "angle_tolerance_deg", "pairs"}
                 or spec["units"] != "mm"):
             raise ValueError("需明确声明毫米、位置和角度容差及有序映射。")
-        distance = _number(spec["position_tolerance_mm"], 0., 1.)
-        angle = _number(spec["angle_tolerance_deg"], 0., 5.)
-        if type(spec["pairs"]) is not list or not 1 <= len(spec["pairs"]) <= MAX_PAIRS:
-            raise ValueError(f"须明确列出 1 至 {MAX_PAIRS} 对区间。")
-        pairs, count = [], 0
-        last_ref = None
-        for index, item in enumerate(spec["pairs"]):
-            try:
-                if type(item) is not dict or item.keys() != Pair.__dataclass_fields__.keys():
-                    raise ValueError("映射字段缺少或包含未知字段。")
-                block = _index(item["block_index"], 0, eng_reference.ENG_MAX_BLOCKS - 1)
-                start = _index(item["record_start"], 0, eng_reference.ENG_MAX_MOTION_OFFSET)
-                n = _index(item["record_count"], 1, MAX_ROWS)
-                at = _index(item["action_start"], 0, eng_write_preflight.MAX_ACTIONS - 1)
-                m = _index(item["action_count"], 1, MAX_ROWS)
-                if not all(eng_write_preflight.valid_id(item[k]) for k in ("operation_id", "work_frame_id")):
-                    raise ValueError("须明确完整工序和工件坐标系标识。")
-                if item["alignment"] != ALIGNMENT:
-                    raise ValueError("只接受显式同手性同向 XYZ 平移，不拟合、不反射或换算。")
-                shift = item["reference_to_work_mm"]
-                if type(shift) is not list or len(shift) != 3:
-                    raise ValueError("须明确参考→工件 XYZ 三个毫米平移值。")
-                shift = tuple(_number(v, -1.e9, 1.e9) for v in shift)
-                if last_ref is not None and (block, start) < last_ref:
-                    raise ValueError("参考块与所选记录必须按原序且互不重叠。")
-                last_ref = block, start + n
-                pairs.append(Pair(block, start, n, item["operation_id"], at, m, item["work_frame_id"], ALIGNMENT, shift))
-                count += max(n, m)
-            except (ValueError, OverflowError) as error:
-                raise ValueError(f"映射 {index}：{error}") from error
-        if count > MAX_ROWS:
-            raise WorkbenchError("ENG_COMPARE_LIMIT", f"明确的映射最多比较 {MAX_ROWS} 行。")
-        return Specification(distance, angle, tuple(pairs))
+        distance, angle = _tolerances(spec)
+        pairs, _ = _parse_pairs(spec["pairs"], independent=False)
+        return Specification(distance, angle, pairs)
+    except (ValueError, OverflowError) as error:
+        raise WorkbenchError("INVALID_ENG_COMPARE_SPEC", str(error)) from error
+
+
+def ordered_parameters(spec):
+    try:
+        if type(spec) is not dict or spec.keys() != {"units", "pairs"} or spec["units"] != "mm":
+            raise ValueError("须明示毫米并分别给出三道映射及各自容差，不接受全局或默认容差。")
+        pairs, tolerances = _parse_pairs(spec["pairs"], independent=True)
+        return OrderedSpecification(pairs, tolerances)
     except (ValueError, OverflowError) as error:
         raise WorkbenchError("INVALID_ENG_COMPARE_SPEC", str(error)) from error
 
@@ -263,13 +302,13 @@ def read_reference(workspace, path):
         raise WorkbenchError("ENG_REFERENCE_READ_FAILED", "无法只读打开工作区参考文件。") from error
 
 
-def _mapped(spec, source, envelope):
-    plans = {item.operation_id: item for item in source.operations}
+def _mapped(pairs, operations, envelope):
+    plans = {item.operation_id: item for item in operations}
     last_plan = None
     all_blocks = set()
     decoded_records = 0
     result = []
-    for index, pair in enumerate(spec.pairs):
+    for index, pair in enumerate(pairs):
         plan = plans[pair.operation_id]
         frame = json.loads(plan.frame_json)
         if pair.work_frame_id != frame["frame_id"]:
@@ -427,14 +466,14 @@ class Snapshot:
                                             "rows": [json.loads(row) for row in self.rows[offset:end]]}
 
 
-def build(reference, source, spec):
+def _compare_ranges(reference, operations, ranges, tolerances):
     envelope = eng_reference.parse_eng_envelope(reference.raw)
-    mappings = _mapped(spec, source, envelope)
+    mappings = _mapped(ranges, operations, envelope)
     blocks = _read_selected_blocks(reference.raw, mappings)
-    position, angle = map(F, (spec.position_tolerance_mm, spec.angle_tolerance_deg))
     pairs, data, total_counts, size = [], [], Counter(), 0
     digest = sha256()
-    for pair_index, (pair, op, block) in enumerate(mappings):
+    for pair_index, ((pair, op, block), bounds) in enumerate(zip(mappings, tolerances, strict=True)):
+        position, angle = map(F, bounds)
         shift = tuple(map(F, pair.reference_to_work_mm))
         records = blocks[block.index]
         count = max(pair.record_count, pair.action_count)
@@ -470,17 +509,133 @@ def build(reference, source, spec):
                                                last_ai, end=True),
                      "tool": tool})
         total_counts.update(counts)
+    return len(envelope.blocks), pairs, tuple(data), dict(total_counts), digest.hexdigest()
+
+
+def build(reference, source, spec):
+    blocks, pairs, data, total_counts, rows_hash = _compare_ranges(
+        reference, source.operations, spec.pairs,
+        ((spec.position_tolerance_mm, spec.angle_tolerance_deg),) * len(spec.pairs),
+    )
     comparisons_hash = cam.canonical_digest({"scope": SCOPE, "schema": VERSION, "reference_token": reference.token(),
                                              "source_preflight_hash": source.preflight_hash, "spec": spec.report(),
-                                             "rows_hash": digest.hexdigest(), "pairs": pairs})
+                                             "rows_hash": rows_hash, "pairs": pairs})
     info = {"schema_version": VERSION, "scope": SCOPE, "units": "mm", "document_id": source.document_id,
             "revision": source.revision, "comparison_hash": comparisons_hash, "reference_sha256": reference.content_hash,
-            "reference_file_size": len(reference.raw), "reference_block_count": len(envelope.blocks),
+            "reference_file_size": len(reference.raw), "reference_block_count": blocks,
             "source_preflight_hash": source.preflight_hash, "pair_count": len(pairs), "row_count": len(data),
-            "counts": dict(total_counts), "position_tolerance_mm": spec.position_tolerance_mm,
+            "counts": total_counts, "position_tolerance_mm": spec.position_tolerance_mm,
             "angle_tolerance_deg": spec.angle_tolerance_deg,
             "scope_of_match": "selected_position_and_true_xy_arc_evidence_only",
             "whole_file_integrity_verified": False, "motion_classification_verified": False,
             "interblock_motion": "not_inferred", "physical_verified": False, "writes_files": False}
     reference.assert_current()
-    return Snapshot(_json(info), _json(pairs), tuple(data), reference.identity)
+    return Snapshot(_json(info), _json(pairs), data, reference.identity)
+
+
+@dataclass(frozen=True, slots=True)
+class _OrderedLane:
+    """A neutral lane for the ordinal comparator, not a saved S23 operation."""
+
+    path: toolpath_model.PathOperation
+    operation_index: int
+    kind: str
+    source_hash: str
+
+    @property
+    def operation_id(self):
+        return self.path.operation_id
+
+    @property
+    def steps(self):
+        return self.path.steps
+
+    @property
+    def frame_json(self):
+        return _json(self.path.frame.as_dict())
+
+    @property
+    def tool_json(self):
+        return _json(self.path.tool.as_dict())
+
+    def line(self, index, item):
+        return {"index": index, **item.as_dict()}
+
+
+@dataclass(frozen=True, slots=True)
+class OrderedSource:
+    operations: tuple[_OrderedLane, ...]
+    metadata_json: str
+
+    def summary(self):
+        return json.loads(self.metadata_json)
+
+
+def bind_ordered_source(snapshot, spec, document_id, revision, review_hash):
+    """Verify all three original lanes and their explicit mapping before file access."""
+    if not isinstance(snapshot, ordered_job_review.Snapshot) or snapshot.review_hash != review_hash:
+        raise WorkbenchError("PREVIEW_MISMATCH", "须使用当前原三道顺序复核摘要，不对照旧结果。")
+    try:
+        neutral = snapshot.summary()
+        expected = {"scope": ordered_job_review.SCOPE, "schema_version": ordered_job_review.VERSION, "units": "mm",
+                    "document_id": document_id, "revision": revision, "review_hash": review_hash,
+                    "operation_count": 3, "machine_ready": False, "writes_files": False, "supports_export": False,
+                    "executable_model": False, "inter_operation_motions_generated": False}
+        if (any(neutral.get(key) != value for key, value in expected.items())
+                or cam.canonical_digest({k: value for k, value in neutral.items() if k != "review_hash"}) != review_hash
+                or len(snapshot.operations) != 3 or len(neutral["operations"]) != 3 or len(spec.pairs) != 3):
+            raise ValueError("原三道顺序复核的完整身份、范围或来源不匹配。")
+        paths = snapshot.operations
+        if any(not isinstance(path, toolpath_model.PathOperation) for path in paths) or len(
+                {path.operation_id for path in paths}) != 3:
+            raise ValueError("三道原 S14 动作不是具唯一身份的独立工序。")
+        if [pair.operation_id for pair in spec.pairs] != [path.operation_id for path in paths]:
+            raise WorkbenchError("INVALID_ENG_COMPARE_RANGE", "须按当前顺序复核的三道实际工序各映射一次。")
+        lanes = []
+        for index, (path, row, pair) in enumerate(zip(paths, neutral["operations"], spec.pairs, strict=True)):
+            if pair.work_frame_id != path.frame.frame_id:
+                raise WorkbenchError("ENG_COMPARE_FRAME_MISMATCH", f"映射 {index} 的工件坐标标识与原工序不符。")
+            if pair.action_start + pair.action_count > len(path.steps):
+                raise WorkbenchError("INVALID_ENG_COMPARE_RANGE", f"映射 {index} 的动作区间越界，不读取参考。")
+            wire = toolpath_model.Toolpath((path,)).as_dict()
+            row_checks = {
+                "operation_index": index, "operation_id": path.operation_id, "source": path.source.as_dict(),
+                "tool": path.tool.as_dict(), "frame": path.frame.as_dict(), "step_count": len(path.steps),
+                "source_model_sha256": cam.canonical_digest(wire),
+                "action_sha256": cam.canonical_digest(wire["operations"][0]["steps"]),
+            }
+            if any(row.get(key) != value for key, value in row_checks.items()):
+                raise ValueError(f"三道复核第 {index+1} 道的原动作或声明摘要不符。")
+            lanes.append(_OrderedLane(path, index, row["mode"], row["source_model_hash"]))
+    except (AttributeError, KeyError, OverflowError, TypeError, ValueError) as error:
+        raise WorkbenchError("INVALID_ENG_COMPARE_SOURCE", str(error)) from error
+    return OrderedSource(tuple(lanes), _json(neutral))
+
+
+def build_ordered(reference, source, spec):
+    """The same S24 comparator, separate scope and independent declared tolerance per lane."""
+    neutral = source.summary()
+    blocks, pairs, data, counts, rows_hash = _compare_ranges(reference, source.operations, spec.pairs, spec.tolerances)
+    for row, lane, (position, angle) in zip(pairs, neutral["operations"], spec.tolerances, strict=True):
+        row.update(
+            source_kind=lane["source_kind"], source_scope=lane["source_scope"], source_index=lane["source_index"],
+            source_record_id=lane["source_record_id"], source_operation_index=lane["source_operation_index"],
+            source_model_sha256=lane["source_model_sha256"], source_action_sha256=lane["action_sha256"],
+            position_tolerance_mm=position, angle_tolerance_deg=angle,
+        )
+    hash_ = cam.canonical_digest({"scope": ORDERED_SCOPE, "schema": VERSION, "reference_token": reference.token(),
+                                  "source_review_hash": neutral["review_hash"], "spec": spec.report(),
+                                  "rows_hash": rows_hash, "pairs": pairs})
+    info = {
+        "schema_version": VERSION, "scope": ORDERED_SCOPE, "units": "mm", "document_id": neutral["document_id"],
+        "revision": neutral["revision"], "comparison_hash": hash_, "reference_sha256": reference.content_hash,
+        "reference_file_size": len(reference.raw), "reference_block_count": blocks, "source_review_scope": neutral["scope"],
+        "source_review_hash": neutral["review_hash"], "source_order": neutral["source_order"], "sources": neutral["sources"],
+        "pair_count": len(pairs), "row_count": len(data), "counts": counts,
+        "scope_of_match": "selected_position_and_true_xy_arc_evidence_only",
+        "whole_file_integrity_verified": False, "motion_classification_verified": False, "interblock_motion": "not_inferred",
+        "inter_operation_motions_generated": False, "physical_verified": False,
+        "can_write_eng": False, "writes_files": False, "machine_ready": False, "supports_export": False,
+    }
+    reference.assert_current()
+    return Snapshot(_json(info), _json(pairs), data, reference.identity)
