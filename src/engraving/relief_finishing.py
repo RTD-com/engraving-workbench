@@ -16,6 +16,7 @@ from .height_grid import DESIGN_Z, HeightGrid
 
 SCOPE = "offline_relief_parallel_finishing_preview"
 L_SCOPE = "offline_relief_l_boundary_finishing_preview"
+L_BOUNDARY_VERIFICATION = "orthogonal_l_conservative_sweep_square"
 MAX_ROWS = 200
 MAX_CUTS = 4_000
 _MAX_EVALUATIONS = 120_000
@@ -77,7 +78,7 @@ class ReliefSnapshot:
                 "steps": [step.report(i, self.grid_id, self.boundary_id)
                           for i, step in enumerate(self.steps[offset:end], start=offset)]}
         if self.scope == L_SCOPE:
-            report.update(boundary_verification="orthogonal_l_conservative_sweep_square",
+            report.update(boundary_verification=L_BOUNDARY_VERIFICATION,
                           both_outer_arms_scanned=True, machine_ready=False)
         return report
 

@@ -68,7 +68,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "preview_edit_transaction", "confirm_edit_transaction",
     "resolve_chinese_edit_task", "preview_chinese_edit_task", "confirm_chinese_edit_task", "read_chinese_edit_result",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
-    "preview_relief_finishing", "preview_relief_finishing_l_boundary", "preview_relief_process", "cam_commit_relief_process", "cam_read_relief_process",
+    "preview_relief_finishing", "preview_relief_finishing_l_boundary",
+    "preview_relief_process", "preview_relief_process_l_boundary", "cam_commit_relief_process", "cam_read_relief_process",
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
     "inspect_eng_write_preflight", "read_eng_write_preflight_steps", "inspect_engraving_recipe_pair_eng_requirements",
     "inspect_relief_playback", "read_relief_playback_frame", "inspect_planar_playback", "read_planar_playback_frame",
@@ -547,6 +548,18 @@ class Commands:
 
     def preview_relief_process(self, grid_id: str, spec: dict, document_id: str, expected_revision: int, *,
                                offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        return self._page_relief_process(self._relief_process_snapshot, grid_id, spec,
+                                         document_id, expected_revision, offset, limit, plan_hash)
+
+    def preview_relief_process_l_boundary(self, grid_id: str, spec: dict, corner_cutout_work_mm: list[float],
+                                          document_id: str, expected_revision: int, *, offset: int = 0,
+                                          limit: int = 50, plan_hash: str | None = None) -> dict:
+        """Trial-only: every stage inherits the same verified L finishing source and declared frame."""
+        def snapshot(grid_id, spec, document_id, expected_revision):
+            return self._relief_process_l_snapshot(grid_id, spec, corner_cutout_work_mm, document_id, expected_revision)
+        return self._page_relief_process(snapshot, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash)
+
+    def _page_relief_process(self, solve, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash):
         self._write_guard(document_id, expected_revision)
         if (type(offset) is not int or not 0 <= offset <= relief_process.MAX_STEPS
                 or type(limit) is not int or not 1 <= limit <= 100):
@@ -557,7 +570,7 @@ class Commands:
                                       or any(c not in "0123456789abcdef" for c in plan_hash)):
             raise WorkbenchError("INVALID_ARGUMENT", "需要有效的粗精加工预览摘要。")
 
-        snapshot = self._relief_process_snapshot(grid_id, spec, document_id, expected_revision)
+        snapshot = solve(grid_id, spec, document_id, expected_revision)
         if offset > len(snapshot.steps):
             raise WorkbenchError("INVALID_ARGUMENT", "粗精加工分页偏移超过动作总数。")
         if plan_hash is not None and plan_hash != snapshot.plan_hash:
@@ -569,8 +582,29 @@ class Commands:
         self._write_guard(document_id, expected_revision)
         setup, stages = relief_process.parameters(spec)
         source = self._relief_finishing_snapshot(grid_id, setup, document_id, expected_revision)
+        if source.scope != relief_finishing.SCOPE:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原矩形粗精流程不能接收 L 工件试算来源。")
         snapshot = relief_process.generate(source, stages)
         self._write_guard(document_id, expected_revision)
+        return snapshot
+
+    def _relief_process_l_snapshot(self, grid_id: str, spec: dict, corner_cutout_work_mm: list[float],
+                                   document_id: str, expected_revision: int) -> relief_process.ProcessSnapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        setup, stages = relief_process.parameters(spec)
+        corner = relief_finishing.corner_parameters(setup, corner_cutout_work_mm)
+        source = self._relief_finishing_l_snapshot(grid_id, setup, corner, document_id, expected_revision)
+        params = setup | {"corner_cutout_work_mm": corner}
+        if (source.scope != relief_finishing.L_SCOPE
+                or (source.document_id, source.revision, source.grid_id) != (document_id, expected_revision, grid_id)
+                or source.parameters != params or source.boundary_id != relief_finishing.boundary_identity(params)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "粗精分层必须基于同一工程、同一网格和同一已核 L 边界。")
+        self._require_relief_l_view_plan(source, document_id, expected_revision)
+        snapshot = relief_process.generate(source, stages)
+        current = self._write_guard(document_id, expected_revision)
+        if current is not doc or current.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "L 工件分层试算期间工程已变化，不返回部分结果。")
         return snapshot
 
     @staticmethod

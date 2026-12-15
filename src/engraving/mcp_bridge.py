@@ -629,6 +629,18 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
 
     @server.strict_tool
+    def preview_relief_process_l_boundary(
+        grid_id: DraftingId, spec: dict[str, Any], corner_cutout_work_mm: WorkCellBounds,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """共用同一已核 L 域精加工来源和显式粗精列表。只读分页，不保存工序或写设备文件。"""
+        return call("preview_relief_process_l_boundary", grid_id=grid_id, spec=spec,
+                    corner_cutout_work_mm=corner_cutout_work_mm, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
     def cam_commit_relief_process(grid_id: DraftingId, spec: dict[str, Any], document_id: StrictStr,
                                   expected_revision: NonNegativeInt, plan_hash: StrictStr,
                                   request_id: StrictStr) -> dict[str, Any]:

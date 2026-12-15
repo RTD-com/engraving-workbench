@@ -9,6 +9,7 @@ from .document import WorkbenchError
 from .relief_finishing import ReliefSnapshot, ReliefStep
 
 SCOPE = "offline_relief_rough_finish_preview"
+L_SCOPE = "offline_relief_l_boundary_rough_finish_preview"
 CONNECTION = "virtual_safe_plane"
 MAX_LAYERS = 64
 MAX_STEPS = 20_000
@@ -16,6 +17,14 @@ type XY = tuple[float, float]
 type StageKind = Literal["rough", "finish"]
 _DROP_BASIS = "prior_identical_nominal_sweep_or_stock_top"
 _LIMIT_CODE = "RELIEF_PROCESS_LIMIT"
+
+
+def _process_scope(source: ReliefSnapshot) -> str:
+    if source.scope == relief_finishing.SCOPE:
+        return SCOPE
+    if source.scope == relief_finishing.L_SCOPE:
+        return L_SCOPE
+    raise WorkbenchError("PREVIEW_MISMATCH", "该精加工来源不属于受支持的粗精分层预览。")
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,15 +91,20 @@ class ProcessSnapshot:
     def page(self, offset: int, limit: int) -> dict:
         end = offset + limit
         source = self.source
-        return {"schema_version": 1, "scope": SCOPE, "units": "mm",
-                "document_id": source.document_id, "revision": source.revision,
-                "grid_id": source.grid_id, "boundary_id": source.boundary_id,
-                "setup": source.parameters, "source_plan_hash": source.plan_hash, "plan_hash": self.plan_hash,
-                "connection": CONNECTION, "stepdown_basis": _DROP_BASIS, "physical_verified": False,
-                "stages": [plan.report() for plan in self.stages], "step_count": len(self.steps),
-                "offset": offset, "next_offset": end if end < len(self.steps) else None,
-                "steps": [step.report(i, source.grid_id, source.boundary_id)
-                          for i, step in enumerate(self.steps[offset:end], start=offset)]}
+        scope = _process_scope(source)
+        report = {"schema_version": 1, "scope": scope, "units": "mm",
+                  "document_id": source.document_id, "revision": source.revision,
+                  "grid_id": source.grid_id, "boundary_id": source.boundary_id,
+                  "setup": source.parameters, "source_plan_hash": source.plan_hash, "plan_hash": self.plan_hash,
+                  "connection": CONNECTION, "stepdown_basis": _DROP_BASIS, "physical_verified": False,
+                  "stages": [plan.report() for plan in self.stages], "step_count": len(self.steps),
+                  "offset": offset, "next_offset": end if end < len(self.steps) else None,
+                  "steps": [step.report(i, source.grid_id, source.boundary_id)
+                            for i, step in enumerate(self.steps[offset:end], start=offset)]}
+        if scope == L_SCOPE:
+            report.update(source_scope=source.scope, boundary_verification=relief_finishing.L_BOUNDARY_VERIFICATION,
+                          both_outer_arms_scanned=True, coverage_verified=False, machine_ready=False)
+        return report
 
 
 def parameters(spec) -> tuple[dict, tuple[Stage, ...]]:
@@ -168,6 +182,7 @@ def _rough_floors(targets: dict[XY, float], stage: Stage):
 
 def generate(source: ReliefSnapshot, stages: tuple[Stage, ...]) -> ProcessSnapshot:
     """Reuse every certified S19 span; never infer swept stock from other plans."""
+    scope = _process_scope(source)
     safe = source.parameters["safety_z_mm"]
     design = {p[:2]: p[2] for step in source.steps if step.motion == "cut" for p in (step.start_mm, step.end_mm)}
     previous = dict.fromkeys(design, 0.)  # Any finish-only stage starts at the original stock top.
@@ -227,7 +242,7 @@ def generate(source: ReliefSnapshot, stages: tuple[Stage, ...]) -> ProcessSnapsh
         plans.append(StagePlan(stage, tuple(layers)))
 
     digest = cam.canonical_digest({
-        "schema_version": 1, "scope": SCOPE, "connection": CONNECTION, "stepdown_basis": _DROP_BASIS,
+        "schema_version": 1, "scope": scope, "connection": CONNECTION, "stepdown_basis": _DROP_BASIS,
         "source_plan_hash": source.plan_hash, "stages": [plan.report() for plan in plans],
         "steps": [row.report(i, source.grid_id, source.boundary_id) for i, row in enumerate(rows)],
     })
