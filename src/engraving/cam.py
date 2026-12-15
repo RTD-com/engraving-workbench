@@ -10,7 +10,7 @@ import json
 from .document import Entity, WorkbenchError
 from . import (
     pocket, pocket_convex_island, pocket_cutout_islands, pocket_l_island, pocket_l_perimeter, pocket_nested, pocket_rectangular_island,
-    pocket_slanted, pocket_slanted_islands,
+    pocket_slanted, pocket_slanted_islands, pocket_u_island,
 )
 from .geometry import (
     Arc, ArcSpan, BezierPath, Circle, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point,
@@ -29,7 +29,7 @@ POCKET_MODES = ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_po
                 "convex_pocket", "notched_pocket", "corner_pocket", pocket_cutout_islands.MODE, pocket_nested.MODE, pocket_slanted.MODE, pocket_slanted_islands.MODE)
 MODES = ("on_line", "closed_profile", *POCKET_MODES, "drill_points")
 OFFLINE_ISLAND_RECIPE_MODES = (*pocket_rectangular_island.OFFLINE_MODES, pocket_convex_island.MODE,
-                               pocket_l_island.MODE, pocket_l_perimeter.MODE, pocket_l_perimeter.PAIR_MODE)
+                               pocket_l_island.MODE, pocket_l_perimeter.MODE, pocket_l_perimeter.PAIR_MODE, pocket_u_island.MODE)
 
 
 def canonical_digest(data: object) -> str:
@@ -591,6 +591,18 @@ def preview_orthogonal_l_island_recipe(entities: list[Entity], spec: dict) -> di
         tuple(spec["work_origin_mm"]), spec["stock_bounds_mm"],
     )
     return _island_recipe_preview(spec, border, [island.id], lines, pocket_l_island.VERIFICATION)
+
+
+def preview_orthogonal_u_island_recipe(entities: list[Entity], spec: dict) -> dict:
+    """Try one explicit U keepout without adding the mode to ordinary CAM."""
+    spec = parameters(spec, allow_offline_recipe=True)
+    if spec["mode"] != pocket_u_island.MODE:
+        raise WorkbenchError("INVALID_ARGUMENT", "该试算仅接受明确的正交 U 保留岛模式。")
+    border, island, lines = pocket_u_island.raster_lines(
+        entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"],
+        tuple(spec["work_origin_mm"]), spec["stock_bounds_mm"],
+    )
+    return _island_recipe_preview(spec, border, [island.id], lines, pocket_u_island.VERIFICATION)
 
 
 def preview_orthogonal_l_perimeter_recipe(entities: list[Entity], spec: dict) -> dict:
