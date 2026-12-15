@@ -144,7 +144,7 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 [S22/S18：临时双矩形岛的明确样点复核](docs/s22-planar-playback.md#临时双矩形岛配方的明确样点)可在双矩形岛试算完成后打开「样点复核」，逐层查看明确工件 XY 点的名义高度和原动作号。Commands/MCP 用同一预览摘要和判定。不用先保存、不改图或输出设备文件。
 
-[S23：ENG 写出前置检查](docs/s23-eng-write-preflight.md)通过 Commands/MCP 复核明确选定的已存二维或浮雕工序，按真实来源列出未证实的格式、运动和设备兼容要求。本阶段不写出 ENG。
+[S23：ENG 写出前置检查](docs/s23-eng-write-preflight.md)通过 Commands/MCP 复核明确选定的已存二维或浮雕工序，按真实来源列出未证实的格式、运动和设备兼容要求。本阶段不写出 ENG。 [临时两道配方也可单独诊断缺项](docs/s23-eng-write-preflight.md#临时两道配方只读诊断)：区分已有离线预览、临时来源不可写，以及尚缺的文件和控制器证据。
 
 [S24：ENG 参考只读对照](docs/s24-eng-reference-compare.md)可在「加工 → 对照 ENG 参考记录…」按明确工件坐标和顺序逐条核对参考块的实际字节、位置、真弧与刀具观测；Commands/MCP 共用比较，不写出或推定设备动作。
 

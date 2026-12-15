@@ -1,4 +1,4 @@
-"""S23: inspect a complete saved-path selection. No ENG writer or file I/O."""
+"""S23: inspect saved paths or diagnose temporary previews. No ENG writer or file I/O."""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -13,6 +13,7 @@ from . import cam, machining_setup, relief_finishing, relief_job, relief_playbac
 from .document import WorkbenchError
 
 SCOPE = "offline_eng_write_preflight"
+TRIAL_SCOPE = "offline_engraving_recipe_pair_eng_requirements"
 VERSION = 1
 MAX_OPERATIONS = toolpath_model.MAX_OPERATIONS
 MAX_ACTIONS = toolpath_model.MAX_STEPS
@@ -71,10 +72,11 @@ class Location:
 class EngPreflightError(WorkbenchError):
     """A whole-selection rejection; no successful prefix can be read."""
 
-    def __init__(self, code: str, reason: str, location: Location):
+    def __init__(self, code: str, reason: str, location: Location, *, pair_index=False):
         parts = [f"工序 {location.operation_id}"]
         if location.operation_index is not None:
-            parts.append(f"工程索引 {location.operation_index}")
+            label = "配方复核索引" if pair_index else "工程索引"
+            parts.append(f"{label} {location.operation_index}")
         if location.action_index is not None:
             parts.append(f"动作 {location.action_index}")
         if location.stage_id is not None:
@@ -201,6 +203,17 @@ class Operation:
                                 Location(loc.operation_id, loc.operation_index, index))
 
 
+@dataclass(frozen=True, slots=True)
+class TrialOperation(Operation):
+    recipe_hash: str = ""
+    region_hash: str | None = None
+
+
+def _planar_layers(source):
+    return {step.path_ref[0] for step in source.steps if isinstance(step, toolpath_model.Motion)
+            and type(step.path_ref) is tuple and len(step.path_ref) == 2 and type(step.path_ref[0]) is int}
+
+
 def planar(index, operation_id, source, context, setup, settings) -> Operation:
     loc = Location(operation_id, index)
     if (not isinstance(source, toolpath_model.PathOperation) or source.operation_id != operation_id
@@ -212,12 +225,41 @@ def planar(index, operation_id, source, context, setup, settings) -> Operation:
             raise ValueError("刀具或工件坐标不等于 S13 声明。")
         if context["scope"] != toolpath_model.SCOPE:
             raise ValueError("不是 S14 模型。")
-        layers = {step.path_ref[0] for step in source.steps if isinstance(step, toolpath_model.Motion)
-                  and type(step.path_ref) is tuple and len(step.path_ref) == 2
-                  and type(step.path_ref[0]) is int}
         return Operation(operation_id, index, relief_job.PLANAR, toolpath_model.SCOPE, context["model_hash"],
                          _json(setup["tool"]), _json(setup["frame"]), _json(setup["stock"]),
-                         _json(source.source.as_dict()), settings["safety_z_mm"], source.steps, layers=len(layers))
+                         _json(source.source.as_dict()), settings["safety_z_mm"], source.steps,
+                         layers=len(_planar_layers(source)))
+    except (AttributeError, KeyError, TypeError, OverflowError, ValueError) as error:
+        raise EngPreflightError("INVALID_ENG_PREFLIGHT_SOURCE", str(error), loc) from error
+
+
+def _trial_planar(index, source, report) -> TrialOperation:
+    """Adapt only the typed result paired with the current S18/S17 preview report."""
+    operation_id = report["operation_id"]
+    loc = Location(operation_id, index)
+    kind, scope = report["kind"], report["scope"]
+    expected_scope = "offline_engraving_recipe_toolpath" if kind == "on_line" else "offline_engraving_region_toolpath"
+    if (not isinstance(source, toolpath_model.PathOperation) or source.operation_id != operation_id
+            or source.source.kind != toolpath_model.OFFLINE_RECIPE_SOURCE or source.source.record_id != operation_id
+            or report["operation_index"] != index or report["model_scope"] != toolpath_model.SCOPE
+            or scope != expected_scope):
+        raise EngPreflightError("INVALID_ENG_PREFLIGHT_SOURCE", "必须是本次已绑定的 S14 临时配方预览。", loc)
+    try:
+        # The pair has already validated the explicit stock/recipe and normalized
+        # the S13 frame. Do not re-tag it as an approved or saved setup.
+        tool, frame, stock = report["tool"], report["frame"], report["stock"]
+        if (source.tool.as_dict() != tool or source.frame.as_dict() != frame
+                or tuple(report["entity_ids"]) != source.source.entity_ids
+                or len(source.steps) != report["step_count"]):
+            raise ValueError("动作数、原对象、刀具或工件坐标不等于本次配方预览。")
+        thickness = stock["thickness_mm"]
+        if type(thickness) not in (int, float) or not 0 < thickness < float("inf"):
+            raise ValueError("缺有效的已声明毛坯厚度。")
+        return TrialOperation(operation_id, index, kind, scope, report["model_hash"],
+                              _json(tool), _json(frame), _json(stock), _json(source.source.as_dict()),
+                              report["parameters"]["safety_z_mm"], source.steps,
+                              layers=len(_planar_layers(source)), recipe_hash=report["recipe_hash"],
+                              region_hash=report.get("region_hash"))
     except (AttributeError, KeyError, TypeError, OverflowError, ValueError) as error:
         raise EngPreflightError("INVALID_ENG_PREFLIGHT_SOURCE", str(error), loc) from error
 
@@ -300,15 +342,28 @@ class _Examples:
             self.locations.append(location)
 
 
-def build(document_id, revision, operations) -> Snapshot:
+def _reported_requirements(examples, rules):
+    rows = []
+    for code, reason in rules:
+        example = examples[code]
+        if example.count:
+            rows.append({"code": code, "reason": reason, "affected_count": example.count,
+                         "locations": [loc.report() for loc in example.locations]})
+    return rows
+
+
+def _evaluate(operations, *, temporary=False):
     ordered, reports = [], []
     examples = {code: _Examples(0, []) for code, _ in (*_CONDITIONAL, *_CROSS_JOB)}
     tools, frames = {}, {}
     actions = source_bytes = 0
     for op in operations:
+        if isinstance(op, TrialOperation) != temporary:
+            raise EngPreflightError("INVALID_ENG_PREFLIGHT_SOURCE", "该来源不能用于此类检查。", op.location)
         actions += len(op.steps)
         if len(op.steps) == 0:
-            raise EngPreflightError("INVALID_ENG_PREFLIGHT_SOURCE", "保存工序没有任何真实动作。", op.location)
+            label = "临时预览" if temporary else "保存工序"
+            raise EngPreflightError("INVALID_ENG_PREFLIGHT_SOURCE", label + "没有任何真实动作。", op.location)
         if actions > MAX_ACTIONS:
             raise EngPreflightError("ENG_PREFLIGHT_LIMIT", f"已选工序合计最多 {MAX_ACTIONS:,} 动作。", op.location)
         if (type(op.source_hash) is not str or re.fullmatch(r"[0-9a-f]{64}", op.source_hash) is None
@@ -319,6 +374,13 @@ def build(document_id, revision, operations) -> Snapshot:
         stock = json.loads(op.stock_json)
         previous = None
         digest = sha256()
+        local = {code: _Examples(0, []) for code, _ in _CONDITIONAL} if temporary else None
+
+        def flag(code, where):
+            examples[code].add(where)
+            if local is not None:
+                local[code].add(where)
+
         for index, item in enumerate(op.steps):
             evidence = op.evidence(index, item)
             where = evidence.location
@@ -329,16 +391,16 @@ def build(document_id, revision, operations) -> Snapshot:
             counts[evidence.kind] += 1
             if evidence.arc:
                 arcs += 1
-                examples["ENG_SIGNED_XY_ARCS_UNVERIFIED"].add(where)
+                flag("ENG_SIGNED_XY_ARCS_UNVERIFIED", where)
             if evidence.variable_z_cut:
                 variable_z += 1
-                examples["ENG_VARIABLE_Z_CUT_UNVERIFIED"].add(where)
+                flag("ENG_VARIABLE_Z_CUT_UNVERIFIED", where)
             code = {"connect": "ENG_VIRTUAL_CONNECTIONS_UNVERIFIED", "drill": "ENG_DRILL_SEMANTICS_UNVERIFIED",
                     "pause": "ENG_EXPLICIT_EVENTS_UNVERIFIED", "tool_change": "ENG_EXPLICIT_EVENTS_UNVERIFIED"}.get(evidence.kind)
             if code:
-                examples[code].add(where)
+                flag(code, where)
             if evidence.kind in ("approach", "cut", "drill") and evidence.min_z_mm < -stock["thickness_mm"]:
-                examples["ENG_STOCK_BOTTOM_REVIEW_REQUIRED"].add(where)
+                flag("ENG_STOCK_BOTTOM_REVIEW_REQUIRED", where)
             try:
                 encoded = _json(op.line(index, item)).encode("utf-8") + b"\n"
             except (AttributeError, TypeError, ValueError, UnicodeError) as error:
@@ -355,6 +417,15 @@ def build(document_id, revision, operations) -> Snapshot:
                         "safety_z_mm": op.safety_z_mm, "layer_count": op.layers, "step_count": len(op.steps),
                         "arc_count": arcs, "variable_z_cut_count": variable_z, "action_counts": dict(counts),
                         "source_action_hash": digest.hexdigest()})
+        if temporary:
+            reports[-1].update(
+                design_preview_available=True, eligible_eng_source=False,
+                source_blocker={"code": "ENG_TEMPORARY_PREVIEW_NOT_ELIGIBLE",
+                                "reason": "临时离线配方不是已存工序，不是写出来源；复核不会保存或放行。"},
+                recipe_hash=op.recipe_hash, region_hash=op.region_hash,
+                common_unverified_codes=[code for code, _ in _BASE],
+                action_requirements=_reported_requirements(local, _CONDITIONAL),
+            )
         tools.setdefault(op.tool_json, op.location)
         frames.setdefault(op.frame_json, op.location)
 
@@ -366,14 +437,45 @@ def build(document_id, revision, operations) -> Snapshot:
             for loc in distinct.values():
                 examples[code].add(loc)
     requirements = [{"code": code, "reason": why, "affected_count": None, "locations": []} for code, why in _BASE]
-    for code, why in (*_CONDITIONAL, *_CROSS_JOB):
-        group = examples[code]
-        if group.count:
-            requirements.append({"code": code, "reason": why, "affected_count": group.count,
-                                 "locations": [loc.report() for loc in group.locations]})
+    cross = _CROSS_JOB
+    if temporary:
+        code, _ = cross[0]
+        cross = ((code, "两道是独立离线预览；复核顺序不是机床动作，不存在隐式工序间连线、停顿或抬刀。"), *cross[1:])
+    requirements.extend(_reported_requirements(examples, (*_CONDITIONAL, *cross)))
+    return tuple(ordered), reports, requirements, actions
+
+
+def build(document_id, revision, operations) -> Snapshot:
+    ordered, reports, requirements, actions = _evaluate(operations)
     summaries_json, requirements_json = _json(reports), _json(requirements)
     if len(summaries_json.encode("utf-8")) + len(requirements_json.encode("utf-8")) > MAX_REPORT_BYTES:
         raise WorkbenchError("ENG_PREFLIGHT_LIMIT", "ENG 预检摘要超出总量，请分批选择工序。")
     digest = cam.canonical_digest({"scope": SCOPE, "schema": VERSION, "document_id": document_id,
                                    "revision": revision, "operations": reports, "requirements": requirements})
-    return Snapshot(document_id, revision, digest, tuple(ordered), summaries_json, requirements_json, actions)
+    return Snapshot(document_id, revision, digest, ordered, summaries_json, requirements_json, actions)
+
+
+def describe_trial_pair(document_id, revision, batch_hash, paths, reports) -> dict:
+    """Report only proof gaps; there is deliberately no saved snapshot or step page."""
+    if len(paths) != 2 or len(reports) != 2:
+        raise WorkbenchError("INVALID_ENG_PREFLIGHT_SOURCE", "只能复核从当前成对配方获得的两份完整预览。")
+    try:
+        sources = (_trial_planar(index, typed, report)
+                   for index, (typed, report) in enumerate(zip(paths, reports, strict=True)))
+        _, operations, requirements, count = _evaluate(sources, temporary=True)
+    except EngPreflightError as error:
+        raise EngPreflightError(error.code, error.reason, error.location, pair_index=True) from error
+    for row, source_report in zip(operations, reports, strict=True):
+        row["observational_machine_parameters"] = source_report["machine_parameters"]
+    result = {
+        "scope": TRIAL_SCOPE, "schema_version": 1, "units": "mm", "document_id": document_id,
+        "revision": revision, "batch_hash": batch_hash, "status": "blocked",
+        "can_write_eng": False, "writes_files": False, "physical_verified": False, "machine_ready": False,
+        "operation_count": len(operations), "action_count": count, "operations": operations,
+        "requirements": requirements, "operation_relation": "declared_pair_order_independent_no_implicit_motion",
+        "inter_operation_motions_generated": False,
+    }
+    result["diagnostic_hash"] = cam.canonical_digest(result)
+    if len(_json(result).encode("utf-8")) > MAX_REPORT_BYTES:
+        raise WorkbenchError("ENG_PREFLIGHT_LIMIT", "临时配方的缺项诊断超出摘要上限。")
+    return result

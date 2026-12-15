@@ -14,3 +14,12 @@
 - 全局要求包括目标文件封装与必需头字段、刀表、块开始/结束和编码规则、单位/轴/Z/偏置及精度、运动分类、进给/主轴，以及目标读回兼容性。这些不因 [S15 只读解析](s15-eng-reference.md)支持部分记录而自动满足。
 - 仅在本次来源实际出现时增加有向圆弧、连续变 Z、虚拟安全连接、钻孔、明确辅助事件或低于已声明料底等要求。多工序、多个实际不同的刀具声明、多个实际不同的工件坐标声明分别报告，绝不把多刀或层切换当作已经有合法换刀、停顿或空移动作。条件要求给准确的影响条数 `affected_count` 和最多前 8 个示例位置；全局要求没有对应动作，计数为 `null`。
 - 做过预检不能证明文件可加载、设备能安全运行、毛坯实际去料或任何原版行为。此阶段只接 Commands / MCP；保留现有 S22 桌面播放及 S15 只读参考工具。真正的写出、独立差异回读与原版/控制器及现场验证尚未在本阶段进行。见[顺序测试台账](jdpaint-test-ledger.md)。
+
+## 临时两道配方只读诊断
+
+此入口不接受已存工序 ID，也不会把临时配方变为已存工序。它回答：[一道沿线与一道单矩形岛或双矩形岛清料](engraving-intent.md#并列复核一道沿线和一道矩形岛)已有可复核的离线动作时，离可验证写出还缺哪些证据。旧有已存预检及动作分页仍不接收临时来源。
+
+1. 先调用 `preview_engraving_recipe_pair`，取得同一当前工程修订、明确对象与声明顺序的 `batch_hash`。然后在 Commands/MCP 调用 `inspect_engraving_recipe_pair_eng_requirements(assignments, draft_hash, operations, document_id, expected_revision, batch_hash)`，传原两道预览的参数（不含页范围）和原 `batch_hash`。不接受任意动作、文件路径、目标控制器声明或「已验通过」断言。两道独立复核一致且完整才返回诊断；任一道有错误、图纸过期或配方/顺序改变时整组拒绝，不返回前一道的部分诊断。
+2. 每道的 `design_preview_available: true` 只表示当前真的算出了该道设计预览。它仍有 `eligible_eng_source: false` 和 `ENG_TEMPORARY_PREVIEW_NOT_ELIGIBLE`，不是已存、被批准或能写出的来源。`operation_index` 是声明的**复核顺序**（零基），不是已存工序序号、工序间设备动作或生产顺序。保留原道模型和动作摘要、各自工件坐标与刀具；`observational_machine_parameters` 若有填值也只是记录，不满足实机进给/主轴要求。
+3. 各道的 `common_unverified_codes` 引用全局的文件封装、工具映射、坐标编码、运动、进给和控制器等缺项。`action_requirements` 列出该道确实出现的真弧、虚拟连接等对应条件，统计受影响动作、列最多前八处原位置；没有动作的场景不编造动画或程序。整组 `requirements` 复用同一 S23 分类，并单列确实存在的不同刀具、不同工件坐标及工序间过渡缺证。这里不推断换刀、坐标切换、抬刀或连接。
+4. `diagnostic_hash` 是本次诊断摘要，不是已存预检摘要，不能用来读写出动作页或授权设备。报告永远是 `status: "blocked"`、`can_write_eng: false`、`writes_files: false`。原动作仍从两道预览各自分页查看。不改图纸、选区、历史或工序；不读取参考文件、不生成 ENG/NC、不连接设备。原版、Windows 原生和控制器/实物验证留本地。

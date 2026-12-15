@@ -1726,6 +1726,18 @@ def make_server(workspace: Path) -> MCPServer:
                     offset=offset, limit=limit, batch_hash=batch_hash)
 
     @server.strict_tool
+    def inspect_engraving_recipe_pair_eng_requirements(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, operations: Annotated[list[EngravingPairOperationInput], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt, batch_hash: StrictStr,
+    ) -> dict[str, Any]:
+        """解释当前临时两道配方的写出缺项；不是已存工序，不提供写出、动作页或设备授权。"""
+        return call("inspect_engraving_recipe_pair_eng_requirements",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    operations=[row.model_dump(exclude_unset=True) for row in operations],
+                    document_id=document_id, expected_revision=expected_revision, batch_hash=batch_hash)
+
+    @server.strict_tool
     def preview_contour_repair(spec: dict[str, Any], document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """预览拼接、修剪或偏移，不写工程；返回与参数、几何、文档版本及桌面选区绑定的确认令牌。"""
         return call("preview_contour_repair", spec=spec, document_id=document_id, expected_revision=expected_revision)

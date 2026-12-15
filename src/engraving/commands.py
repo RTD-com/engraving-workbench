@@ -70,7 +70,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
     "preview_relief_finishing", "preview_relief_process", "cam_commit_relief_process", "cam_read_relief_process",
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
-    "inspect_eng_write_preflight", "read_eng_write_preflight_steps",
+    "inspect_eng_write_preflight", "read_eng_write_preflight_steps", "inspect_engraving_recipe_pair_eng_requirements",
     "inspect_relief_playback", "read_relief_playback_frame", "inspect_planar_playback", "read_planar_playback_frame",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
@@ -3294,6 +3294,28 @@ class Commands:
         snapshot = self._engraving_recipe_pair_snapshot(assignments, draft_hash, operations, document_id,
                                                        expected_revision)
         return self._page_engraving_recipe_pair(snapshot, operation_index, offset, limit, batch_hash)
+
+    def inspect_engraving_recipe_pair_eng_requirements(
+        self, assignments: list[dict], draft_hash: str, operations: list[dict], document_id: str,
+        expected_revision: int, batch_hash: str,
+    ) -> dict:
+        """Diagnose the current temporary pair without making it eligible for saved preflight."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_engraving_recipe_pair_page(0, 0, 1, batch_hash)
+        if batch_hash is None:
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前两道离线配方预览的整组摘要。")
+        paths, summary = self._engraving_recipe_pair_snapshot(assignments, draft_hash, operations, document_id,
+                                                             expected_revision)
+        if batch_hash != summary["batch_hash"]:
+            raise WorkbenchError("PREVIEW_MISMATCH", "整组复核的工序、顺序或配方已变化，请先读取当前摘要。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "写出缺项复核期间图纸已变化，不返回部分报告。")
+        result = eng_write_preflight.describe_trial_pair(document_id, expected_revision, batch_hash, paths,
+                                                         summary["operations"])
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "写出缺项复核期间图纸已变化，不返回部分报告。")
+        return result
 
     @classmethod
     def _guard_engraving_recipe_pair_page(cls, operation_index, offset, limit, batch_hash):
