@@ -9,7 +9,7 @@ import json
 
 from .document import Entity, WorkbenchError
 from . import (
-    pocket, pocket_convex_island, pocket_cutout_islands, pocket_l_island, pocket_l_perimeter, pocket_nested, pocket_rectangular_island,
+    pocket, pocket_convex_island, pocket_cutout_islands, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island,
     pocket_slanted, pocket_slanted_islands, pocket_u_island,
 )
 from .geometry import (
@@ -29,7 +29,8 @@ POCKET_MODES = ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_po
                 "convex_pocket", "notched_pocket", "corner_pocket", pocket_cutout_islands.MODE, pocket_nested.MODE, pocket_slanted.MODE, pocket_slanted_islands.MODE)
 MODES = ("on_line", "closed_profile", *POCKET_MODES, "drill_points")
 OFFLINE_ISLAND_RECIPE_MODES = (*pocket_rectangular_island.OFFLINE_MODES, pocket_convex_island.MODE,
-                               pocket_l_island.MODE, pocket_l_perimeter.MODE, pocket_l_perimeter.PAIR_MODE, pocket_u_island.MODE)
+                               pocket_l_island.MODE, pocket_l_perimeter.MODE, pocket_l_perimeter.PAIR_MODE,
+                               pocket_mixed_islands.MODE, pocket_u_island.MODE)
 
 
 def canonical_digest(data: object) -> str:
@@ -618,6 +619,23 @@ def preview_orthogonal_l_perimeter_recipe(entities: list[Entity], spec: dict) ->
     else:
         raise WorkbenchError("INVALID_ARGUMENT", "该试算仅接受明确的正交 L 外框与矩形岛模式。")
     return _island_recipe_preview(spec, rim, ids, lines, verification)
+
+
+def preview_mixed_linear_islands_recipe(entities: list[Entity], spec: dict) -> dict:
+    """Try one native rectangle and one real orthogonal L only as an explicit offline recipe."""
+    spec = parameters(spec, allow_offline_recipe=True)
+    if spec["mode"] != pocket_mixed_islands.MODE:
+        raise WorkbenchError("INVALID_ARGUMENT", "该试算仅接受明确的矩形与正交 L 混合保留岛模式。")
+    geometry, lines = pocket_mixed_islands.raster_lines(
+        entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"],
+        tuple(spec["work_origin_mm"]), spec["stock_bounds_mm"],
+    )
+    ids = [island.id for island in geometry.islands]
+    return _island_recipe_preview(spec, geometry.rim, ids, lines, pocket_mixed_islands.VERIFICATION) | {
+        "rectangular_island_id": ids[geometry.rectangle_index],
+        "orthogonal_l_island_id": ids[1-geometry.rectangle_index],
+        "concavity_scan_verified": True, "two_sided_island_scan_verified_ids": ids,
+    }
 
 
 def _island_recipe_preview(spec, border, island_ids, lines, verification):

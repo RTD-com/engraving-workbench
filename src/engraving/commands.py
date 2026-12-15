@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_nested, pocket_rectangular_island, pocket_u_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -3770,6 +3770,8 @@ class Commands:
             preview = cam.preview_orthogonal_u_island_recipe(entities, parameters)
         elif mode in (pocket_l_perimeter.MODE, pocket_l_perimeter.PAIR_MODE):
             preview = cam.preview_orthogonal_l_perimeter_recipe(entities, parameters)
+        elif mode == pocket_mixed_islands.MODE:
+            preview = cam.preview_mixed_linear_islands_recipe(entities, parameters)
         elif mode in pocket_rectangular_island.OFFLINE_MODES:
             preview = cam.preview_rectangular_island_recipe(entities, parameters)
         else:
@@ -3798,6 +3800,11 @@ class Commands:
             limits = {"coverage_verified": False, "residual_material_possible": True,
                       "keepout_buffer": pocket_l_perimeter.PAIR_BUFFER, "both_outer_arms_scanned": True,
                       "two_sided_island_scan_verified_ids": list(island_ids)}
+        elif mode == pocket_mixed_islands.MODE:
+            limits = {"coverage_verified": False, "residual_material_possible": True,
+                      "keepout_buffer": pocket_mixed_islands.BUFFER,
+                      **{key: preview[key] for key in ("concavity_scan_verified", "rectangular_island_id",
+                                                      "orthogonal_l_island_id", "two_sided_island_scan_verified_ids")}}
         return operation, report | context | limits | {
             "scope": "offline_engraving_region_toolpath", "model_hash": bound_hash,
             "s14_model_hash": report["model_hash"], "verification": preview["verification"],
