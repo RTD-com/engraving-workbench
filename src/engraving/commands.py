@@ -769,9 +769,7 @@ class Commands:
         else:
             scope = relief_job.SAVED_SCOPE
             snapshot = self._relief_process_snapshot(grid.id, info["parameters"], doc.id, expected_revision)
-        digest = cam.canonical_digest({"scope": scope, "operation_id": operation.id,
-                                       "source_hash": operation.source_hash, "dependency_hash": operation.dependency_hash,
-                                       "preview_plan_hash": snapshot.plan_hash})
+        digest = relief_job.saved_plan_identity(operation, snapshot.plan_hash, scope)
         return relief_job.SavedReliefSnapshot(snapshot, operation.id, digest, scope)
 
     def _refresh_saved_relief(self, operation_id, spec, document_id, expected_revision, *, expected_type=ReliefOperation):
@@ -780,24 +778,19 @@ class Commands:
         if isinstance(operation, LReliefOperation):
             if info["dependency_status"] != "current" or spec is not None:
                 raise WorkbenchError("OPERATION_DEPENDENCIES_CHANGED", "L 工序只按原绑定声明重算；不能采纳已变的配方。")
-            scope = "offline_saved_relief_l_boundary_refresh"
+            scope = relief_job.L_REFRESH_SCOPE
             settings, dependency = operation.settings_json, operation.dependency_hash
             snapshot = self._solve_bound_l_recipe(doc, grid.id, info["parameters"],
                                                   operation.corner_cutout_work_mm, expected_revision)
         else:
-            scope = "offline_saved_relief_refresh"
+            scope = relief_job.REFRESH_SCOPE
             settings = relief_job.settings_json(info["parameters"] if spec is None else spec)
             recipe = json.loads(settings)
             snapshot = self._relief_process_snapshot(grid.id, recipe, doc.id, expected_revision)
             dependency = relief_job.dependency_hash(grid.id, recipe)
         source = relief_job.source_hash(grid)
         updated = replace(operation, settings_json=settings, source_hash=source, dependency_hash=dependency)
-        digest = cam.canonical_digest({
-            "scope": scope, "operation_id": operation.id,
-            "document_id": doc.id, "revision": doc.revision, "prior_source_hash": operation.source_hash,
-            "prior_dependency_hash": operation.dependency_hash, "source_hash": source,
-            "dependency_hash": dependency, "preview_plan_hash": snapshot.plan_hash,
-        })
+        digest = relief_job.refresh_identity(operation, updated, doc.id, doc.revision, snapshot.plan_hash, scope)
         return doc, operation, updated, info, snapshot, digest
 
     def cam_refresh_relief_process_preview(self, operation_id: str, *, document_id: str, expected_revision: int,

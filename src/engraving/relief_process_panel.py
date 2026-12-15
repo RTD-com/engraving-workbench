@@ -1,6 +1,6 @@
 """Review the bounded S20 snapshot on desktop without building a second plan."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from uuid import uuid4
 
@@ -11,9 +11,10 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
+from . import relief_job
 from .cam_operation_panel import operation_status_text
-from .document import WorkbenchError
-from .relief_finishing import SCOPE as RECTANGULAR_FINISHING_SCOPE
+from .document import LReliefOperation, WorkbenchError
+from .relief_finishing import L_SCOPE as L_FINISHING_SCOPE, SCOPE as RECTANGULAR_FINISHING_SCOPE
 from .relief_finishing_panel import (
     _CUTOUT_FIELDS, _FIELDS, _ORTHOGONAL_L, _RECTANGLE, _FormVisibility, _require_current_snapshot, _settings,
     _strict_mm, _text,
@@ -24,6 +25,7 @@ from .relief_process import CONNECTION, L_SCOPE, ProcessSnapshot, parameters, pl
 MENU_TITLE = "浮雕粗精分层预览…"
 DIALOG_TITLE = "浮雕粗精分层预览"
 SAVED_TITLE = "保存的浮雕工序（只读）"
+SAVED_L_TITLE = "保存的 L 形浮雕工序（只读）"
 PAGE_SIZE = 25
 _PHASES = {"rough": "粗加工", "finish": "精加工"}
 _MOTIONS = {"approach": "垂直进入", "cut": "切削预览", "retract": "虚拟抬刀", "connect": "虚拟横移"}
@@ -103,13 +105,18 @@ class ProcessReview(QWidget):
                     self.layers.addItem(f"{info} · 第 {layer['layer_index'] + 1} 层 · {level}",
                                         layer["first_step_index"])
         self.layers.setEnabled(self.layers.count() > 1)
-        prefix = ("L 形加工域只读试算 · 两条原臂均有已核的实际切段。缺角未评估。"
-                  if first["scope"] == L_SCOPE else "")
+        l_trial = first["scope"] == L_SCOPE
+        l_saved = first["scope"] == relief_job.L_SAVED_SCOPE
+        prefix = ("L 形加工域只读试算 · " if l_trial else "已存 L 形工序只读复核 · " if l_saved else "")
+        if prefix:
+            prefix += "两条原臂均有已核的实际切段。缺角未评估。"
         self.summary.setText(prefix + " → ".join(summaries) + f"。共 {first['step_count']} 个动作。")
-        if first["scope"] == L_SCOPE:
+        if l_trial or l_saved:
+            saved_identity = f"\n已存工序读取摘要 {first['plan_hash']}" if l_saved else ""
             self.summary.setToolTip(f"修订 {first['revision']} · 网格 {first['grid_id']}\n"
                                     f"边界 {first['boundary_id']}\n"
-                                    f"S19 来源摘要 {first['source_plan_hash']}\nS20 分层摘要 {first['plan_hash']}")
+                                    f"S19 来源摘要 {first['source_plan_hash']}\n"
+                                    f"S20 分层摘要 {first.get('preview_plan_hash', first['plan_hash'])}{saved_identity}")
         self._draw(first)
 
     def _draw(self, page):
@@ -201,11 +208,7 @@ class _ReliefDraft:
     parameters_json: str
     snapshot: ProcessSnapshot
     request_id: str
-
-
-def _active(window, dialog):
-    return (window._form_is_current(dialog) and dialog.isVisible()
-            and not dialog.isMinimized() and not window.isMinimized())
+    corner: tuple[float, float, float, float] | None
 
 
 def _ownership(window, dialog, clear, review, *controls):
@@ -270,7 +273,7 @@ def open_relief_process(window):
     mode = QComboBox(objectName="reliefProcessBoundaryMode")
     mode.setAccessibleName("加工边界模式")
     mode.addItem("矩形加工域", _RECTANGLE)
-    mode.addItem("L 形加工域（明确缺角，只读）", _ORTHOGONAL_L)
+    mode.addItem("L 形加工域（明确缺角）", _ORTHOGONAL_L)
     form.addRow("加工边界", mode)
 
     cutout_widgets = QWidget(objectName="reliefProcessCutoutFields")
@@ -280,7 +283,7 @@ def open_relief_process(window):
     cutout = {key: _labelled(cutout_row, key, title) for key, title in _CUTOUT_FIELDS}
     cutout_layout.addLayout(cutout_row)
     cutout_layout.addWidget(_text("reliefProcessCutoutHint",
-        "缺角用同一工件坐标（毫米），须贴合外框的两条相邻边。L 形试算不保存为浮雕工序。"))
+        "缺角用同一工件坐标（毫米），须贴合外框的两条相邻边。先试算；确认也只存配方，不存刀路。"))
 
     fields = {}
     for index, group in enumerate(_FIELDS):  # Both modes use the same explicit workpiece setup.
@@ -331,6 +334,10 @@ def open_relief_process(window):
     save = _button(buttons, "reliefProcessSave", "保存为浮雕工序")
     save.setToolTip("确认当前预览并添加到工程；不写盘，仍可撤销。")
     save.setEnabled(False)
+    save_l = _button(buttons, "reliefProcessSaveL", "保存为 L 形浮雕工序")
+    save_l.setToolTip("仅确认当前 L 形配方，加入工程内存。可撤销；请另行保存工程文件。")
+    save_l.setEnabled(False)
+    save_l.hide()
     buttons.rejected.connect(dialog.reject)
     layout.addWidget(buttons)
     pending: _ReliefDraft | None = None
@@ -342,6 +349,7 @@ def open_relief_process(window):
         generation += 1
         pending = None
         save.setEnabled(False)
+        save_l.setEnabled(False)
         review.clear()
         error.clear()
 
@@ -352,6 +360,7 @@ def open_relief_process(window):
                 entry.clear()
         cutout_widgets.setVisible(mode.currentData() == _ORTHOGONAL_L)
         save.setVisible(mode.currentData() == _RECTANGLE)
+        save_l.setVisible(mode.currentData() == _ORTHOGONAL_L)
 
     def calculate():
         nonlocal pending, running
@@ -379,6 +388,7 @@ def open_relief_process(window):
             if not enabled:
                 raise ValueError("请明确勾选至少一道粗加工或精加工工序。")
             spec = {"setup": _settings(fields, strict_mm=l_trial), "connection": CONNECTION, "stages": enabled}
+            corner = None
             if l_trial:
                 corner = [_strict_mm(cutout[key].text().strip(), title) for key, title in _CUTOUT_FIELDS]
                 snapshot = commands._relief_process_l_snapshot(grid_id, spec, corner, **guard)
@@ -393,9 +403,9 @@ def open_relief_process(window):
                 return
             review.show_snapshot(snapshot)
             if may_show():
-                if not l_trial:
-                    pending = _ReliefDraft(grid_id, json.dumps(spec, allow_nan=False), snapshot, uuid4().hex)
-                    save.setEnabled(True)
+                pending = _ReliefDraft(grid_id, json.dumps(spec, allow_nan=False), snapshot, uuid4().hex,
+                                       None if corner is None else tuple(corner))
+                (save_l if l_trial else save).setEnabled(True)
             elif isValid(review):
                 review.clear()
         except (WorkbenchError, ValueError, OverflowError) as issue:
@@ -406,26 +416,48 @@ def open_relief_process(window):
             if isValid(preview):
                 preview.setEnabled(is_current())
 
-    def save_confirmed():
-        if (running or not is_active() or mode.currentData() != _RECTANGLE or pending is None
-                or review.snapshot is not pending.snapshot or pending.snapshot.source.scope != RECTANGULAR_FINISHING_SCOPE):
+    def save_confirmed(domain):
+        nonlocal running
+        is_l = domain == _ORTHOGONAL_L
+        button = save_l if is_l else save
+        source_scope = L_FINISHING_SCOPE if is_l else RECTANGULAR_FINISHING_SCOPE
+        if (running or not is_active() or mode.currentData() != domain or pending is None
+                or not button.isEnabled() or not button.isVisible() or review.snapshot is not pending.snapshot
+                or pending.snapshot.source.scope != source_scope or (pending.corner is not None) != is_l):
             return
         draft = pending
         ticket = generation + 1
-        clear()  # Consume the offer before any callback can issue another confirmation.
-        if ticket != generation or not is_active() or mode.currentData() != _RECTANGLE:
-            return
+        running = True
+
+        def may_confirm():
+            return ticket == generation and is_active() and mode.currentData() == domain
+
         try:
-            commands.cam_commit_relief_process(draft.grid_id, json.loads(draft.parameters_json), **guard,
-                                               plan_hash=draft.snapshot.plan_hash, request_id=draft.request_id)
+            clear()  # Consume the offer before any callback can issue another confirmation.
+            if not may_confirm():
+                return
+            spec = json.loads(draft.parameters_json)
+            key = {"plan_hash": draft.snapshot.plan_hash, "request_id": draft.request_id}
+            if is_l:
+                corner = list(draft.corner)
+                _require_l_snapshot(commands, draft.snapshot, draft.grid_id, spec, corner, guard)
+                if not may_confirm():
+                    return
+                commands.cam_commit_relief_process_l_boundary(draft.grid_id, spec, corner, **guard, **key)
+            else:
+                commands.cam_commit_relief_process(draft.grid_id, spec, **guard, **key)
         except WorkbenchError as issue:
-            error.setText(f"{issue.code}：{issue}")
+            if may_confirm():
+                error.setText(f"{issue.code}：{issue}")
             return
+        finally:
+            running = False
         if window._operation_form is dialog:
             dialog.accept()
-            window.status.setText("已将浮雕配方加入当前工程，可撤销；请另行保存工程文件。")
+            title = "L 形浮雕配方" if is_l else "浮雕配方"
+            window.status.setText(f"已将{title}加入当前工程，可撤销；请另行保存工程文件。")
 
-    _ownership(window, dialog, clear, review, error, preview, save)
+    _ownership(window, dialog, clear, review, error, preview, save, save_l)
     picker.currentIndexChanged.connect(clear)
     mode.currentIndexChanged.connect(change_boundary)
     for entry in (*fields.values(), *cutout.values()):
@@ -436,7 +468,8 @@ def open_relief_process(window):
             if entry is not None:
                 entry.textChanged.connect(clear)
     preview.clicked.connect(calculate)
-    save.clicked.connect(save_confirmed)
+    save.clicked.connect(lambda checked=False: save_confirmed(_RECTANGLE))
+    save_l.clicked.connect(lambda checked=False: save_confirmed(_ORTHOGONAL_L))
     dialog.open()
 
 _SAVED_REASONS = {
@@ -447,27 +480,57 @@ _SAVED_REASONS = {
 
 
 def open_saved_relief_process(window, row, guard):
-    """Open the selected stored relief row, never a saved planar overlay."""
+    """Open the selected stored rectangular relief, never an L or planar overlay."""
+    return _open_saved_process(window, row, guard, l_boundary=False)
+
+
+def open_saved_l_relief_process(window, row, guard):
+    """The explicit L action shares the table and the original typed S21 solver."""
+    return _open_saved_process(window, row, guard, l_boundary=True)
+
+
+def _open_saved_process(window, row, guard, *, l_boundary):
     commands = window.commands
-    if row["kind"] != KIND or commands.guard() != guard:
+    expected_kind = relief_job.L_KIND if l_boundary else KIND
+    if row["kind"] != expected_kind or commands.guard() != guard:
         return
-    widgets = window._command_form(SAVED_TITLE)
+    doc = commands.document
+    drawing = doc.drawing
+    operation_id = row["operation_id"]
+    operation = next((item for item in drawing.cam_operations if item.id == operation_id), None)
+    if l_boundary and (type(operation) is not LReliefOperation or operation.grid_id != row["grid_id"]
+                       or list(operation.corner_cutout_work_mm) != row["corner_cutout_work_mm"]):
+        return
+    widgets = window._command_form(SAVED_L_TITLE if l_boundary else SAVED_TITLE)
     if widgets is None:
         return
     dialog, layout, form = widgets
     dialog.resize(940, 460)
-    operation_id = row["operation_id"]
     form.addRow("浮雕工序 ID", _text("reliefProcessOperationId", operation_id))
     form.addRow("原高度网格 ID", _text("reliefProcessSavedGrid", row["grid_id"]))
+    if l_boundary:
+        form.addRow("原工件缺角 (mm)", _text("reliefProcessSavedCorner", _xyz(row["corner_cutout_work_mm"])))
     initial = operation_status_text(row)
     if not row["enabled"]:
         initial += "。请先在工序列表中明确启用；不会自动重算。"
     for reason in row["stale_reasons"]:
         initial += " " + _SAVED_REASONS.get(reason, "保存的工序依赖已变化。")
+    if l_boundary and row["dependency_status"] != "current":
+        initial += " 原配方绑定不一致，不能重算。"
     status = _text("reliefProcessSavedStatus", initial)
     layout.addWidget(status)
-    layout.addWidget(_text("reliefProcessScope", "只读分层复核。不模拟去料，不写设备文件。"))
-    review = ProcessReview(lambda: _active(window, dialog))
+    layout.addWidget(_text("reliefProcessScope", "只读分层复核。不模拟去料，不写设备文件。"
+                           + ("重算仅沿用原 L 边界和原配方；确认更新不写盘。" if l_boundary else "")))
+
+    def is_current():
+        return (isValid(window) and isValid(dialog) and window._form_is_current(dialog)
+                and commands.document is doc and doc.drawing is drawing and commands.guard() == guard)
+
+    def is_active():
+        return (is_current() and dialog.isVisible() and window.isVisible()
+                and not dialog.isMinimized() and not window.isMinimized())
+
+    review = ProcessReview(is_active)
     layout.addWidget(review, 1)
     error = _text("error")
     layout.addWidget(error)
@@ -477,68 +540,138 @@ def open_saved_relief_process(window, row, guard):
     apply = _button(buttons, "reliefProcessApply", "确认更新原工序")
     can_load = row["enabled"] and not row["stale"]
     can_recalc = row["enabled"] and row["stale"] and "MISSING_OPERATION_GRID" not in row["stale_reasons"]
+    if l_boundary:
+        can_recalc = can_recalc and row["dependency_status"] == "current"
     load.setEnabled(can_load)
     recalc.setEnabled(can_recalc)
     apply.setEnabled(False)
     buttons.rejected.connect(dialog.reject)
     layout.addWidget(buttons)
     pending: tuple[ProcessSnapshot, str] | None = None
+    generation = 0
+    running = False
+    l_kwargs = {"expected_type": LReliefOperation} if l_boundary else {}
+
+    def sync_read_buttons():
+        if isValid(load) and isValid(recalc):
+            current = not running and is_current()
+            load.setEnabled(current and can_load)
+            recalc.setEnabled(current and can_recalc)
 
     def clear(*_):
-        nonlocal pending
+        nonlocal pending, generation
+        generation += 1
         pending = None
+        apply.setEnabled(False)
         review.clear()
         error.clear()
         status.setText(initial)
-        apply.setEnabled(False)
+        status.setToolTip("")
+        sync_read_buttons()
 
-    def read():
-        if not can_load or not _active(window, dialog):
+    def load_view(refreshing):
+        nonlocal pending, running
+        if running or not (can_recalc if refreshing else can_load) or not is_active():
             return
-        clear()
-        try:
-            snapshot = commands._read_saved_relief_snapshot(operation_id, **guard)
-        except WorkbenchError as issue:
-            error.setText(f"{issue.code}：{issue}")
-            return
-        if _active(window, dialog):
-            review.show_snapshot(snapshot)
+        running = True
+        ticket = generation + 1
 
-    def refresh():
-        nonlocal pending
-        if not can_recalc or not _active(window, dialog):
-            return
-        clear()
+        def may_show():
+            return ticket == generation and is_active()
+
         try:
-            _, old, updated, _, snapshot, digest = commands._refresh_saved_relief(operation_id, None, **guard)
-        except WorkbenchError as issue:
-            error.setText(f"{issue.code}：{issue}")
-            return
-        if _active(window, dialog):
+            clear()
+            if not may_show():
+                return
+            if refreshing:
+                resolved, old, updated, _, snapshot, digest = commands._refresh_saved_relief(
+                    operation_id, None, **guard, **l_kwargs)
+            else:
+                snapshot = commands._read_saved_relief_snapshot(operation_id, **guard, **l_kwargs)
+            if not may_show():
+                return
+            if l_boundary:
+                if refreshing:
+                    grid = commands._height_grid(doc, operation.grid_id)
+                    expected = replace(operation, source_hash=relief_job.source_hash(grid))
+                    if (resolved is not doc or old is not operation or updated != expected
+                            or not isinstance(snapshot, ProcessSnapshot)
+                            or digest != relief_job.refresh_identity(operation, expected, doc.id, doc.revision,
+                                                                     snapshot.plan_hash, relief_job.L_REFRESH_SCOPE)):
+                        raise WorkbenchError("PREVIEW_MISMATCH", "L 工序的重算确认不属于当前原工序或当前来源。")
+                    process = snapshot
+                else:
+                    if (not isinstance(snapshot, SavedReliefSnapshot) or snapshot.scope != relief_job.L_SAVED_SCOPE
+                            or snapshot.operation_id != operation_id or not isinstance(snapshot.preview, ProcessSnapshot)
+                            or snapshot.plan_hash != relief_job.saved_plan_identity(
+                                operation, snapshot.preview.plan_hash, relief_job.L_SAVED_SCOPE)):
+                        raise WorkbenchError("PREVIEW_MISMATCH", "已存 L 分层摘要不属于当前所选工序。")
+                    process = snapshot.preview
+                _require_l_snapshot(commands, process, row["grid_id"], row["parameters"],
+                                    row["corner_cutout_work_mm"], guard)
+            if not may_show():
+                return
             review.show_snapshot(snapshot)
-            if updated != old:
+            if not may_show():
+                if isValid(review):
+                    review.clear()
+                return
+            if refreshing and updated != old:
                 pending = snapshot, digest
                 apply.setEnabled(True)
-                status.setText("原配方已重算供核对，尚未更新工序。")
+                if l_boundary:
+                    status.setText("原 L 配方已重算供核对，尚未更新工序。")
+                    status.setToolTip(f"工序 {operation_id}\n重算确认摘要 {digest}")
+                else:
+                    status.setText("原配方已重算供核对，尚未更新工序。")
+        except WorkbenchError as issue:
+            if may_show():
+                error.setText(f"{issue.code}：{issue}")
+        finally:
+            running = False
+            sync_read_buttons()
 
     def confirm():
-        if not _active(window, dialog) or pending is None or review.snapshot is not pending[0]:
+        nonlocal running
+        if running or not is_active() or pending is None or review.snapshot is not pending[0] or not apply.isEnabled():
             return
-        _, token = pending
-        clear()
+        snapshot, token = pending
+        ticket = generation + 1
+        running = True
+
+        def may_confirm():
+            return ticket == generation and is_active()
+
         try:
-            commands.cam_refresh_relief_process_commit(operation_id, **guard, refresh_hash=token)
+            clear()
+            if not may_confirm():
+                return
+            if l_boundary:
+                _require_l_snapshot(commands, snapshot, row["grid_id"], row["parameters"],
+                                    row["corner_cutout_work_mm"], guard)
+                if not may_confirm():
+                    return
+                commands.cam_refresh_relief_process_l_boundary_commit(operation_id, **guard, refresh_hash=token)
+            else:
+                commands.cam_refresh_relief_process_commit(operation_id, **guard, refresh_hash=token)
         except WorkbenchError as issue:
-            error.setText(f"{issue.code}：{issue}")
+            if may_confirm():
+                error.setText(f"{issue.code}：{issue}")
             return
+        finally:
+            running = False
+            sync_read_buttons()
         if window._operation_form is dialog:
             dialog.accept()
-            window.status.setText("已更新原浮雕工序，可撤销；重新打开可查看已存预览。")
+            if l_boundary:
+                window.status.setText("已更新原 L 形浮雕工序，可撤销；请另行保存工程文件。")
+            else:
+                window.status.setText("已更新原浮雕工序，可撤销；重新打开可查看已存预览。")
 
-    _ownership(window, dialog, clear, review, error, status, apply)
-    load.clicked.connect(read)
-    recalc.clicked.connect(refresh)
+    _ownership(window, dialog, clear, review, error, status, load, recalc, apply)
+    load.clicked.connect(lambda checked=False: load_view(False))
+    recalc.clicked.connect(lambda checked=False: load_view(True))
     apply.clicked.connect(confirm)
     dialog.open()
     if can_load:
-        read()
+        load_view(False)

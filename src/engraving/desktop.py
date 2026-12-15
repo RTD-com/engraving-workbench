@@ -48,7 +48,9 @@ from .relief_job import L_KIND as L_RELIEF_OPERATION_KIND
 from .relief_panel import open_relief_batch, open_relief_crop, open_relief_preview
 from .relief_playback_panel import (MENU_TITLE as RELIEF_PLAYBACK_TITLE, PLANAR_MENU_TITLE as PLANAR_PLAYBACK_TITLE,
                                     open_planar_playback, open_relief_playback)
-from .relief_process_panel import MENU_TITLE as RELIEF_PROCESS_TITLE, open_relief_process, open_saved_relief_process
+from .relief_process_panel import (
+    MENU_TITLE as RELIEF_PROCESS_TITLE, open_relief_process, open_saved_l_relief_process, open_saved_relief_process,
+)
 from .selection_candidates_panel import MENU_TITLE as SELECTION_CANDIDATES_TITLE, open_selection_candidates
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .toolpath_panel import MENU_TITLE as TOOLPATH_TITLE, open_toolpath_panel
@@ -1460,9 +1462,7 @@ class WorkbenchWindow(QMainWindow):
             open_saved_relief_process(self, row, guard)
             return
         if row["kind"] == L_RELIEF_OPERATION_KIND:
-            if self._switch_command():
-                self.status.setText(f"L 形浮雕粗精配方 · {operation_status_text(row)}。"
-                                    "桌面暂不能读取或重算此工序，请使用专用 MCP 离线复核。")
+            open_saved_l_relief_process(self, row, guard)
             return
         panel = self._make_cam_panel()
         if panel is None:

@@ -14,6 +14,8 @@ L_KIND = "relief_process_l_boundary"
 PLANAR = "planar"
 SAVED_SCOPE = "offline_saved_relief_process_preview"
 L_SAVED_SCOPE = "offline_saved_relief_l_boundary_process_preview"
+REFRESH_SCOPE = "offline_saved_relief_refresh"
+L_REFRESH_SCOPE = "offline_saved_relief_l_boundary_refresh"
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,3 +75,18 @@ def dependency_hash(grid_id: str, settings: dict) -> str:
 def l_dependency_hash(grid_id: str, settings: dict, corner: tuple[float, float, float, float]) -> str:
     return cam.canonical_digest({"schema": 1, "kind": L_KIND, "grid_id": grid_id, "parameters": settings,
                                  "corner_cutout_work_mm": corner})
+
+
+def saved_plan_identity(operation, preview_plan_hash: str, scope: str) -> str:
+    return cam.canonical_digest({"scope": scope, "operation_id": operation.id,
+                                 "source_hash": operation.source_hash, "dependency_hash": operation.dependency_hash,
+                                 "preview_plan_hash": preview_plan_hash})
+
+
+def refresh_identity(operation, updated, document_id: str, revision: int, preview_plan_hash: str, scope: str) -> str:
+    return cam.canonical_digest({
+        "scope": scope, "operation_id": operation.id,
+        "document_id": document_id, "revision": revision, "prior_source_hash": operation.source_hash,
+        "prior_dependency_hash": operation.dependency_hash, "source_hash": updated.source_hash,
+        "dependency_hash": updated.dependency_hash, "preview_plan_hash": preview_plan_hash,
+    })

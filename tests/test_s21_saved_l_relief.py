@@ -315,9 +315,9 @@ class S21LRecipeExistingDesktopTests(unittest.TestCase):
 
         with (patch("engraving.desktop.QInputDialog.getItem", side_effect=choose),
               patch("engraving.desktop.open_saved_relief_process", side_effect=AssertionError("wrong saved window")),
-              patch.object(c, "_relief_process_l_snapshot", side_effect=AssertionError("not an implicit preview"))):
+              patch("engraving.desktop.open_saved_l_relief_process") as open_typed):
             self.action("查看保存的工序…").trigger()
-        self.assertIn("专用 MCP", self.window.status.text())
+        open_typed.assert_called_once_with(self.window, c.cam_get(c.document.id, oid), c.guard())
         self.assertIsNone(self.window._cam_dock)
         self.assertIsNone(self.window._operation_form)
         self.action("启用或停用工序…").trigger()
