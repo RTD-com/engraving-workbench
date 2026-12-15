@@ -123,9 +123,11 @@ class EngravingLinearIslandTests(unittest.TestCase):
             self.refuse("TOO_COMPLEX", self.inspect, outer, [linear])
         self.assertEqual(self.state(), before)
 
-    def test_actual_mcp_strictly_read_only_and_no_recipe_for_noncircle(self):
+    def test_actual_mcp_strictly_read_only_and_no_recipe_for_unsupported_concave_island(self):
         outer = self.polygon([(0, 0), (48, 0), (48, 35), (0, 35)])
-        island = self.polygon([(6, 6), (12, 7), (12, 12), (6, 11)])
+        # A native simple concave island with slanted edges, not the now
+        # supported convex oblique or axis-aligned orthogonal L recipe.
+        island = self.polygon([(6, 6), (14, 7), (13, 13), (9, 10), (6, 12)])
         params = self.inputs(outer, [island])
         before = self.state()
         expected = self.c.inspect_engraving_region(**params)
