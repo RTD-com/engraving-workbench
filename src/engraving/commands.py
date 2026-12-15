@@ -22,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -111,7 +111,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_project_recipe_pair_plan", "confirm_project_recipe_pair_plan",
     "read_project_recipe_pair_plan", "remove_project_recipe_pair_plan",
     "inspect_project_mixed_recipe_pair_plan", "confirm_project_mixed_recipe_pair_plan",
-    "read_project_mixed_recipe_pair_plan", "remove_project_mixed_recipe_pair_plan",
+    "read_project_mixed_recipe_pair_plan", "remove_project_mixed_recipe_pair_plan", "inspect_project_mixed_recipe_pair_plan_points",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
@@ -4685,6 +4685,28 @@ class Commands:
         if frozen[1].get("scope") != mixed_recipe_pair_plan.REVIEW_SCOPE:
             raise WorkbenchError("PREVIEW_MISMATCH", "复算快照不是混合已核方案，未显示旧动作。")
         return cls._page_project_recipe_pair_plan(frozen, operation_index, offset, limit, review_hash)
+
+    def inspect_project_mixed_recipe_pair_plan_points(
+        self, plan_id: str, name: str, record_hash: str, review_hash: str, lanes: list[dict],
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Check nominal cut-only points, independently in both actual stored-plan work frames."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        engraving_recipe_pair_preset.project_plan_name(name)
+        plan = self._require_project_mixed_pair(drawing, plan_id, record_hash, name=name)
+        if not engraving_recipe_pair_preset.valid_record_hash(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供当前完整混合方案的实算复核摘要。")
+        queries = mixed_recipe_pair_probe.requests(lanes)
+        frozen = self._project_mixed_recipe_pair_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        # Same complete, ordered batch and current actual lane hashes as the S21 reader.
+        self._page_project_mixed_recipe_pair_plan(frozen, 0, 0, 1, review_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "两道样点复核期间原工程已变化，不返回部分样点。")
+        result = mixed_recipe_pair_probe.inspect(plan, frozen, queries, document_id, expected_revision, review_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "两道样点复核期间原工程已变化，不返回部分样点。")
+        return result
 
     def remove_project_mixed_recipe_pair_plan(self, plan_id: str, name: str, record_hash: str,
                                               document_id: str, expected_revision: int) -> dict:

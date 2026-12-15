@@ -23,6 +23,16 @@
 - 二维桌面和 Commands/MCP 使用同一复核，已有浮雕桌面播放不变。不会更新工序/工程、写设备文件或运行设备。原版、真实 Windows 环境和实物核对仍由本地完成。见[顺序台账](jdpaint-test-ledger.md)。
 
 
+## 已核混合双岛方案的逐道明确样点
+
+[工程 v15 混合双岛已核方案](s21-project-recipe-pair-plan.md#矩形与正交-l-混合双岛的已核方案)可通过 Commands／登记 MCP 的 `inspect_project_mixed_recipe_pair_plan_points` 检查两道各自在工件坐标下的名义逐层样点。它不是普通工序，也不接原单矩形岛方案、未确认的混合配方、工程草稿、可移植预设或任何外部路径。当前仅 Commands／MCP，不增桌面按钮。
+
+1. 先读已核方案并明确重新计算：从 `read_project_mixed_recipe_pair_plan` 取得当前 `review_hash` 和两个 `operations`。样点调用使用同一工程与修订、`plan_id`、`name`、`record_hash` 和 `review_hash`。按返回的原先后顺序提供恰两项 `lanes`，不按类型自动排序。
+2. 每项从对应 `operations[i]` 原样明确填写 `operation_index`、`operation_id`、`model_hash`、`entity_ids` 和完整 `frame`（`frame_id`、图纸毫米原点、同向 XY、料顶 Z=0）。再单独填该工件系里的 `points_work_xy_mm: [[X,Y],…]`，各道 1–16 个可表示的有限不同点。坐标须位于该道声明的毛坯边界内（边界本身允许）；不补点、不自动从绘图坐标转换，不把同一对数字解释成另一道接触。不允许用所选样点、工作坐标或对象之外的值替代原绑定。
+3. 重新核完整两道真实 S21 模型、各道 S14 动作和混合岛逐层见证。再按 S22 验证每道声明毛坯内的完整平底刀圆盘允许域、真实定深有限线和真有向 XY 圆弧、纵向进退及虚拟安全平面。只有两道全部有效才逐点求证；任一道末段错误、旧摘要、原件变化、料外点或超预算均无部分报告。每道最多 64 个加工层；合计最多 60 万次点／切段检查和 256 KiB 报告。
+4. 返回原料顶帧和各道自己的真实层结束帧。仅该道实际 `cut` 可作名义触达或降低证据，垂直进退、虚拟横移及其它道动作不计。有限线可证刀缘等号，真弧使用真实扇区和圆弧端点，未能证明的极临界点不推断去料。每帧 `first_contact_action_index` 与 `last_lowering_action_index` 可在本道 `cut_actions` 查阅真实零起动作号、原对象、路径索引、工件 XYZ 及有向弧；可凭同一 `review_hash` 按道及偏移回查 S21 原动作。混合清料的切段源对象为原外框，两个原保留岛按声明顺序和形状另列，不伪造某岛上的切段。
+5. `probe_hash` 描述这份有序双道样点结果，不能替代 `source_review_hash` 或授权加工。点的 `unreached` 只表示对应道未取得名义触达证据，不证明实物未切、两道已拼接或点间覆盖。无刀路文件、工程改动、真实临界净距、完整材料去除、安全或设备承诺；原生 Windows、原版、仿真和实物仍需本地验收。
+
 ## 已核四件长圆的明确样点
 
 [工程四件长圆离线方案](s21-project-capsule-contour-plan.md)不属于普通加工工序，不用把它提升为已存二维工序才能复核。Commands／登记 MCP 的 `inspect_project_capsule_contour_plan_points` 只接受当前明确存入、仍有效并已完成本次完整复算的一份方案，不读别道、外部文件或临时长圆预览。下述桌面入口复用同一个名义样点判定器。

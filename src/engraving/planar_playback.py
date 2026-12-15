@@ -272,41 +272,63 @@ def probe_capsule_cuts(source: Source, points):
 
 
 def _probe_points(source: Source, points, *, source_kind, evaluated_motions):
+    return _prepare_points(source, points, source_kind=source_kind, evaluated_motions=evaluated_motions).evaluate()
+
+
+def prepare_recipe_cut_probe(source: Source, points):
+    """Validate a complete offline recipe; caller may bind several independent probes before sampling."""
+    return _prepare_points(source, points, source_kind=toolpath_model.OFFLINE_RECIPE_SOURCE, evaluated_motions=("cut",))
+
+
+def _prepare_points(source: Source, points, *, source_kind, evaluated_motions):
     bounds, radius, bottom, safe = _setup(source, saved=source_kind == "computed_offline_preview")
     left, low, right, high = bounds
     actual = tuple(tuple(map(F, xy)) for xy in points)
     for index, (x, y) in enumerate(actual):
         if not (left <= x <= right and low <= y <= high):
             raise WorkbenchError("PLANAR_PROBE_OUTSIDE_STOCK", f"第 {index+1} 个样点不在声明的毛坯边界内。")
-    layers = _validate(source, _allowance(bounds, radius), bottom, safe, source_kind=source_kind)
+    layers = tuple(_validate(source, _allowance(bounds, radius), bottom, safe, source_kind=source_kind))
     # This sparse check is bounded before producing frames, even if only a
     # small number of the requested points lie near a given cutting action.
     occupied = tuple(tuple(move for move in layer if move.step.motion in evaluated_motions) for layer in layers)
     checks = len(points) * sum(map(len, occupied))
     if checks > shared.MAX_POINT_TESTS:
         raise WorkbenchError("RELIEF_PLAYBACK_LIMIT", "离线样点与切削动作的检查量超限；请减少明确样点。")
-    states = [shared.PointState()] * len(points)
-    frames = []
+    return _PreparedProbe(points, actual, layers, occupied, radius, checks)
 
-    def record(layer_index, first, last):
-        frame = shared.Frame(len(frames), None, None, layer_index, first, last, tuple(states))
-        frames.append(frame.report() | {
-            "samples": [{"index": i, "xy_mm": list(points[i]), "status": row.status, "z_mm": row.z_mm,
-                         "first_contact_action_index": row.first_contact_action_index,
-                         "last_lowering_action_index": row.last_lowering_action_index}
-                        for i, row in enumerate(frame.points)],
-        })
 
-    record(None, None, None)
-    rr = radius * radius
-    for i, (motions, cuts) in enumerate(zip(layers, occupied, strict=True)):
-        for move in cuts:
-            for index, (x, y) in enumerate(actual):
-                depth = move.depth_at(x, y, rr, radius)
-                if depth is not None:
-                    states[index] = states[index].after_contact(depth, move.index)
-        record(i, motions[0].index, motions[-1].index)
-    return {"point_action_checks": checks, "frame_count": len(frames), "frames": frames}
+@dataclass(frozen=True, slots=True)
+class _PreparedProbe:
+    points: tuple[tuple[float, float], ...]
+    actual: tuple[tuple[F, F], ...]
+    layers: tuple[tuple[_Move, ...], ...]
+    occupied: tuple[tuple[_Move, ...], ...]
+    radius: F
+    checks: int
+
+    def evaluate(self):
+        states = [shared.PointState()] * len(self.points)
+        frames = []
+
+        def record(layer_index, first, last):
+            frame = shared.Frame(len(frames), None, None, layer_index, first, last, tuple(states))
+            frames.append(frame.report() | {
+                "samples": [{"index": i, "xy_mm": list(self.points[i]), "status": row.status, "z_mm": row.z_mm,
+                             "first_contact_action_index": row.first_contact_action_index,
+                             "last_lowering_action_index": row.last_lowering_action_index}
+                            for i, row in enumerate(frame.points)],
+            })
+
+        record(None, None, None)
+        rr = self.radius * self.radius
+        for i, (motions, cuts) in enumerate(zip(self.layers, self.occupied, strict=True)):
+            for move in cuts:
+                for index, (x, y) in enumerate(self.actual):
+                    depth = move.depth_at(x, y, rr, self.radius)
+                    if depth is not None:
+                        states[index] = states[index].after_contact(depth, move.index)
+            record(i, motions[0].index, motions[-1].index)
+        return {"point_action_checks": self.checks, "frame_count": len(frames), "frames": frames}
 
 
 def probe_cells(raw, *, max_count=MAX_PROBE_CELLS):

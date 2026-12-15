@@ -35,6 +35,7 @@ from .jdp_rounded_evidence import MAX_PATH_CHARS as REFERENCE_MAX_PATH_CHARS
 from .line_depth_profile import MAX_DEPTH_ANCHORS, MAX_DEPTH_SAMPLES, MAX_GEOMETRY_MM
 from .segments import EPSILON
 from .local_ipc import request_tool
+from .mixed_recipe_pair_probe import MAX_POINTS_PER_LANE as MAX_MIXED_PLAN_PROBE_POINTS
 from .mixed_v_groove_width import MAX_V_ANGLE_DEG, MIN_EFFECTIVE_DIAMETER_MM, MIN_V_ANGLE_DEG
 from .mixed_v_groove_width_batch import MAX_WIDTH_BATCH_CASES
 from .mixed_v_groove_width_check import MAX_WIDTH_CHECKS, MAX_WIDTH_TOLERANCE_MM, MIN_WIDTH_TOLERANCE_MM
@@ -167,6 +168,24 @@ type EngravingMixedPlanOperationInput = Annotated[
 
 class EngravingMixedPlanHandoffInput(EngravingPairHandoffInput):
     operations: Annotated[list[EngravingMixedPlanOperationInput], Field(min_length=2, max_length=2)]
+
+
+class MixedPlanProbeFrameInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    frame_id: DraftingId
+    origin_drawing_xy_mm: ExactWorkXY
+    xy_axes: Literal["drawing_xy_aligned"]
+    z_zero: Literal["stock_top"]
+
+
+class MixedPlanProbeLaneInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation_index: Annotated[StrictInt, Field(ge=0, le=1)]
+    operation_id: DraftingId
+    model_hash: ProjectRecipeDigest
+    entity_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_ASSIGNMENTS)]
+    frame: MixedPlanProbeFrameInput
+    points_work_xy_mm: Annotated[list[ExactWorkXY], Field(min_length=1, max_length=MAX_MIXED_PLAN_PROBE_POINTS)]
 
 
 class EngravingPairOnLineDraft(BaseModel):
@@ -2095,6 +2114,19 @@ def make_server(workspace: Path) -> MCPServer:
         return call("read_project_mixed_recipe_pair_plan", plan_id=plan_id, name=name, record_hash=record_hash,
                     document_id=document_id, expected_revision=expected_revision, operation_index=operation_index,
                     offset=offset, limit=limit, review_hash=review_hash)
+
+    @server.strict_tool
+    def inspect_project_mixed_recipe_pair_plan_points(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, review_hash: ProjectRecipeDigest,
+        lanes: Annotated[list[MixedPlanProbeLaneInput], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按已核原次序检查两道在各自工件系中手填的名义样点，仅计真实切段。"""
+        return call("inspect_project_mixed_recipe_pair_plan_points", plan_id=plan_id, name=name,
+                    record_hash=record_hash, review_hash=review_hash,
+                    lanes=[lane.model_dump(exclude_unset=True) for lane in lanes],
+                    document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
     def remove_project_mixed_recipe_pair_plan(
