@@ -1,4 +1,4 @@
-"""Explicit desktop handoff from a verified rectangular region to its shared offline recipe."""
+"""Explicit desktop handoff from a verified region to its shared offline island recipe."""
 
 from decimal import Decimal, InvalidOperation
 
@@ -10,6 +10,7 @@ from .document import WorkbenchError
 from .engraving_recipe import _REGION_SOURCE_KEYS
 from .geometry import Line, number
 from .machining_setup import OFFLINE_TRIAL_SOURCE
+from .pocket_convex_island import MODE as CONVEX_LINEAR_ISLAND
 from .pocket_rectangular_island import MODE, PAIR_MODE
 from .relief_finishing_panel import _FormVisibility, _text
 from .toolpath_model import Motion
@@ -24,12 +25,13 @@ _MISSING = {
 
 
 def open_recipe_panel(window, context, caption, *, mode):
-    titles = {MODE: "矩形岛离线配方（只读）", PAIR_MODE: "双矩形岛离线配方（只读）"}
+    names = {MODE: "矩形岛", PAIR_MODE: "双矩形岛", CONVEX_LINEAR_ISLAND: "凸直边岛"}
+    name = names[mode]
     commands = window.commands
     guard = {key: context[key] for key in ("document_id", "expected_revision")}
     if commands.guard() != guard:
         return
-    widgets = window._command_form(titles[mode])
+    widgets = window._command_form(f"{name}离线配方（只读）")
     if widgets is None:
         return
     dialog, layout, form = widgets
@@ -46,8 +48,9 @@ def open_recipe_panel(window, context, caption, *, mode):
         layout.addLayout(form)
         tabs.addTab(recipe_page, "配方与分层刀路")
     layout.insertWidget(0, _text(_PREFIX + "Targets", caption))
-    layout.insertWidget(1, _text(_PREFIX + "Scope",
-                                 "仅离线预览，未验证可加工。方角避让会留余料，不保证完整清料。"
+    limits = ("沿原斜边作保守方形外扩，可能留余料，不保证完整覆盖或清料。"
+              if mode == CONVEX_LINEAR_ISLAND else "方角避让会留余料，不保证完整清料。")
+    layout.insertWidget(1, _text(_PREFIX + "Scope", "仅离线预览，未验证可加工。" + limits +
                                  "单位 mm，平底刀，图纸与工件 XY 同向，毛坯顶面 Z=0。进给和转速未知。"))
     fields = {}
 
@@ -255,13 +258,13 @@ def open_recipe_panel(window, context, caption, *, mode):
                 if not isinstance(step, Motion) or step.motion != "cut":
                     continue
                 if step.arc is not None or step.path_ref is None or step.start[2] != step.end[2]:
-                    raise WorkbenchError("INVALID_TOOLPATH", "矩形岛预览应只显示固定深度的直线。")
+                    raise WorkbenchError("INVALID_TOOLPATH", f"{name}预览应只显示固定深度的直线。")
                 z, lines = groups.setdefault(step.path_ref[0], (step.start[2], []))
                 if z != step.start[2]:
-                    raise WorkbenchError("INVALID_TOOLPATH", "同一矩形岛层的深度不一致。")
+                    raise WorkbenchError("INVALID_TOOLPATH", f"同一{name}层的深度不一致。")
                 lines.append(Line((step.start[0] + ox, step.start[1] + oy), (step.end[0] + ox, step.end[1] + oy)))
             if not groups:
-                raise WorkbenchError("INVALID_TOOLPATH", "没有可显示的矩形岛切线。")
+                raise WorkbenchError("INVALID_TOOLPATH", f"没有可显示的{name}切线。")
             layers = tuple((z, tuple(lines)) for z, lines in groups.values())
             with QSignalBlocker(layer):
                 for i, (z, _) in enumerate(layers, 1):

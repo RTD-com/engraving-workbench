@@ -41,7 +41,7 @@ _REGION_DIAGNOSTICS = {
 _PAIR_RELATIONS = {"separate": "相离", "touching": "相切", "overlap_or_nested": "重叠或套叠"}
 _STATUS = {"verified": "已核对", "invalid": "核对未通过", "unsupported": "暂不可核对"}
 _SHAPES = {
-    CONVEX_LINEAR_ISLAND: "矩形外框与单个凸直边岛（配方试算由 Commands/MCP 提供）",
+    CONVEX_LINEAR_ISLAND: "矩形外框与单个凸直边岛（仅限离线试算）",
     "pocket_raster": "矩形外框与圆岛",
     "cutout_island_pocket": "缺口外框与圆岛",
     "slanted_island_pocket": "斜边凹外框与圆岛",
@@ -50,9 +50,10 @@ _SHAPES = {
     RECTANGULAR_ISLAND_MODE: "矩形外框与矩形岛（仅限离线试算）",
     TWO_RECTANGULAR_ISLANDS: "矩形外框与两个矩形岛（仅限离线试算）",
 }
-_RECTANGULAR_RECIPES = {
+_REGION_RECIPES = {
     RECTANGULAR_ISLAND_MODE: (1, "矩形岛离线配方…"),
     TWO_RECTANGULAR_ISLANDS: (2, "双矩形岛离线配方…"),
+    CONVEX_LINEAR_ISLAND: (1, "凸直边岛离线配方…"),
 }
 _TYPES = {"CIRCLE": "圆", "POLYLINE": "多段线", "LINE": "直线", "ARC": "圆弧", "BEZIERPATH": "贝塞尔线"}
 
@@ -345,7 +346,7 @@ def open_engraving_region_review(window):
             shape = _SHAPES.get(mode)
             candidate.setText(f"S18 形状候选：{shape}。仍需另行复核工艺。" if shape else "S18 形状候选：无。")
             clearance.setText(gap_text)
-            entry = _RECTANGULAR_RECIPES.get(mode)
+            entry = _REGION_RECIPES.get(mode)
             if review["status"] == "verified" and entry is not None and len(island_ids) == entry[0]:
                 recipe_context = mode, dict(assignments=assignments, draft_hash=intent["draft_hash"], pocket_id=a,
                                             island_ids=island_ids, region_hash=review["region_hash"], **guard)
