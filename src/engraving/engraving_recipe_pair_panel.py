@@ -70,6 +70,49 @@ def _button(name, text):
     return item
 
 
+def _eng_report_text(report, pair):
+    """Present shared terminology and real locations, without deciding any requirement."""
+    lines = [
+        "整组预览摘要：" + report["batch_hash"],
+        "写出缺项诊断摘要：" + report["diagnostic_hash"],
+        "",
+        "按配方声明的复核顺序（不是机床顺序）",
+    ]
+    common_codes = set()
+    action_codes = set()
+    for operation in report["operations"]:
+        index = operation["operation_index"]
+        source = operation["source_blocker"]
+        lines.extend((
+            f"第 {index+1} 道 · {_NAMES[pair['operations'][index]['kind']]}：已有离线设计预览，{operation['step_count']} 个动作。",
+            f"  来源不可用于写出 [{source['code']}]：{source['reason']}",
+        ))
+        common_codes.update(operation["common_unverified_codes"])
+        conditions = operation["action_requirements"]
+        if not conditions:
+            lines.append("  本道无另列动作缺项；以下通用缺项仍适用。")
+        for row in conditions:
+            action_codes.add(row["code"])
+            count, locations = row["affected_count"], row["locations"]
+            lines.append(f"  [{row['code']}] {row['reason']} 涉及 {count} 个动作，列出 {len(locations)} 处。")
+            for loc in locations:
+                # Match the existing desktop page's one-based display, not the MCP index.
+                lines.append(f"    道内动作 {loc['action_index']+1}，原对象 {_json(loc['entity_id'])}，"
+                             f"工件 XYZ ({_coords(loc['start_mm'])}) → ({_coords(loc['end_mm'])}) mm")
+        lines.append("")
+
+    lines.append("通用文件格式及控制器缺项（适用于两道）")
+    for row in report["requirements"]:
+        if row["code"] in common_codes:
+            lines.append(f"  [{row['code']}] {row['reason']}")
+    lines.extend(("", "跨道声明及过渡缺项"))
+    for row in report["requirements"]:
+        if row["code"] not in common_codes and row["code"] not in action_codes:
+            operations = "、".join(f"第 {loc['operation_index']+1} 道" for loc in row["locations"])
+            lines.append(f"  [{row['code']}] {row['reason']} {operations}".rstrip())
+    return "\n".join(lines)
+
+
 class _PairReview(QWidget):
     def __init__(self, is_current, page):
         super().__init__()
@@ -261,13 +304,30 @@ def open_engraving_recipe_pair(window):
                 and not dialog.isMinimized() and not window.isMinimized())
 
     review = _PairReview(current, commands._page_engraving_recipe_pair)
+    check_eng = _button("EngInspect", "查看 ENG 写出缺项…")
+    review.layout().addWidget(check_eng, alignment=Qt.AlignmentFlag.AlignLeft)
     tabs.addTab(review, "逐道复核")
+    eng_view = QWidget()
+    eng_layout = QVBoxLayout(eng_view)
+    eng_status = _text(_PREFIX + "EngStatus")
+    eng_layout.addWidget(eng_status)
+    eng_report = QPlainTextEdit(objectName=_PREFIX + "EngReport", readOnly=True)
+    eng_report.setAccessibleName("写出缺项、两道原来源与动作示例")
+    eng_layout.addWidget(eng_report, 1)
+    tabs.addTab(eng_view, "ENG 缺项（只读）")
+
+    def clear_eng():
+        check_eng.setEnabled(False)
+        eng_status.clear()
+        eng_report.clear()
+        tabs.setTabEnabled(2, False)
 
     def invalidate(*_):
         nonlocal generation, prepared
         generation += 1
         prepared = None
         if isValid(dialog):
+            clear_eng()
             review.clear()
             tabs.setTabEnabled(1, False)
             status.clear()
@@ -284,6 +344,7 @@ def open_engraving_recipe_pair(window):
             enabled = owned() and not running
             inspect.setEnabled(enabled)
             calculate.setEnabled(enabled and prepared is not None)
+            check_eng.setEnabled(enabled and prepared is not None and review.snapshot is not None)
 
     def inspect_request():
         nonlocal prepared, running
@@ -341,6 +402,7 @@ def open_engraving_recipe_pair(window):
         ticket = generation
         running = True
         refresh()
+        clear_eng()
         review.clear()
         tabs.setTabEnabled(1, False)
         try:
@@ -361,6 +423,43 @@ def open_engraving_recipe_pair(window):
             running = False
             refresh()
 
+    def diagnose_eng():
+        nonlocal running
+        snapshot, settings = review.snapshot, prepared
+        if running or snapshot is None or settings is None or not current() or tabs.currentIndex() != 1:
+            return
+        ticket = generation
+
+        def still_reviewing():
+            return (ticket == generation and review.snapshot is snapshot and prepared is settings
+                    and current() and tabs.currentIndex() == 1)
+
+        running = True
+        refresh()
+        clear_eng()
+        try:
+            try:
+                report = commands.inspect_engraving_recipe_pair_eng_requirements(
+                    **settings, batch_hash=snapshot[1]["batch_hash"],
+                )
+                if not still_reviewing():
+                    return
+                report_text = _eng_report_text(report, snapshot[1])
+                message = "ENG 写出仍受阻。此页只列缺项，不写文件、未验证可加工。"
+            except WorkbenchError as error:
+                report_text = ""
+                message = f"未取得整组缺项报告 [{error.code}]：{error}"
+            if still_reviewing():
+                eng_status.setText(message)
+                with QSignalBlocker(eng_report):
+                    eng_report.setPlainText(report_text)
+                tabs.setTabEnabled(2, True)
+                if still_reviewing():
+                    tabs.setCurrentIndex(2)
+        finally:
+            running = False
+            refresh()
+
     dialog._repair_reset = retire
     dialog.preview_hidden.connect(invalidate)
     watcher = _FormVisibility(dialog, window, invalidate)
@@ -375,6 +474,7 @@ def open_engraving_recipe_pair(window):
     payload.textChanged.connect(invalidate)
     inspect.clicked.connect(inspect_request)
     calculate.clicked.connect(compute)
+    check_eng.clicked.connect(diagnose_eng)
     close.clicked.connect(dialog.reject)
     invalidate()
     dialog.open()

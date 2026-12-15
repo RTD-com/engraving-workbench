@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPlainTextEdit, Q
 from shiboken6 import isValid
 
 from engraving.desktop import WorkbenchWindow
+from engraving.document import WorkbenchError
 from engraving.engraving_recipe_pair_panel import MAX_INPUT_BYTES, MENU_TITLE, PAGE_SIZE
 from engraving.engraving_region_panel import MENU_TITLE as REGION_REVIEW_TITLE
 from engraving.local_ipc import LocalCommandServer
@@ -47,7 +48,8 @@ class EngravingRecipePairDesktopTests(unittest.TestCase):
                            ("Calculate", QPushButton), ("Status", QLabel), ("Summary", QPlainTextEdit),
                            ("Operation", QComboBox), ("OperationInfo", QLabel), ("Table", QTableWidget),
                            ("Detail", QPlainTextEdit), ("Page", QLabel), ("Previous", QPushButton),
-                           ("Next", QPushButton), ("Close", QPushButton)):
+                           ("Next", QPushButton), ("EngInspect", QPushButton), ("EngStatus", QLabel),
+                           ("EngReport", QPlainTextEdit), ("Close", QPushButton)):
             widget = self.dialog.findChild(kind, "engravingRecipePair" + name)
             self.assertIsNotNone(widget, name)
             setattr(self, "w_" + name, widget)
@@ -58,14 +60,14 @@ class EngravingRecipePairDesktopTests(unittest.TestCase):
     def state(self):
         return cases.EngravingRecipePairTests.state(self)
 
-    def read_mcp(self, request, **extra):
+    def read_mcp(self, request, *, tool="preview_engraving_recipe_pair", **extra):
         def invoke(workspace, name, args):
             return LocalCommandServer._execute(SimpleNamespace(workspace=workspace, commands=self.c),
                                                json.dumps({"tool": name, "arguments": args}).encode())
 
         async def call():
             with patch("engraving.mcp_bridge.request_tool", side_effect=invoke) as bridge:
-                result = await make_server(self.workspace).call_tool("preview_engraving_recipe_pair", request | extra)
+                result = await make_server(self.workspace).call_tool(tool, request | extra)
                 bridge.assert_called_once()
                 return result.structured_content["result"]
 
@@ -292,3 +294,168 @@ class EngravingRecipePairDesktopTests(unittest.TestCase):
         after = self.state()
         self.assertEqual(after[:3], before[:3])
         self.assertEqual(after[4:], before[4:])
+
+    def assert_eng_cleared(self):
+        self.assertFalse(self.w_EngInspect.isEnabled())
+        self.assertFalse(self.w_Tabs.isTabEnabled(2))
+        self.assertEqual(self.w_EngReport.toPlainText(), "")
+        self.assertEqual(self.w_EngStatus.text(), "")
+
+    def test_eng_requirements_actual_menu_uses_exact_pair_mcp_and_keeps_action_pages(self):
+        name = "inspect_engraving_recipe_pair_eng_requirements"
+        for base, reverse, two in (((0, 0), False, False), ((-612_375.25, 503_914.5), True, True)):
+            with self.subTest(base=base, reverse=reverse, two=two):
+                request = self.fixture(base, reverse, two=two)
+                preview = self.read_mcp(request, limit=PAGE_SIZE)
+                batch_hash = preview["batch_hash"]
+                expected = self.read_mcp(request, tool=name, batch_hash=batch_hash)
+                before = self.state()
+                self.open()
+                self.assert_eng_cleared()
+                with patch.object(self.c, name, wraps=getattr(self.c, name)) as inspect:
+                    self.w_EngInspect.clicked.emit()
+                    self.assert_eng_cleared()
+                    self.check_then_compute(request)
+                    self.assert_eng_cleared_before_click()
+                    inspect.assert_not_called()
+                    self.w_EngInspect.click()
+                    inspect.assert_called_once_with(**request, batch_hash=batch_hash)
+                self.assertEqual(self.w_Tabs.currentIndex(), 2)
+                self.assertTrue(self.w_EngReport.isReadOnly())
+                self.assertIn("写出仍受阻", self.w_EngStatus.text())
+                self.assertIn("未验证可加工", self.w_EngStatus.text())
+                text = self.w_EngReport.toPlainText()
+                self.assertIn(batch_hash, text)
+                self.assertIn(expected["diagnostic_hash"], text)
+                headers = ("通用文件格式及控制器缺项", "跨道声明及过渡缺项")
+                self.assertLess(text.index(headers[0]), text.index(headers[1]))
+                for i, (row, declared) in enumerate(zip(expected["operations"], request["operations"], strict=True)):
+                    title = {"on_line": "沿线", cases.MODE: "矩形岛清料", cases.TWO_MODE: "双矩形岛清料"}[declared["kind"]]
+                    begin = text.index(f"第 {i+1} 道 · {title}")
+                    end = text.index("第 2 道 ·" if i == 0 else headers[0])
+                    section = text[begin:end]
+                    self.assertIn(f"已有离线设计预览，{row['step_count']} 个动作", section)
+                    self.assertIn(row["source_blocker"]["code"], section)
+                    self.assertIn(row["source_blocker"]["reason"], section)
+                    for condition in row["action_requirements"]:
+                        self.assertIn(condition["code"], section)
+                        self.assertIn(f"涉及 {condition['affected_count']} 个动作，列出 {len(condition['locations'])} 处",
+                                      section)
+                        for loc in condition["locations"]:
+                            start = "，".join(map(str, loc["start_mm"]))
+                            end = "，".join(map(str, loc["end_mm"]))
+                            self.assertIn(f"道内动作 {loc['action_index']+1}", section)
+                            self.assertIn(f"工件 XYZ ({start}) → ({end}) mm", section)
+                general, cross = text.split(headers[0], 1)[1].split(headers[1], 1)
+                base_codes = expected["operations"][0]["common_unverified_codes"]
+                action_codes = {item["code"] for row in expected["operations"] for item in row["action_requirements"]}
+                for requirement in expected["requirements"]:
+                    if requirement["code"] in base_codes:
+                        self.assertIn(requirement["reason"], general)
+                    elif requirement["code"] not in action_codes:
+                        self.assertIn(requirement["reason"], cross)
+                self.assertIn("ENG_TARGET_COMPATIBILITY_UNVERIFIED", general)
+                self.assertIn("ENG_MULTIPLE_WORK_FRAMES_UNVERIFIED", cross)
+                self.w_Tabs.setCurrentIndex(1)
+                self.assertEqual(self.read_rows(), preview["page"]["steps"])
+                self.assertEqual(self.state(), before)
+                self.w_Close.click()
+                self.app.processEvents()
+
+    def assert_eng_cleared_before_click(self):
+        self.assertTrue(self.w_EngInspect.isEnabled())
+        self.assertFalse(self.w_Tabs.isTabEnabled(2))
+        self.assertEqual(self.w_EngReport.toPlainText(), "")
+        self.assertEqual(self.w_EngStatus.text(), "")
+
+    def test_eng_diagnostic_refusal_and_busy_late_result_never_revive_old_report(self):
+        request = self.fixture(two=True)
+        before = self.state()
+        self.open()
+        self.check_then_compute(request)
+        name = "inspect_engraving_recipe_pair_eng_requirements"
+        inspect = getattr(self.c, name)
+        self.w_EngInspect.click()
+        self.assertTrue(self.w_EngReport.toPlainText())
+        self.w_Tabs.setCurrentIndex(1)
+        with patch.object(self.c, name, side_effect=WorkbenchError("PREVIEW_MISMATCH", "整组不一致")):
+            self.w_EngInspect.click()
+        self.assertEqual(self.w_EngReport.toPlainText(), "")
+        self.assertIn("未取得整组缺项报告 [PREVIEW_MISMATCH]", self.w_EngStatus.text())
+        self.assertTrue(self.read_rows())
+        self.w_Tabs.setCurrentIndex(1)
+
+        def late(**kwargs):
+            self.assertFalse(self.w_EngInspect.isEnabled())
+            self.w_EngInspect.clicked.emit()
+            answer = inspect(**kwargs)
+            raw = self.w_Input.toPlainText()
+            self.w_Input.setPlainText(raw + " ")
+            self.w_Input.setPlainText(raw)
+            return answer
+
+        with patch.object(self.c, name, side_effect=late) as runner:
+            self.w_EngInspect.click()
+            runner.assert_called_once()
+        self.assert_eng_cleared()
+        self.assertFalse(self.w_Tabs.isTabEnabled(1))
+
+        self.check_then_compute(request)
+
+        def hidden(**kwargs):
+            answer = inspect(**kwargs)
+            self.dialog.hide()
+            self.app.processEvents()
+            return answer
+
+        with patch.object(self.c, name, side_effect=hidden) as runner:
+            self.w_EngInspect.click()
+            runner.assert_called_once()
+        self.dialog.show()
+        self.app.processEvents()
+        self.assert_eng_cleared()
+        self.assertFalse(self.w_Tabs.isTabEnabled(1))
+        self.assertEqual(self.state(), before)
+
+    def test_eng_diagnostic_report_clears_on_recompute_minimize_revision_and_command_switch(self):
+        request = self.fixture()
+        control = (self.workspace / "control.txt").read_bytes()
+        self.open()
+        self.check_then_compute(request)
+        self.w_EngInspect.click()
+        self.assertTrue(self.w_EngReport.toPlainText())
+        self.w_Tabs.setCurrentIndex(0)
+        self.w_Calculate.click()
+        self.assert_eng_cleared_before_click()
+        self.w_EngInspect.click()
+        self.dialog.showMinimized()
+        self.app.processEvents()
+        self.dialog.showNormal()
+        self.app.processEvents()
+        self.assert_eng_cleared()
+        self.check_then_compute(request)
+        self.w_EngInspect.click()
+        self.assertTrue(self.w_EngReport.toPlainText())
+        next(action for action in self.window.actions() if action.text() == REGION_REVIEW_TITLE).trigger()
+        self.app.processEvents()
+        if isValid(self.dialog):
+            self.assert_eng_cleared()
+        self.open()
+        self.check_then_compute(request)
+        self.w_EngInspect.click()
+        self.assertTrue(self.w_EngReport.toPlainText())
+        doc = self.c.document
+        selection = list(doc.selection)
+        self.c.select_entities([])
+        self.c.select_entities(selection)
+        self.app.processEvents()
+        self.assert_eng_cleared()
+        self.open()
+        self.check_then_compute(request)
+        self.w_EngInspect.click()
+        eid = request["operations"][0]["recipe"]["entity_ids"][0]
+        self.c.move_entities([eid], (.125, 0), **self.c.guard())
+        self.app.processEvents()
+        self.assert_eng_cleared()
+        self.assertEqual([p.name for p in self.workspace.iterdir()], ["control.txt"])
+        self.assertEqual((self.workspace / "control.txt").read_bytes(), control)
