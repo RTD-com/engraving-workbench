@@ -113,7 +113,8 @@ class S18OrthogonalLPerimeterTwoDesktopTests(unittest.TestCase):
                                  [f'正交 L 外框 ID "{rim}"', *(f'矩形保留岛 {i} ID "{key}"' for i, key in enumerate(ids, 1))])
                 self.assertTrue(all(not self.field(dialog, QLineEdit, key).text() for key in single._VALUES))
                 self.assertFalse(self.field(dialog, QCheckBox, "TrialSource").isChecked())
-                self.assertIsNone(dialog.findChild(QPushButton, "rectangularIslandProbeToggle"))
+                probes = dialog.findChild(QPushButton, "rectangularIslandProbeToggle")
+                self.assertFalse(probes.isEnabled())
                 scope = self.field(dialog, QLabel, "Scope").text()
                 self.assertIn("真实 L 外框的缺角与两个原矩形岛", scope)
                 self.assertIn("可能留余料，不保证完整覆盖", scope)
@@ -136,6 +137,7 @@ class S18OrthogonalLPerimeterTwoDesktopTests(unittest.TestCase):
                     self.click(dialog, "Preview")
                     self.assertIn("两条原臂延伸区和每个原矩形岛的两侧", self.status(dialog))
                     self.assertIn("不显示虚拟连接", self.status(dialog))
+                    self.assertTrue(probes.isEnabled())
                     layer = self.field(dialog, QComboBox, "Layer")
                     self.assertEqual(layer.count(), 3)
                     for i, depth in enumerate((-.75, -1.5, -1.625)):

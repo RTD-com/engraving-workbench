@@ -81,7 +81,7 @@ def open_recipe_panel(window, context, caption, *, mode):
     dialog.setObjectName(_PREFIX + "Dialog")
     dialog.resize(610, 530)
     tabs = None
-    if mode in (PAIR_MODE, ORTHOGONAL_L_PERIMETER):
+    if mode in (PAIR_MODE, ORTHOGONAL_L_PERIMETER, ORTHOGONAL_L_PERIMETER_PAIR):
         outer_layout = layout
         outer_layout.removeItem(form)
         tabs = QTabWidget(objectName="rectangularIslandProbeTabs")

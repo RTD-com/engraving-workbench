@@ -180,8 +180,10 @@ class S18OrthogonalLPerimeterTwoTests(unittest.TestCase):
         probe = {k: v for k, v in args.items() if k != "limit"} | {
             "model_hash": first["model_hash"], "points_work_xy_mm": [[10, 10]],
         }
-        self.assertEqual(self.tool("inspect_engraving_region_preview_points", probe, error=True)["code"],
-                         "UNSUPPORTED_PLANAR_PROBE_RECIPE")
+        point_report = self.tool("inspect_engraving_region_preview_points", probe)
+        self.assertEqual(point_report["source_model_hash"], first["model_hash"])
+        self.assertEqual(point_report["two_sided_island_scan_verified_ids"], req["island_ids"])
+        self.assertFalse(point_report["machine_ready"])
         declarations = [{"kind": "on_line", "recipe": {}},
                         {"kind": _MODE, "pocket_id": req["pocket_id"], "island_ids": req["island_ids"], "recipe": recipe}]
         prepared = self.tool("prepare_engraving_recipe_pair", {

@@ -3279,11 +3279,13 @@ class Commands:
         if model_hash is None:
             raise WorkbenchError("INVALID_ARGUMENT", "须提供此前该单道区域刀路预览的模型摘要。")
         mode = recipe.get("mode") if type(recipe) is dict else None
-        if mode not in (pocket_rectangular_island.PAIR_MODE, pocket_l_perimeter.MODE):
-            raise WorkbenchError("UNSUPPORTED_PLANAR_PROBE_RECIPE", "样点复核仅支持当前双矩形岛或正交 L 外框与单矩形岛离线配方。")
-        l_perimeter = mode == pocket_l_perimeter.MODE
-        if type(island_ids) is not list or len(island_ids) != (1 if l_perimeter else 2):
-            requirement = "L 外框样点须明确提供原单个矩形岛 ID。" if l_perimeter else "样点复核须明确提供原有序的两个矩形岛 ID。"
+        l_perimeter = mode in (pocket_l_perimeter.MODE, pocket_l_perimeter.PAIR_MODE)
+        l_dual = mode == pocket_l_perimeter.PAIR_MODE
+        if not l_perimeter and mode != pocket_rectangular_island.PAIR_MODE:
+            raise WorkbenchError("UNSUPPORTED_PLANAR_PROBE_RECIPE", "样点复核仅支持原矩形外框双岛或正交 L 外框一至两个矩形岛。")
+        if type(island_ids) is not list or len(island_ids) != (1 if mode == pocket_l_perimeter.MODE else 2):
+            requirement = ("L 外框样点须明确提供原单个矩形岛 ID。" if mode == pocket_l_perimeter.MODE
+                           else "样点复核须明确提供原有序的两个矩形岛 ID。")
             raise WorkbenchError("INVALID_ARGUMENT", requirement)
         if l_perimeter:
             engraving_region._object_ids(pocket_id, island_ids)
@@ -3300,13 +3302,33 @@ class Commands:
             expected = {"document_id": document_id, "revision": expected_revision, "draft_hash": draft_hash,
                         "region_hash": region_hash, "recipe_hash": recipe_hash, "pocket_id": pocket_id,
                         "island_ids": island_ids, "scope": "offline_engraving_region_toolpath"}
-            self._require_l_perimeter_probe_source(expected, operation, report)
+            self._require_l_perimeter_probe_source(mode, expected, operation, report)
             evidence = {"both_outer_arms_scanned": report["both_outer_arms_scanned"],
                         "residual_material_possible": report["residual_material_possible"]}
+        if l_dual:
+            evidence["two_sided_island_scan_verified_ids"] = list(island_ids)
+            declared_frame, declared_stock = recipe["frame"], recipe["stock"]
+            normalized_stock = declared_stock | {"bounds_work_mm": list(declared_stock["bounds_work_mm"])}
+            if (operation.frame.origin != tuple(declared_frame["origin_drawing_xy_mm"])
+                    or operation.frame.frame_id != declared_frame["frame_id"]
+                    or operation.tool.as_dict() != recipe["tool"] or report.get("stock") != normalized_stock
+                    or report["parameters"].get("safety_z_mm") != recipe["safety_z_mm"]):
+                raise WorkbenchError("PREVIEW_MISMATCH", "L 外框双岛样点的工件坐标、平底刀、毛坯或安全平面不符。")
         stock = report["stock"]
         source = planar_playback.Source(document_id, expected_revision, model_hash, operation,
                                         stock["stock_id"], tuple(stock["bounds_work_mm"]), stock["thickness_mm"],
                                         report["parameters"]["safety_z_mm"])
+        frames = planar_playback.probe_recipe(source, points)
+        if l_dual:
+            # Let S22 locate a malformed late action before checking the exact
+            # frozen bytes, but never return any frames of an inconsistent model.
+            s14_hash = sha256(toolpath_model.Toolpath((operation,)).to_json().encode("utf-8")).hexdigest()
+            wrapped_hash = cam.canonical_digest({
+                "s14_model_hash": s14_hash, "draft_hash": draft_hash, "region_hash": region_hash,
+                "recipe_hash": recipe_hash, "machine_parameters": report.get("machine_parameters"),
+            })
+            if s14_hash != report.get("s14_model_hash") or wrapped_hash != model_hash:
+                raise WorkbenchError("PREVIEW_MISMATCH", "L 外框双岛样点的实际 S14 动作与当前冻结模型摘要不符。")
         result = {
             "scope": "offline_engraving_region_point_probe", "schema_version": 1, "units": "mm",
             "document_id": document_id, "revision": expected_revision, "operation_id": operation.operation_id,
@@ -3317,20 +3339,22 @@ class Commands:
             "safety_z_mm": source.safety_z_mm, "point_count": len(points),
             "model": "conservative_nominal_flat_end_point_samples", "coverage_verified": False,
             "physical_verified": False, "machine_ready": False,
-            **evidence, **planar_playback.probe_recipe(source, points),
+            **evidence, **frames,
         }
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "样点复核期间图纸已变化，不返回任何帧。")
         return result | {"probe_hash": cam.canonical_digest(result)}
 
     @staticmethod
-    def _require_l_perimeter_probe_source(expected, operation, report):
+    def _require_l_perimeter_probe_source(mode, expected, operation, report):
         """Keep this sampler on the verified, flat-end single-region preview."""
         ids = (expected["pocket_id"], *expected["island_ids"])
+        dual = mode == pocket_l_perimeter.PAIR_MODE
+        verification = pocket_l_perimeter.PAIR_VERIFICATION if dual else pocket_l_perimeter.VERIFICATION
         parameters = report.get("parameters")
         if (any(report.get(key) != value for key, value in expected.items())
                 or not isinstance(operation, toolpath_model.PathOperation)
-                or type(parameters) is not dict or parameters.get("mode") != pocket_l_perimeter.MODE
+                or type(parameters) is not dict or parameters.get("mode") != mode
                 or operation.operation_id != report.get("operation_id")
                 or operation.source.entity_ids != ids or report.get("entity_ids") != list(ids)
                 or operation.source.kind != toolpath_model.OFFLINE_RECIPE_SOURCE
@@ -3338,10 +3362,12 @@ class Commands:
                 or operation.frame.as_dict() != report.get("frame") or operation.tool.as_dict() != report.get("tool")
                 or len(operation.steps) != report.get("step_count")):
             raise WorkbenchError("PREVIEW_MISMATCH", "正交 L 外框样点须对应本次单道已核对的原对象、配方和工件坐标。")
-        if (report.get("verification") != pocket_l_perimeter.VERIFICATION or report.get("both_outer_arms_scanned") is not True
+        if (report.get("verification") != verification or report.get("both_outer_arms_scanned") is not True
                 or report.get("coverage_verified") is not False or report.get("residual_material_possible") is not True
                 or report.get("machine_ready") is not False):
             raise WorkbenchError("INVALID_PLANAR_PLAYBACK_PATH", "没有本次正交 L 外框两条原臂的有效离线切线证据。")
+        if dual and report.get("two_sided_island_scan_verified_ids") != list(ids[1:]):
+            raise WorkbenchError("INVALID_PLANAR_PLAYBACK_PATH", "没有与原双矩形岛 ID 顺序一致的逐岛两侧切线证据。")
         if any(not isinstance(step, toolpath_model.Motion) or step.arc is not None or step.entity_id != ids[0]
                for step in operation.steps):
             raise WorkbenchError("INVALID_PLANAR_PLAYBACK_PATH", "正交 L 外框样点仅核对该原外框对应的单道直线动作。")
