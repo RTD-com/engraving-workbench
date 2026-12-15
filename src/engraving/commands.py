@@ -639,16 +639,28 @@ class Commands:
                 or (source.document_id, source.revision, source.grid_id) != (document_id, expected_revision, grid_id)
                 or source.parameters != params or source.boundary_id != relief_finishing.boundary_identity(params)):
             raise WorkbenchError("PREVIEW_MISMATCH", "分层须来自同一网格、工件系及明确闭保留框的已核精加工。")
-        relief_keepout.validate_snapshot(source)
-        expected = relief_finishing.plan_identity(doc.id, doc.revision, self._height_grid(doc, grid_id),
-                                                   source.scope, source.boundary_id, params, source.steps,
-                                                   keepout_witnesses=source.keepout_witnesses)
-        if source.plan_hash != expected:
-            raise WorkbenchError("PREVIEW_MISMATCH", "保留框的原生网格、见证或实际切线不符合当前精加工摘要。")
+        self._require_relief_keepout_view_plan(source, document_id, expected_revision)
         snapshot = relief_process.generate(source, stages)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "矩形保留框分层期间原工程已变化。")
         return snapshot
+
+    def _require_relief_keepout_view_plan(self, source, document_id, expected_revision):
+        """Check the current native source and complete frozen keep-out actions without solving again."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if (not isinstance(source, relief_finishing.ReliefSnapshot) or source.scope != relief_finishing.KEEP_OUT_SCOPE
+                or (source.document_id, source.revision) != (document_id, expected_revision)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "须为当前工程的原生保留框精加工快照。")
+        relief_keepout.validate_snapshot(source)
+        expected = relief_finishing.plan_identity(
+            doc.id, doc.revision, self._height_grid(doc, source.grid_id), source.scope, source.boundary_id,
+            source.parameters, source.steps, keepout_witnesses=source.keepout_witnesses,
+        )
+        if source.plan_hash != expected:
+            raise WorkbenchError("PREVIEW_MISMATCH", "保留框的原生网格、见证或实际切线不符合当前精加工摘要。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "保留框复核期间工程已变化。")
 
     def _page_relief_process(self, solve, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash):
         self._write_guard(document_id, expected_revision)

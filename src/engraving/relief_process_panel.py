@@ -14,13 +14,17 @@ from shiboken6 import isValid
 from . import relief_job
 from .cam_operation_panel import operation_status_text
 from .document import LReliefOperation, WorkbenchError
-from .relief_finishing import L_SCOPE as L_FINISHING_SCOPE, SCOPE as RECTANGULAR_FINISHING_SCOPE
+from .relief_finishing import (
+    KEEP_OUT_SCOPE as KEEP_OUT_FINISHING_SCOPE, KEEP_OUT_WITNESS_NAMES, L_SCOPE as L_FINISHING_SCOPE,
+    SCOPE as RECTANGULAR_FINISHING_SCOPE,
+)
 from .relief_finishing_panel import (
-    _CUTOUT_FIELDS, _FIELDS, _ORTHOGONAL_L, _RECTANGLE, _FormVisibility, _require_current_snapshot, _settings,
-    _strict_mm, _text,
+    ResidualPlot, _CUTOUT_FIELDS, _FIELDS, _KEEPOUT_FIELDS, _KEEPOUT_HINT, _KEEPOUT_TITLE, _ORTHOGONAL_L, _RECTANGLE,
+    _RECTANGULAR_KEEPOUT, _FormVisibility, _WITNESS_LABELS, _cut_info, _keepout_inputs, _require_current_snapshot,
+    _settings, _strict_mm, _text, _update_witness_picker,
 )
 from .relief_job import KIND, SavedReliefSnapshot
-from .relief_process import CONNECTION, L_SCOPE, ProcessSnapshot, parameters, plan_identity
+from .relief_process import CONNECTION, KEEP_OUT_SCOPE, L_SCOPE, ProcessSnapshot, parameters, plan_identity
 
 MENU_TITLE = "浮雕粗精分层预览…"
 DIALOG_TITLE = "浮雕粗精分层预览"
@@ -41,6 +45,9 @@ class ProcessReview(QWidget):
         self._is_current = is_current
         self.snapshot: ProcessSnapshot | SavedReliefSnapshot | None = None
         self.offset: int | None = None
+        self._generation = 0
+        self._keepout_layers = {}
+        self._keepout_actions = {}
         self.summary = _text("reliefProcessSummary")
         self.layers = QComboBox(objectName="reliefProcessLayers")
         self.layers.setAccessibleName("跳转到已计算的工序层")
@@ -69,13 +76,35 @@ class ProcessReview(QWidget):
         view.setContentsMargins(0, 0, 0, 0)
         view.addWidget(self.summary)
         view.addWidget(self.layers)
-        view.addWidget(self.table)
+        body = QHBoxLayout()
+        body.addWidget(self.table, 3)
+        self.keepout_panel = QWidget(objectName="reliefProcessKeepoutReview")
+        keepout = QVBoxLayout(self.keepout_panel)
+        keepout.setContentsMargins(0, 0, 0, 0)
+        self.keepout_plot = ResidualPlot("reliefProcessKeepoutPlot")
+        self.keepout_plot.setMinimumHeight(130)
+        self.keepout_witness = QComboBox(objectName="reliefProcessKeepoutWitness")
+        self.keepout_witness.setAccessibleName("本粗精工序层的保留框四侧实际切段")
+        self.keepout_detail = _text("reliefProcessKeepoutDetail")
+        for widget in (self.keepout_plot, self.keepout_witness, self.keepout_detail):
+            keepout.addWidget(widget)
+        self.keepout_plot.probed.connect(self._keepout_picked)
+        self.keepout_witness.currentIndexChanged.connect(self._locate_keepout)
+        body.addWidget(self.keepout_panel, 2)
+        view.addLayout(body, 1)
         view.addLayout(navigation)
         self.clear()
 
     def clear(self):
+        self._generation += 1
         self.snapshot = None
         self.offset = None
+        self._keepout_layers = {}
+        self._keepout_actions = {}
+        self.keepout_plot.set_snapshot(None)
+        _update_witness_picker(self.keepout_witness)
+        self.keepout_detail.clear()
+        self.keepout_panel.hide()
         self.summary.clear()
         self.summary.setToolTip("")
         self.page_text.clear()
@@ -86,12 +115,15 @@ class ProcessReview(QWidget):
         for control in (self.layers, self.previous, self.next):
             control.setEnabled(False)
 
-    def show_snapshot(self, snapshot: ProcessSnapshot | SavedReliefSnapshot):
+    def show_snapshot(self, snapshot: ProcessSnapshot | SavedReliefSnapshot, *, keepout_layers=None):
         if not self._is_current():
             return
         self.clear()
         self.snapshot = snapshot
-        first = snapshot.page(0, PAGE_SIZE)
+        first = self._current_page(snapshot, 0)
+        if first is None:
+            return
+        self._keepout_layers = keepout_layers or {}
         summaries = []
         with QSignalBlocker(self.layers):
             for stage in first["stages"]:
@@ -107,17 +139,93 @@ class ProcessReview(QWidget):
         self.layers.setEnabled(self.layers.count() > 1)
         l_trial = first["scope"] == L_SCOPE
         l_saved = first["scope"] == relief_job.L_SAVED_SCOPE
+        keepout_trial = bool(self._keepout_layers) and first["scope"] == KEEP_OUT_SCOPE
         prefix = ("L 形加工域只读试算 · " if l_trial else "已存 L 形工序只读复核 · " if l_saved else "")
         if prefix:
             prefix += "两条原臂均有已核的实际切段。缺角未评估。"
+        if keepout_trial:
+            prefix = "矩形保留框已排除、未评估 · 无保存或刷新入口 · "
         self.summary.setText(prefix + " → ".join(summaries) + f"。共 {first['step_count']} 个动作。")
-        if l_trial or l_saved:
+        if l_trial or l_saved or keepout_trial:
             saved_identity = f"\n已存工序读取摘要 {first['plan_hash']}" if l_saved else ""
             self.summary.setToolTip(f"修订 {first['revision']} · 网格 {first['grid_id']}\n"
                                     f"边界 {first['boundary_id']}\n"
                                     f"S19 来源摘要 {first['source_plan_hash']}\n"
                                     f"S20 分层摘要 {first.get('preview_plan_hash', first['plan_hash'])}{saved_identity}")
         self._draw(first)
+        if keepout_trial:
+            self._show_keepout_layer()
+            self.keepout_panel.show()
+
+    def _current_page(self, snapshot, offset):
+        self._generation += 1
+        generation = self._generation
+        page = snapshot.page(offset, PAGE_SIZE)
+        if (not isValid(self) or generation != self._generation
+                or self.snapshot is not snapshot or not self._is_current()):
+            return None
+        if isinstance(snapshot, ProcessSnapshot) and snapshot.source.scope == KEEP_OUT_FINISHING_SCOPE:
+            source = snapshot.source
+            limit = offset + PAGE_SIZE
+            expected = {"scope": KEEP_OUT_SCOPE, "document_id": source.document_id, "revision": source.revision,
+                        "grid_id": source.grid_id, "boundary_id": source.boundary_id,
+                        "source_plan_hash": source.plan_hash, "plan_hash": snapshot.plan_hash, "offset": offset,
+                        "stages": [stage.report() for stage in snapshot.stages], "step_count": len(snapshot.steps),
+                        "next_offset": limit if limit < len(snapshot.steps) else None,
+                        "steps": [row.report(i, source.grid_id, source.boundary_id)
+                                  for i, row in enumerate(snapshot.steps[offset:limit], offset)]}
+            if not isinstance(page, dict) or any(page.get(key) != value for key, value in expected.items()):
+                self.clear()
+                self.summary.setText("PREVIEW_MISMATCH：保留框动作页不属于本次冻结的真实层与动作。")
+                return None
+        return page
+
+    def _show_keepout_layer(self, start=None):
+        if not self._keepout_layers or self.snapshot is None:
+            return
+        snapshot = self.snapshot
+        self._keepout_actions = {}
+        details = "淡紫色虚线框为保留区，已排除、未评估。明确选择工序层才绘制该层切段。"
+        rows = ()
+        if start is not None:
+            plan, layer, lead = self._keepout_layers[start]
+            rows = tuple((index, step.line) for index, step in
+                         enumerate(snapshot.steps[start:start + layer.step_count], start))
+            self._keepout_actions = {
+                start + lead + index: (name, index)
+                for name, index in zip(KEEP_OUT_WITNESS_NAMES, snapshot.source.keepout_witnesses, strict=True)
+            }
+            details = (f"{plan.stage.stage_id} · 第 {layer.layer_index + 1} 层 · 只画实际切段。"
+                       "颜色为保守离面间隙上界；保留区未评估，进退及虚拟横移只在表里。")
+        self.keepout_plot.set_snapshot(snapshot.source, indexed_steps=rows)
+        _update_witness_picker(self.keepout_witness, ((key, index) for index, (key, _) in self._keepout_actions.items()))
+        self.keepout_detail.setText(details)
+
+    def _keepout_picked(self, text):
+        if self._is_current() and self.snapshot is not None and self._keepout_layers:
+            with QSignalBlocker(self.keepout_witness):
+                self.keepout_witness.setCurrentIndex(0)
+            self.keepout_detail.setText(text)
+
+    def _locate_keepout(self):
+        index = self.keepout_witness.currentData()
+        if self._is_current() and self.snapshot is not None and index in self._keepout_actions:
+            key, source_index = self._keepout_actions[index]
+            snapshot = self.snapshot
+            offset = index // PAGE_SIZE * PAGE_SIZE
+            if offset != self.offset:
+                page = self._current_page(snapshot, offset)
+                if page is None:
+                    return
+                self._draw(page)
+            row = index - offset
+            self.table.selectRow(row)
+            self.table.scrollToItem(self.table.item(row, 0))
+            actual = snapshot.steps[index]
+            self.keepout_detail.setText(
+                f"{_WITNESS_LABELS[key]} · {actual.stage.stage_id} 第 {actual.layer_index + 1} 层 · "
+                f"对应 S19 来源动作 {source_index + 1}\n" + _cut_info(index, actual.line)
+            )
 
     def _draw(self, page):
         self.offset = page["offset"]
@@ -154,16 +262,24 @@ class ProcessReview(QWidget):
         if 0 <= offset < len(self.snapshot.steps):
             with QSignalBlocker(self.layers):
                 self.layers.setCurrentIndex(0)
-            self._draw(self.snapshot.page(offset, PAGE_SIZE))
+            page = self._current_page(self.snapshot, offset)
+            if page is not None:
+                self._show_keepout_layer()
+                self._draw(page)
 
     def _jump(self, _index):
         if not self._is_current() or self.snapshot is None:
             return
         start = self.layers.currentData()
         if start is None:
+            self._show_keepout_layer()
             return
         offset = start // PAGE_SIZE * PAGE_SIZE
-        self._draw(self.snapshot.page(offset, PAGE_SIZE))
+        page = self._current_page(self.snapshot, offset)
+        if page is None:
+            return
+        self._draw(page)
+        self._show_keepout_layer(start)
         row = start - offset
         self.table.selectRow(row)
         self.table.scrollToItem(self.table.item(row, 0))
@@ -213,7 +329,8 @@ class _ReliefDraft:
 
 def _ownership(window, dialog, clear, review, *controls):
     widgets = (dialog, review, review.table, review.summary, review.page_text, review.layers,
-               review.previous, review.next, *controls)
+               review.previous, review.next, review.keepout_panel, review.keepout_plot,
+               review.keepout_detail, review.keepout_witness, *controls)
 
     def clear_live():
         # While a parent window is being destroyed Qt can send its final
@@ -252,6 +369,49 @@ def _require_l_snapshot(commands, snapshot, grid_id, spec, corner, guard):
         raise WorkbenchError("PREVIEW_MISMATCH", "L 加工域的工序声明或实际分层动作摘要不一致。")
 
 
+def _require_keepout_snapshot(commands, snapshot, grid_id, spec, keepout, guard):
+    if not isinstance(snapshot, ProcessSnapshot):
+        raise WorkbenchError("PREVIEW_MISMATCH", "保留框需要当前独立粗精分层快照。")
+    setup, stages = parameters(spec)
+    _require_current_snapshot(snapshot.source, grid_id, setup, None, guard, keepout=keepout)
+    commands._require_relief_keepout_view_plan(snapshot.source, **guard)
+    if (tuple(plan.stage for plan in snapshot.stages) != stages
+            or snapshot.plan_hash != plan_identity(snapshot.source, snapshot.stages, snapshot.steps)):
+        raise WorkbenchError("PREVIEW_MISMATCH", "保留框阶段声明或实际分层动作摘要不一致。")
+    # The only extra row allowed by S20 is a virtual connection at the
+    # start of a layer. Match each actual cut to its unchanged source XY
+    # and original row/span before offering any layer/witness in the form.
+    source = snapshot.source.steps
+    safe = setup["safety_z_mm"]
+    cursor = 0
+    layers = {}
+
+    def xy(action):
+        return (action.motion, action.start_mm[:2], action.end_mm[:2], action.row_index, action.span_index)
+
+    for plan in snapshot.stages:
+        if plan.stage.enabled != bool(plan.layers):
+            raise WorkbenchError("PREVIEW_MISMATCH", "保留框工序启用状态与实际层不符。")
+        for layer_index, layer in enumerate(plan.layers):
+            first, count = layer.first_step_index, layer.step_count
+            lead = count - len(source)
+            if (first != cursor or first + count > len(snapshot.steps) or lead not in (0, 1)
+                    or layer.layer_index != layer_index):
+                raise WorkbenchError("PREVIEW_MISMATCH", "保留框层的真实动作范围或次序不符。")
+            actions = snapshot.steps[first:first + count]
+            if (any(row.stage != plan.stage or row.layer_index != layer_index for row in actions)
+                    or (lead and (actions[0].line.motion != "connect"
+                                  or not actions[0].line.start_mm[2] == actions[0].line.end_mm[2] == safe))
+                    or any(xy(row.line) != xy(native) for row, native in zip(actions[lead:], source, strict=True))):
+                raise WorkbenchError("PREVIEW_MISMATCH", "保留框层与冻结源的工件切段或虚拟横移不符。")
+            layers[first] = (plan, layer, lead)
+            cursor += count
+    if (not layers or cursor != len(snapshot.steps) or any(a.line.end_mm != b.line.start_mm
+            for a, b in zip(snapshot.steps, snapshot.steps[1:]))):
+        raise WorkbenchError("PREVIEW_MISMATCH", "保留框的分层动作不完整，不能显示局部结果。")
+    return layers
+
+
 def open_relief_process(window):
     commands = window.commands
     guard, doc = commands.guard(), commands.document
@@ -274,6 +434,7 @@ def open_relief_process(window):
     mode.setAccessibleName("加工边界模式")
     mode.addItem("矩形加工域", _RECTANGLE)
     mode.addItem("L 形加工域（明确缺角）", _ORTHOGONAL_L)
+    mode.addItem(_KEEPOUT_TITLE, _RECTANGULAR_KEEPOUT)
     form.addRow("加工边界", mode)
 
     cutout_widgets = QWidget(objectName="reliefProcessCutoutFields")
@@ -285,15 +446,25 @@ def open_relief_process(window):
     cutout_layout.addWidget(_text("reliefProcessCutoutHint",
         "缺角用同一工件坐标（毫米），须贴合外框的两条相邻边。先试算；确认也只存配方，不存刀路。"))
 
+    keepout_widgets = QWidget(objectName="reliefProcessKeepoutFields")
+    keepout_layout = QVBoxLayout(keepout_widgets)
+    keepout_layout.setContentsMargins(0, 0, 0, 0)
+    keepout_row = QHBoxLayout()
+    keepout_fields = {key: _labelled(keepout_row, key, title) for key, title in _KEEPOUT_FIELDS}
+    keepout_layout.addLayout(keepout_row)
+    keepout_layout.addWidget(_text("reliefProcessKeepoutHint", _KEEPOUT_HINT))
+
     fields = {}
-    for index, group in enumerate(_FIELDS):  # Both modes use the same explicit workpiece setup.
+    for index, group in enumerate(_FIELDS):  # Same explicit workpiece setup in all domains.
         row = QHBoxLayout()
         for key, title in group:
             fields[key] = _labelled(row, key, title)
         form.addRow(row)
         if index == 0:
             form.addRow(cutout_widgets)
+            form.addRow(keepout_widgets)
     cutout_widgets.hide()
+    keepout_widgets.hide()
 
     stages = []
     for kind in ("rough", "finish"):
@@ -355,10 +526,11 @@ def open_relief_process(window):
 
     def change_boundary():
         clear()
-        for entry in cutout.values():
+        for entry in (*cutout.values(), *keepout_fields.values()):
             with QSignalBlocker(entry):
                 entry.clear()
         cutout_widgets.setVisible(mode.currentData() == _ORTHOGONAL_L)
+        keepout_widgets.setVisible(mode.currentData() == _RECTANGULAR_KEEPOUT)
         save.setVisible(mode.currentData() == _RECTANGLE)
         save_l.setVisible(mode.currentData() == _ORTHOGONAL_L)
 
@@ -381,15 +553,22 @@ def open_relief_process(window):
             if grid_id is None:
                 raise ValueError("请明确选择一个原生高度网格。")
             domain = mode.currentData()
-            if domain not in (_RECTANGLE, _ORTHOGONAL_L):
+            if domain not in (_RECTANGLE, _ORTHOGONAL_L, _RECTANGULAR_KEEPOUT):
                 raise ValueError("请选择加工边界模式。")
             l_trial = domain == _ORTHOGONAL_L
-            enabled = [stage for row in stages if (stage := _stage_value(*row, strict_mm=l_trial)) is not None]
+            keepout_trial = domain == _RECTANGULAR_KEEPOUT
+            enabled = [stage for row in stages if (stage := _stage_value(*row, strict_mm=domain != _RECTANGLE)) is not None]
             if not enabled:
                 raise ValueError("请明确勾选至少一道粗加工或精加工工序。")
-            spec = {"setup": _settings(fields, strict_mm=l_trial), "connection": CONNECTION, "stages": enabled}
-            corner = None
-            if l_trial:
+            spec = {"setup": _settings(fields, strict_mm=domain != _RECTANGLE), "connection": CONNECTION, "stages": enabled}
+            corner = keepout_layers = None
+            if keepout_trial:
+                keepout = _keepout_inputs(keepout_fields)
+                snapshot = commands._relief_process_keepout_snapshot(grid_id, spec, keepout, **guard)
+                if not may_show():
+                    return
+                keepout_layers = _require_keepout_snapshot(commands, snapshot, grid_id, spec, keepout, guard)
+            elif l_trial:
                 corner = [_strict_mm(cutout[key].text().strip(), title) for key, title in _CUTOUT_FIELDS]
                 snapshot = commands._relief_process_l_snapshot(grid_id, spec, corner, **guard)
                 if not may_show():
@@ -398,14 +577,15 @@ def open_relief_process(window):
             else:
                 snapshot = commands._relief_process_snapshot(grid_id, spec, **guard)
                 if snapshot.source.scope != RECTANGULAR_FINISHING_SCOPE:
-                    raise WorkbenchError("PREVIEW_MISMATCH", "原矩形入口不能保存 L 形试算。")
+                    raise WorkbenchError("PREVIEW_MISMATCH", "原矩形入口不能保存不同边界的试算。")
             if not may_show():
                 return
-            review.show_snapshot(snapshot)
+            review.show_snapshot(snapshot, keepout_layers=keepout_layers)
             if may_show():
-                pending = _ReliefDraft(grid_id, json.dumps(spec, allow_nan=False), snapshot, uuid4().hex,
-                                       None if corner is None else tuple(corner))
-                (save_l if l_trial else save).setEnabled(True)
+                if not keepout_trial:
+                    pending = _ReliefDraft(grid_id, json.dumps(spec, allow_nan=False), snapshot, uuid4().hex,
+                                           None if corner is None else tuple(corner))
+                    (save_l if l_trial else save).setEnabled(True)
             elif isValid(review):
                 review.clear()
         except (WorkbenchError, ValueError, OverflowError) as issue:
@@ -460,7 +640,7 @@ def open_relief_process(window):
     _ownership(window, dialog, clear, review, error, preview, save, save_l)
     picker.currentIndexChanged.connect(clear)
     mode.currentIndexChanged.connect(change_boundary)
-    for entry in (*fields.values(), *cutout.values()):
+    for entry in (*fields.values(), *cutout.values(), *keepout_fields.values()):
         entry.textChanged.connect(clear)
     for flag, *entries in stages:
         flag.toggled.connect(clear)
