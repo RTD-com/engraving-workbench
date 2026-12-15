@@ -1,5 +1,6 @@
 """Actual Qt machining menu; the established read-only region Commands do the work."""
 
+from dataclasses import replace
 from math import inf, nextafter
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QPushButton
+from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QPlainTextEdit, QPushButton
 
 from engraving.desktop import WorkbenchWindow
 from engraving.document import Document, WorkbenchError
@@ -82,8 +83,23 @@ class EngravingRegionReviewDesktopTests(unittest.TestCase):
     def diameter(self, dialog):
         return self.widget(dialog, QLineEdit, "Diameter")
 
+    def pair_details(self, dialog):
+        return self.widget(dialog, QPlainTextEdit, "PairDetails")
+
     def no_report(self, dialog):
         self.assertEqual([self.text(dialog, key) for key in ("Result", "Candidate", "Clearance")], ["", "", ""])
+        self.assertEqual(self.pair_details(dialog).toPlainText(), "")
+        self.assertTrue(self.pair_details(dialog).isHidden())
+
+    def make_circle(self, x, y, radius):
+        return self.c.create_circle([x, y], radius, **self.c.guard())["entity_id"]
+
+    def add_island(self, dialog, number):
+        self.widget(dialog, QPushButton, "AddIsland").click()
+        field = self.widget(dialog, QComboBox, f"Island{number}")
+        self.assertIsNotNone(field)
+        self.assertEqual((field.currentIndex(), field.currentText()), (-1, ""))
+        return field
 
     def test_real_menu_explicit_choices_commands_hash_and_separate_candidate(self):
         rim, straight, circle, *_ = self.geometry()
@@ -349,3 +365,154 @@ class EngravingRegionReviewDesktopTests(unittest.TestCase):
         self.check(dialog)
         self.assertIn("等于声明刀径", self.text(dialog, "Clearance"))
         self.assertEqual(self.state(), before)
+
+    def test_actual_multiple_disjoint_round_islands_keep_literal_ids_and_submitted_order(self):
+        rim = self.polygon([(0, 0), (64, 0), (64, 48), (0, 48)])
+        a, b = self.make_circle(12, 15, 3), self.make_circle(33, 25, 5)
+        tag, complex_id = "<b>圆甲&</b>", " 乙<em>\n\u202e"
+        document = self.c.document
+        names = {a: tag, b: complex_id}
+        document.edit(replace(document.drawing, entities=tuple(
+            replace(row, id=names[row.id]) if row.id in names else row for row in document.drawing.entities
+        )))
+        self.c.select_entities([rim, tag, complex_id])
+        before = self.state()
+        guard = self.c.guard()
+        dialog = self.open()
+        outer, first = self.fields(dialog)
+        self.assertEqual((outer.currentText(), first.currentText()), ("", ""))
+        self.assertIsNone(self.widget(dialog, QComboBox, "Island2"))
+        second = self.add_island(dialog, 2)
+        outer.setCurrentIndex(outer.findData(rim))
+        first.setCurrentIndex(first.findData(complex_id))
+        second.setCurrentIndex(second.findData(tag))
+        assignments = [{"entity_id": rim, "role": "pocket"}, {"entity_id": complex_id, "role": "island"},
+                       {"entity_id": tag, "role": "island"}]
+        real_preview = self.c.preview_engraving_intent
+        draft_hash = real_preview(assignments, **guard)["draft_hash"]
+        with (patch.object(self.c, "preview_engraving_intent", wraps=real_preview) as preview,
+              patch.object(self.c, "inspect_engraving_region", wraps=self.c.inspect_engraving_region) as inspect,
+              patch.object(self.c, "inspect_engraving_linear_island_clearance") as clearance):
+            preview.assert_not_called()
+            self.check(dialog)
+            preview.assert_called_once_with(assignments, **guard)
+            inspect.assert_called_once_with(assignments, draft_hash, rim, [complex_id, tag], **guard)
+            clearance.assert_not_called()
+        self.assertIn("已核对：2 个指定保留岛", self.text(dialog))
+        self.assertIn("矩形外框与圆岛", self.text(dialog, "Candidate"))
+        details = self.pair_details(dialog)
+        self.assertFalse(details.isHidden())
+        self.assertTrue(details.isReadOnly())
+        pair, = [row for row in details.toPlainText().splitlines() if " 与 " in row]
+        self.assertIn(r'保留岛 1 ID " 乙<em>\n\u202e"', pair)
+        self.assertIn('保留岛 2 ID "<b>圆甲&</b>"：相离。', pair)
+        self.assertNotIn("\u202e", details.toPlainText())
+        self.assertEqual(self.state(), before)
+
+    def test_invalid_round_pairs_explain_actual_relation_and_mixed_is_unassessed(self):
+        rim = self.polygon([(0, 0), (50, 0), (50, 35), (0, 35)])
+        first = self.make_circle(11, 13, 4)
+        touching = self.make_circle(19, 13, 4)
+        overlapping = self.make_circle(18, 13, 4)
+        nested = self.make_circle(12, 13, 2)
+        wall_contact = self.make_circle(4, 26, 4)
+        polygon = self.polygon([(30, 12), (35, 12), (35, 15), (30, 15)])
+        before = self.state()
+        dialog = self.open()
+        self.ready(dialog, rim, first)
+        self.diameter(dialog).setText("5")
+        second = self.add_island(dialog, 2)
+        self.assertFalse(self.diameter(dialog).isEnabled())
+        for key, label in ((touching, "相切"), (overlapping, "重叠或套叠"), (nested, "重叠或套叠"),
+                           (wall_contact, "相离")):
+            second.setEditText(key)
+            self.check(dialog)
+            text = self.pair_details(dialog).toPlainText()
+            self.assertIn(f'与 保留岛 2 ID "{key}"：{label}。', text)
+            self.assertIn("核对未通过", self.text(dialog))
+            if key == wall_contact:
+                self.assertIn("保留岛与外框相切", text)
+            self.assertIn("未比较刀径", self.text(dialog, "Clearance"))
+            self.assertNotIn("图纸最小边距", self.text(dialog, "Clearance"))
+        second.setEditText(polygon)
+        self.check(dialog)
+        text = self.pair_details(dialog).toPlainText()
+        self.assertIn("暂不可核对", self.text(dialog))
+        self.assertIn("没有已核对的岛对", text)
+        self.assertNotIn("：相离。", text)
+        self.assertIn(polygon, text)
+        self.assertEqual(self.state(), before)
+
+    def test_scope_cap_and_duplicates_never_dispatch_partial_requests(self):
+        rim = self.polygon([(0, 0), (40, 0), (40, 40), (0, 40)])
+        nine = [self.make_circle(6 + (i % 3) * 11, 7 + (i // 3) * 10, 1.5) for i in range(9)]
+        before = self.state()
+        dialog = self.open()
+        self.ready(dialog, rim, nine[0])
+        last = None
+        for number in range(2, 9):
+            last = self.add_island(dialog, number)
+            last.setEditText(nine[number-1])
+        add = self.widget(dialog, QPushButton, "AddIsland")
+        self.assertFalse(add.isEnabled())
+        add.clicked.emit()
+        self.assertIsNone(self.widget(dialog, QComboBox, "Island9"))
+        check = self.widget(dialog, QPushButton, "Check")
+        with patch.object(self.c, "preview_engraving_intent") as dispatch:
+            for invalid in (rim, nine[0], ""):
+                last.setEditText(invalid)
+                self.assertFalse(check.isEnabled())
+                if invalid:
+                    self.assertIn("都须不同", self.text(dialog, "SelectionHint"))
+                check.clicked.emit()
+                self.no_report(dialog)
+            dispatch.assert_not_called()
+        last.setEditText(nine[7])
+        self.check(dialog)
+        details = self.pair_details(dialog).toPlainText()
+        self.assertEqual(sum(" 与 " in row for row in details.splitlines()), 28)
+        self.assertNotIn(nine[8], details)
+        self.widget(dialog, QPushButton, "RemoveIsland").click()
+        self.no_report(dialog)
+        self.assertIsNone(self.widget(dialog, QComboBox, "Island8"))
+        self.assertTrue(add.isEnabled())
+        self.add_island(dialog, 8)
+        self.assertFalse(check.isEnabled())
+        self.no_report(dialog)
+        self.assertEqual(self.state(), before)
+
+    def test_multiple_details_clear_on_reentrant_aba_hide_and_document_revision(self):
+        rim, *_ = self.geometry()
+        first, second, third = self.make_circle(12, 9, 2), self.make_circle(23, 21, 2), self.make_circle(30, 25, 2)
+        before = self.state()
+        dialog = self.open()
+        self.ready(dialog, rim, first)
+        field = self.add_island(dialog, 2)
+        field.setEditText(second)
+        self.check(dialog)
+        self.assertFalse(self.pair_details(dialog).isHidden())
+        field.setEditText(third)
+        field.setEditText(second)
+        self.no_report(dialog)
+        inspect = self.c.inspect_engraving_region
+
+        def change_and_return(*args, **kwargs):
+            payload = inspect(*args, **kwargs)
+            field.setEditText(third)
+            field.setEditText(second)
+            return payload
+
+        with patch.object(self.c, "inspect_engraving_region", side_effect=change_and_return):
+            self.check(dialog)
+            self.no_report(dialog)
+        self.check(dialog)
+        dialog.hide()
+        dialog.show()
+        self.no_report(dialog)
+        self.check(dialog)
+        self.assertIn(second, self.pair_details(dialog).toPlainText())
+        self.assertEqual(self.state(), before)
+        self.c.create_line([1, 1], [2, 2], **self.c.guard())
+        self.no_report(dialog)
+        for name in ("Check", "AddIsland", "RemoveIsland"):
+            self.assertFalse(self.widget(dialog, QPushButton, name).isEnabled())

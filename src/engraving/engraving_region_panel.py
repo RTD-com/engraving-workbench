@@ -1,9 +1,12 @@
 """Small desktop entry for the existing strictly read-only region review."""
 
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLineEdit, QPushButton
+from json import dumps
+
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton
 from shiboken6 import isValid
 
 from .document import WorkbenchError
+from .engraving_region import MAX_ISLANDS
 from .geometry import positive_radius
 from .relief_finishing_panel import _FormVisibility, _text
 
@@ -33,6 +36,8 @@ _REGION_DIAGNOSTICS = {
     "ISLAND_SELF_CONTACT_OR_CROSSING": "保留岛自交或自接触。",
     "ISLAND_ANALYTIC_RING_NOT_VERIFIED": "保留岛无法可靠核对。",
 }
+_PAIR_RELATIONS = {"separate": "相离", "touching": "相切", "overlap_or_nested": "重叠或套叠"}
+_STATUS = {"verified": "已核对", "invalid": "核对未通过", "unsupported": "暂不可核对"}
 _SHAPES = {
     "pocket_raster": "矩形外框与圆岛",
     "cutout_island_pocket": "缺口外框与圆岛",
@@ -51,7 +56,8 @@ def _picker(name, entries):
     box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     box.setMinimumContentsLength(18)
     for row in entries:
-        box.addItem(f"{row['layer']} · {_TYPES.get(row['type'], row['type'])} · {row['id']}", row["id"])
+        layer, entity_id = (_id_text(row[key])[1:-1] for key in ("layer", "id"))
+        box.addItem(f"{layer} · {_TYPES.get(row['type'], row['type'])} · {entity_id}", row["id"])
     box.setCurrentIndex(-1)
     box.clearEditText()
     box.lineEdit().setPlaceholderText("请主动选择对象，或粘贴完整 ID")
@@ -72,16 +78,48 @@ def _button(name, text):
 
 
 def _result_text(report):
+    status = _STATUS[report["status"]]
+    if len(report["islands"]) > 1:
+        return f"{status}：{len(report['islands'])} 个指定保留岛，参见外框与岛对明细。"
     island, = report["islands"]
     detail = _RELATIONS.get(island["relation"])
     if detail is None:
         detail = " ".join(_REGION_DIAGNOSTICS.get(row["code"], row["code"]) for row in report["diagnostics"])
-    status = {"verified": "已核对", "invalid": "核对未通过", "unsupported": "暂不可核对"}[report["status"]]
     if island.get("perimeter_edge_index") is not None and island.get("island_edge_index") is not None:
         detail += f"\n外框第 {island['perimeter_edge_index'] + 1} 边 · 保留岛第 {island['island_edge_index'] + 1} 边（原图顺序）"
     elif island["nearest_edge_index"] is not None:
         detail += f"\n最近的外框边：第 {island['nearest_edge_index'] + 1} 边（原图顺序）"
     return f"{status}：{detail}"
+
+
+def _id_text(entity_id):
+    # Quote different IDs literally and escape line breaks/control marks so they cannot imitate report rows.
+    quoted = dumps(entity_id, ensure_ascii=False)
+    return "".join(ch if ch.isprintable() else
+                   (f"\\u{ord(ch):04x}" if ord(ch) <= 0xffff else f"\\U{ord(ch):08x}") for ch in quoted)
+
+
+def _multiple_details(report):
+    ids = {row["entity_id"]: f"保留岛 {i} ID {_id_text(row['entity_id'])}"
+           for i, row in enumerate(report["islands"], 1)}
+    lines = [f"外框 ID {_id_text(report['perimeter']['entity_id'])}", "保留岛与外框"]
+    for row in report["islands"]:
+        relation = _RELATIONS.get(row["relation"], "未核对与外框的关系。")
+        edge = row["nearest_edge_index"]
+        nearest = f"最近的外框边：第 {edge + 1} 边（原图顺序）。" if edge is not None else ""
+        lines.append(f"{ids[row['entity_id']]}：{relation}{nearest}")
+    lines.append("岛对关系")
+    for pair in report["pairs"]:
+        a, b = pair["island_ids"]
+        relation = _PAIR_RELATIONS.get(pair["relation"], "未核对")
+        lines.append(f"{ids[a]} 与 {ids[b]}：{relation}。")
+    if not report["pairs"]:
+        lines.append("没有已核对的岛对；不推定岛之间相离。")
+        for issue in report["diagnostics"]:
+            targets = "、".join(_id_text(key) for key in issue["entity_ids"])
+            reason = _REGION_DIAGNOSTICS.get(issue["code"], issue["code"])
+            lines.append(f"{targets}：{reason}")
+    return "\n".join(lines)
 
 
 def _clearance_text(report):
@@ -105,11 +143,22 @@ def open_engraving_region_review(window):
     guard = commands.guard()
     inventory = commands.list_entities(**guard, limit=100)
     outer = _picker("Outer", inventory["entities"])
-    island = _picker("Island", inventory["entities"])
-    for field, title in ((outer, "口袋外框"), (island, "保留岛")):
-        form.addRow(title, field)
+    islands = [_picker("Island", inventory["entities"])]
+
+    def label_picker(field, title):
         field.setAccessibleName(title)
         form.labelForField(field).setBuddy(field)
+
+    for field, title in ((outer, "口袋外框"), (islands[0], "保留岛")):
+        form.addRow(title, field)
+        label_picker(field, title)
+    add = _button("AddIsland", "添加保留岛")
+    remove = _button("RemoveIsland", "移除末项")
+    island_buttons = QHBoxLayout()
+    island_buttons.addWidget(add)
+    island_buttons.addWidget(remove)
+    island_buttons.addStretch()
+    form.addRow(island_buttons)
     diameter = QLineEdit(objectName=_PREFIX + "Diameter")
     diameter.setPlaceholderText("留空仅测直边间距")
     diameter.setAccessibleName("比较刀径（mm，可选）")
@@ -117,12 +166,21 @@ def open_engraving_region_review(window):
     form.labelForField(diameter).setBuddy(diameter)
     if inventory["next_offset"] is not None:
         layout.addWidget(_text(_PREFIX + "Inventory", "列表显示当前图纸前 100 个对象；可粘贴其它对象的完整 ID。"))
+    hint = _text(_PREFIX + "SelectionHint")
+    layout.addWidget(hint)
     layout.addWidget(_text(_PREFIX + "Scope", "仅核图纸拓扑与直边间距，不生成刀路、未验证可加工。不会补线或修改原图。"))
     result = _text(_PREFIX + "Result")
     candidate = _text(_PREFIX + "Candidate")
     clearance = _text(_PREFIX + "Clearance")
     for label in (result, candidate, clearance):
         layout.addWidget(label)
+    details = QPlainTextEdit(objectName=_PREFIX + "PairDetails")
+    details.setAccessibleName("外框与岛对明细")
+    details.setReadOnly(True)
+    details.setMinimumHeight(110)
+    details.setMaximumHeight(170)
+    details.hide()
+    layout.addWidget(details)
     buttons = QHBoxLayout()
     check = _button("Check", "核对边界")
     close = _button("Close", "关闭")
@@ -147,45 +205,87 @@ def open_engraving_region_review(window):
         for label in (result, candidate, clearance):
             if isValid(label):
                 label.clear()
+        if isValid(details):
+            details.clear()
+            details.hide()
 
     def retire():
         clear()
-        if isValid(check):
-            check.setEnabled(False)
+        for button in (check, add, remove):
+            if isValid(button):
+                button.setEnabled(False)
+
+    def targets():
+        return [_chosen(outer), *map(_chosen, islands)]
 
     def sync():
-        if isValid(check) and isValid(outer) and isValid(island):
-            a, b = _chosen(outer), _chosen(island)
-            check.setEnabled(bool(a and b and a != b and not running and current()))
+        if not isValid(dialog):
+            return
+        ids = targets()
+        named = [key for key in ids if key]
+        duplicate = len(set(named)) != len(named)
+        available = current() and not running
+        check.setEnabled(available and not duplicate and all(ids))
+        add.setEnabled(available and len(islands) < MAX_ISLANDS)
+        remove.setEnabled(available and len(islands) > 1)
+        diameter.setEnabled(len(islands) == 1)
+        hint.setText("外框与每个保留岛的 ID 都须不同。" if duplicate else
+                     f"请逐项指定；多个保留岛只接受原生圆，最多 {MAX_ISLANDS} 个。")
 
     def changed(*_):
         clear()
         sync()
 
+    def connect_picker(field):
+        field.editTextChanged.connect(changed)
+        field.currentIndexChanged.connect(changed)
+
+    def add_island():
+        if not active() or running or len(islands) >= MAX_ISLANDS:
+            return
+        number = len(islands) + 1
+        field = _picker(f"Island{number}", inventory["entities"])
+        title = f"保留岛 {number}"
+        form.insertRow(number, title, field)
+        label_picker(field, title)
+        islands.append(field)
+        connect_picker(field)
+        changed()
+        field.lineEdit().setFocus()
+
+    def remove_island():
+        if not active() or running or len(islands) <= 1:
+            return
+        form.removeRow(islands.pop())
+        changed()
+
     def run():
         nonlocal running
         if running or not active() or not check.isEnabled():
             return
-        a, b = _chosen(outer), _chosen(island)
-        if not a or not b or a == b:
+        ids = targets()
+        if not all(ids) or len(set(ids)) != len(ids):
             return
+        a, *island_ids = ids
         diameter_text = diameter.text().strip()
         clear()
         expected = generation
         running = True
         sync()
         try:
-            assignments = [{"entity_id": a, "role": "pocket"}, {"entity_id": b, "role": "island"}]
+            assignments = [{"entity_id": a, "role": "pocket"}]
+            assignments += [{"entity_id": key, "role": "island"} for key in island_ids]
             intent = commands.preview_engraving_intent(assignments, **guard)
             if generation != expected or not active():
                 return
-            review = commands.inspect_engraving_region(assignments, intent["draft_hash"], a, [b], **guard)
+            review = commands.inspect_engraving_region(assignments, intent["draft_hash"], a, island_ids, **guard)
             if generation != expected or not active():
                 return
-            island_review, = review["islands"]
+            island_review = review["islands"][0]
             gap_text = ""
             # Only the existing native closed straight-ring branch exposes original island edge indices.
-            if (review["status"] == "verified" and island_review["relation"] == "strict_inside"
+            if (len(island_ids) == 1 and review["status"] == "verified"
+                    and island_review["relation"] == "strict_inside"
                     and "island_edge_index" in island_review):
                 try:
                     value = positive_radius(float(diameter_text)) if diameter_text else None
@@ -194,7 +294,7 @@ def open_engraving_region_review(window):
                 else:
                     try:
                         gap = commands.inspect_engraving_linear_island_clearance(
-                            assignments, intent["draft_hash"], a, b, review["region_hash"], **guard,
+                            assignments, intent["draft_hash"], a, island_ids[0], review["region_hash"], **guard,
                             cutter_diameter_mm=value,
                         )
                         gap_text = _clearance_text(gap)
@@ -208,6 +308,9 @@ def open_engraving_region_review(window):
             shape = _SHAPES.get(review["s18_candidate_mode"])
             candidate.setText(f"S18 形状候选：{shape}。仍需另行复核工艺。" if shape else "S18 形状候选：无。")
             clearance.setText(gap_text)
+            if len(island_ids) > 1:
+                details.setPlainText(_multiple_details(review))
+                details.show()
         except WorkbenchError as error:
             if generation == expected and active():
                 result.setText(f"暂不可核对：{error}")
@@ -227,9 +330,10 @@ def open_engraving_region_review(window):
             dialog.removeEventFilter(watcher)
 
     dialog.finished.connect(detach)
-    for field in (outer, island):
-        field.editTextChanged.connect(changed)
-        field.currentIndexChanged.connect(changed)
+    for field in (outer, islands[0]):
+        connect_picker(field)
+    add.clicked.connect(add_island)
+    remove.clicked.connect(remove_island)
     diameter.textChanged.connect(changed)
     check.clicked.connect(run)
     close.clicked.connect(dialog.reject)
