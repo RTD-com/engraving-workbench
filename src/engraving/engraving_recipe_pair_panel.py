@@ -15,6 +15,7 @@ from .engraving_recipe_pair_preset import PROJECT_DRAFT_NAME_LIMIT, project_draf
 from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
 from .pocket_l_perimeter import MODE as ORTHOGONAL_L_PERIMETER, PAIR_MODE as ORTHOGONAL_L_PERIMETER_PAIR
 from .pocket_rectangular_island import MODE, PAIR_MODE
+from .pocket_u_island import MODE as ORTHOGONAL_U_ISLAND
 from .relief_finishing_panel import _FormVisibility, _text
 
 MENU_TITLE = "两道离线配方复核…"
@@ -22,7 +23,8 @@ _PREFIX = "engravingRecipePair"
 PAGE_SIZE = 24
 _INPUT_FIELDS = ("assignments", "draft_hash", "operations", "document_id", "expected_revision")
 _NAMES = {"on_line": "沿线", MODE: "矩形岛清料", PAIR_MODE: "双矩形岛清料",
-          ORTHOGONAL_L_ISLAND: "正交 L 岛清料", ORTHOGONAL_L_PERIMETER: "正交 L 外框与矩形岛清料",
+          ORTHOGONAL_L_ISLAND: "正交 L 岛清料", ORTHOGONAL_U_ISLAND: "正交 U 岛清料",
+          ORTHOGONAL_L_PERIMETER: "正交 L 外框与矩形岛清料",
           ORTHOGONAL_L_PERIMETER_PAIR: "正交 L 外框与双矩形岛清料"}
 _MOTIONS = {"approach": "垂直进入", "cut": "切削预览", "retract": "虚拟抬刀", "connect": "虚拟横移"}
 
@@ -233,6 +235,7 @@ class _PairReview(QWidget):
         spindle = f"{spindle} r/min" if spindle is not None else "未知"
         limits = {
             ORTHOGONAL_L_ISLAND: "\n有离线切线进入原凹角；方形外扩可能留余料，不代表完整覆盖。",
+            ORTHOGONAL_U_ISLAND: "\n各层有实际切线进入 U 岛原凹道；方形外扩可能留余料，不代表完整覆盖。",
             ORTHOGONAL_L_PERIMETER: "\n两条原臂延伸区都有离线切线；方角缓冲可能留余料，不代表完整覆盖。",
             ORTHOGONAL_L_PERIMETER_PAIR: "\n两条原臂和两个原矩形岛各自两侧都有离线切线；可能留余料，不代表完整覆盖。",
         }.get(summary["kind"], "")

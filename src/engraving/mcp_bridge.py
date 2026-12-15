@@ -100,6 +100,10 @@ class EngravingPairOrthogonalLInput(EngravingPairRectangleInput):
     kind: Literal["orthogonal_l_island_pocket"]
 
 
+class EngravingPairOrthogonalUInput(EngravingPairRectangleInput):
+    kind: Literal["orthogonal_u_island_pocket"]
+
+
 class EngravingPairOrthogonalLPerimeterInput(EngravingPairRectangleInput):
     kind: Literal["orthogonal_l_perimeter_rectangular_island_pocket"]
 
@@ -120,7 +124,8 @@ class EngravingPairOrthogonalLPerimeterTwoRectanglesInput(EngravingPairTwoRectan
 
 type EngravingPairOperationInput = Annotated[
     EngravingPairOnLineInput | EngravingPairRectangleInput | EngravingPairTwoRectanglesInput | EngravingPairOrthogonalLInput
-    | EngravingPairOrthogonalLPerimeterInput | EngravingPairOrthogonalLPerimeterTwoRectanglesInput,
+    | EngravingPairOrthogonalUInput | EngravingPairOrthogonalLPerimeterInput
+    | EngravingPairOrthogonalLPerimeterTwoRectanglesInput,
     Field(discriminator="kind"),
 ]
 
@@ -142,7 +147,8 @@ class EngravingPairOnLineDraft(BaseModel):
 
 class EngravingPairSingleIslandDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["rectangular_island_pocket", "orthogonal_l_island_pocket", "orthogonal_l_perimeter_rectangular_island_pocket"]
+    kind: Literal["rectangular_island_pocket", "orthogonal_l_island_pocket", "orthogonal_u_island_pocket",
+                  "orthogonal_l_perimeter_rectangular_island_pocket"]
     pocket_id: DraftingId
     island_id: DraftingId
     recipe: dict[str, Any]

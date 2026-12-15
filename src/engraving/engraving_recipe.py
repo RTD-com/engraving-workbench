@@ -3,7 +3,10 @@
 import json
 from math import isfinite
 
-from . import cam, engraving_intent, engraving_region, machining_setup, pocket_l_island, pocket_l_perimeter, pocket_rectangular_island
+from . import (
+    cam, engraving_intent, engraving_region, machining_setup, pocket_l_island, pocket_l_perimeter,
+    pocket_rectangular_island, pocket_u_island, toolpath_model,
+)
 from .document import WorkbenchError
 from .geometry import number, point, positive_radius
 
@@ -216,6 +219,38 @@ def review_region(doc, assignments, draft_hash, pocket_id, island_ids, region_ha
     return report, spec, setup
 
 
+def require_u_island_snapshot(context, recipe, recipe_hash, operation, report):
+    """Bind the typed U model and conservative evidence to the reviewed declaration."""
+    if not isinstance(operation, toolpath_model.PathOperation):
+        raise WorkbenchError("PREVIEW_MISMATCH", "U 岛必须使用本次单道 S14 离线模型。")
+    ids = (context["pocket_id"], *context["island_ids"])
+    hashes = {key: context[key] for key in ("draft_hash", "region_hash")} | {"recipe_hash": recipe_hash}
+    expected = {key: context[key] for key in ("document_id", "pocket_id", "island_ids")} | hashes
+    frame = recipe["frame"] | {"origin_drawing_xy_mm": list(recipe["frame"]["origin_drawing_xy_mm"])}
+    stock = recipe["stock"] | {"bounds_work_mm": list(recipe["stock"]["bounds_work_mm"])}
+    expected |= {"revision": context["expected_revision"], "scope": "offline_engraving_region_toolpath",
+                 "operation_id": operation.operation_id, "entity_ids": list(ids), "step_count": len(operation.steps),
+                 "units": "mm", "intent": "clear_reviewed_region", "tool": recipe["tool"], "frame": frame,
+                 "stock": stock, "source": operation.source.as_dict()}
+    parameters = report.get("parameters")
+    declared = {key: recipe[key] for key in (*_CUT_FIELDS, "stepover_mm", "mode")}
+    if (any(report.get(key) != value for key, value in expected.items())
+            or type(parameters) is not dict or any(parameters.get(key) != value for key, value in declared.items())
+            or recipe["mode"] != pocket_u_island.MODE
+            or report.get("machine_parameters") != {key: recipe.get(key) for key in _OPTIONAL_FIELDS}
+            or len(ids) != 2 or operation.source.entity_ids != ids or operation.source.kind != toolpath_model.OFFLINE_RECIPE_SOURCE
+            or operation.frame.as_dict() != frame or operation.tool.as_dict() != recipe["tool"]):
+        raise WorkbenchError("PREVIEW_MISMATCH", "U 岛切线不属于当前已核对的原对象、工件坐标或配方。")
+    model_hash = cam.canonical_digest(toolpath_model.Toolpath((operation,)).as_dict())
+    if (report.get("s14_model_hash") != model_hash or report.get("model_hash") != cam.canonical_digest(
+            hashes | {"machine_parameters": report.get("machine_parameters"), "s14_model_hash": model_hash})):
+        raise WorkbenchError("PREVIEW_MISMATCH", "U 岛切线与当前离线模型摘要不符。")
+    if (report.get("verification") != pocket_u_island.VERIFICATION or report.get("keepout_buffer") != pocket_u_island.BUFFER
+            or report.get("channel_scan_verified") is not True or report.get("coverage_verified") is not False
+            or report.get("residual_material_possible") is not True or report.get("machine_ready") is not False):
+        raise WorkbenchError("INVALID_TOOLPATH", "未取得进入 U 岛原凹道的可靠离线切线证据。")
+
+
 def check_pair_requests(operations, *, prepare=False):
     rectangle, two_rectangles = pocket_rectangular_island.MODE, pocket_rectangular_island.PAIR_MODE
     fields = {"kind", "recipe"}
@@ -226,9 +261,9 @@ def check_pair_requests(operations, *, prepare=False):
     single_island = fields | selection | {"island_id"}
     two_islands = fields | selection | {"island_ids"}
     schemas = {"on_line": fields, rectangle: single_island, pocket_l_island.MODE: single_island,
-               pocket_l_perimeter.MODE: single_island, two_rectangles: two_islands,
+               pocket_u_island.MODE: single_island, pocket_l_perimeter.MODE: single_island, two_rectangles: two_islands,
                pocket_l_perimeter.PAIR_MODE: two_islands}
-    requirement = "须按顺序明确声明一道沿线与一道受支持的清料（单矩形岛、双矩形岛、单正交 L 岛或正交 L 外框与一至两个矩形岛）。"
+    requirement = "须按顺序明确声明一道沿线与一道受支持的清料（单矩形岛、双矩形岛、单正交 L／U 岛或正交 L 外框与一至两个矩形岛）。"
     if type(operations) is not list or len(operations) != 2:
         raise WorkbenchError("INVALID_ARGUMENT", requirement)
     kinds = set()
@@ -245,7 +280,7 @@ def check_pair_requests(operations, *, prepare=False):
             if type(islands) is not list or len(islands) != 2:
                 raise WorkbenchError("INVALID_ARGUMENT", "双矩形岛工序须按核对顺序明确给出两个保留岛 ID。")
             engraving_region._object_ids(request["pocket_id"], islands)
-        elif kind in (pocket_l_island.MODE, pocket_l_perimeter.MODE) or prepare and kind == rectangle:
+        elif kind in (pocket_l_island.MODE, pocket_u_island.MODE, pocket_l_perimeter.MODE) or prepare and kind == rectangle:
             engraving_region._object_ids(request["pocket_id"], [request["island_id"]])
         kinds.add(kind)
     if "on_line" not in kinds:

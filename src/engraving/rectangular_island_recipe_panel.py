@@ -8,7 +8,7 @@ from shiboken6 import isValid
 
 from .cam import canonical_digest
 from .document import WorkbenchError
-from .engraving_recipe import _REGION_SOURCE_KEYS
+from .engraving_recipe import _REGION_SOURCE_KEYS, require_u_island_snapshot
 from .geometry import Line, number
 from .machining_setup import OFFLINE_TRIAL_SOURCE
 from .pocket_convex_island import MODE as CONVEX_LINEAR_ISLAND
@@ -18,9 +18,9 @@ from .pocket_l_perimeter import (
     PAIR_VERIFICATION as L_PERIMETER_PAIR_VERIFICATION, VERIFICATION as L_PERIMETER_VERIFICATION,
 )
 from .pocket_rectangular_island import MODE, PAIR_MODE
-from .pocket_u_island import BUFFER as U_ISLAND_BUFFER, MODE as ORTHOGONAL_U_ISLAND, VERIFICATION as U_ISLAND_VERIFICATION
+from .pocket_u_island import MODE as ORTHOGONAL_U_ISLAND
 from .relief_finishing_panel import _FormVisibility, _text
-from .toolpath_model import Motion, OFFLINE_RECIPE_SOURCE, Toolpath
+from .toolpath_model import Motion, OFFLINE_RECIPE_SOURCE
 
 _PREFIX = "rectangularIslandRecipe"
 _L_PERIMETER_VERIFICATIONS = {
@@ -63,30 +63,6 @@ def _require_l_perimeter_snapshot(mode, context, recipe, recipe_hash, operation,
         raise WorkbenchError("INVALID_TOOLPATH", "未取得正交 L 外框两条原臂的可靠离线切线证据。")
     if dual and report.get("two_sided_island_scan_verified_ids") != context["island_ids"]:
         raise WorkbenchError("INVALID_TOOLPATH", "未取得当前两个原矩形岛各自两侧、按指定 ID 顺序的切线证据。")
-
-
-def _require_u_island_snapshot(context, recipe, recipe_hash, operation, report):
-    ids = (context["pocket_id"], *context["island_ids"])
-    hashes = {key: context[key] for key in ("draft_hash", "region_hash")} | {"recipe_hash": recipe_hash}
-    expected = {key: context[key] for key in ("document_id", "pocket_id", "island_ids")} | hashes
-    expected |= {"revision": context["expected_revision"], "scope": "offline_engraving_region_toolpath",
-                 "operation_id": operation.operation_id, "entity_ids": list(ids), "step_count": len(operation.steps),
-                 "units": "mm", "intent": "clear_reviewed_region", "tool": recipe["tool"], "frame": recipe["frame"],
-                 "stock": recipe["stock"], "source": operation.source.as_dict()}
-    parameters = report.get("parameters")
-    if (any(report.get(key) != value for key, value in expected.items())
-            or type(parameters) is not dict or parameters.get("mode") != ORTHOGONAL_U_ISLAND
-            or len(ids) != 2 or operation.source.entity_ids != ids or operation.source.kind != OFFLINE_RECIPE_SOURCE
-            or operation.frame.as_dict() != recipe["frame"] or operation.tool.as_dict() != recipe["tool"]):
-        raise WorkbenchError("PREVIEW_MISMATCH", "U 岛切线不属于当前已核对的原对象、工件坐标或配方。")
-    model_hash = canonical_digest(Toolpath((operation,)).as_dict())
-    if (report.get("s14_model_hash") != model_hash or report.get("model_hash") != canonical_digest(
-            hashes | {"machine_parameters": report.get("machine_parameters"), "s14_model_hash": model_hash})):
-        raise WorkbenchError("PREVIEW_MISMATCH", "U 岛切线与当前离线模型摘要不符。")
-    if (report.get("verification") != U_ISLAND_VERIFICATION or report.get("keepout_buffer") != U_ISLAND_BUFFER
-            or report.get("channel_scan_verified") is not True or report.get("coverage_verified") is not False
-            or report.get("residual_material_possible") is not True or report.get("machine_ready") is not False):
-        raise WorkbenchError("INVALID_TOOLPATH", "未取得进入 U 岛原凹道的可靠离线切线证据。")
 
 
 def open_recipe_panel(window, context, caption, *, mode):
@@ -372,7 +348,7 @@ def open_recipe_panel(window, context, caption, *, mode):
             if mode in _L_PERIMETER_VERIFICATIONS:
                 _require_l_perimeter_snapshot(mode, context, recipe, recipe_hash, operation, report)
             if mode == ORTHOGONAL_U_ISLAND:
-                _require_u_island_snapshot(context, recipe, recipe_hash, operation, report)
+                require_u_island_snapshot(context, recipe, recipe_hash, operation, report)
             groups = {}
             ox, oy = operation.frame.origin
             for step in operation.steps:

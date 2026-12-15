@@ -3888,6 +3888,16 @@ class Commands:
                     if kind == pocket_l_island.MODE and (report.get("concavity_scan_verified") is not True
                             or report.get("verification") != pocket_l_island.VERIFICATION):
                         raise WorkbenchError("INVALID_TOOLPATH", "未证实本次正交 L 岛切线进入原凹角。")
+                    if kind == pocket_u_island.MODE:
+                        context = {"document_id": document_id, "expected_revision": expected_revision,
+                                   "draft_hash": draft_hash, "region_hash": request["region_hash"],
+                                   "pocket_id": request["pocket_id"], "island_ids": [request["island_id"]]}
+                        engraving_recipe.require_u_island_snapshot(
+                            context, request["recipe"], request["recipe_hash"], operation, report,
+                        )
+                        pocket_u_island.require_channel_cut_layers(
+                            self._cam_entities(doc, [request["pocket_id"], request["island_id"]]), operation,
+                        )
                     if kind == pocket_l_perimeter.MODE:
                         region_ids = [request["pocket_id"], request["island_id"]]
                         if (report.get("region_hash") != request["region_hash"]

@@ -6,6 +6,7 @@ from . import pocket, pocket_cutout_islands as clip, pocket_linear_island_raster
 from . import pocket_rectangular_island as rect
 from .document import Entity, WorkbenchError
 from .geometry import Line, Point
+from .toolpath_model import Motion
 
 MODE = "orthogonal_u_island_pocket"
 VERIFICATION = "analytic_2d_orthogonal_u_island_square_buffer_union"
@@ -81,6 +82,46 @@ def _enters(x1, x2, y, channel):
     return b < y < d and min(max(x1, x2), c) - max(min(x1, x2), a) > raster.EPS
 
 
+def _channels(drawn_notch, exact_notch, actual_notch, inset, opening):
+    drawn = _channel_interior(drawn_notch, inset, opening)
+    work = raster.intersect_boxes(_channel_interior(exact_notch, inset, opening),
+                                   _channel_interior(actual_notch, inset, opening))
+    _require_open(drawn)
+    _require_open(work)
+    return drawn, work
+
+
+def _cut_enters_both(ax, bx, yy, origin, drawn_channel, work_channel):
+    return (_enters(F(ax), F(bx), F(yy), work_channel)
+            and _enters(F(ax + origin[0]), F(bx + origin[0]), F(yy + origin[1]), drawn_channel))
+
+
+def require_channel_cut_layers(entities, operation):
+    """Independently bind the raster's channel predicate to actual typed cuts, not report flags."""
+    rim, _, _, _, drawn_notch, opening = identify(entities)
+    origin = operation.frame.origin
+    exact, actual = rect._work(drawn_notch, tuple(map(F, origin)))
+    inset = F(operation.tool.diameter_mm / 2) + F(pocket._CLEARANCE_MM)
+    channels = _channels(drawn_notch, exact, actual, inset, opening)
+    witnessed, levels = set(), set()
+    for step in operation.steps:
+        if (not isinstance(step, Motion) or step.entity_id != rim.id or step.arc is not None or step.path_ref is None
+                or step.motion not in ("cut", "connect", "approach", "retract")):
+            raise WorkbenchError("INVALID_TOOLPATH", "U 岛快照含不属于当前原外框的直线动作。")
+        level = step.path_ref[0]
+        levels.add(level)
+        if step.motion != "cut":
+            continue
+        ax, y, z = step.start
+        bx, by, bz = step.end
+        if y != by or z != bz or z >= 0 or ax == bx or step.path_closed is not False:
+            raise WorkbenchError("INVALID_TOOLPATH", "U 岛快照只接受当前外框的定深水平有限切线。")
+        if level not in witnessed and _cut_enters_both(ax, bx, y, origin, *channels):
+            witnessed.add(level)
+    if not levels or witnessed != levels:
+        raise WorkbenchError("INVALID_TOOLPATH", "U 岛实际冻结切线未在每个返回层进入工件和回映图纸的原凹道。")
+
+
 def raster_lines(entities: list[Entity], tool_radius: float, stepover: float, origin: Point, stock: list[float]):
     rim, island, drawn_rim, drawn_box, drawn_notch, opening = identify(entities)
     if any(abs(value) > pocket._NOTCHED_XY_LIMIT_MM for value in origin):
@@ -98,11 +139,7 @@ def raster_lines(entities: list[Entity], tool_radius: float, stepover: float, or
     # on all four sides. Cutting exclusions below are the three actual parts.
     raster.require_corridor(rect._centre_bounds(drawn_rim, inset), rect._centre_bounds(drawn_box, -inset), "U 岛")
     raster.require_corridor(centre, rect._centre_bounds(_cover(exact_box, actual_box), -inset), "U 岛")
-    drawn_channel = _channel_interior(drawn_notch, inset, opening)
-    work_channel = raster.intersect_boxes(_channel_interior(exact_notch, inset, opening),
-                                          _channel_interior(actual_notch, inset, opening))
-    _require_open(drawn_channel)
-    _require_open(work_channel)
+    drawn_channel, work_channel = _channels(drawn_notch, exact_notch, actual_notch, inset, opening)
     protected = tuple(rect._centre_bounds(_cover(a, b), -inset)
                       for a, b in zip(exact_parts, actual_parts, strict=True))
     # Minkowski square dilation distributes over the three-piece union.
@@ -127,7 +164,7 @@ def raster_lines(entities: list[Entity], tool_radius: float, stepover: float, or
             px, qx = F(ax + origin[0]), F(bx + origin[0])
             raster.check_span((x1, y), (x2, y), working_rim, work_edges, radius, "U 岛")
             raster.check_span((px, drawing_y), (qx, drawing_y), drawn_rim, drawing_edges, radius, "U 岛")
-            witnessed |= _enters(x1, x2, y, work_channel) and _enters(px, qx, drawing_y, drawn_channel)
+            witnessed = witnessed or _cut_enters_both(ax, bx, yy, origin, drawn_channel, work_channel)
             runs.append((row, Line((ax, yy), (bx, yy))))
     if not witnessed:
         raise WorkbenchError("DEGENERATE_GEOMETRY", "实际有限切段没有在工件和回映图纸中同时进入原 U 岛凹道。")
