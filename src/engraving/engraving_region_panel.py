@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
+from .cam import canonical_digest
 from .document import WorkbenchError
 from .engraving_region import MAX_ISLANDS
 from .geometry import positive_radius
@@ -19,6 +20,7 @@ from .pocket_channel_review import SCOPE as CHANNEL_SCOPE
 from .pocket_convex_island import MODE as CONVEX_LINEAR_ISLAND
 from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
 from .pocket_l_perimeter import MODE as ORTHOGONAL_L_PERIMETER, PAIR_MODE as ORTHOGONAL_L_PERIMETER_PAIR
+from .pocket_mixed_islands import MODE as MIXED_ISLANDS
 from .pocket_rectangular_island import MODE as RECTANGULAR_ISLAND_MODE, PAIR_MODE as TWO_RECTANGULAR_ISLANDS
 from .pocket_u_island import MODE as ORTHOGONAL_U_ISLAND
 from .relief_finishing_panel import _FormVisibility, _text
@@ -64,6 +66,7 @@ _SHAPES = {
     "eccentric_pocket": "偏心圆岛",
     RECTANGULAR_ISLAND_MODE: "矩形外框与矩形岛（仅限离线试算）",
     TWO_RECTANGULAR_ISLANDS: "矩形外框与两个矩形岛（仅限离线试算）",
+    MIXED_ISLANDS: "矩形外框与一个矩形岛、一个正交 L 岛（仅限离线试算）",
 }
 _REGION_RECIPES = {
     RECTANGULAR_ISLAND_MODE: (1, "矩形岛离线配方…"),
@@ -73,9 +76,11 @@ _REGION_RECIPES = {
     ORTHOGONAL_U_ISLAND: (1, "正交 U 岛离线配方…"),
     ORTHOGONAL_L_PERIMETER: (1, "正交 L 外框与矩形岛离线配方…"),
     ORTHOGONAL_L_PERIMETER_PAIR: (2, "正交 L 外框与双矩形岛离线配方…"),
+    MIXED_ISLANDS: (2, "矩形与正交 L 混合岛离线配方…"),
 }
 _L_PERIMETER_MODES = (ORTHOGONAL_L_PERIMETER, ORTHOGONAL_L_PERIMETER_PAIR)
-_BOUND_RECIPE_MODES = (*_L_PERIMETER_MODES, ORTHOGONAL_U_ISLAND)
+_BOUND_RECIPE_MODES = (*_L_PERIMETER_MODES, ORTHOGONAL_U_ISLAND, MIXED_ISLANDS)
+_MIXED_ROLE_NAMES = {"rectangle": "矩形保留岛", "orthogonal_l": "正交 L 保留岛"}
 _TYPES = {"CIRCLE": "圆", "POLYLINE": "多段线", "LINE": "直线", "ARC": "圆弧", "BEZIERPATH": "贝塞尔线"}
 
 
@@ -135,10 +140,14 @@ def _id_text(entity_id):
                    (f"\\u{ord(ch):04x}" if ord(ch) <= 0xffff else f"\\U{ord(ch):08x}") for ch in quoted)
 
 
-def _multiple_details(report):
-    ids = {row["entity_id"]: f"保留岛 {i} ID {_id_text(row['entity_id'])}"
-           for i, row in enumerate(report["islands"], 1)}
-    lines = [f"外框 ID {_id_text(report['perimeter']['entity_id'])}", "保留岛与外框"]
+def _multiple_details(report, mixed_roles=None):
+    ids = {}
+    for i, row in enumerate(report["islands"], 1):
+        entity_id = row["entity_id"]
+        name = _MIXED_ROLE_NAMES[mixed_roles[entity_id]] if mixed_roles is not None else "保留岛"
+        ids[entity_id] = f"{name} {i} ID {_id_text(entity_id)}"
+    rim_name = "矩形外框" if mixed_roles is not None else "外框"
+    lines = [f"{rim_name} ID {_id_text(report['perimeter']['entity_id'])}", "保留岛与外框"]
     for row in report["islands"]:
         relation = _RELATIONS.get(row["relation"], "未核对与外框的关系。")
         edge = row["nearest_edge_index"]
@@ -160,6 +169,23 @@ def _multiple_details(report):
             reason = _REGION_DIAGNOSTICS.get(issue["code"], issue["code"])
             lines.append(f"{targets}：{reason}")
     return "\n".join(lines)
+
+
+def _reviewed_mixed_roles(commands, document_id, island_ids):
+    # The core already proved this candidate is a native rectangle and native
+    # orthogonal L. Original vertex counts distinguish the two confirmed
+    # shapes for display; this is not a geometry or role inference engine.
+    roles = {}
+    for key in island_ids:
+        item = commands.get_entity(document_id, key)
+        if item.get("id") == key and item.get("type") == "POLYLINE" and item.get("closed") is True:
+            vertices = item.get("vertices")
+            kind = {4: "rectangle", 6: "orthogonal_l"}.get(len(vertices)) if type(vertices) is list else None
+            if kind is not None:
+                roles[key] = kind
+    if list(roles) != island_ids or set(roles.values()) != set(_MIXED_ROLE_NAMES):
+        raise WorkbenchError("STALE_ENGRAVING_REGION", "无法对应当前明确的原矩形岛与原正交 L 岛。")
+    return roles
 
 
 def _clearance_reader(commands, region):
@@ -530,7 +556,8 @@ def open_engraving_region_review(window):
         remove.setEnabled(available and len(islands) > 1)
         diameter.setEnabled(len(islands) == 1)
         hint.setText("外框与每个保留岛的 ID 都须不同。" if duplicate else
-                     f"请逐项指定；多个保留岛限最多 {MAX_ISLANDS} 个原生圆，或矩形／正交 L 外框内两个原生矩形。")
+                     f"请逐项指定；支持最多 {MAX_ISLANDS} 个原生圆，还可核矩形／L 外框内双矩形岛，"
+                     "或矩形外框内一矩形与一正交 L 岛。")
 
     def changed(*_):
         clear()
@@ -608,27 +635,37 @@ def open_engraving_region_review(window):
                              and review["revision"] == guard["expected_revision"])
             if mode in _BOUND_RECIPE_MODES and (not exact_targets or (mode == ORTHOGONAL_U_ISLAND and len(island_ids) != 1)):
                 raise WorkbenchError("STALE_ENGRAVING_REGION", "区域复核不属于当前明确指定的原外框和保留岛。")
-            if mode == ORTHOGONAL_L_PERIMETER_PAIR and review["pairs"] != [
+            if mode in (ORTHOGONAL_L_PERIMETER_PAIR, MIXED_ISLANDS) and review["pairs"] != [
                 {"island_ids": island_ids, "relation": "separate"},
             ]:
-                raise WorkbenchError("STALE_ENGRAVING_REGION", "未取得当前两原矩形岛按指定顺序核对的相离结果。")
+                raise WorkbenchError("STALE_ENGRAVING_REGION", "未取得当前两原保留岛按指定顺序核对的相离结果。")
+            mixed_roles = None
+            if mode == MIXED_ISLANDS:
+                if (review.get("scope") != "offline_engraving_region_review" or review.get("status") != "verified"
+                        or review.get("region_hash") != canonical_digest(
+                            {key: value for key, value in review.items() if key != "region_hash"})):
+                    raise WorkbenchError("STALE_ENGRAVING_REGION", "混合岛复核摘要不属于当前已核原边界。")
+                mixed_roles = _reviewed_mixed_roles(commands, guard["document_id"], island_ids)
+                if generation != expected or not active():
+                    return
             result.setText(_result_text(review))
             shape = _SHAPES.get(mode)
             candidate.setText(f"S18 形状候选：{shape}。仍需另行复核工艺。" if shape else "S18 形状候选：无。")
             clearance.setText(gap_text)
             context = dict(assignments=assignments, draft_hash=intent["draft_hash"], pocket_id=a, island_ids=island_ids,
                            region_hash=review["region_hash"], **guard)
-            if (exact_targets and 1 <= len(island_ids) <= 2 and review["perimeter"]["entity_type"] == "POLYLINE"
+            if (mode != MIXED_ISLANDS and exact_targets and 1 <= len(island_ids) <= 2
+                    and review["perimeter"]["entity_type"] == "POLYLINE"
                     and all(row["entity_type"] == "POLYLINE" for row in review["islands"])):
                 channels.bind(context)
                 channel_button.show()
             entry = _REGION_RECIPES.get(mode)
             if review["status"] == "verified" and entry is not None and len(island_ids) == entry[0]:
-                recipe_context = mode, context
+                recipe_context = mode, context, mixed_roles
                 recipe_button.setText(entry[1])
                 recipe_button.show()
             if len(island_ids) > 1:
-                details.setPlainText(_multiple_details(review))
+                details.setPlainText(_multiple_details(review, mixed_roles))
                 details.show()
         except WorkbenchError as error:
             if generation == expected and active():
@@ -640,7 +677,7 @@ def open_engraving_region_review(window):
     def open_recipe():
         if running or not active() or recipe_context is None:
             return
-        mode, context = recipe_context
+        mode, context, mixed_roles = recipe_context
         if mode in _BOUND_RECIPE_MODES and targets() != [context["pocket_id"], *context["island_ids"]]:
             clear()
             sync()
@@ -650,6 +687,12 @@ def open_engraving_region_review(window):
         island_name = "矩形保留岛" if mode in _L_PERIMETER_MODES else "保留岛"
         if mode == ORTHOGONAL_U_ISLAND:
             rim_name, island_name = "矩形外框", "正交 U 保留岛"
+        if mode == MIXED_ISLANDS:
+            labels = [f"矩形外框 ID {_id_text(context['pocket_id'])}",
+                      *(f"{_MIXED_ROLE_NAMES[mixed_roles[key]]} {i} ID {_id_text(key)}"
+                        for i, key in enumerate(context["island_ids"], 1))]
+            open_recipe_panel(window, context, "\n".join(labels), mode=mode, mixed_roles=mixed_roles)
+            return
         labels = [f"{rim_name} ID {_id_text(context['pocket_id'])}"]
         for index, island_id in enumerate(context["island_ids"], 1):
             suffix = f" {index}" if mode in (TWO_RECTANGULAR_ISLANDS, ORTHOGONAL_L_PERIMETER_PAIR) else ""
