@@ -23,6 +23,7 @@ from .rounded_board_panel import (
     ENGRAVE_MENU_TITLE as ROUNDED_BOARD_ENGRAVE_TITLE, MENU_TITLE as ROUNDED_BOARD_TITLE,
     open_rounded_board_preview,
 )
+from .capsule_contour_panel import MENU_TITLE as CAPSULE_CONTOUR_TITLE, open_capsule_contour_preview
 from .capsule_preview_panel import LAYER_MENU_TITLE, MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
 from .commands import Commands
 from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_edit_task
@@ -299,6 +300,7 @@ class WorkbenchWindow(QMainWindow):
         )
         cam_menu = self.menuBar().addMenu("加工")
         self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
+        self._action(cam_menu, CAPSULE_CONTOUR_TITLE, lambda: open_capsule_contour_preview(self))
         self._action(cam_menu, ENGRAVING_REGION_REVIEW_TITLE, lambda: open_engraving_region_review(self))
         self._action(cam_menu, ENGRAVING_RECIPE_PAIR_TITLE, lambda: open_engraving_recipe_pair(self))
         self._action(cam_menu, ROUNDED_BOARD_TITLE, lambda: open_rounded_board_preview(self))

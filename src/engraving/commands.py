@@ -3409,6 +3409,15 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         self._guard_design_toolpath_page(offset, limit, model_hash)
+        snapshot = self._capsule_contour_toolpath_snapshot(edges, spec, setup, intent, document_id, expected_revision)
+        page = self._page_capsule_contour_toolpath(snapshot, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "四件长圆分页期间原工程已变化，不输出旧页。")
+        return page
+
+    def _capsule_contour_toolpath_snapshot(self, edges, spec, setup, intent, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
         ordered = capsule_contour_toolpath.order(edges)
         if (type(spec) is not dict or spec.get("mode") != "closed_profile"
                 or spec.get("compensation") not in ("inside", "outside") or "work_origin_mm" not in spec):
@@ -3433,11 +3442,15 @@ class Commands:
             binding={"scope": capsule_contour_toolpath.SCOPE, "source_edges": source_edges},
         )
         cuts = capsule_contour_toolpath.cut_sources(operation, pieces, ordered)
-        result = self._page_design_toolpath(operation, report, offset, limit, model_hash)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "四件长圆预览期间原工程已变化，不输出旧页。")
-        return result | evidence | {"scope": capsule_contour_toolpath.SCOPE, "source_edges": source_edges,
-                                    "cut_sources": [row for row in cuts if offset <= row["action_index"] < offset + limit]}
+        return operation, report | evidence | {"scope": capsule_contour_toolpath.SCOPE, "source_edges": source_edges}, cuts
+
+    @staticmethod
+    def _page_capsule_contour_toolpath(snapshot, offset, limit, model_hash):
+        operation, report, cuts = snapshot
+        result = Commands._page_design_toolpath(operation, report, offset, limit, model_hash)
+        return result | {"cut_sources": [row for row in cuts if offset <= row["action_index"] < offset + limit]}
 
     @staticmethod
     def _guard_design_toolpath_page(offset, limit, model_hash):
