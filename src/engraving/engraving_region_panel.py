@@ -10,7 +10,7 @@ from .engraving_region import MAX_ISLANDS
 from .geometry import positive_radius
 from .pocket_convex_island import MODE as CONVEX_LINEAR_ISLAND
 from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
-from .pocket_l_perimeter import MODE as ORTHOGONAL_L_PERIMETER
+from .pocket_l_perimeter import MODE as ORTHOGONAL_L_PERIMETER, PAIR_MODE as ORTHOGONAL_L_PERIMETER_PAIR
 from .pocket_rectangular_island import MODE as RECTANGULAR_ISLAND_MODE, PAIR_MODE as TWO_RECTANGULAR_ISLANDS
 from .relief_finishing_panel import _FormVisibility, _text
 
@@ -46,6 +46,7 @@ _SHAPES = {
     CONVEX_LINEAR_ISLAND: "矩形外框与单个凸直边岛（仅限离线试算）",
     ORTHOGONAL_L_ISLAND: "矩形外框与单个正交 L 岛（仅限离线试算）",
     ORTHOGONAL_L_PERIMETER: "正交 L 外框与单个矩形岛（仅限离线试算）",
+    ORTHOGONAL_L_PERIMETER_PAIR: "正交 L 外框与两个矩形岛（仅限离线试算）",
     "pocket_raster": "矩形外框与圆岛",
     "cutout_island_pocket": "缺口外框与圆岛",
     "slanted_island_pocket": "斜边凹外框与圆岛",
@@ -60,7 +61,9 @@ _REGION_RECIPES = {
     CONVEX_LINEAR_ISLAND: (1, "凸直边岛离线配方…"),
     ORTHOGONAL_L_ISLAND: (1, "正交 L 岛离线配方…"),
     ORTHOGONAL_L_PERIMETER: (1, "正交 L 外框与矩形岛离线配方…"),
+    ORTHOGONAL_L_PERIMETER_PAIR: (2, "正交 L 外框与双矩形岛离线配方…"),
 }
+_L_PERIMETER_MODES = (ORTHOGONAL_L_PERIMETER, ORTHOGONAL_L_PERIMETER_PAIR)
 _TYPES = {"CIRCLE": "圆", "POLYLINE": "多段线", "LINE": "直线", "ARC": "圆弧", "BEZIERPATH": "贝塞尔线"}
 
 
@@ -277,7 +280,7 @@ def open_engraving_region_review(window):
         remove.setEnabled(available and len(islands) > 1)
         diameter.setEnabled(len(islands) == 1)
         hint.setText("外框与每个保留岛的 ID 都须不同。" if duplicate else
-                     f"请逐项指定；多个保留岛限最多 {MAX_ISLANDS} 个原生圆，或矩形外框内两个原生矩形。")
+                     f"请逐项指定；多个保留岛限最多 {MAX_ISLANDS} 个原生圆，或矩形／正交 L 外框内两个原生矩形。")
 
     def changed(*_):
         clear()
@@ -348,7 +351,7 @@ def open_engraving_region_review(window):
             if generation != expected or not active():
                 return
             mode = review["s18_candidate_mode"]
-            if mode == ORTHOGONAL_L_PERIMETER and (
+            if mode in _L_PERIMETER_MODES and (
                 review["topology_valid"] is not True or review["perimeter"]["entity_id"] != a
                 or [row["entity_id"] for row in review["islands"]] != island_ids
                 or any(row["relation"] != "strict_inside" for row in review["islands"])
@@ -356,6 +359,10 @@ def open_engraving_region_review(window):
                 or review["revision"] != guard["expected_revision"]
             ):
                 raise WorkbenchError("STALE_ENGRAVING_REGION", "区域复核不属于当前的 L 外框和矩形岛对象。")
+            if mode == ORTHOGONAL_L_PERIMETER_PAIR and review["pairs"] != [
+                {"island_ids": island_ids, "relation": "separate"},
+            ]:
+                raise WorkbenchError("STALE_ENGRAVING_REGION", "未取得当前两原矩形岛按指定顺序核对的相离结果。")
             result.setText(_result_text(review))
             shape = _SHAPES.get(mode)
             candidate.setText(f"S18 形状候选：{shape}。仍需另行复核工艺。" if shape else "S18 形状候选：无。")
@@ -380,16 +387,16 @@ def open_engraving_region_review(window):
         if running or not active() or recipe_context is None:
             return
         mode, context = recipe_context
-        if mode == ORTHOGONAL_L_PERIMETER and list(targets()) != [context["pocket_id"], *context["island_ids"]]:
+        if mode in _L_PERIMETER_MODES and targets() != [context["pocket_id"], *context["island_ids"]]:
             clear()
             sync()
             return
         from .rectangular_island_recipe_panel import open_recipe_panel
-        rim_name = "正交 L 外框" if mode == ORTHOGONAL_L_PERIMETER else "外框"
-        island_name = "矩形保留岛" if mode == ORTHOGONAL_L_PERIMETER else "保留岛"
+        rim_name = "正交 L 外框" if mode in _L_PERIMETER_MODES else "外框"
+        island_name = "矩形保留岛" if mode in _L_PERIMETER_MODES else "保留岛"
         labels = [f"{rim_name} ID {_id_text(context['pocket_id'])}"]
         for index, island_id in enumerate(context["island_ids"], 1):
-            suffix = f" {index}" if mode == TWO_RECTANGULAR_ISLANDS else ""
+            suffix = f" {index}" if mode in (TWO_RECTANGULAR_ISLANDS, ORTHOGONAL_L_PERIMETER_PAIR) else ""
             labels.append(f"{island_name}{suffix} ID {_id_text(island_id)}")
         open_recipe_panel(window, context, "\n".join(labels), mode=mode)
 
