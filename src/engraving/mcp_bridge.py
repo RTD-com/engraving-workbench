@@ -925,6 +925,25 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, offset=offset, limit=limit)
 
     @server.strict_tool
+    def inspect_relief_playback_two_tools(
+        operation_id: StrictStr, spec: dict[str, Any], document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """在一组明确工件 XY 上，比较有效已存双刀各自从原料顶开始的名义样点；不叠加两刀。"""
+        return call("inspect_relief_playback_two_tools", operation_id=operation_id, spec=spec,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_relief_playback_two_tools_frame(
+        operation_id: StrictStr, spec: dict[str, Any], phase: Literal["rough", "finish"], frame_index: NonNegativeInt,
+        playback_hash: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """两相有效才可按同组摘要分页；每个接触/降深动作及 S19 索引均来自所选独立相。"""
+        return call("read_relief_playback_two_tools_frame", operation_id=operation_id, spec=spec, phase=phase,
+                    frame_index=frame_index, playback_hash=playback_hash, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit)
+
+    @server.strict_tool
     def read_relief_playback_frame(
         operation_id: StrictStr, spec: dict[str, Any], frame_index: NonNegativeInt, playback_hash: StrictStr,
         document_id: StrictStr, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,

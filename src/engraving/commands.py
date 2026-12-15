@@ -27,7 +27,7 @@ from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
-from . import relief_two_tools
+from . import relief_two_tool_playback, relief_two_tools
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -85,6 +85,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_relief_playback", "read_relief_playback_frame", "inspect_planar_playback", "read_planar_playback_frame",
     "inspect_relief_playback_l_boundary", "read_relief_playback_l_boundary_frame",
     "inspect_relief_playback_rectangular_keepout", "read_relief_playback_rectangular_keepout_frame",
+    "inspect_relief_playback_two_tools", "read_relief_playback_two_tools_frame",
     "inspect_planar_playback_cells", "inspect_planar_playback_cell_union",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
@@ -1315,7 +1316,7 @@ class Commands:
         if info["stale"]:
             raise WorkbenchError("STALE_OPERATION", "保留框浮雕工序已过期；请按原声明重算并明确确认。")
         setup, stages = relief_process.parameters(info["parameters"])
-        relief_playback.keepout_point_domain(points, setup["bounds_work_mm"])
+        relief_playback.explicit_point_domain(points, setup["bounds_work_mm"])
         saved = reviewed if reviewed is not None else self._read_saved_relief_snapshot(
             operation_id, document_id, expected_revision, expected_type=KeepoutReliefOperation)
         if (not isinstance(saved, relief_job.SavedReliefSnapshot) or saved.scope != relief_job.KEEP_OUT_SAVED_SCOPE
@@ -1346,6 +1347,75 @@ class Commands:
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "保留框名义样点摘要期间工程已变化。")
         return summary
+
+    def _relief_playback_two_tools_snapshot(
+            self, operation_id: str, spec: dict, document_id: str, expected_revision: int
+    ) -> relief_two_tool_playback.TwoToolPlaybackSnapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if type(spec) is not dict or spec.keys() != {"points_work_mm"}:
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确声明唯一的双刀共用工件样点参数 points_work_mm。")
+        points = planar_playback.probe_coordinates(spec["points_work_mm"], max_count=relief_two_tool_playback.MAX_POINTS,
+                                                    exact=True)
+        _, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=TwoToolReliefOperation)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "双刀复核项已过期；请先重算双相并明确确认。")
+        stock_id, material_id, declarations = relief_two_tools.parameters(info["parameters"])
+        rough_setup, _ = declarations[0]
+        relief_playback.explicit_point_domain(points, rough_setup["bounds_work_mm"])
+        saved = self._read_saved_two_tool_relief(operation_id, document_id, expected_revision)
+        if (not isinstance(saved, relief_job.SavedTwoToolReliefSnapshot)
+                or saved.operation_id != operation.id or not isinstance(saved.preview, relief_two_tools.TwoToolPreview)
+                or (saved.preview.stock_id, saved.preview.material_id) != (stock_id, material_id)
+                or len(saved.preview.phases) != len(declarations)
+                or saved.plan_hash != relief_job.saved_plan_identity(operation, saved.preview.plan_hash,
+                                                                    relief_job.TWO_TOOL_SAVED_SCOPE)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "双刀播放摘要不属于同一已存复核项。")
+        # The saved read has already checked full S19/S20 digests. This
+        # boundary also checks the actual operand keys against the S21 row.
+        for phase, (setup, stage) in zip(saved.preview.phases, declarations, strict=True):
+            source = phase.snapshot.source
+            if ((source.document_id, source.revision, source.grid_id) != (document_id, expected_revision, grid.id)
+                    or source.parameters != setup or len(phase.snapshot.stages) != 1
+                    or phase.snapshot.stages[0].stage != stage):
+                raise WorkbenchError("PREVIEW_MISMATCH", "两相样点须沿用当前原工程、网格及各自声明的刀具与阶段。")
+        snapshot = relief_two_tool_playback.build(saved, points)
+        if snapshot.source is not saved or snapshot.points_work_mm != points:
+            raise WorkbenchError("PREVIEW_MISMATCH", "冻结双刀播放不是当前原工序和明确工件 XY。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "双刀名义样点构建期间工程已变化。")
+        return snapshot
+
+    def inspect_relief_playback_two_tools(self, operation_id: str, spec: dict, document_id: str,
+                                          expected_revision: int) -> dict:
+        """Read two independent nominal histories on the same explicit workpiece XY."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        report = self._relief_playback_two_tools_snapshot(operation_id, spec, document_id, expected_revision).summary()
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "双刀名义样点摘要期间工程已变化。")
+        return report
+
+    def read_relief_playback_two_tools_frame(
+            self, operation_id: str, spec: dict, phase: str, frame_index: int, playback_hash: str,
+            document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50
+    ) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if (type(phase) is not str or phase not in relief_two_tools.PHASES
+                or type(frame_index) is not int or not 0 <= frame_index <= relief_process.MAX_LAYERS
+                or type(offset) is not int or not 0 <= offset <= relief_two_tool_playback.MAX_POINTS
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确指定一个双刀阶段、有效层帧、点偏移及每页样点数。")
+        self._require_relief_hash(playback_hash)
+        snapshot = self._relief_playback_two_tools_snapshot(operation_id, spec, document_id, expected_revision)
+        if snapshot.playback_hash != playback_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "双刀工序、原工程版本、真实路径或样点已变化。")
+        page = snapshot.page(phase, frame_index, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "双刀名义样点分页期间工程已变化。")
+        return page
 
     def read_relief_playback_frame(self, operation_id: str, spec: dict, frame_index: int, playback_hash: str,
                                   document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50) -> dict:

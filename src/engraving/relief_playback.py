@@ -6,6 +6,7 @@ from fractions import Fraction as F
 from hashlib import sha256
 from math import ceil, isfinite, isqrt
 from struct import Struct
+from typing import Protocol
 
 from . import cam, relief_finishing, relief_keepout, relief_process
 from .document import WorkbenchError
@@ -24,6 +25,17 @@ _MAX_LAYER_FRAMES = relief_process.MAX_LAYERS
 _ROOT_BITS = 48
 _SAMPLE_STATE = Struct("<dii")  # Work Z and first/last action; -2/-2 reserved for an excluded point.
 type ExactXYZ = tuple[F, F, F]
+
+
+class _PlaybackOperand(Protocol):
+    @property
+    def operation_id(self) -> str: ...
+
+    @property
+    def preview(self) -> relief_process.ProcessSnapshot: ...
+
+    @property
+    def steps(self) -> tuple[relief_process.ProcessStep, ...]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,24 +223,27 @@ class KeepoutPlaybackSnapshot:
                                   "candidate_checks": self.candidate_checks}
 
     def page(self, frame_index, offset, limit):
-        frame = self.frames[frame_index]
-        end = offset + limit
-        samples, cited = [], set()
-        for i, point in enumerate(frame.points[offset:end], offset):
-            if point is _KEEPOUT_EXCLUDED:
-                status, z, first, last = point.status, None, None, None
-            else:
-                status, z = point.status, point.z_mm
-                first, last = point.first_contact_action_index, point.last_lowering_action_index
-                cited.update(index for index in (first, last) if index is not None)
-            samples.append({"index": i, "xy_mm": list(self.points_work_mm[i]), "z_mm": z, "status": status,
-                            "first_contact_action_index": first, "last_lowering_action_index": last})
-        finishing = self.source.preview.source
-        actions = [self.source.steps[index].report(index, finishing.grid_id, finishing.boundary_id)
-                   | {"source_s19_action_index": self.source_action_indices[index]} for index in sorted(cited)]
-        return self.identity() | {"frame": frame.report(), "offset": offset,
-                                  "next_offset": end if end < len(frame.points) else None,
-                                  "samples": samples, "cited_actions": actions}
+        return self.identity() | _explicit_page(self.source, self.frames[frame_index], self.points_work_mm,
+                                                self.source_action_indices, offset, limit)
+
+
+def _explicit_page(source: _PlaybackOperand, frame, positions, source_action_indices, offset, limit):
+    end = offset + limit
+    samples, cited = [], set()
+    for i, point in enumerate(frame.points[offset:end], offset):
+        if isinstance(point, _ExcludedPoint):
+            status, z, first, last = point.status, None, None, None
+        else:
+            status, z = point.status, point.z_mm
+            first, last = point.first_contact_action_index, point.last_lowering_action_index
+            cited.update(index for index in (first, last) if index is not None)
+        samples.append({"index": i, "xy_mm": list(positions[i]), "z_mm": z, "status": status,
+                        "first_contact_action_index": first, "last_lowering_action_index": last})
+    finishing = source.preview.source
+    actions = [source.steps[index].report(index, finishing.grid_id, finishing.boundary_id)
+               | {"source_s19_action_index": source_action_indices[index]} for index in sorted(cited)]
+    return {"frame": frame.report(), "offset": offset, "next_offset": end if end < len(frame.points) else None,
+            "samples": samples, "cited_actions": actions}
 
 
 def _closed_cutout_mask(x_axis, y_axis, closed_cutout):
@@ -298,7 +313,7 @@ def _path_error(saved, stage, layer, index, raw, reason, *, code="INVALID_RELIEF
                          f" · 工件 XYZ {raw}：{reason}", location, reason)
 
 
-def _validate(saved: SavedReliefSnapshot, bounds, radius, bottom, safe, *,
+def _validate(saved: _PlaybackOperand, bounds, radius, bottom, safe, *,
               closed_cutout=None, closed_keepout=None) -> tuple[_Layer, ...]:
     """Check every finite segment, its actual work frame and routing before playback."""
     steps = saved.steps
@@ -597,7 +612,7 @@ def _validate_l_lineage(saved, layers, safe):
                 reject(index, "L 分层的实际 Z 不等于原精加工高度或该粗层的保守余量。")
 
 
-def _stock(saved):
+def _stock(saved: _PlaybackOperand):
     params = saved.preview.source.parameters
     try:
         if (params["tool"]["kind"] != "flat_end" or params["frame"]["z_zero"] != "stock_top"
@@ -651,7 +666,7 @@ def _build(saved, spacing, *, use_l_boundary):
     return PlaybackSnapshot(digest, spacing, bounds, x_axis, y_axis, tuple(frames), raster.checks, saved)
 
 
-def keepout_point_domain(points, bounds):
+def explicit_point_domain(points, bounds):
     """Check the literal evaluation domain before any path generation."""
     left, low, right, high = map(F, bounds)
     positions = tuple((F(x), F(y)) for x, y in points)
@@ -659,6 +674,35 @@ def keepout_point_domain(points, bounds):
         if not left <= x <= right or not low <= y <= high:
             raise WorkbenchError("INVALID_ARGUMENT", f"第 {index+1} 个样点在声明的工件外矩形之外。")
     return positions
+
+
+def _explicit_work(layers, point_count):
+    return point_count * sum(kind in ("approach", "cut") for layer in layers for kind, _, _ in layer.motions)
+
+
+def _explicit_frames(layers, states, evaluated, radius, frame_type):
+    """Start with the supplied nominal stock state and sweep only certified material actions."""
+    frames = [frame_type(0, None, None, None, None, None, tuple(states))]
+    rr = radius * radius
+    for group in layers:
+        start = group.layer.first_step_index
+        for index, (kind, start_xyz, end_xyz) in enumerate(group.motions, start):
+            if kind in ("approach", "cut"):
+                for slot, x, y in evaluated:
+                    depth = _covered_depth(kind, start_xyz, end_xyz, x, y, rr)
+                    if depth is not None:
+                        states[slot] = states[slot].after_contact(depth, index)
+        frames.append(frame_type(len(frames), group.stage.stage_id, group.stage.kind, group.layer.layer_index,
+                                 start, start + group.layer.step_count - 1, tuple(states)))
+    return tuple(frames)
+
+
+def _explicit_source_indices(layers, layout):
+    result = []
+    for group in layers:
+        _, _, lead = layout[group.layer.first_step_index]
+        result.extend(None if index < lead else index - lead for index in range(len(group.motions)))
+    return tuple(result)
 
 
 def build_keepout(saved: SavedReliefSnapshot, points: tuple[tuple[float, float], ...]) -> KeepoutPlaybackSnapshot:
@@ -672,7 +716,7 @@ def build_keepout(saved: SavedReliefSnapshot, points: tuple[tuple[float, float],
     a, b, c, d = inner = tuple(map(F, keepout))
     evaluated = []
     states = []
-    for index, (x, y) in enumerate(keepout_point_domain(points, work)):
+    for index, (x, y) in enumerate(explicit_point_domain(points, work)):
         if a <= x <= c and b <= y <= d:
             states.append(_KEEPOUT_EXCLUDED)
         else:
@@ -682,27 +726,14 @@ def build_keepout(saved: SavedReliefSnapshot, points: tuple[tuple[float, float],
     layout = relief_process.keepout_layer_layout(saved.preview)
     if saved.preview.plan_hash != relief_process.plan_identity(source, saved.preview.stages, saved.steps):
         raise WorkbenchError("PREVIEW_MISMATCH", "保留框真实分层与其冻结摘要不匹配。")
-    checks = len(evaluated) * sum(kind in ("approach", "cut") for layer in layers for kind, _, _ in layer.motions)
+    checks = _explicit_work(layers, len(evaluated))
     if checks > MAX_POINT_TESTS:
         raise WorkbenchError("RELIEF_PLAYBACK_LIMIT", "明确样点与真实切段的工作量超限，请减少样点。")
-    frames = [_MaskedFrame(0, None, None, None, None, None, tuple(states))]
-    references = []
-    rr = radius * radius
-    for group in layers:
-        start = group.layer.first_step_index
-        _, _, lead = layout[start]
-        references.extend((None if index < lead else index - lead) for index in range(len(group.motions)))
-        for index, (kind, start_xyz, end_xyz) in enumerate(group.motions, start):
-            if kind in ("approach", "cut"):
-                for slot, x, y in evaluated:
-                    depth = _covered_depth(kind, start_xyz, end_xyz, x, y, rr)
-                    if depth is not None:
-                        states[slot] = states[slot].after_contact(depth, index)
-        frames.append(_MaskedFrame(len(frames), group.stage.stage_id, group.stage.kind, group.layer.layer_index,
-                                   start, start + group.layer.step_count - 1, tuple(states)))
+    frames = _explicit_frames(layers, states, evaluated, radius, _MaskedFrame)
+    references = _explicit_source_indices(layers, layout)
     checksum = _masked_state_digest(frames)
     digest = cam.canonical_digest({"schema": SCHEMA, "scope": KEEP_OUT_SCOPE, "domain": KEEP_OUT_DOMAIN,
                                    "source_plan_hash": saved.plan_hash, "keepout_work_mm": keepout,
                                    "points_work_mm": points, "frames": [frame.report() for frame in frames],
                                    "source_s19_indices": references, "sample_state_sha256": checksum})
-    return KeepoutPlaybackSnapshot(digest, saved, points, keepout, tuple(frames), tuple(references), checksum, checks)
+    return KeepoutPlaybackSnapshot(digest, saved, points, keepout, frames, references, checksum, checks)
