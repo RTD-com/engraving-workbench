@@ -11,6 +11,7 @@ from .engraving_recipe import _REGION_SOURCE_KEYS
 from .geometry import Line, number
 from .machining_setup import OFFLINE_TRIAL_SOURCE
 from .pocket_convex_island import MODE as CONVEX_LINEAR_ISLAND
+from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
 from .pocket_rectangular_island import MODE, PAIR_MODE
 from .relief_finishing_panel import _FormVisibility, _text
 from .toolpath_model import Motion
@@ -25,7 +26,8 @@ _MISSING = {
 
 
 def open_recipe_panel(window, context, caption, *, mode):
-    names = {MODE: "矩形岛", PAIR_MODE: "双矩形岛", CONVEX_LINEAR_ISLAND: "凸直边岛"}
+    names = {MODE: "矩形岛", PAIR_MODE: "双矩形岛",
+             CONVEX_LINEAR_ISLAND: "凸直边岛", ORTHOGONAL_L_ISLAND: "正交 L 岛"}
     name = names[mode]
     commands = window.commands
     guard = {key: context[key] for key in ("document_id", "expected_revision")}
@@ -48,8 +50,10 @@ def open_recipe_panel(window, context, caption, *, mode):
         layout.addLayout(form)
         tabs.addTab(recipe_page, "配方与分层刀路")
     layout.insertWidget(0, _text(_PREFIX + "Targets", caption))
-    limits = ("沿原斜边作保守方形外扩，可能留余料，不保证完整覆盖或清料。"
-              if mode == CONVEX_LINEAR_ISLAND else "方角避让会留余料，不保证完整清料。")
+    limits = {
+        CONVEX_LINEAR_ISLAND: "沿原斜边作保守方形外扩，可能留余料，不保证完整覆盖或清料。",
+        ORTHOGONAL_L_ISLAND: "外框按刀具内缩，岛的两条原臂分别作保守方形外扩，可能留余料，不保证完整覆盖。",
+    }.get(mode, "方角避让会留余料，不保证完整清料。")
     layout.insertWidget(1, _text(_PREFIX + "Scope", "仅离线预览，未验证可加工。" + limits +
                                  "单位 mm，平底刀，图纸与工件 XY 同向，毛坯顶面 Z=0。进给和转速未知。"))
     fields = {}
@@ -252,6 +256,8 @@ def open_recipe_panel(window, context, caption, *, mode):
             )
             if generation != expected or not active():
                 return
+            if mode == ORTHOGONAL_L_ISLAND and report.get("concavity_scan_verified") is not True:
+                raise WorkbenchError("INVALID_TOOLPATH", "未证实有离线切线进入原凹角。")
             groups = {}
             ox, oy = operation.frame.origin
             for step in operation.steps:
@@ -271,8 +277,9 @@ def open_recipe_panel(window, context, caption, *, mode):
                     layer.addItem(f"第 {i} 层 · Z {z:g} mm")
                 layer.setCurrentIndex(0)
             layer.setEnabled(True)
+            witness = "本次有切线进入原凹角，不代表完整覆盖。" if mode == ORTHOGONAL_L_ISLAND else ""
             status.setText(f"已离线试算 {len(layers)} 层、{report['step_count']} 个动作。"
-                           "画布只显示所选层的切线，不显示虚拟连接。")
+                           "画布只显示所选层的切线，不显示虚拟连接。" + witness)
             show_layer(0)
             if probes is not None and generation == expected and active():
                 probes.set_preview(recipe, recipe_hash, report)

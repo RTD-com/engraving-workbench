@@ -158,7 +158,15 @@ CLI/桌面没有新增绘制或保存入口。Commands 与已注册 MCP 共用�
 
 - 在 Commands/MCP 用 `inspect_engraving_region` 核对明确的一对 ID，得到候选和原 `region_hash`。按原草案摘要、工程修订和相同 ID，再用 `inspect_engraving_region_recipe` 明确选此模式并填平底刀、工件/毛坯、总深／层深、步距、虚拟安全 Z 与来源。没有默认值；未知进给和转速只作记录、不进入动作。另用原区域/配方摘要调用 `preview_engraving_region_toolpath`，后续页继续校验 `model_hash`。
 - 用原 L 形的两条正交矩形臂精确拼出原岛，逐臂以刀具半径加几何余量的方形外扩，再从每行扣除真实补偿并集。不是凸包或外接矩形避让。要求外框四侧补偿通道为正，原缺角的两条内边补偿后仍有正空间；安排一条目标扫描行并核实实际有限切段确实进入原缺角。整条切段都必须在精确与实际工件坐标、回映图纸中离原外框和原岛有限边严格大于刀具半径、保持声明的最大行距。不足通道、相切或结果失精时不返回第一部分刀路。段、行、层之间仍仅有声明的虚拟安全 Z 连接。
-- 返回 `verification: "analytic_2d_orthogonal_l_island_square_buffer_union"`、`keepout_buffer: "orthogonal_l_rectangle_union_square_buffer"`。 `concavity_scan_verified: true` 只表示至少一条该模型的实际切段在工件与回映图纸均进入原缺角，`coverage_verified: false`、`residual_material_possible: true`，不是剩余面积、连续全覆盖、设备可加载或可实切的结论。桌面仅显示该形状是候选，没有此模式的桌面试算、样点或两道并列。不保存，不改工程或生成 ENG/NC，不接设备。原版、仿真与实物留本地。
+- 返回 `verification: "analytic_2d_orthogonal_l_island_square_buffer_union"`、`keepout_buffer: "orthogonal_l_rectangle_union_square_buffer"`。 `concavity_scan_verified: true` 只表示至少一条该模型的实际切段在工件与回映图纸均进入原缺角，`coverage_verified: false`、`residual_material_possible: true`，不是剩余面积、连续全覆盖、设备可加载或可实切的结论。桌面也可独立试算，见下节。此模式没有样点或两道并列入口。不保存，不改工程或生成 ENG/NC，不接设备。原版、仿真与实物留本地。
+
+#### 桌面填写正交 L 岛离线配方
+
+在「加工 → 区域边界复核…」主动选原矩形外框和一个符合范围的原生正交 L 岛，点「核对边界」。只有当前区域核实为该原形，才出现「正交 L 岛离线配方…」。窗口锁定这两个真实 ID、当前工程修订和原草案/区域摘要；不从画布选区补对象，不用比较刀径替填配方刀径，不在圆岛、开口或多岛上开放此模式。
+
+- 从空栏位明确填写毫米毛坯、平底刀、图纸原点和总深／层深、步距、虚拟安全 Z；勾选「本次输入仅为离线试算值」，先核对配方，再另点「试算并显示刀路」。进给与主轴未知，不猜、不替填。
+- 桌面与 Commands/MCP 使用同一冻结试算。成功结果显示是否有实际切线进入原凹角；该证据不是完整覆盖。外框按刀具内缩、两条原臂各做保守方形外扩，可能留料。画布只显示所选层的实际切线，不画虚拟连接或刀具包络，不改取景，切层不重算。通道太窄、缺少切线证据或版本已变时，没有旧线或部分路径可看。
+- 改参数（含改回）、换图和选区、切命令、关闭、隐藏或最小化后须重新核对。无保存、导出、ENG/NC、样点、两道并列或设备动作；不证明完整清料或能实切。正式 Windows 原生、原版、仿真及实物留本地。
 
 ### 两个矩形保留岛的保守扫描
 
