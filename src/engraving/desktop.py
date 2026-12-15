@@ -24,8 +24,8 @@ from .rounded_board_panel import (
     open_rounded_board_preview,
 )
 from .capsule_contour_panel import (
-    MENU_TITLE as CAPSULE_CONTOUR_TITLE, SAVED_MENU_TITLE as SAVED_CAPSULE_CONTOUR_TITLE,
-    open_capsule_contour_preview, open_saved_capsule_contour_plan,
+    MENU_TITLE as CAPSULE_CONTOUR_TITLE, RECTANGLE_MENU_TITLE, SAVED_MENU_TITLE as SAVED_CAPSULE_CONTOUR_TITLE,
+    open_capsule_contour_preview, open_rectangle_contour_preview, open_saved_capsule_contour_plan,
 )
 from .capsule_preview_panel import LAYER_MENU_TITLE, MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
 from .commands import Commands
@@ -304,6 +304,7 @@ class WorkbenchWindow(QMainWindow):
         cam_menu = self.menuBar().addMenu("加工")
         self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
         self._action(cam_menu, CAPSULE_CONTOUR_TITLE, lambda: open_capsule_contour_preview(self))
+        self._action(cam_menu, RECTANGLE_MENU_TITLE, lambda: open_rectangle_contour_preview(self))
         self._action(cam_menu, SAVED_CAPSULE_CONTOUR_TITLE, lambda: open_saved_capsule_contour_plan(self))
         self._action(cam_menu, ENGRAVING_REGION_REVIEW_TITLE, lambda: open_engraving_region_review(self))
         self._action(cam_menu, ENGRAVING_RECIPE_PAIR_TITLE, lambda: open_engraving_recipe_pair(self))

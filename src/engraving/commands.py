@@ -3428,6 +3428,15 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         self._guard_design_toolpath_page(offset, limit, model_hash)
+        snapshot = self._rectangle_contour_toolpath_snapshot(edges, spec, setup, intent, document_id, expected_revision)
+        page = self._page_rectangle_contour_toolpath(snapshot, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "四件矩形分页期间原工程已变化，不输出旧页。")
+        return page
+
+    def _rectangle_contour_toolpath_snapshot(self, edges, spec, setup, intent, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
         ordered = toolpath_preview.order_four_contour_edges(edges)
         parameters, declaration = rectangle_contour_toolpath.normalize_configuration(spec, setup, intent)
         ids = [key for key, _ in ordered]
@@ -3447,11 +3456,9 @@ class Commands:
             doc, ids, entities, parameters, declaration, intent, "computed_offline_preview", None,
             binding={"scope": scope, "source_edges": source_edges}, native_steps=steps,
         )
-        report |= evidence | {"scope": scope, "source_edges": source_edges}
-        page = self._page_design_toolpath(operation, report, offset, limit, model_hash)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
-            raise WorkbenchError("STALE_DOCUMENT", "四件矩形分页期间原工程已变化，不输出旧页。")
-        return page | {"cut_sources": [row for row in cuts if offset <= row["action_index"] < offset + limit]}
+            raise WorkbenchError("STALE_DOCUMENT", "四件矩形预览期间原工程已变化，不输出旧页。")
+        return operation, report | evidence | {"scope": scope, "source_edges": source_edges}, cuts
 
     def _capsule_contour_toolpath_snapshot(self, edges, spec, setup, intent, document_id, expected_revision):
         doc = self._write_guard(document_id, expected_revision)
@@ -3480,10 +3487,13 @@ class Commands:
         return operation, report | evidence | {"scope": capsule_contour_toolpath.SCOPE, "source_edges": source_edges}, cuts
 
     @staticmethod
-    def _page_capsule_contour_toolpath(snapshot, offset, limit, model_hash):
+    def _page_split_contour_toolpath(snapshot, offset, limit, model_hash):
         operation, report, cuts = snapshot
         result = Commands._page_design_toolpath(operation, report, offset, limit, model_hash)
         return result | {"cut_sources": [row for row in cuts if offset <= row["action_index"] < offset + limit]}
+
+    _page_capsule_contour_toolpath = _page_split_contour_toolpath
+    _page_rectangle_contour_toolpath = _page_split_contour_toolpath
 
     @staticmethod
     def _capsule_plan_metadata(doc, plan, *, changed=None):

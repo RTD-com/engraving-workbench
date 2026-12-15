@@ -1,4 +1,4 @@
-"""Explicit human review of the unchanged four-original-edge S17 preview."""
+"""Shared four-original-edge S17 review, with capsule-only project archive."""
 
 from html import escape
 
@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from . import cam, capsule_contour_plan, capsule_contour_toolpath
+from . import cam, capsule_contour_plan, capsule_contour_toolpath, rectangle_contour_toolpath, toolpath_model
 from .capsule_contour_probe_panel import CapsuleContourProbePanel
 from .document import WorkbenchError
 from .engraving_region_panel import _chosen, _id_text, _picker
@@ -21,6 +21,8 @@ MENU_TITLE = "四件长圆刀路预览…"
 SAVED_MENU_TITLE = "查看四件长圆离线方案…"
 SAVED_DIALOG_TITLE = "四件长圆离线方案（工程记录）"
 DIALOG_TITLE = "四件长圆刀路预览（只读）"
+RECTANGLE_MENU_TITLE = "四线矩形刀路预览…"
+RECTANGLE_DIALOG_TITLE = "四线矩形刀路预览（只读）"
 _PREFIX = "capsuleContour"
 _MOTIONS = {"approach": "垂直进入", "cut": "刀心切段", "retract": "垂直退出"}
 
@@ -45,13 +47,13 @@ def _combo(key, hint, entries=(), *, prefix=_PREFIX):
 
 
 class _Setup:
-    def __init__(self, form):
+    def __init__(self, form, *, prefix):
         self.fields = {}
 
         def row(title, entries):
             layout = QHBoxLayout()
             for key, caption in entries:
-                field = _named(QLineEdit, key)
+                field = _named(QLineEdit, key, prefix=prefix)
                 field.setAccessibleName(caption)
                 field.setPlaceholderText(caption)
                 self.fields[key] = field
@@ -64,8 +66,8 @@ class _Setup:
         row("毛坯与刀具（mm）", (("Thickness", "料厚"), ("Diameter", "平底刀直径")))
         row("分层（mm）", (("Depth", "总深"), ("Stepdown", "每层上限"), ("SafeZ", "虚拟安全 Z")))
         self.sources = _combo("Sources", "请选择全部所填参数的来源",
-                              [(label, code) for code, label in SOURCE_LABELS.items()])
-        self.axes = _named(QCheckBox, "Axes", "确认平底刀、XY 同向、毛坯顶面为工件 Z=0")
+                              [(label, code) for code, label in SOURCE_LABELS.items()], prefix=prefix)
+        self.axes = _named(QCheckBox, "Axes", "确认平底刀、XY 同向、毛坯顶面为工件 Z=0", prefix=prefix)
         form.addRow("统一声明本次参数来源", self.sources)
         form.addRow(self.axes)
 
@@ -119,14 +121,22 @@ def _drawable(row, origin):
 def _source_text(source):
     if source is None:
         return "—（非切段）"
-    direction = "反向" if source["reverse"] else "原向"
-    return f"第 {source['edge_index'] + 1} 件 · {_id_text(source['entity_id'])} · {direction}"
+
+    def item(index, key, reverse):
+        direction = "反向" if reverse else "原向"
+        return f"第 {index + 1} 件 · {_id_text(key)} · {direction}"
+
+    if "source_kind" in source:
+        items = (item(*row) for row in zip(source["edge_indices"], source["entity_ids"], source["reversals"], strict=True))
+        return "\n".join(items)
+    return item(source["edge_index"], source["entity_id"], source["reverse"])
 
 
 def _row_label(row):
     if row["type"] == "arc":
         direction = "顺时针" if row["sweep_deg"] < 0 else "逆时针"
-        return f"真半圆 {row['sweep_deg']:+g}° · {direction}"
+        arc = "外补偿真四分之一圆弧" if abs(row["sweep_deg"]) == 90 else "真半圆"
+        return f"{arc} {row['sweep_deg']:+g}° · {direction}"
     return "直线" if row["motion"] == "cut" else _MOTIONS[row["motion"]]
 
 
@@ -142,10 +152,10 @@ def _detail(row, source):
 class _ContourReview(QWidget):
     """Project one frozen source into the original directed action and canvas view."""
 
-    def __init__(self, window, dialog, active, page_reader, status, *, prefix):
+    def __init__(self, window, dialog, active, page_reader, status, *, prefix, rectangle=False):
         super().__init__()
         self.window, self.dialog, self.active = window, dialog, active
-        self.page_reader, self.status = page_reader, status
+        self.page_reader, self.status, self.rectangle = page_reader, status, rectangle
         self.epoch = 0
         self.snapshot = self.page = self.digest = None
         contents = QVBoxLayout(self)
@@ -157,7 +167,12 @@ class _ContourReview(QWidget):
         self.rows.setColumnCount(3)
         self.rows.setHorizontalHeaderLabels(("动作索引", "类型和方向", "原切段来源"))
         self.rows.verticalHeader().hide()
-        self.rows.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        header = self.rows.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        if rectangle:
+            for column, width in ((0, 68), (1, 176)):
+                header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+                header.resizeSection(column, width)
         self.rows.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.rows.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.rows.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -181,7 +196,7 @@ class _ContourReview(QWidget):
         if not isValid(self):
             return
         self.epoch += 1
-        self.snapshot = self.digest = None
+        self.snapshot = self.digest = self.stride = None
         self.clear_page()
         with QSignalBlocker(self.layer):
             while self.layer.count() > 1:
@@ -192,15 +207,25 @@ class _ContourReview(QWidget):
         self.summary.setToolTip("")
 
     def install(self, snapshot, operation, report, digest, *, saved=False):
-        if not operation.steps or len(operation.steps) % 6:
-            raise WorkbenchError("PREVIEW_MISMATCH", "四件长圆的真实深度层动作不完整，不显示部分结果。")
+        outside = report["parameters"]["compensation"] == "outside"
+        stride = 10 if self.rectangle and outside else 6
+        if not operation.steps or len(operation.steps) % stride:
+            shape = "四线矩形" if self.rectangle else "四件长圆"
+            raise WorkbenchError("PREVIEW_MISMATCH", f"{shape}的真实深度层动作不完整，不显示部分结果。")
+        if self.rectangle:
+            _check_rectangle_layers(operation, report, snapshot[2], stride)
         self.clear()
-        self.snapshot, self.digest = snapshot, digest
+        self.snapshot, self.digest, self.stride = snapshot, digest, stride
         direction = "顺时针" if report["winding"] == "clockwise" else "逆时针"
-        side = "向内" if report["parameters"]["compensation"] == "inside" else "向外"
+        side = "向外" if outside else "向内"
         depth = "到声明料底" if report["intent"] == "through_cut" else "普通轮廓"
-        lines = [f"{side} · {direction} · {depth} · 刀心端弧半径 {report['centerline_radius_mm']} mm",
-                 f"{report['step_count']} 个实际动作 · 请选择深度层查看两真弧与两直线。"]
+        if self.rectangle:
+            geometry = "四条真实平移线 + 四个真四分之一圆弧" if outside else "四条真实内移线按交点转角"
+            lines = [f"{side} · {direction} · {depth} · {geometry}",
+                     f"{report['step_count']} 个实际动作 · 请选择深度层 · 矩形只读试算，不存方案。"]
+        else:
+            lines = [f"{side} · {direction} · {depth} · 刀心端弧半径 {report['centerline_radius_mm']} mm",
+                     f"{report['step_count']} 个实际动作 · 请选择深度层查看两真弧与两直线。"]
         if saved:
             lines += ["按已存原声明本次重算，非历史刀路。", f"复算摘要：{digest}"]
         else:
@@ -208,7 +233,7 @@ class _ContourReview(QWidget):
         self.summary.setText("\n".join(lines))
         self.summary.setToolTip(digest)
         with QSignalBlocker(self.layer):
-            for i, step in enumerate(operation.steps[::6]):
+            for i, step in enumerate(operation.steps[::stride]):
                 self.layer.addItem(f"第 {i + 1} 层 · Z {step.end[2]} mm", i)
         self.layer.setEnabled(True)
 
@@ -226,7 +251,10 @@ class _ContourReview(QWidget):
         if level is None:
             return
         try:
-            rendered = self.page_reader(frozen, 6*level, 6, self.digest)
+            offset, count = self.stride * level, self.stride
+            rendered = self.page_reader(frozen, offset, count, self.digest)
+            if self.rectangle:
+                _check_rectangle_page(frozen, rendered, offset, count)
         except WorkbenchError as error:
             if isValid(self) and self.epoch == stamp and self.active():
                 self.status.setText(f"{error.code}：{error}")
@@ -245,6 +273,8 @@ class _ContourReview(QWidget):
                     item.setToolTip(f"<qt>{escape(value)}</qt>")
                     self.rows.setItem(i, col, item)
             self.rows.setCurrentCell(-1, -1)
+            if self.rectangle:
+                self.rows.resizeRowsToContents()
         origin = rendered["frame"]["origin_drawing_xy_mm"]
         self.window._set_form_preview(self.dialog, [_drawable(row, origin) for row in rendered["steps"] if row["motion"] == "cut"])
 
@@ -256,6 +286,50 @@ class _ContourReview(QWidget):
             row = self.page["steps"][index]
             source = next((s for s in self.page["cut_sources"] if s["action_index"] == row["index"]), None)
             self.detail.setText(_detail(row, source))
+
+
+def _check_rectangle_layers(operation, report, cuts, stride):
+    """Check review shape and exact ownership; the shared core calculates the geometry."""
+    if any(not isinstance(step, toolpath_model.Motion) for step in operation.steps):
+        raise WorkbenchError("PREVIEW_MISMATCH", "四线矩形预览不接受附加事件。")
+    outside = stride == 10
+    policy = "round_quarter_arc" if outside else "exact_inset_intersection"
+    sweep = -90. if report["winding"] == "clockwise" else 90.
+    source = report["source_edges"]
+    expected = []
+    for offset in range(0, len(operation.steps), stride):
+        rows = operation.steps[offset:offset + stride]
+        enter, *layer, leave = rows
+        if ((enter.motion, leave.motion) != ("approach", "retract")
+                or any(step.path_ref != (offset // stride, 0) or step.path_closed is not True
+                       or step.entity_id != source[0]["entity_id"] for step in rows)
+                or enter.end != leave.start or enter.start != leave.end):
+            raise WorkbenchError("PREVIEW_MISMATCH", "四线矩形的真实进退、原件路径锚点或层边界不符。")
+        for j, motion in enumerate(layer):
+            index = j // 2 if outside else j
+            corner = outside and j % 2 == 1
+            ids = [index, (index + 1) % 4] if corner else [index]
+            if (motion.motion != "cut" or not motion.start[2] == motion.end[2] == enter.end[2]
+                    or (motion.arc is not None) != corner or (corner and motion.arc.sweep != sweep)):
+                raise WorkbenchError("PREVIEW_MISMATCH", "四线矩形的真实直切或有向圆角不符。")
+            expected.append({"action_index": offset + j + 1, "edge_indices": ids,
+                             "source_kind": "rounded_corner" if corner else "parallel_edge",
+                             "entity_ids": [source[i]["entity_id"] for i in ids],
+                             "reversals": [source[i]["reverse"] for i in ids]})
+    if report["corner_policy"] != policy or cuts != expected:
+        raise WorkbenchError("PREVIEW_MISMATCH", "四线矩形的角策略或切段原件不符。")
+
+
+def _check_rectangle_page(snapshot, page, offset, count):
+    operation, report, labels = snapshot
+    end = offset + count
+    expected = report | {
+        "offset": offset, "next_offset": end if end < len(operation.steps) else None,
+        "steps": [{"index": i, **row.as_dict()} for i, row in enumerate(operation.steps[offset:end], offset)],
+        "cut_sources": [row for row in labels if offset <= row["action_index"] < end],
+    }
+    if page != expected:
+        raise WorkbenchError("PREVIEW_MISMATCH", "四线矩形层页与现有冻结刀路或原件来源不符。")
 
 
 def _shown(window, dialog):
@@ -354,20 +428,34 @@ class _PlanChange:
 
 
 def open_capsule_contour_preview(window):
-    widgets = window._command_form(DIALOG_TITLE)
+    return _open_split_contour_preview(window, rectangle=False)
+
+
+def open_rectangle_contour_preview(window):
+    return _open_split_contour_preview(window, rectangle=True)
+
+
+def _open_split_contour_preview(window, *, rectangle):
+    prefix = "rectangleContour" if rectangle else _PREFIX
+    scope = rectangle_contour_toolpath.SCOPE if rectangle else capsule_contour_toolpath.SCOPE
+    widgets = window._command_form(RECTANGLE_DIALOG_TITLE if rectangle else DIALOG_TITLE)
     if widgets is None:
         return
     dialog, layout, _ = widgets
-    dialog.setObjectName(_PREFIX + "Dialog")
+    dialog.setObjectName(prefix + "Dialog")
     dialog.resize(1040, 615)
     commands = window.commands
     guard = commands.guard()
     inventory = commands.list_entities(**guard, limit=100)
-    source_entries = [entry for entry in inventory["entities"] if entry["type"] in ("LINE", "ARC")]
-    heading = ("按闭环顺序逐一指定四个原件及方向。第 1 件的定向起端对应预览起点；不从选区取值，不拼接原图。")
+    kinds = ("LINE",) if rectangle else ("LINE", "ARC")
+    source_entries = [entry for entry in inventory["entities"] if entry["type"] in kinds]
+    heading = "按闭环顺序逐一指定四个原件及方向。第 1 件的定向起端对应预览起点；不从选区取值，不拼接原图。"
+    if rectangle:
+        heading += "仅接受四条原生轴向直线围成的矩形。"
     if inventory["next_offset"] is not None:
-        heading += "列表只取当前图纸前 100 件中的直线和圆弧，可贴完整 ID。"
-    layout.addWidget(_text(_PREFIX + "Scope", heading))
+        kind_text = "直线" if rectangle else "直线和圆弧"
+        heading += f"列表只取当前图纸前 100 件中的{kind_text}，可贴完整 ID。"
+    layout.addWidget(_text(prefix + "Scope", heading))
     panes = QSplitter()
     layout.addWidget(panes, 1)
     form_widget = QWidget()
@@ -378,9 +466,9 @@ def open_capsule_contour_preview(window):
     panes.addWidget(scroller)
     picks, reversals = [], []
     for index in range(1, 5):
-        picker = _picker(f"Edge{index}", source_entries, prefix=_PREFIX)
+        picker = _picker(f"Edge{index}", source_entries, prefix=prefix)
         picker.setAccessibleName(f"第 {index} 件原实体")
-        reverse = _combo(f"Reverse{index}", "请选择方向", (("沿原方向", False), ("反向", True)))
+        reverse = _combo(f"Reverse{index}", "请选择方向", (("沿原方向", False), ("反向", True)), prefix=prefix)
         reverse.setAccessibleName(f"第 {index} 件方向")
         row = QHBoxLayout()
         row.addWidget(picker, 1)
@@ -388,12 +476,12 @@ def open_capsule_contour_preview(window):
         form.addRow(f"第 {index} 件", row)
         picks.append(picker)
         reversals.append(reverse)
-    compensation = _combo("Compensation", "请选择", (("向内补偿", "inside"), ("向外补偿", "outside")))
-    intent = _combo("Intent", "请选择", (("普通闭环轮廓", "profile"), ("到声明料底", "through_cut")))
+    compensation = _combo("Compensation", "请选择", (("向内补偿", "inside"), ("向外补偿", "outside")), prefix=prefix)
+    intent = _combo("Intent", "请选择", (("普通闭环轮廓", "profile"), ("到声明料底", "through_cut")), prefix=prefix)
     for title, control in (("补偿方式", compensation), ("工艺意图", intent)):
         form.addRow(title, control)
         form.labelForField(control).setBuddy(control)
-    fields = _Setup(form)
+    fields = _Setup(form, prefix=prefix)
 
     def bound_form():
         return isValid(dialog) and isValid(window) and window._form_is_current(dialog) and commands.guard() == guard
@@ -401,29 +489,35 @@ def open_capsule_contour_preview(window):
     def active():
         return _shown(window, dialog) and bound_form()
 
-    status = _text(_PREFIX + "Status")
-    review = _ContourReview(window, dialog, active, lambda *args: commands._page_capsule_contour_toolpath(*args),
-                            status, prefix=_PREFIX)
+    status = _text(prefix + "Status")
+
+    def page_reader(*args):
+        method = commands._page_rectangle_contour_toolpath if rectangle else commands._page_capsule_contour_toolpath
+        return method(*args)
+
+    review = _ContourReview(window, dialog, active, page_reader, status, prefix=prefix, rectangle=rectangle)
     panes.addWidget(review)
     panes.setSizes([535, 440])
     layout.addWidget(status)
-    layout.addWidget(_text(_PREFIX + "Limits", "仅核工件边界内的刀心，不验证完整刀具占料、夹持、进给或设备；预览不改图或导出。"))
-    plan_status = _text(_PREFIX + "PlanStatus")
-    layout.addWidget(plan_status)
-    archive = QHBoxLayout()
-    name = _named(QLineEdit, "PlanName")
-    name.setMaxLength(capsule_contour_plan.NAME_LIMIT)
-    name.setPlaceholderText("手填离线方案名称（不是文件名）")
-    name.setAccessibleName("离线方案名称")
-    stage = _button("PlanPrepare", "准备在工程内存存入方案")
-    archive.addWidget(name, 1)
-    archive.addWidget(stage)
-    change = _PlanChange(_PREFIX + "Plan", active, lambda: _shown(window, dialog), commands, archive, lambda: sync(), plan_status)
-    layout.addLayout(archive)
+    layout.addWidget(_text(prefix + "Limits", "仅核工件边界内的刀心，不验证完整刀具占料、夹持、进给或设备；预览不改图或导出。"))
+    change = None
+    if not rectangle:
+        plan_status = _text(prefix + "PlanStatus")
+        layout.addWidget(plan_status)
+        archive = QHBoxLayout()
+        name = _named(QLineEdit, "PlanName", prefix=prefix)
+        name.setMaxLength(capsule_contour_plan.NAME_LIMIT)
+        name.setPlaceholderText("手填离线方案名称（不是文件名）")
+        name.setAccessibleName("离线方案名称")
+        stage = _button("PlanPrepare", "准备在工程内存存入方案", prefix=prefix)
+        archive.addWidget(name, 1)
+        archive.addWidget(stage)
+        change = _PlanChange(prefix + "Plan", active, lambda: _shown(window, dialog), commands, archive, lambda: sync(), plan_status)
+        layout.addLayout(archive)
     buttons = QHBoxLayout()
     buttons.addStretch()
-    prepare = _button("Prepare", "计算只读预览")
-    close = _button("Close", "关闭")
+    prepare = _button("Prepare", "计算只读预览", prefix=prefix)
+    close = _button("Close", "关闭", prefix=prefix)
     buttons.addWidget(prepare)
     buttons.addWidget(close)
     layout.addLayout(buttons)
@@ -437,7 +531,8 @@ def open_capsule_contour_preview(window):
         generation += 1
         trial = None
         review.clear()
-        change.clear()
+        if change is not None:
+            change.clear()
         if isValid(status):
             status.clear()
 
@@ -445,7 +540,8 @@ def open_capsule_contour_preview(window):
         clear()
         if isValid(prepare):
             prepare.setEnabled(False)
-            stage.setEnabled(False)
+            if change is not None:
+                stage.setEnabled(False)
 
     def sync():
         if not isValid(prepare):
@@ -454,11 +550,12 @@ def open_capsule_contour_preview(window):
         ids = [_chosen(pick) for pick in picks]
         distinct = len(set(ids)) == 4
         required = (*reversals, compensation, intent)
-        prepare.setEnabled(current and not busy and not change.busy and change.pending is None and distinct and all(ids)
+        archive_busy = change is not None and (change.busy or change.pending is not None)
+        prepare.setEnabled(current and not busy and not archive_busy and distinct and all(ids)
                            and fields.ready() and all(item.currentData() is not None for item in required))
-        stage.setEnabled(current and not busy and not change.busy and change.pending is None and trial is not None
-                         and bool(name.text()))
-        change.sync()
+        if change is not None:
+            stage.setEnabled(current and not busy and not archive_busy and trial is not None and bool(name.text()))
+            change.sync()
         if len([x for x in ids if x]) != len({x for x in ids if x}) and current:
             status.setText("四件原实体 ID 须各不相同。")
 
@@ -505,13 +602,13 @@ def open_capsule_contour_preview(window):
         sync()
         try:
             spec, setup = fields.values(compensation.currentData())
-            new = commands._capsule_contour_toolpath_snapshot(
-                edges=edges, spec=spec, setup=setup, intent=chosen_intent, **guard,
-            )
+            compute = (commands._rectangle_contour_toolpath_snapshot if rectangle
+                       else commands._capsule_contour_toolpath_snapshot)
+            new = compute(edges=edges, spec=spec, setup=setup, intent=chosen_intent, **guard)
             if generation != stamp or not active():
                 return
             op, report, _ = new
-            expected = {"scope": capsule_contour_toolpath.SCOPE, "document_id": guard["document_id"],
+            expected = {"scope": scope, "document_id": guard["document_id"],
                         "revision": guard["expected_revision"], "source_edges": edges, "intent": chosen_intent,
                         "stock": setup["stock"], "tool": setup["tool"], "frame": setup["frame"],
                         "parameters": cam.parameters(spec), "step_count": len(op.steps),
@@ -519,7 +616,8 @@ def open_capsule_contour_preview(window):
             if any(report.get(key) != value for key, value in expected.items()):
                 raise WorkbenchError("PREVIEW_MISMATCH", "返回的闭环预览不属于当前四件、声明或工程。")
             review.install(new, op, report, report["model_hash"])
-            trial = {"edges": edges, "spec": spec, "setup": setup, "intent": chosen_intent, "model_hash": report["model_hash"]}
+            if change is not None:
+                trial = {"edges": edges, "spec": spec, "setup": setup, "intent": chosen_intent, "model_hash": report["model_hash"]}
         except (WorkbenchError, ValueError) as error:
             if generation == stamp and active():
                 status.setText(f"{error.code}：{error}" if isinstance(error, WorkbenchError) else str(error))
@@ -534,8 +632,9 @@ def open_capsule_contour_preview(window):
     for choice in (*reversals, compensation, intent):
         choice.currentIndexChanged.connect(changed)
     fields.connect(changed)
-    name.textChanged.connect(change.reset)
-    stage.clicked.connect(prepare_archive)
+    if change is not None:
+        name.textChanged.connect(change.reset)
+        stage.clicked.connect(prepare_archive)
     prepare.clicked.connect(run)
     close.clicked.connect(dialog.reject)
     clear()
