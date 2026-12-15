@@ -38,3 +38,12 @@
 3. 原网格仍在且原配方未被改写，但高度采样或基准已变时，先点「重算预览」。同一窗口显示按原工件和原缺角得到的当前候选，尚未更新原工序。另点「确认更新原工序」后才更新来源依赖；关闭、隐藏、最小化、切换命令或改图会清除候选及确认。再次打开可看已更新结果；不自动写盘、不改原工序 ID 或队列位置。
 
 专用存档及桌面入口均不会把 L 工序重新解释为矩形、二维模型、旧浮雕播放或 ENG 来源。需要逐层复核名义样点时，另用 [S22 专用 L 形样点](s22-relief-playback.md#已存-l-形浮雕的明确样点)，它也不证明实际材料已去除或设备可用。
+
+## 明确存入矩形保留框浮雕配方
+
+1. 先经 [S20 矩形保留框](s20-relief-process.md#只读矩形保留框粗精试算)试算同一原生网格、明确闭保留框和粗精阶段。核对后另调 `cam_commit_relief_process_rectangular_keepout(grid_id, spec, keepout_work_mm, document_id, expected_revision, plan_hash, request_id)`。只接受当前约束完全相同的真试算摘要，其他边界、已存读取及 S19 摘要不适用。原创建请求按同一摘要与声明幂等，重复不会新建、重新启用或改变配方；冲突请求整次拒绝。
+2. `cam_list`／`cam_get` 列为 `kind: "relief_process_rectangular_keepout"`，明确列原网格、阶段和 `keepout_work_mm`。只在内存加入原声明、原网格/设置依赖指纹、创建请求和启停状态，保留原列表的 ID、顺序、删除、启停与撤销重做。普通工程保存或另存才写盘，**存在本类型才选 v16**。可同存既有矩形/L 工序、原工程草稿及普通或混合两道已核方案、长圆方案；v1–15 原规则不变。不存旧切线、阶层动作、见证、帧、参考文件或任何机器许可。
+3. 重开后调用 `cam_read_relief_process_rectangular_keepout(operation_id, document_id, expected_revision, offset=0, limit=50, plan_hash=null)`，明确按原配置重新核对并计算完整有序阶段，包含当前真实见证。停用、有误或失效时不给部分页。返回独立范围 `offline_saved_relief_rectangular_keepout_process_preview`；后页用本结果的已存复核摘要，不能用其 `preview_plan_hash`、旧修订或其他工序摘要。改显示名、颜色等不改变已存源指纹；改高度网格数据、原始网格尺寸或坐标基准则可见过期原因，网格缺失不能换用另一网格。
+4. 仅原网格内容变动且原配方仍绑定时，可先调 `cam_refresh_relief_process_rectangular_keepout_preview(operation_id, document_id, expected_revision)`，按旧参数和旧保留框给出候选、`would_change` 和明确的 `refresh_hash`。再经 `cam_refresh_relief_process_rectangular_keepout_commit(operation_id, document_id, expected_revision, refresh_hash)` 才允许重绑原来源；保留 ID、顺序与原创建请求，失败不替换，没有变化不增修订。两条重算命令都不接新框或新阶段；声明失配拒绝，若有意换设置，须另行完整试算和确认新配方。
+
+本项的存入、复核和重算当前通过专用 Commands／MCP；原桌面仅在既有工序列表标识这种类型，不在旧二维／矩形／L 入口误读。S14 二维、既有 S22 播放、S23/ENG 和设备输出不接这个类型。当前离线复核不证明完整覆盖、真实去料、Windows 原生或实机验收。

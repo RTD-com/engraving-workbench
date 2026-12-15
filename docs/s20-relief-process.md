@@ -52,7 +52,7 @@
 
 `preview_relief_process_rectangular_keepout(grid_id, spec, keepout_work_mm, document_id, expected_revision, offset=0, limit=50, plan_hash=null)` 只接 [S19 严格核实的原生高度网格和明确内部矩形保留框](s19-relief-finishing.md#明确内部矩形保留框)。显式粗精阶段、留量及最大名义下切仍使用本页原 `spec` 合同。每启用阶段重用**相同原工件系、同一把刀、相同左右独立扫掠与完整有限 XY 段**；只调整粗层的 Z，精层沿用源的真实变 Z。跨同层两侧、跨扫描行与跨层横移仅在声明虚拟安全平面。晚阶段超料顶、超下切、来源动作失配或超预算，任何一页都不提供。
 
-`scope: "offline_relief_rectangular_keepout_rough_finish_preview"`，另列当前 `source_scope`、`source_plan_hash` 和同一 `boundary_id`；`source_keepout_witness_action_indices` 是 S19 原动作号，不是本报告的分层动作号。本报告的 `steps` 各有实际阶段/层/动作号。续页用本报告自己的 `plan_hash`；证明的是完全由指定设置生成的离线分层，不是实物加工、全域覆盖或机床适用性。可用 Commands／登记 MCP 或下述桌面入口；不会隐式接受原矩形或 L 存档，也不新建工序、输出或连接机器。
+`scope: "offline_relief_rectangular_keepout_rough_finish_preview"`，另列当前 `source_scope`、`source_plan_hash` 和同一 `boundary_id`；`source_keepout_witness_action_indices` 是 S19 原动作号，不是本报告的分层动作号。本报告的 `steps` 各有实际阶段/层/动作号。续页用本报告自己的 `plan_hash`；证明的是完全由指定设置生成的离线分层，不是实物加工、全域覆盖或机床适用性。可用 Commands／登记 MCP 或下述桌面入口；本试算不新建工序、输出或连接机器。如要保留原声明，另行明确调用 [S21 专用确认](s21-saved-relief.md#明确存入矩形保留框浮雕配方)，不能借用矩形或 L 存档。
 
 
 ### 桌面查看保留框粗精层

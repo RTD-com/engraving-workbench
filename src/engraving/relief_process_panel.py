@@ -24,7 +24,7 @@ from .relief_finishing_panel import (
     _settings, _strict_mm, _text, _update_witness_picker,
 )
 from .relief_job import KIND, SavedReliefSnapshot
-from .relief_process import CONNECTION, KEEP_OUT_SCOPE, L_SCOPE, ProcessSnapshot, parameters, plan_identity
+from .relief_process import CONNECTION, KEEP_OUT_SCOPE, L_SCOPE, ProcessSnapshot, keepout_layer_layout, parameters, plan_identity
 
 MENU_TITLE = "浮雕粗精分层预览…"
 DIALOG_TITLE = "浮雕粗精分层预览"
@@ -378,38 +378,7 @@ def _require_keepout_snapshot(commands, snapshot, grid_id, spec, keepout, guard)
     if (tuple(plan.stage for plan in snapshot.stages) != stages
             or snapshot.plan_hash != plan_identity(snapshot.source, snapshot.stages, snapshot.steps)):
         raise WorkbenchError("PREVIEW_MISMATCH", "保留框阶段声明或实际分层动作摘要不一致。")
-    # The only extra row allowed by S20 is a virtual connection at the
-    # start of a layer. Match each actual cut to its unchanged source XY
-    # and original row/span before offering any layer/witness in the form.
-    source = snapshot.source.steps
-    safe = setup["safety_z_mm"]
-    cursor = 0
-    layers = {}
-
-    def xy(action):
-        return (action.motion, action.start_mm[:2], action.end_mm[:2], action.row_index, action.span_index)
-
-    for plan in snapshot.stages:
-        if plan.stage.enabled != bool(plan.layers):
-            raise WorkbenchError("PREVIEW_MISMATCH", "保留框工序启用状态与实际层不符。")
-        for layer_index, layer in enumerate(plan.layers):
-            first, count = layer.first_step_index, layer.step_count
-            lead = count - len(source)
-            if (first != cursor or first + count > len(snapshot.steps) or lead not in (0, 1)
-                    or layer.layer_index != layer_index):
-                raise WorkbenchError("PREVIEW_MISMATCH", "保留框层的真实动作范围或次序不符。")
-            actions = snapshot.steps[first:first + count]
-            if (any(row.stage != plan.stage or row.layer_index != layer_index for row in actions)
-                    or (lead and (actions[0].line.motion != "connect"
-                                  or not actions[0].line.start_mm[2] == actions[0].line.end_mm[2] == safe))
-                    or any(xy(row.line) != xy(native) for row, native in zip(actions[lead:], source, strict=True))):
-                raise WorkbenchError("PREVIEW_MISMATCH", "保留框层与冻结源的工件切段或虚拟横移不符。")
-            layers[first] = (plan, layer, lead)
-            cursor += count
-    if (not layers or cursor != len(snapshot.steps) or any(a.line.end_mm != b.line.start_mm
-            for a, b in zip(snapshot.steps, snapshot.steps[1:]))):
-        raise WorkbenchError("PREVIEW_MISMATCH", "保留框的分层动作不完整，不能显示局部结果。")
-    return layers
+    return keepout_layer_layout(snapshot)
 
 
 def open_relief_process(window):

@@ -50,6 +50,7 @@ from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, 
 from .paired_plaque_panel import MENU_TITLE as PAIRED_PLAQUE_REVIEW_TITLE, open_paired_plaque_review
 from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count
 from .relief_finishing_panel import MENU_TITLE as RELIEF_FINISHING_TITLE, open_relief_finishing
+from .relief_job import KEEP_OUT_KIND as KEEP_OUT_RELIEF_OPERATION_KIND
 from .relief_job import KIND as RELIEF_OPERATION_KIND
 from .relief_job import L_KIND as L_RELIEF_OPERATION_KIND
 from .relief_panel import open_relief_batch, open_relief_crop, open_relief_preview
@@ -1459,7 +1460,8 @@ class WorkbenchWindow(QMainWindow):
             self.status.setText("当前工程没有保存的加工工序。")
             return
         choices = {f"{i}. {row['operation_id'][:8]} · {operation_status_text(row)}"
-                   + (" · L 形浮雕粗精配方" if row["kind"] == L_RELIEF_OPERATION_KIND else ""):
+                   + (f" · {operation_mode_text(row)}" if row["kind"] in (L_RELIEF_OPERATION_KIND,
+                                                                         KEEP_OUT_RELIEF_OPERATION_KIND) else ""):
                    row["operation_id"] for i, row in enumerate(entries, 1)}
         chosen, accepted = QInputDialog.getItem(self, "保存的加工工序", "选择工序", list(choices), editable=False)
         if not accepted or chosen not in choices or serial != self._command_serial or self.commands.guard() != guard:
@@ -1474,6 +1476,10 @@ class WorkbenchWindow(QMainWindow):
             return
         if row["kind"] == L_RELIEF_OPERATION_KIND:
             open_saved_l_relief_process(self, row, guard)
+            return
+        if row["kind"] == KEEP_OUT_RELIEF_OPERATION_KIND:
+            self.status.setText(operation_mode_text(row) + " · " + operation_status_text(row)
+                                + "。当前只可通过专用 Commands／MCP 离线复核，不转为二维刀路。")
             return
         panel = self._make_cam_panel()
         if panel is None:

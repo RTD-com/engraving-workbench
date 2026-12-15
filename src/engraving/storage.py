@@ -19,7 +19,7 @@ from ezdxf.lldxf.const import DXFError, POLYLINE_CLOSED, POLYLINE_GENERATE_LINET
 
 from .document import (
     MAX_PROJECT_METADATA_ROWS, PROJECT_UNITS, CamOperation, Drawing, DrawingGroup, DrawingSource,
-    Entity, LReliefOperation, Layer, ReliefOperation, SavedMixedRecipePairPlan, WorkbenchError, validate_project_metadata,
+    Entity, KeepoutReliefOperation, LReliefOperation, Layer, ReliefOperation, SavedMixedRecipePairPlan, WorkbenchError, validate_project_metadata,
 )
 from . import capsule_contour_plan, engraving_recipe_pair_preset, mixed_recipe_pair_plan
 from .height_grid import read_grid_rows
@@ -594,7 +594,7 @@ def read_project(path: Path) -> Drawing:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
-        if type(version) is not int or not 1 <= version <= 15 or data["units"] != PROJECT_UNITS:
+        if type(version) is not int or not 1 <= version <= 16 or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
         if version < 3 and "cam_operations" in data:
             raise ValueError("保存的加工工序需要工程格式 v3。")
@@ -614,9 +614,9 @@ def read_project(path: Path) -> Drawing:
             has_draft = version == 11 or version >= 12 and "recipe_pair_draft" in data
             fields = (_RECIPE_PAIR_DRAFT_FIELDS if has_draft else _ROLE_FIELDS if version >= 7
                       else _HEIGHT_FIELDS if version == 6 else _METADATA_FIELDS)
-            if version in (13, 15) or version == 14 and "recipe_pair_plan" in data:
+            if version in (13, 15) or version in (14, 16) and "recipe_pair_plan" in data:
                 fields = fields | {"recipe_pair_plan"}
-            if version == 14 or (version == 15 and "capsule_contour_plan" in data):
+            if version == 14 or (version in (15, 16) and "capsule_contour_plan" in data):
                 fields = fields | {"capsule_contour_plan"}
             _require_fields(data, fields)
             if type(data["layers"]) is not list or type(data["entities"]) is not list:
@@ -683,12 +683,16 @@ def read_project(path: Path) -> Drawing:
                 enabled = row["enabled"] if version >= 9 else True
                 dependency = row["dependency_hash"] if version >= 9 else None
                 _validate_cam_state(enabled, dependency)
-                if kind in (relief_job.KIND, relief_job.L_KIND):
+                if kind in (relief_job.KIND, relief_job.L_KIND, relief_job.KEEP_OUT_KIND):
                     is_l = kind == relief_job.L_KIND
+                    is_keepout = kind == relief_job.KEEP_OUT_KIND
                     if is_l and version < 12:
                         raise ValueError("L 形浮雕工序需要工程格式 v12。")
+                    if is_keepout and (version < 16 or not request.strip()):
+                        raise ValueError("矩形保留框工序需要工程格式 v16 和有效创建请求。")
                     fields = common | {"grid_id", "request_hash"}
-                    _require_fields(row, fields | {"corner_cutout_work_mm"} if is_l else fields)
+                    extra = {"corner_cutout_work_mm"} if is_l else {"keepout_work_mm"} if is_keepout else set()
+                    _require_fields(row, fields | extra)
                     relief_job.require_grid_id(row["grid_id"])
                     if not _cam_hash(dependency) or not _cam_hash(row["request_hash"]):
                         raise ValueError("浮雕工序须含有效配置和创建请求摘要。")
@@ -696,12 +700,20 @@ def read_project(path: Path) -> Drawing:
                         settings_json = relief_job.settings_json(row["parameters"])
                         if is_l:
                             corner = relief_job.normalize_l_corner(row["parameters"], row["corner_cutout_work_mm"])
+                        if is_keepout:
+                            if type(row["keepout_work_mm"]) is not list:
+                                raise ValueError("矩形保留框必须是四个工件毫米数值。")
+                            keepout = relief_job.normalize_keepout(row["parameters"], row["keepout_work_mm"])
                     except WorkbenchError as error:
                         raise ValueError(str(error)) from error
                     args = (oid, request, row["plan_hash"], row["source_hash"], row["grid_id"],
                             settings_json, dependency, row["request_hash"], enabled)
-                    operations.append(LReliefOperation(*args, corner_cutout_work_mm=corner)
-                                      if is_l else ReliefOperation(*args))
+                    if is_l:
+                        operations.append(LReliefOperation(*args, corner_cutout_work_mm=corner))
+                    elif is_keepout:
+                        operations.append(KeepoutReliefOperation(*args, keepout_work_mm=keepout))
+                    else:
+                        operations.append(ReliefOperation(*args))
                     continue
                 if kind != relief_job.PLANAR:
                     raise ValueError("未知加工工序类型。")
@@ -745,6 +757,8 @@ def read_project(path: Path) -> Drawing:
         draft = None
         if version == 12 and not any(isinstance(row, LReliefOperation) for row in operations):
             raise ValueError("工程格式 v12 须有至少一道 L 形浮雕工序。")
+        if version == 16 and not any(isinstance(row, KeepoutReliefOperation) for row in operations):
+            raise ValueError("工程格式 v16 须有至少一道矩形保留框浮雕工序。")
         if "recipe_pair_draft" in data:
             try:
                 draft = engraving_recipe_pair_preset.read_project_draft(data["recipe_pair_draft"])
@@ -752,11 +766,12 @@ def read_project(path: Path) -> Drawing:
                 raise ValueError(str(error)) from error
         plan = capsule = None
         try:
-            if version == 15:
+            if version == 15 or (version == 16 and type(data.get("recipe_pair_plan")) is dict
+                                 and "variant" in data["recipe_pair_plan"]):
                 plan = mixed_recipe_pair_plan.read(data["recipe_pair_plan"])
             elif "recipe_pair_plan" in data:
                 plan = engraving_recipe_pair_preset.read_project_plan(data["recipe_pair_plan"])
-            if version == 14 or (version == 15 and "capsule_contour_plan" in data):
+            if version == 14 or (version in (15, 16) and "capsule_contour_plan" in data):
                 capsule = capsule_contour_plan.read(data["capsule_contour_plan"])
         except WorkbenchError as error:
             raise ValueError(str(error)) from error
@@ -936,10 +951,12 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
     has_setup = any(isinstance(row, CamOperation) and row.machining_setup_json is not None for row in drawing.cam_operations)
     has_relief = any(isinstance(row, ReliefOperation) for row in drawing.cam_operations)
     has_l_relief = any(isinstance(row, LReliefOperation) for row in drawing.cam_operations)
+    has_keepout_relief = any(isinstance(row, KeepoutReliefOperation) for row in drawing.cam_operations)
     has_cam_state = any(not operation.enabled or operation.dependency_hash is not None for operation in drawing.cam_operations)
     metadata = (capsule is not None or plan is not None or draft is not None or has_relief or has_cam_state or has_setup or has_roles or has_grids
                 or has_beziers or bool(drawing.groups or drawing.sources))
-    version = (15 if mixed else 14 if capsule is not None else 13 if plan is not None else 12 if has_l_relief else 11 if draft is not None else 10 if has_relief
+    version = (16 if has_keepout_relief else 15 if mixed else 14 if capsule is not None else
+               13 if plan is not None else 12 if has_l_relief else 11 if draft is not None else 10 if has_relief
                else 9 if has_cam_state else 8 if has_setup
                else 7 if has_roles else 6 if has_grids else 5 if has_beziers
                else 4 if metadata else 3 if drawing.cam_operations else 2)
@@ -984,6 +1001,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
                     if isinstance(operation, LReliefOperation):
                         row["corner_cutout_work_mm"] = relief_job.normalize_l_corner(
                             row["parameters"], operation.corner_cutout_work_mm)
+                    elif isinstance(operation, KeepoutReliefOperation):
+                        row["keepout_work_mm"] = relief_job.normalize_keepout(
+                            row["parameters"], operation.keepout_work_mm)
                 except (WorkbenchError, ValueError, TypeError, OverflowError) as error:
                     raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
                 rows.append(row)

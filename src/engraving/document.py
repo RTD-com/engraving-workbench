@@ -80,6 +80,14 @@ class LReliefOperation(ReliefOperation):
     corner_cutout_work_mm: tuple[float, float, float, float] = field(kw_only=True)
 
 
+
+@dataclass(frozen=True, slots=True)
+class KeepoutReliefOperation(ReliefOperation):
+    """Explicit internal keep-out; declarations only, not a saved path or a rectangle/L alias."""
+
+    keepout_work_mm: tuple[float, float, float, float] = field(kw_only=True)
+
+
 type SavedCamOperation = CamOperation | ReliefOperation
 
 

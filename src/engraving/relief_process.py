@@ -197,6 +197,77 @@ def plan_identity(source: ReliefSnapshot, stages: tuple[StagePlan, ...], steps: 
     })
 
 
+def _layer_step(line, stage, index, previous, actual, floor):
+    a, b = line.start_mm, line.end_mm
+    axy, bxy = a[:2], b[:2]
+    prior = drop = None
+    if line.motion == "cut":
+        prior = previous[axy], previous[bxy]
+        current = actual[axy], actual[bxy]
+        drop = _drop(prior, current, stage)
+        if floor is not None:
+            # The S19 lower bound may be rounded down, so this upper
+            # gap remains conservative at the same certified sweep.
+            gap = max(map(Fraction, current)) - Fraction(line.surface_z_bounds_mm[0])
+            line = replace(line, start_mm=(*axy, current[0]), end_mm=(*bxy, current[1]),
+                           residual_upper_mm=relief_finishing._up(gap))
+    elif line.motion == "approach":
+        prior = (previous[bxy],) * 2
+        drop = _drop(prior, (actual[bxy],) * 2, stage)
+        line = replace(line, end_mm=(*bxy, actual[bxy]))
+    elif line.motion == "retract":
+        line = replace(line, start_mm=(*axy, actual[axy]))
+    return ProcessStep(line, stage, index, prior, drop)
+
+
+def keepout_layer_layout(snapshot):
+    """Recheck every frozen keep-out layer against the authentic source, without any XY solve."""
+    source = snapshot.source
+    if source.scope != relief_finishing.KEEP_OUT_SCOPE or not source.steps:
+        raise WorkbenchError("PREVIEW_MISMATCH", "保留框分层需要同一完整原生精加工来源。")
+    if not snapshot.steps or len(snapshot.steps) > MAX_STEPS:
+        raise WorkbenchError("PREVIEW_MISMATCH", "保留框分层动作为空或超限。")
+    first = source.steps[0].start_mm
+    safe = source.parameters["safety_z_mm"]
+    design = {p[:2]: p[2] for line in source.steps if line.motion == "cut" for p in (line.start_mm, line.end_mm)}
+    previous = dict.fromkeys(design, 0.)
+    layers, cursor = {}, 0
+    end_marker = object()
+    for plan in snapshot.stages:
+        stage = plan.stage
+        if stage.enabled != bool(plan.layers):
+            raise WorkbenchError("PREVIEW_MISMATCH", "保留框工序启用状态与实际层不符。")
+        if not stage.enabled:
+            continue
+        targets = _rough_targets(design, stage) if stage.kind == "rough" else design
+        floors = iter(_rough_floors(targets, stage) if stage.kind == "rough" else (None,))
+        for index, layer in enumerate(plan.layers):
+            floor = next(floors, end_marker)
+            end = (snapshot.steps[cursor-1].line.end_mm if cursor else first)
+            lead = int(end != first)
+            count = len(source.steps) + lead
+            if (len(layers) >= MAX_LAYERS or floor is end_marker or cursor + count > len(snapshot.steps)
+                    or layer != Layer(index, floor, cursor, count)):
+                raise WorkbenchError("PREVIEW_MISMATCH", "保留框的实际层、深度或动作范围不符。")
+            if lead:
+                connection = ProcessStep(ReliefStep("connect", end, first, 0), stage, index)
+                if end[2] != safe or first[2] != safe or snapshot.steps[cursor] != connection:
+                    raise WorkbenchError("PREVIEW_MISMATCH", "保留框跨层只能在声明安全平面虚拟连接。")
+            actual = design if floor is None else {xy: max(z, floor) for xy, z in targets.items()}
+            accepted = snapshot.steps[cursor + lead:cursor + count]
+            if any(candidate != _layer_step(line, stage, index, previous, actual, floor)
+                   for candidate, line in zip(accepted, source.steps, strict=True)):
+                raise WorkbenchError("PREVIEW_MISMATCH", "保留框真实分层动作与冻结来源或声明名义 Z 不符。")
+            layers[cursor] = (plan, layer, lead)
+            cursor += count
+            previous = actual
+        if next(floors, end_marker) is not end_marker:
+            raise WorkbenchError("PREVIEW_MISMATCH", "保留框分层缺少声明的最后一层。")
+    if not layers or cursor != len(snapshot.steps):
+        raise WorkbenchError("PREVIEW_MISMATCH", "保留框的分层动作不完整，不能返回局部结果。")
+    return layers
+
+
 def generate(source: ReliefSnapshot, stages: tuple[Stage, ...]) -> ProcessSnapshot:
     """Reuse every certified S19 span; never infer swept stock from other plans."""
     _process_scope(source)
@@ -228,27 +299,7 @@ def generate(source: ReliefSnapshot, stages: tuple[Stage, ...]) -> ProcessSnapsh
                     raise WorkbenchError("RELIEF_PROCESS_CONNECTION", "层间或工序间只能在已声明的虚拟安全 Z 连接。")
                 rows.append(ProcessStep(ReliefStep("connect", last, first, 0), stage, index))
 
-            for line in source.steps:
-                a, b = line.start_mm, line.end_mm
-                axy, bxy = a[:2], b[:2]
-                prior = drop = None
-                if line.motion == "cut":
-                    prior = previous[axy], previous[bxy]
-                    current = actual[axy], actual[bxy]
-                    drop = _drop(prior, current, stage)
-                    if floor is not None:
-                        # The S19 lower bound may be rounded down, so this upper
-                        # gap remains conservative at the same certified sweep.
-                        gap = max(map(Fraction, current)) - Fraction(line.surface_z_bounds_mm[0])
-                        line = replace(line, start_mm=(*axy, current[0]), end_mm=(*bxy, current[1]),
-                                       residual_upper_mm=relief_finishing._up(gap))
-                elif line.motion == "approach":
-                    prior = (previous[bxy],) * 2
-                    drop = _drop(prior, (actual[bxy],) * 2, stage)
-                    line = replace(line, end_mm=(*bxy, actual[bxy]))
-                elif line.motion == "retract":
-                    line = replace(line, start_mm=(*axy, actual[axy]))
-                rows.append(ProcessStep(line, stage, index, prior, drop))
+            rows.extend(_layer_step(line, stage, index, previous, actual, floor) for line in source.steps)
 
             layers.append(Layer(index, floor, start_index, len(rows) - start_index))
             previous = actual

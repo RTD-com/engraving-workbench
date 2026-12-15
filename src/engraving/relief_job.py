@@ -5,17 +5,20 @@ from hashlib import sha256
 import json
 import re
 
-from . import cam, relief_finishing, relief_process
-from .document import LReliefOperation, PROJECT_UNITS
+from . import cam, relief_finishing, relief_keepout, relief_process
+from .document import KeepoutReliefOperation, LReliefOperation, PROJECT_UNITS
 from .height_grid import HeightGrid
 
 KIND = "relief_process"
 L_KIND = "relief_process_l_boundary"
+KEEP_OUT_KIND = "relief_process_rectangular_keepout"
 PLANAR = "planar"
 SAVED_SCOPE = "offline_saved_relief_process_preview"
 L_SAVED_SCOPE = "offline_saved_relief_l_boundary_process_preview"
+KEEP_OUT_SAVED_SCOPE = "offline_saved_relief_rectangular_keepout_process_preview"
 REFRESH_SCOPE = "offline_saved_relief_refresh"
 L_REFRESH_SCOPE = "offline_saved_relief_l_boundary_refresh"
+KEEP_OUT_REFRESH_SCOPE = "offline_saved_relief_rectangular_keepout_refresh"
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,7 +57,13 @@ def normalize_l_corner(settings, corner) -> tuple[float, float, float, float]:
     return tuple(relief_finishing.corner_parameters(settings["setup"], corner))
 
 
+def normalize_keepout(settings, bounds) -> tuple[float, float, float, float]:
+    return tuple(relief_keepout.parameters(settings["setup"], bounds))
+
+
 def kind_of(operation):
+    if isinstance(operation, KeepoutReliefOperation):
+        return KEEP_OUT_KIND
     return L_KIND if isinstance(operation, LReliefOperation) else KIND
 
 
@@ -75,6 +84,11 @@ def dependency_hash(grid_id: str, settings: dict) -> str:
 def l_dependency_hash(grid_id: str, settings: dict, corner: tuple[float, float, float, float]) -> str:
     return cam.canonical_digest({"schema": 1, "kind": L_KIND, "grid_id": grid_id, "parameters": settings,
                                  "corner_cutout_work_mm": corner})
+
+
+def keepout_dependency_hash(grid_id: str, settings: dict, bounds: tuple[float, float, float, float]) -> str:
+    return cam.canonical_digest({"schema": 1, "kind": KEEP_OUT_KIND, "grid_id": grid_id, "parameters": settings,
+                                 "keepout_work_mm": bounds})
 
 
 def saved_plan_identity(operation, preview_plan_hash: str, scope: str) -> str:

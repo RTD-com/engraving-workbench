@@ -796,6 +796,41 @@ def make_server(workspace: Path) -> MCPServer:
                     document_id=document_id, expected_revision=expected_revision, refresh_hash=refresh_hash)
 
     @server.strict_tool
+    def cam_commit_relief_process_rectangular_keepout(
+        grid_id: DraftingId, spec: dict[str, Any], keepout_work_mm: WorkCellBounds,
+        document_id: StrictStr, expected_revision: NonNegativeInt, plan_hash: StrictStr, request_id: StrictStr,
+    ) -> dict[str, Any]:
+        """按当前保留框试算摘要确认，只将原声明加入工程内存，不保存轨迹或写盘。"""
+        return call("cam_commit_relief_process_rectangular_keepout", grid_id=grid_id, spec=spec,
+                    keepout_work_mm=keepout_work_mm, document_id=document_id,
+                    expected_revision=expected_revision, plan_hash=plan_hash, request_id=request_id)
+
+    @server.strict_tool
+    def cam_read_relief_process_rectangular_keepout(
+        operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """独立复算已启用且依赖匹配的矩形保留框工序；不提供设备输出。"""
+        return call("cam_read_relief_process_rectangular_keepout", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_rectangular_keepout_preview(
+        operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按原高度网格、原闭保留框及原阶段重算复核；不自动更新。"""
+        return call("cam_refresh_relief_process_rectangular_keepout_preview", operation_id=operation_id,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_rectangular_keepout_commit(
+        operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt, refresh_hash: StrictStr,
+    ) -> dict[str, Any]:
+        """确认精确匹配的本次保留框重算；只改原工序来源指纹，保持原 ID 与顺序，不写盘。"""
+        return call("cam_refresh_relief_process_rectangular_keepout_commit", operation_id=operation_id,
+                    document_id=document_id, expected_revision=expected_revision, refresh_hash=refresh_hash)
+
+    @server.strict_tool
     def inspect_relief_playback(operation_id: StrictStr, spec: dict[str, Any], document_id: StrictStr,
                                 expected_revision: NonNegativeInt) -> dict[str, Any]:
         """只读计算有效保存浮雕工序的名义圆刀采样点逐层播放，不模拟实物或运行设备。"""
