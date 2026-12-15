@@ -3,7 +3,7 @@
 from decimal import Decimal, InvalidOperation
 
 from PySide6.QtCore import QSignalBlocker
-from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLineEdit, QPushButton
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLineEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget
 from shiboken6 import isValid
 
 from .document import WorkbenchError
@@ -35,6 +35,16 @@ def open_recipe_panel(window, context, caption, *, mode):
     dialog, layout, form = widgets
     dialog.setObjectName(_PREFIX + "Dialog")
     dialog.resize(610, 530)
+    tabs = None
+    if mode == PAIR_MODE:
+        outer_layout = layout
+        outer_layout.removeItem(form)
+        tabs = QTabWidget(objectName="rectangularIslandProbeTabs")
+        outer_layout.addWidget(tabs, 1)
+        recipe_page = QWidget(tabs)
+        layout = QVBoxLayout(recipe_page)
+        layout.addLayout(form)
+        tabs.addTab(recipe_page, "配方与分层刀路")
     layout.insertWidget(0, _text(_PREFIX + "Targets", caption))
     layout.insertWidget(1, _text(_PREFIX + "Scope",
                                  "仅离线预览，未验证可加工。方角避让会留余料，不保证完整清料。"
@@ -68,16 +78,24 @@ def open_recipe_panel(window, context, caption, *, mode):
     buttons = QHBoxLayout()
     buttons.addStretch()
 
-    def button(name, label):
-        item = QPushButton(label, objectName=_PREFIX + name)
+    def button(name, label, row=buttons, *, prefix=_PREFIX):
+        item = QPushButton(label, objectName=prefix + name)
         item.setAutoDefault(False)
         item.setDefault(False)
-        buttons.addWidget(item)
+        row.addWidget(item)
         return item
 
     inspect = button("Inspect", "核对配方")
     preview = button("Preview", "试算并显示刀路")
-    close = button("Close", "关闭")
+    if tabs is None:
+        close = button("Close", "关闭")
+    else:
+        probe_button = button("Toggle", "样点复核…", prefix="rectangularIslandProbe")
+        probe_button.setEnabled(False)
+        footer = QHBoxLayout()
+        footer.addStretch()
+        close = button("Close", "关闭", footer)
+        outer_layout.addLayout(footer)
     preview.setEnabled(False)
     layout.addLayout(buttons)
     generation = 0
@@ -90,6 +108,21 @@ def open_recipe_panel(window, context, caption, *, mode):
                 and commands.guard() == guard and dialog.isVisible() and window.isVisible()
                 and not dialog.isMinimized() and not window.isMinimized())
 
+    probes = None
+    if tabs is not None:
+        from .rectangular_island_probe_panel import RectangularIslandProbePanel
+
+        probes = RectangularIslandProbePanel(commands, context, active, tabs)
+        tabs.addTab(probes, "样点复核")
+        tabs.setTabEnabled(1, False)
+        tabs.currentChanged.connect(lambda _: probes.view_changed())
+
+        def open_probes():
+            if not running and active() and probes.has_preview:
+                tabs.setCurrentIndex(1)
+
+        probe_button.clicked.connect(open_probes)
+
     def clear_overlay():
         if isValid(window) and window._operation_form is dialog:
             window.canvas.set_preview()
@@ -97,6 +130,11 @@ def open_recipe_panel(window, context, caption, *, mode):
     def clear_layer():
         nonlocal layers
         layers = ()
+        if probes is not None:
+            probes.clear_preview()
+            if isValid(tabs):
+                tabs.setTabEnabled(1, False)
+                probe_button.setEnabled(False)
         if isValid(layer):
             with QSignalBlocker(layer):
                 layer.clear()
@@ -155,6 +193,11 @@ def open_recipe_panel(window, context, caption, *, mode):
         ok = active() and not running
         inspect.setEnabled(ok)
         preview.setEnabled(ok and prepared is not None)
+        if probes is not None:
+            eligible = ok and probes.has_preview
+            tabs.setTabEnabled(1, eligible)
+            probe_button.setEnabled(eligible)
+            probes.sync()
 
     def check_recipe():
         nonlocal prepared, running
@@ -228,6 +271,8 @@ def open_recipe_panel(window, context, caption, *, mode):
             status.setText(f"已离线试算 {len(layers)} 层、{report['step_count']} 个动作。"
                            "画布只显示所选层的切线，不显示虚拟连接。")
             show_layer(0)
+            if probes is not None and generation == expected and active():
+                probes.set_preview(recipe, recipe_hash, report)
         except WorkbenchError as error:
             if generation == expected and active():
                 prepared = None
