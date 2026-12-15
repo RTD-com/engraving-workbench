@@ -90,6 +90,10 @@ class EngravingPairRectangleInput(BaseModel):
     recipe_hash: StrictStr
 
 
+class EngravingPairOrthogonalLInput(EngravingPairRectangleInput):
+    kind: Literal["orthogonal_l_island_pocket"]
+
+
 class EngravingPairTwoRectanglesInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal["two_rectangular_islands_pocket"]
@@ -101,7 +105,7 @@ class EngravingPairTwoRectanglesInput(BaseModel):
 
 
 type EngravingPairOperationInput = Annotated[
-    EngravingPairOnLineInput | EngravingPairRectangleInput | EngravingPairTwoRectanglesInput,
+    EngravingPairOnLineInput | EngravingPairRectangleInput | EngravingPairTwoRectanglesInput | EngravingPairOrthogonalLInput,
     Field(discriminator="kind"),
 ]
 
@@ -1718,7 +1722,7 @@ def make_server(workspace: Path) -> MCPServer:
         operation_index: Annotated[StrictInt, Field(ge=0, le=1)] = 0, offset: NonNegativeInt = 0,
         limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50, batch_hash: StrictStr | None = None,
     ) -> dict[str, Any]:
-        """同一图纸上复核一道沿线与一道单矩形岛或双矩形岛离线配方；没有跨工序动作、保存或导出。"""
+        """同一图纸上复核一道沿线与一道单矩形岛、双矩形岛或单正交 L 岛离线配方；没有跨工序动作、保存或导出。"""
         return call("preview_engraving_recipe_pair",
                     assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
                     operations=[row.model_dump(exclude_unset=True) for row in operations],

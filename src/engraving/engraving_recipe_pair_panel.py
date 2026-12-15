@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from .document import WorkbenchError
+from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
 from .pocket_rectangular_island import MODE, PAIR_MODE
 from .relief_finishing_panel import _FormVisibility, _text
 
@@ -19,7 +20,7 @@ _PREFIX = "engravingRecipePair"
 PAGE_SIZE = 24
 MAX_INPUT_BYTES = 256 * 1024
 _INPUT_FIELDS = ("assignments", "draft_hash", "operations", "document_id", "expected_revision")
-_NAMES = {"on_line": "沿线", MODE: "矩形岛清料", PAIR_MODE: "双矩形岛清料"}
+_NAMES = {"on_line": "沿线", MODE: "矩形岛清料", PAIR_MODE: "双矩形岛清料", ORTHOGONAL_L_ISLAND: "正交 L 岛清料"}
 _MOTIONS = {"approach": "垂直进入", "cut": "切削预览", "retract": "虚拟抬刀", "connect": "虚拟横移"}
 
 
@@ -206,12 +207,14 @@ class _PairReview(QWidget):
         feed, spindle = (summary["machine_parameters"][key] for key in ("feed_mm_min", "spindle_rpm"))
         feed = f"{feed} mm/min" if feed is not None else "未知"
         spindle = f"{spindle} r/min" if spindle is not None else "未知"
+        limits = ("\n有离线切线进入原凹角；方形外扩可能留余料，不代表完整覆盖。"
+                  if summary["kind"] == ORTHOGONAL_L_ISLAND else "")
         self.info.setText(
             f"原对象：{ids}\n"
             f"坐标系 {_json(frame['frame_id'])}，原点在图纸 ({_coords(frame['origin_drawing_xy_mm'])}) mm；"
             f"刀具 {_json(tool['tool_id'])} Ø{tool['diameter_mm']} mm，毛坯 {_json(stock['stock_id'])}；"
             f"虚拟安全 Z {summary['parameters']['safety_z_mm']} mm。\n"
-            f"进给 {feed}，转速 {spindle}（仅记载，不写入动作）。来源：本工序离线配方。"
+            f"进给 {feed}，转速 {spindle}（仅记载，不写入动作）。来源：本工序离线配方。" + limits
         )
         self.info.setAccessibleDescription(f"来自 {summary['source']['kind']}；配方摘要 {summary['recipe_hash']}")
         self.detail.clear()
@@ -264,7 +267,8 @@ def open_engraving_recipe_pair(window):
     dialog.setObjectName(_PREFIX + "Dialog")
     dialog.resize(790, 610)
     scope = _text(_PREFIX + "Scope",
-                  "同一图纸中并列复核一道沿线与一道矩形岛（单岛或双岛）。每道独立坐标系；不拼接、不保存、不导出，未验证可加工。")
+                  "同一图纸中并列复核一道沿线与一道清料（单矩形岛、双矩形岛或单正交 L 岛）。"
+                  "每道独立坐标系；不拼接、不保存、不导出，未验证可加工。")
     layout.addWidget(scope)
     tabs = QTabWidget(objectName=_PREFIX + "Tabs")
     layout.addWidget(tabs, 1)

@@ -3345,9 +3345,10 @@ class Commands:
         rectangle, two_rectangles = pocket_rectangular_island.MODE, pocket_rectangular_island.PAIR_MODE
         fields = {"kind", "recipe", "recipe_hash"}
         selection = {"pocket_id", "region_hash"}
-        schemas = {"on_line": fields, rectangle: fields | selection | {"island_id"},
+        single_island = fields | selection | {"island_id"}
+        schemas = {"on_line": fields, rectangle: single_island, pocket_l_island.MODE: single_island,
                    two_rectangles: fields | selection | {"island_ids"}}
-        requirement = "须按顺序明确声明一道沿线与一道矩形岛工序（单岛或双岛）。"
+        requirement = "须按顺序明确声明一道沿线与一道受支持的清料（单矩形岛、双矩形岛或单正交 L 岛）。"
         if type(operations) is not list or len(operations) != 2:
             raise WorkbenchError("INVALID_ARGUMENT", requirement)
         kinds = set()
@@ -3364,15 +3365,17 @@ class Commands:
                 if type(islands) is not list or len(islands) != 2:
                     raise WorkbenchError("INVALID_ARGUMENT", "双矩形岛工序须按核对顺序明确给出两个保留岛 ID。")
                 engraving_region._object_ids(request["pocket_id"], islands)
+            elif kind == pocket_l_island.MODE:
+                engraving_region._object_ids(request["pocket_id"], [request["island_id"]])
             kinds.add(kind)
         if "on_line" not in kinds:
             raise WorkbenchError("INVALID_ARGUMENT", requirement)
 
     @staticmethod
     def _engraving_recipe_pair_region_args(request):
-        # The single-island request keeps its original singular field.
-        islands = ([request["island_id"]] if request["kind"] == pocket_rectangular_island.MODE
-                   else request["island_ids"])
+        # Validated single-island requests keep the explicit singular field.
+        islands = (request["island_ids"] if request["kind"] == pocket_rectangular_island.PAIR_MODE
+                   else [request["island_id"]])
         return request["pocket_id"], islands, request["region_hash"]
 
     def _engraving_recipe_pair_snapshot(self, assignments, draft_hash, operations, document_id, expected_revision):
@@ -3392,6 +3395,9 @@ class Commands:
                     operation, report = self._engraving_region_toolpath_snapshot(
                         assignments, draft_hash, *self._engraving_recipe_pair_region_args(request), *tail,
                     )
+                    if kind == pocket_l_island.MODE and (report.get("concavity_scan_verified") is not True
+                            or report.get("verification") != pocket_l_island.VERIFICATION):
+                        raise WorkbenchError("INVALID_TOOLPATH", "未证实本次正交 L 岛切线进入原凹角。")
             except WorkbenchError as error:
                 raise WorkbenchError(error.code, f"第 {index+1} 道（{kind}）：{error}") from error
             entity_ids = report["entity_ids"]
