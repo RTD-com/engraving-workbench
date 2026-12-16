@@ -30,6 +30,7 @@ from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import DESIGN_Z, HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
 from . import height_grid_datum, relief_ball_finishing, relief_rough_ball
 from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, pocket_split_convex_round_island
+from . import chinese_edit_engraving_pair
 from . import relief_rough_ball_playback
 from . import recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_plan, split_convex_recipe_pair_probe
 from . import split_convex_round_island_probe
@@ -75,6 +76,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "query_selection_candidates", "read_selection_candidates", "confirm_selection_candidates",
     "preview_edit_transaction", "confirm_edit_transaction",
     "resolve_chinese_edit_task", "preview_chinese_edit_task", "confirm_chinese_edit_task", "read_chinese_edit_result",
+    "prepare_chinese_edit_engraving_pair", "preview_chinese_edit_engraving_pair",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
     "preview_height_grid_design_datum", "confirm_height_grid_design_datum",
     "preview_relief_finishing", "preview_relief_finishing_ball_end", "preview_relief_finishing_l_boundary",
@@ -2412,6 +2414,22 @@ class Commands:
                                  expected_selection_epoch: int) -> dict:
         return self._chinese_edit_tasks.read(self, result_id, result_hash, document_id, expected_revision,
                                              expected_selection_epoch)
+
+    def prepare_chinese_edit_engraving_pair(
+            self, result_id: str, result_hash: str, spec: dict, document_id: str, expected_revision: int,
+            expected_selection_epoch: int) -> dict:
+        """Review explicit pair inputs against a real S30 receipt without generating paths."""
+        return chinese_edit_engraving_pair.prepare(self, result_id, result_hash, spec, document_id, expected_revision,
+                                                    expected_selection_epoch)
+
+    def preview_chinese_edit_engraving_pair(
+            self, result_id: str, result_hash: str, spec: dict, handoff_hash: str, document_id: str,
+            expected_revision: int, expected_selection_epoch: int, *, operation_index: int = 0, offset: int = 0,
+            limit: int = 50, review_hash: str | None = None) -> dict:
+        """Calculate both independent S18 lanes; page only after the entire group passes."""
+        return chinese_edit_engraving_pair.preview(self, result_id, result_hash, spec, handoff_hash, document_id,
+                                                    expected_revision, expected_selection_epoch, operation_index,
+                                                    offset, limit, review_hash)
 
     def _dismiss_chinese_edit_task_preview(self, preview_id: str, task_hash: str) -> None:
         self._chinese_edit_tasks.dismiss_preview(self, preview_id, task_hash)

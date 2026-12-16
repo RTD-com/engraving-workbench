@@ -68,3 +68,13 @@
 预检一次可用，5 分钟过期。在原子提交前或同一瞬间出现同名文件时，操作失败且**不覆盖**该文件；不会撤回刚才已完成的图纸编辑。已成功发布后还会独立读回刚写出的真实文件。若文件随后被替换、读回失败或原工程不再当前，返回 `status: "written"`、`readback_status: "unavailable"`，不返回已验证的交接标识，不自动撤回编辑或删除路径上他人的文件。文件交接不修改 CAD 工程或撤销历史。
 
 验证通过会返回 `export_id`、真实 `file_sha256` 和独立模型空间读回。使用 `read_chinese_edit_dxf(result_id, result_hash, filename, export_id, file_sha256, document_id, expected_revision, expected_selection_epoch)` 复核这次交接。校验同一当前工程结果、普通文件身份和完整字节；同字节替换、截断、修改、换成链接或已过期一律拒绝。这次复核不写文件。Linux 开发回归已覆盖实际写入和解析；Windows 原生行为仍需本地验证，设备与原版验收不属本功能。
+
+
+## 5. 从当前定稿另行交接两道离线复核
+
+[明确确认编辑并读回](#3-获得明确同意后确认并核对结果)之后，可以**另外**核对两道离线配方，再单独请求实际试算。这条入口只支持一道 S18 沿线与一道 [斜凸原 LINE 无岛清料](engraving-intent.md#r12-导入后并列复核沿线与斜凸原线无岛清料)，由操作者明确排列；不把现有沿线曲线展平，不连接两道。两个工件系、刀具、毛坯和所需工艺分别声明，不从中文句子、当前选区或旧刀路猜参数。
+
+1. 复用编辑**定稿**报告的 `result_id`、`result_hash`、`document_id`、`revision` 和 `selection_epoch`，调用 `prepare_chinese_edit_engraving_pair(result_id, result_hash, spec, document_id, expected_revision, expected_selection_epoch)`。其中 `spec` 只有 `operations`：按明确顺序给两道，各用原 S18 的相应 `recipe`。沿线行是 `kind: "on_line"`、`sources` 和 `recipe`；配方里不用再手填 `entity_ids`。清料行是 `kind: "split_convex_line_pocket"`、`edges` 和 `recipe`；逐条按顺序声明 3–16 条原 LINE，另填各自的 `reverse`，不自动接边。
+2. 每个来源用 `{"result_entity_index": n}` 明确指定定稿 `entities` 列表的第 n 行（**从 0 开始**，不是中文步骤号或画面序号）。如果还需使用未列于本次读回的其它原图对象，另给 `{"entity_id": "完整ID"}`。每条区域边在上述二选一的字段旁还须填 `"reverse": true` 或 `false`。两道不共用或重复对象；至少一个来源必须实际受这次编辑影响。道类型只明确本次只读的工艺角色、保留原端点，不改变绘图中已存角色；已存角色冲突、图层不可用或原几何不符，不会改用别的对象。
+3. 审阅每道原 ID、角色、独立设置及缺项。配方或来源不齐时，没有可用 `handoff_hash`；此步从不试算刀路。两道皆核对通过后，独立调用 `preview_chinese_edit_engraving_pair(result_id, result_hash, spec, handoff_hash, document_id, expected_revision, expected_selection_epoch, operation_index=0, offset=0, limit=50, review_hash=null)`。两道完整通过才返回指定道的真实动作、各自设置和原来源；首次读取第 0 道，后页或换道须提供此次返回的 `review_hash`，不能用源 S18 摘要代替。
+4. 待确认或未实际改变图纸的结果不能启用交接；后续编辑、撤销、另开工程、更换定稿或选区改回均使旧交接失效。原两道任何一项失效或晚道失败，不返回前道片段。此项仅 Commands／登记 MCP，不持久保存配方、不写文件、不使用外部模型，也不放行设备、ENG 或 NC。

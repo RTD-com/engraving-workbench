@@ -1558,6 +1558,29 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
 
     @server.strict_tool
+    def prepare_chinese_edit_engraving_pair(
+        result_id: ChineseEditId, result_hash: ChineseEditHash, spec: dict[str, Any], document_id: StrictStr,
+        expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """从实际确认过的当前中文编辑结果核对明确沿线及斜凸原 LINE 无岛配方；不改图、不计算或写出。"""
+        return call("prepare_chinese_edit_engraving_pair", result_id=result_id, result_hash=result_hash, spec=spec,
+                    document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
+    def preview_chinese_edit_engraving_pair(
+        result_id: ChineseEditId, result_hash: ChineseEditHash, spec: dict[str, Any], handoff_hash: ChineseEditHash,
+        document_id: StrictStr, expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+        operation_index: Annotated[StrictInt, Field(ge=0, le=1)] = 0, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50, review_hash: ChineseEditHash | None = None,
+    ) -> dict[str, Any]:
+        """仅凭同一定稿身份、原声明和专用交接摘要另行试算两道，整组有效才分页，不保存或输出。"""
+        return call("preview_chinese_edit_engraving_pair", result_id=result_id, result_hash=result_hash, spec=spec,
+                    handoff_hash=handoff_hash, document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch, operation_index=operation_index,
+                    offset=offset, limit=limit, review_hash=review_hash)
+
+    @server.strict_tool
     def preview_chinese_edit_dxf(result_id: ChineseEditId, result_hash: ChineseEditHash, filename: ChineseDxfFilename,
                                  entity_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_CHINESE_DXF_IDS)],
                                  format: Literal["dxf-r12"], document_id: StrictStr,
