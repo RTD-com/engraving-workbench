@@ -12,11 +12,13 @@ from pathlib import Path, PureWindowsPath
 import re
 import stat
 
-from . import cam, eng_motion, eng_reference, eng_write_preflight, ordered_job_review, toolpath_model
+from . import cam, eng_motion, eng_reference, eng_write_preflight, engraving_recipe, ordered_job_review
+from . import split_convex_recipe_pair_plan, split_convex_recipe_pair_probe, toolpath_model
 from .document import WorkbenchError
 
 SCOPE = "offline_eng_reference_comparison"
 ORDERED_SCOPE = "offline_ordered_job_eng_reference_comparison"
+SPLIT_CONVEX_SCOPE = "offline_project_split_convex_recipe_pair_eng_reference_comparison"
 VERSION = 1
 ALIGNMENT = "aligned_xyz_translation"
 MAX_FILE_BYTES = 16 * 1024 * 1024
@@ -96,12 +98,13 @@ def _tolerances(item):
             _number(item["angle_tolerance_deg"], 0., 5.))
 
 
-def _parse_pairs(items, *, independent):
-    if type(items) is not list or (len(items) != 3 if independent else not 1 <= len(items) <= MAX_PAIRS):
-        raise ValueError("须分别为三道原工序明确给出一个区间。" if independent else
+def _parse_pairs(items, *, independent_count=0):
+    group = "三道" if independent_count == 3 else "两道斜凸"
+    if type(items) is not list or (len(items) != independent_count if independent_count else not 1 <= len(items) <= MAX_PAIRS):
+        raise ValueError(f"须分别为{group}原工序明确给出一个区间。" if independent_count else
                          f"须明确列出 1 至 {MAX_PAIRS} 对区间。")
     fields = set(Pair.__dataclass_fields__)
-    if independent:
+    if independent_count:
         fields.update(("position_tolerance_mm", "angle_tolerance_deg"))
     pairs, tolerances, count = [], [], 0
     last_ref = None
@@ -124,9 +127,9 @@ def _parse_pairs(items, *, independent):
             shift = tuple(_number(v, -1.e9, 1.e9) for v in shift)
             if last_ref is not None and (block, start) < last_ref:
                 raise ValueError("参考块与所选记录必须按原序且互不重叠。")
-            if independent:
+            if independent_count:
                 if last_ref is not None and block == last_ref[0]:
-                    raise ValueError("本三道对照须各选一个独立参考块，不拆用同一个块。")
+                    raise ValueError(f"本{group}对照须各选一个独立参考块，不拆用同一个块。")
                 tolerances.append(_tolerances(item))
             last_ref = block, start + n
             pairs.append(Pair(block, start, n, item["operation_id"], at, m, item["work_frame_id"], ALIGNMENT, shift))
@@ -145,20 +148,29 @@ def parameters(spec):
                 or spec["units"] != "mm"):
             raise ValueError("需明确声明毫米、位置和角度容差及有序映射。")
         distance, angle = _tolerances(spec)
-        pairs, _ = _parse_pairs(spec["pairs"], independent=False)
+        pairs, _ = _parse_pairs(spec["pairs"])
         return Specification(distance, angle, pairs)
     except (ValueError, OverflowError) as error:
         raise WorkbenchError("INVALID_ENG_COMPARE_SPEC", str(error)) from error
 
 
-def ordered_parameters(spec):
+def _independent_parameters(spec, count):
     try:
         if type(spec) is not dict or spec.keys() != {"units", "pairs"} or spec["units"] != "mm":
-            raise ValueError("须明示毫米并分别给出三道映射及各自容差，不接受全局或默认容差。")
-        pairs, tolerances = _parse_pairs(spec["pairs"], independent=True)
+            group = "三道" if count == 3 else "两道斜凸"
+            raise ValueError(f"须明示毫米并分别给出{group}映射及各自容差，不接受全局或默认容差。")
+        pairs, tolerances = _parse_pairs(spec["pairs"], independent_count=count)
         return OrderedSpecification(pairs, tolerances)
     except (ValueError, OverflowError) as error:
         raise WorkbenchError("INVALID_ENG_COMPARE_SPEC", str(error)) from error
+
+
+def ordered_parameters(spec):
+    return _independent_parameters(spec, 3)
+
+
+def split_convex_parameters(spec):
+    return _independent_parameters(spec, 2)
 
 
 def _changed():
@@ -388,7 +400,7 @@ def _record(row):
     return raw
 
 
-def _compare_row(index, pair_index, ri, ai, ref, plan, shift, position, angle):
+def _compare_row(index, pair_index, ri, ai, ref, plan, shift, position, angle, *, cut_only=False):
     checks = {}
     raw_ref = _record(ref) if ref is not None else None
     if ref is None:
@@ -398,6 +410,9 @@ def _compare_row(index, pair_index, ri, ai, ref, plan, shift, position, angle):
     elif plan["type"] == "event":
         status = "not_comparable"
         checks = {"reason": "reference_motion_record_does_not_identify_events"}
+    elif cut_only and plan["motion"] != "cut":
+        status = "not_comparable"
+        checks = {"reason": "plan_motion_is_not_a_cut"}
     else:
         checks = {"start": _coords(ref.start_xyz_mm, plan["start_mm"], shift, position),
                   "end": _coords(ref.xyz_mm, plan["end_mm"], shift, position)}
@@ -423,9 +438,11 @@ def _compare_row(index, pair_index, ri, ai, ref, plan, shift, position, angle):
             "motion_classification": "not_verified"}
 
 
-def _boundary(ref_point, plan, shift, tolerance, at, index, *, end=False):
+def _boundary(ref_point, plan, shift, tolerance, at, index, *, end=False, cut_only=False):
     if plan is None or plan["type"] == "event":
         return {"status": "not_comparable", "reason": "requires_matching_slice_and_motion_at_boundary"}
+    if cut_only and plan["motion"] != "cut":
+        return {"status": "not_comparable", "reason": "plan_motion_is_not_a_cut"}
     point = plan["end_mm" if end else "start_mm"]
     return {"status": "position_only", "reference_offset": at,
             "reference_xyz_mm": list(ref_point), "action_index": index, "plan_xyz_mm": point,
@@ -466,7 +483,7 @@ class Snapshot:
                                             "rows": [json.loads(row) for row in self.rows[offset:end]]}
 
 
-def _compare_ranges(reference, operations, ranges, tolerances):
+def _compare_ranges(reference, operations, ranges, tolerances, *, cut_only=False, annotate=None):
     envelope = eng_reference.parse_eng_envelope(reference.raw)
     mappings = _mapped(ranges, operations, envelope)
     blocks = _read_selected_blocks(reference.raw, mappings)
@@ -484,7 +501,9 @@ def _compare_ranges(reference, operations, ranges, tolerances):
             ai = pair.action_start + local if local < pair.action_count else None
             row = _compare_row(len(data), pair_index, ri, ai, records[ri] if ri is not None else None,
                                op.line(ai, op.steps[ai]) if ai is not None else None,
-                               shift, position, angle)
+                               shift, position, angle, cut_only=cut_only)
+            if annotate is not None:
+                annotate(row, op, ai)
             counts[row["status"]] += 1
             serialized = _json(row)
             encoded = serialized.encode("utf-8") + b"\n"
@@ -504,9 +523,10 @@ def _compare_ranges(reference, operations, ranges, tolerances):
                      "block_offset": block.offset, "block_data_offset": block.data_offset, "block_end_offset": block.end_offset,
                      "coding_mode": block.coding_mode, "block_record_count": len(records), "first_row_index": first_row,
                      "row_count": count, "counts": dict(counts),
-                     "boundary_start": _boundary(raw_start, start_plan, shift, position, block.offset, pair.action_start),
+                     "boundary_start": _boundary(raw_start, start_plan, shift, position, block.offset,
+                                                 pair.action_start, cut_only=cut_only),
                      "boundary_end": _boundary(records[last_ri].xyz_mm, end_plan, shift, position, records[last_ri].offset,
-                                               last_ai, end=True),
+                                               last_ai, end=True, cut_only=cut_only),
                      "tool": tool})
         total_counts.update(counts)
     return len(envelope.blocks), pairs, tuple(data), dict(total_counts), digest.hexdigest()
@@ -635,6 +655,95 @@ def build_ordered(reference, source, spec):
         "scope_of_match": "selected_position_and_true_xy_arc_evidence_only",
         "whole_file_integrity_verified": False, "motion_classification_verified": False, "interblock_motion": "not_inferred",
         "inter_operation_motions_generated": False, "physical_verified": False,
+        "can_write_eng": False, "writes_files": False, "machine_ready": False, "supports_export": False,
+    }
+    reference.assert_current()
+    return Snapshot(_json(info), _json(pairs), data, reference.identity)
+
+
+@dataclass(frozen=True, slots=True)
+class SplitConvexSource:
+    operations: tuple[_OrderedLane, ...]
+    metadata_json: str
+    scan_evidence_json: str
+
+
+def bind_split_convex_source(frozen, checked, spec, document_id, revision, review_hash):
+    """Project-specific two-lane adapter; never becomes an S14 job or an S23 source."""
+    try:
+        (paths, batch), current, handoff = frozen
+        identity = {key: current[key] for key in ("scope", "schema_version", "document_id", "revision", "plan_id", "name",
+                                                   "record_hash", "current_batch_hash", "replay_evidence_hash")}
+        if (cam.canonical_digest(identity) != review_hash or current["review_hash"] != review_hash
+                or current["scope"] != split_convex_recipe_pair_plan.REVIEW_SCOPE
+                or (current["document_id"], current["revision"]) != (document_id, revision)
+                or current["current_batch_hash"] != batch["batch_hash"]
+                or checked != current | {"page": checked["page"]}
+                or any(current.get(key) is not False for key in (
+                    "machine_ready", "writes_files", "active_cam_operation", "supports_export",
+                    "inter_operation_motions_generated"))
+                or len(paths) != 2 or len(spec.pairs) != 2
+                or {lane["kind"] for lane in current["operations"]} != {"on_line", engraving_recipe.SPLIT_CONVEX_PAIR_KIND}
+                or len({path.operation_id for path in paths}) != 2):
+            raise ValueError("两道离线方案的当前复算身份或范围不符。")
+        if [pair.operation_id for pair in spec.pairs] != [path.operation_id for path in paths]:
+            raise WorkbenchError("INVALID_ENG_COMPARE_RANGE", "须按当前已核方案对两道原工序各映射一次。")
+        lanes, origins, evidence = [], [], []
+        for index, (path, lane, pair, request) in enumerate(
+                zip(paths, current["operations"], spec.pairs, handoff["operations"], strict=True)):
+            if pair.work_frame_id != path.frame.frame_id:
+                raise WorkbenchError("ENG_COMPARE_FRAME_MISMATCH", f"映射 {index} 的工件坐标标识与原工序不符。")
+            if pair.action_start + pair.action_count > len(path.steps):
+                raise WorkbenchError("INVALID_ENG_COMPARE_RANGE", f"映射 {index} 的动作区间越界，不读取参考。")
+            if (type(path) is not toolpath_model.PathOperation or lane["operation_index"] != index
+                    or lane["operation_id"] != path.operation_id or lane["source"] != path.source.as_dict()
+                    or lane["kind"] != request["kind"] or lane["frame"] != path.frame.as_dict()):
+                raise ValueError(f"原第 {index+1} 道的模型、顺序或声明不符。")
+            lanes.append(_OrderedLane(path, index, lane["kind"], lane["model_hash"]))
+            origin = {key: lane[key] for key in ("operation_index", "operation_id", "kind", "entity_ids", "source",
+                                                "frame", "tool", "stock", "parameters", "model_hash", "s14_model_hash")}
+            if lane["kind"] == engraving_recipe.SPLIT_CONVEX_PAIR_KIND:
+                origin |= {key: lane[key] for key in ("source_edges", "outer_geometry_hash", "split_convex_pair_witness_hash")}
+                evidence.append({"source_edges": lane["source_edges"], "scan_rows": lane["scan_rows"]})
+            else:
+                evidence.append(None)
+            origins.append(origin)
+    except (AttributeError, KeyError, OverflowError, TypeError, ValueError) as error:
+        raise WorkbenchError("INVALID_ENG_COMPARE_SOURCE", str(error)) from error
+    return SplitConvexSource(tuple(lanes), _json(identity | {"review_hash": review_hash, "operations": origins}), _json(evidence))
+
+
+def build_split_convex(reference, source, spec):
+    original = json.loads(source.metadata_json)
+    evidence = json.loads(source.scan_evidence_json)
+
+    def add_witness(row, lane, ai):
+        scan = evidence[lane.operation_index]
+        if scan is not None and ai is not None:
+            step = lane.steps[ai]
+            if step.motion == "cut":
+                row["plan_scan_witness"] = split_convex_recipe_pair_probe.scan_witness(scan, step.path_ref)
+
+    blocks, pairs, data, counts, rows_hash = _compare_ranges(
+        reference, source.operations, spec.pairs, spec.tolerances, cut_only=True, annotate=add_witness,
+    )
+    for row, lane, (position, angle) in zip(pairs, original["operations"], spec.tolerances, strict=True):
+        row.update(position_tolerance_mm=position, angle_tolerance_deg=angle,
+                   source_model_sha256=lane["s14_model_hash"], source_kind=lane["source"]["kind"])
+    hash_ = cam.canonical_digest({"scope": SPLIT_CONVEX_SCOPE, "schema": VERSION, "reference_token": reference.token(),
+                                  "source": original, "spec": spec.report(), "rows_hash": rows_hash, "pairs": pairs})
+    info = {
+        "schema_version": VERSION, "scope": SPLIT_CONVEX_SCOPE, "units": "mm", "document_id": original["document_id"],
+        "revision": original["revision"], "comparison_hash": hash_, "reference_sha256": reference.content_hash,
+        "reference_file_size": len(reference.raw), "reference_block_count": blocks, "source_review_scope": original["scope"],
+        "source_review_hash": original["review_hash"], "source_batch_hash": original["current_batch_hash"],
+        "source_record_id": original["plan_id"], "source_record_name": original["name"],
+        "source_record_hash": original["record_hash"], "source_replay_evidence_hash": original["replay_evidence_hash"],
+        "operations": original["operations"], "pair_count": len(pairs), "row_count": len(data), "counts": counts,
+        "scope_of_match": "selected_plan_cut_position_and_true_xy_arc_evidence_only",
+        "interblock_motion": "not_inferred", "tool_change_verified": False, "inter_operation_transition_verified": False,
+        "whole_file_integrity_verified": False, "motion_classification_verified": False,
+        "inter_operation_motions_generated": False, "physical_verified": False, "active_cam_operation": False,
         "can_write_eng": False, "writes_files": False, "machine_ready": False, "supports_export": False,
     }
     reference.assert_current()

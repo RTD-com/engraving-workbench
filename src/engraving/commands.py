@@ -53,6 +53,7 @@ FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_re
 RAW_WORKSPACE_FILE_TOOLS = {
     "compare_eng_reference", "read_eng_comparison_rows",
     "compare_eng_reference_to_ordered_job", "read_ordered_job_eng_comparison_rows",
+    "compare_eng_reference_to_split_convex_recipe_pair", "read_split_convex_recipe_pair_eng_comparison_rows",
     "preview_chinese_edit_dxf", "confirm_chinese_edit_dxf", "read_chinese_edit_dxf",
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
     "verify_extended_trace_offline_audit", "compare_jdp_dxf_extended_open_chain",
@@ -6450,6 +6451,58 @@ class Commands:
         )
         if comparison.comparison_hash != comparison_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "参考文件、原三道顺序或明确映射已变化，请重新读取摘要。")
+        return comparison.page(offset, limit)
+
+    def _split_convex_recipe_pair_eng_comparison(
+        self, path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash, *, workspace,
+    ) -> eng_reference_compare.Snapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if not eng_reference_compare.hash_value(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须使用当前 S21 斜凸双道已核方案的复算摘要。")
+        configuration = eng_reference_compare.split_convex_parameters(spec)
+        try:
+            frozen = self._project_split_convex_recipe_pair_plan_snapshot(
+                plan_id, name, record_hash, document_id, expected_revision,
+            )
+            # This existing S21 verifier checks both whole typed models, even
+            # though we request just one row. The reference is still unopened.
+            checked = self._page_project_split_convex_recipe_pair_plan(frozen, 0, 0, 1, review_hash)
+            source = eng_reference_compare.bind_split_convex_source(
+                frozen, checked, configuration, document_id, expected_revision, review_hash,
+            )
+        except (AttributeError, KeyError, IndexError, ValueError, TypeError, OverflowError, RecursionError) as error:
+            raise WorkbenchError("INVALID_ENG_COMPARE_SOURCE", "斜凸双道的原动作或复算出处不完整。") from error
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        reference = eng_reference_compare.read_reference(workspace, path)
+        result = eng_reference_compare.build_split_convex(reference, source, configuration)
+        result.assert_current()
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return result
+
+    def compare_eng_reference_to_split_convex_recipe_pair(
+        self, path: Path | str, spec: dict, plan_id: str, name: str, record_hash: str, document_id: str,
+        expected_revision: int, review_hash: str, *, workspace: Path,
+    ) -> dict:
+        """Read-only comparison of two disjoint slices against current confirmed v19 geometry."""
+        return self._split_convex_recipe_pair_eng_comparison(
+            path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash, workspace=workspace,
+        ).summary()
+
+    def read_split_convex_recipe_pair_eng_comparison_rows(
+        self, path: Path | str, spec: dict, plan_id: str, name: str, record_hash: str, document_id: str,
+        expected_revision: int, review_hash: str, comparison_hash: str, *, workspace: Path, offset: int = 0, limit: int = 50,
+    ) -> dict:
+        """Read only rows of a revalidated current v19 source and unchanged reference and mapping."""
+        if (not eng_reference_compare.hash_value(comparison_hash)
+                or type(offset) is not int or not 0 <= offset <= eng_reference_compare.MAX_ROWS
+                or type(limit) is not int or not 1 <= limit <= eng_reference_compare.MAX_PAGE):
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定斜凸双道比较摘要、合法行偏移和每页 1 至 100 行。")
+        comparison = self._split_convex_recipe_pair_eng_comparison(
+            path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash, workspace=workspace,
+        )
+        if comparison.comparison_hash != comparison_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "参考文件、已核双道复算或明确映射已变化，请重新读取摘要。")
         return comparison.page(offset, limit)
 
     def cam_check_setup(self, *, document_id: str, expected_revision: int) -> dict:

@@ -3014,6 +3014,31 @@ def make_server(workspace: Path) -> MCPServer:
                     comparison_hash=comparison_hash, offset=offset, limit=limit)
 
     @server.strict_tool
+    def compare_eng_reference_to_split_convex_recipe_pair(
+        path: StrictStr, spec: dict[str, Any], plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        review_hash: ProjectRecipeDigest,
+    ) -> dict[str, Any]:
+        """按原已核 v19 的两道分别对照参考位置和真弧，不验证虚拟空移、加工或输出。"""
+        return call("compare_eng_reference_to_split_convex_recipe_pair", path=path, spec=spec, plan_id=plan_id,
+                    name=name, record_hash=record_hash, document_id=document_id, expected_revision=expected_revision,
+                    review_hash=review_hash)
+
+    @server.strict_tool
+    def read_split_convex_recipe_pair_eng_comparison_rows(
+        path: StrictStr, spec: dict[str, Any], plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        review_hash: ProjectRecipeDigest, comparison_hash: ProjectRecipeDigest, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """以同一工程、明确两道映射、本次复算和参考文件摘要读取原行；不写文件。"""
+        return call("read_split_convex_recipe_pair_eng_comparison_rows", path=path, spec=spec, plan_id=plan_id,
+                    name=name, record_hash=record_hash, document_id=document_id, expected_revision=expected_revision,
+                    review_hash=review_hash, comparison_hash=comparison_hash, offset=offset, limit=limit)
+
+    @server.strict_tool
     def get_machining_setup(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """读逐工序的毛坯、刀具、工件坐标与声明来源；历史记录未声明时返回 unknown。"""
         return call("get_machining_setup", operation_id=operation_id, document_id=document_id,
