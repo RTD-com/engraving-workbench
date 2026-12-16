@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDialogButtonBox
 from shiboken6 import isValid
 
 from .chinese_edit_dxf_panel import ChineseDxfPanel
+from .chinese_edit_engraving_pair_panel import ChineseEngravingPairPanel, TAB_TITLE as ENGRAVING_TAB
 from .document import WorkbenchError
 from .edit_transaction_panel import EditReview, _REASONS
 from .model_suggestion_panel import ModelSuggestionPanel
@@ -132,6 +133,7 @@ class ChineseTaskPanel(QWidget):
         self.task.setMaximumHeight(74)
         self.resolve_button, self.preview_button = _button("Resolve", "查找任务对象"), _button("Preview", "预览中文任务")
         self.confirm_button, self.read_button = _button("Confirm", "明确确认并执行编辑"), _button("ReadResult", "复核已提交结果")
+        self.engraving_button = _button("OpenEngraving", "从定稿复核双道配方…")
         self.candidate_summary = _text(_PREFIX + "ResolutionSummary", "还未查找任务对象。")
         self.candidates = CandidateTable(self._choice_changed)
         self.edit_review = EditReview(prefix=_PREFIX + "Edit")
@@ -142,7 +144,7 @@ class ChineseTaskPanel(QWidget):
         self.error = _text("error")
 
         row = QHBoxLayout()
-        for button in (self.resolve_button, self.preview_button, self.confirm_button, self.read_button):
+        for button in (self.resolve_button, self.preview_button, self.confirm_button, self.read_button, self.engraving_button):
             row.addWidget(button)
         row.addStretch()
         self.edit_page = QWidget(objectName=_PREFIX + "EditorPage")
@@ -159,9 +161,11 @@ class ChineseTaskPanel(QWidget):
         self.tabs = QTabWidget(objectName=_PREFIX + "Tabs")
         self.dxf = ChineseDxfPanel(self)
         self.suggestion = ModelSuggestionPanel(self)
+        self.engraving = ChineseEngravingPairPanel(self.commands, self._engraving_active)
         self.tabs.addTab(self.edit_page, "1. 中文编辑")
         self.tabs.addTab(self.dxf, "2. 另行交接 DXF")
         self.tabs.addTab(self.suggestion, "3. 可选模型建议")
+        self.tabs.addTab(self.engraving, ENGRAVING_TAB)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.tabs)
@@ -171,6 +175,7 @@ class ChineseTaskPanel(QWidget):
         self.preview_button.clicked.connect(self._preview)
         self.confirm_button.clicked.connect(self._confirm)
         self.read_button.clicked.connect(self._read)
+        self.engraving_button.clicked.connect(self._open_engraving)
         self._show_result()
         self._update()
 
@@ -196,8 +201,19 @@ class ChineseTaskPanel(QWidget):
     def edit_running(self):
         return self._running or self._in_flight is not None
 
+    def _engraving_active(self):
+        return (self.visible() and self.tabs.currentWidget() is self.engraving and self.result_is_current()
+                and self.window._operation_context == self.window._context_stamp()
+                and not self.edit_running and not self.dxf.running)
+
+    def _open_engraving(self):
+        if self.active() and self.engraving_button.isEnabled() and self.result_is_current():
+            self.tabs.setCurrentWidget(self.engraving)
+
     def _tab_changed(self, _):
         current = self.tabs.currentWidget()
+        if current is not self.engraving:
+            self.engraving.invalidate()
         if current is self.dxf:
             self.retire()  # A completed edit survives; an edit still awaiting review does not.
         else:
@@ -226,6 +242,13 @@ class ChineseTaskPanel(QWidget):
             self._watch.stop()
         self.dxf.sync(self.result if self._live_result else None)
         self.suggestion.update_controls()
+        receipt = (self.result if ready and self._live_result and self.result_is_current()
+                   and self.engraving.eligible(self.result) else None)
+        self.engraving.sync(receipt)
+        self.engraving_button.setEnabled(edit_ready and receipt is not None)
+        if receipt is None and self.tabs.currentWidget() is self.engraving:
+            self.tabs.setCurrentWidget(self.edit_page)
+        self.tabs.setTabEnabled(self.tabs.indexOf(self.engraving), receipt is not None)
 
     def _show_result(self):
         if self.result is None:
@@ -266,6 +289,7 @@ class ChineseTaskPanel(QWidget):
     def retire(self, *_):
         self._generation += 1
         self.dxf.retire(reset_inputs=True)
+        self.engraving.invalidate()
         self.suggestion.retire()
         self._dismiss(self._in_flight)
         self._clear_preview()

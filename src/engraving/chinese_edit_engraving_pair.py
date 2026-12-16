@@ -1,5 +1,6 @@
 """Read-only S30 receipt → already supported S18 offline pair, with separate digests."""
 
+from dataclasses import dataclass
 import json
 
 from . import cam, chinese_edit_task, convex_line_contour_toolpath, engraving_intent, engraving_recipe, selection_candidates
@@ -169,11 +170,37 @@ def prepare(commands, result_id, result_hash, spec, document_id, expected_revisi
     return review
 
 
-def preview(commands, result_id, result_hash, spec, handoff_hash, document_id, expected_revision,
-            expected_selection_epoch, operation_index, offset, limit, review_hash):
+@dataclass(frozen=True, slots=True)
+class _Snapshot:
+    current: _Current
+    pair: tuple
+    identity: dict
+    digest: str
+
+    def page(self, operation_index, offset, limit, review_hash):
+        commands = self.current.commands
+        commands._guard_engraving_recipe_pair_page(operation_index, offset, limit, review_hash)
+        self.current.require()
+        if review_hash is not None and review_hash != self.digest:
+            raise WorkbenchError("PREVIEW_MISMATCH", "续页须用同一个 S30 定稿与完整实际两道相绑定的复核摘要。")
+        _, summary = self.pair
+        projection = commands._page_engraving_recipe_pair(self.pair, operation_index, offset, limit,
+                                                          self.identity["source_pair_hash"])
+        if (projection.get("batch_hash") != self.identity["source_pair_hash"]
+                or projection.get("operations") != summary["operations"]
+                or projection.get("page", {}).get("operation_index") != operation_index
+                or projection["page"].get("offset") != offset):
+            raise WorkbenchError("PREVIEW_MISMATCH", "动作页不属于本次明确所选的独立工序与整组。")
+        self.current.require()
+        return self.identity | {"review_hash": self.digest, "toolpath_generated": True, **{key: projection[key] for key in
+                               ("step_count", "operations", "same_declared_context", "page")},
+                               "machine_ready": False, "writes_files": False, "supports_save": False,
+                               "supports_export": False, "inter_operation_motions_generated": False}
+
+
+def snapshot(commands, result_id, result_hash, spec, handoff_hash, document_id, expected_revision, expected_selection_epoch):
     if not selection_candidates.valid_hash(handoff_hash):
         _invalid("须给同一次原定稿的完整两道交接摘要。")
-    commands._guard_engraving_recipe_pair_page(operation_index, offset, limit, review_hash)
     current = _Current(commands, result_id, result_hash, document_id, expected_revision, expected_selection_epoch)
     reviewed, handoff = _prepare(commands, current, spec)
     if handoff is None:
@@ -183,8 +210,7 @@ def preview(commands, result_id, result_hash, spec, handoff_hash, document_id, e
 
     paths, summary = commands._engraving_recipe_pair_snapshot(**handoff)
     current.require()
-    # The original pager verifies both typed models and all S18 witnesses
-    # before returning even the first action of the selected lane.
+    # The shared pager verifies both typed models and all witnesses before any page.
     if (summary.get("draft_hash") != handoff["draft_hash"]
             or summary.get("document_id") != document_id or summary.get("revision") != expected_revision
             or len(summary.get("operations", ())) != 2
@@ -199,17 +225,14 @@ def preview(commands, result_id, result_hash, spec, handoff_hash, document_id, e
             raise WorkbenchError("PREVIEW_MISMATCH", "实际道序、来源或配方与当前 S30 确证交接不符。")
     identity = {"scope": PREVIEW_SCOPE, **current.identity(), "handoff_hash": handoff_hash,
                 "source_pair_hash": summary["batch_hash"]}
-    digest = cam.canonical_digest(identity)
-    if review_hash is not None and review_hash != digest:
-        raise WorkbenchError("PREVIEW_MISMATCH", "续页须用同一个 S30 定稿与完整实际两道相绑定的复核摘要。")
-    projection = commands._page_engraving_recipe_pair((paths, summary), operation_index, offset, limit,
-                                                      summary["batch_hash"])
-    if (projection.get("batch_hash") != summary["batch_hash"] or projection.get("operations") != summary["operations"]
-            or projection.get("page", {}).get("operation_index") != operation_index
-            or projection["page"].get("offset") != offset):
-        raise WorkbenchError("PREVIEW_MISMATCH", "动作页不属于本次明确所选的独立工序与整组。")
-    current.require()
-    return identity | {"review_hash": digest, "toolpath_generated": True, **{key: projection[key] for key in
-                       ("step_count", "operations", "same_declared_context", "page")},
-                       "machine_ready": False, "writes_files": False, "supports_save": False,
-                       "supports_export": False, "inter_operation_motions_generated": False}
+    return _Snapshot(current, (paths, summary), identity, cam.canonical_digest(identity))
+
+
+def preview(commands, result_id, result_hash, spec, handoff_hash, document_id, expected_revision,
+            expected_selection_epoch, operation_index, offset, limit, review_hash):
+    if not selection_candidates.valid_hash(handoff_hash):
+        _invalid("须给同一次原定稿的完整两道交接摘要。")
+    commands._guard_engraving_recipe_pair_page(operation_index, offset, limit, review_hash)
+    frozen = snapshot(commands, result_id, result_hash, spec, handoff_hash, document_id, expected_revision,
+                      expected_selection_epoch)
+    return frozen.page(operation_index, offset, limit, review_hash)
