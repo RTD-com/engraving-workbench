@@ -13,6 +13,7 @@ from .cam_operation_panel import operation_status_text
 from .document import RoughBallReliefOperation, WorkbenchError
 from .relief_finishing_panel import _text
 from .relief_process_panel import ProcessReview, _button, _ownership
+from .relief_rough_ball_probe_panel import RoughBallProbePanel
 from .relief_two_tool_panel import _close_buttons, _declare, _setup_controls, _window_guard
 
 MENU_TITLE = "平底粗与球头精独立预览…"
@@ -349,8 +350,16 @@ def open_saved_rough_ball_relief(window, row, guard):
     status, error = _text(f"{_PREFIX}SavedStatus", initial), _text("error")
     layout.addWidget(status)
     current, active = _window_guard(window, dialog, doc, drawing, guard)
-    review = _Review(active)
-    layout.addWidget(review, 1)
+    tabs = QTabWidget(objectName=f"{_PREFIX}SavedTabs")
+    review = _Review(lambda: active() and tabs.currentIndex() == 0)
+    # This sibling tab's minimum also applies while the point tab is visible.
+    review.table.table.setMinimumHeight(123)
+    probes = RoughBallProbePanel(commands, guard, lambda saved: active() and tabs.currentIndex() == 1
+                                 and review.saved is saved, tabs)
+    tabs.addTab(review, "独立动作对照")
+    tabs.addTab(probes, "同点独立名义复核")
+    tabs.setTabEnabled(1, False)
+    layout.addWidget(tabs, 1)
     layout.addWidget(error)
     buttons = _close_buttons(dialog, layout)
     load = _button(buttons, f"{_PREFIX}LoadSaved", "读取已存两相")
@@ -373,6 +382,8 @@ def open_saved_rough_ball_relief(window, row, guard):
         generation += 1
         pending = None
         review.clear()
+        probes.bind(None)
+        tabs.setTabEnabled(1, False)
         status.setText(initial)
         error.clear()
         sync()
@@ -420,11 +431,15 @@ def open_saved_rough_ball_relief(window, row, guard):
             if not owns():
                 return
             review.bind(group, owns=owns, saved=saved)
-            if owns() and refreshing and review.saved is saved:
-                if updated != operation:
-                    pending = saved
+            if owns() and review.saved is saved:
+                if refreshing:
+                    if updated != operation:
+                        pending = saved
+                    else:
+                        status.setText("依赖已是最新，无需更新。")
                 else:
-                    status.setText("依赖已是最新，无需更新。")
+                    probes.bind(saved)
+                    tabs.setTabEnabled(1, True)
         except WorkbenchError as issue:
             if owns():
                 clear()
@@ -465,7 +480,14 @@ def open_saved_rough_ball_relief(window, row, guard):
             window.status.setText("已在工程内存中更新原配方，可撤销；请另行保存工程文件。"
                                   if result["changed"] else "原配方无变化，不需要更新。")
 
-    _ownership(window, dialog, clear, review.table, status, error, load, recalc, apply, *review.owned_widgets())
+    def tab_changed(index):
+        probes.retire()
+        if index != 0:
+            review.deselect()
+
+    _ownership(window, dialog, clear, review.table, status, error, load, recalc, apply, tabs,
+               *review.owned_widgets(), *probes.controls())
+    tabs.currentChanged.connect(tab_changed)
     load.clicked.connect(lambda: load_view(False))
     recalc.clicked.connect(lambda: load_view(True))
     apply.clicked.connect(confirm)
