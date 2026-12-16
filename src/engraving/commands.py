@@ -34,7 +34,8 @@ from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_spl
 from . import chinese_edit_engraving_pair
 from . import relief_rough_ball_allowance, relief_rough_ball_playback
 from . import recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_plan, split_convex_recipe_pair_probe
-from . import pocket_multispan, pocket_split_slanted, rectangle_contour_plan, split_convex_round_island_probe
+from . import pocket_multispan, pocket_slanted, pocket_slanted_islands, pocket_split_slanted
+from . import rectangle_contour_plan, split_convex_round_island_probe
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -5335,13 +5336,14 @@ class Commands:
         self._guard_design_toolpath_page(offset, limit, model_hash)
         operation, report = self._engraving_region_toolpath_snapshot(
             assignments, draft_hash, pocket_id, island_ids, region_hash, recipe, recipe_hash,
-            document_id, expected_revision,
+            document_id, expected_revision, _single_pass_multispan=True,
         )
         return self._page_design_toolpath(operation, report, offset, limit, model_hash)
 
     def _engraving_region_toolpath_snapshot(self, assignments, draft_hash, pocket_id, island_ids, region_hash,
-                                            recipe, recipe_hash, document_id, expected_revision):
-        """One complete read-only calculation for desktop and the public paged adapter."""
+                                            recipe, recipe_hash, document_id, expected_revision, *,
+                                            _single_pass_multispan=False):
+        """The legacy shared model; only the public single-pass caller may try the wider proof."""
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         review, spec, setup = engraving_recipe.review_region(doc, assignments, draft_hash, pocket_id, island_ids,
@@ -5361,6 +5363,7 @@ class Commands:
         ids = review["entity_ids"]
         entities = self._cam_entities(doc, ids)
         machining_setup.check_geometry(declared, entities)
+        multispan = None
         if mode == pocket_convex_island.MODE:
             preview = cam.preview_convex_linear_island_recipe(entities, parameters)
         elif mode == pocket_l_island.MODE:
@@ -5374,15 +5377,30 @@ class Commands:
         elif mode in pocket_rectangular_island.OFFLINE_MODES:
             preview = cam.preview_rectangular_island_recipe(entities, parameters)
         else:
-            preview = cam.preview(entities, parameters)
+            try:
+                preview = cam.preview(entities, parameters)
+            except pocket_slanted.MultipleSlantedScanBands:
+                if not (_single_pass_multispan and mode == pocket_slanted_islands.MODE and len(island_ids) == 1):
+                    raise
+                if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+                    raise WorkbenchError("STALE_DOCUMENT", "多区间试算前原圆岛或凹外环已变化。")
+                preview, multispan = pocket_multispan.preview_polyline_circle(entities, parameters)
+        binding = {}
+        if multispan is not None:
+            witness = cam.canonical_digest({"region_hash": region_hash, "recipe_hash": recipe_hash,
+                                            "source_ids": ids, **multispan})
+            multispan |= {"scan_witness_hash": witness}
+            binding = {"binding": {"scope": pocket_multispan.RIM_CIRCLE_SCOPE, "scan_witness_hash": witness}}
         operation, report = self._package_design_toolpath(doc, ids, entities, parameters, declared, "clear_reviewed_region",
-                                                          toolpath_model.OFFLINE_RECIPE_SOURCE, preview)
+                                                          toolpath_model.OFFLINE_RECIPE_SOURCE, preview, **binding)
+        if multispan is not None:
+            pocket_multispan.verify_polyline_circle_packaged(operation, multispan, entities, parameters)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "区域试算期间图纸已变化，不返回任何刀路。")
         context = {"draft_hash": draft_hash, "region_hash": region_hash, "recipe_hash": recipe_hash,
                    "machine_parameters": review["machine_parameters"]}
         bound_hash = cam.canonical_digest(context | {"s14_model_hash": report["model_hash"]})
-        limits = {}
+        limits = multispan if multispan is not None else {}
         if mode == pocket_convex_island.MODE:
             limits = {"coverage_verified": False, "residual_material_possible": True,
                       "keepout_buffer": "convex_polygon_minkowski_square"}

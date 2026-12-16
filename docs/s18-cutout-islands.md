@@ -40,6 +40,15 @@ MCP 沿用 `cam_inspect`、`cam_preview`，模式 `"cutout_island_pocket"`。给
 每段保留外框 ID、零基 `scan_row` 和排序后的 `island_entity_ids`。同行可分为多段，保持原行方向，跨段仅使用原有虚拟安全 Z 空移，不填跨岛切削线。输出标记 `analytic_2d_slanted_circle_islands_clearance`。预览不写工程；按既有流程显式保存工序后，几何变化会使其过期。无岛斜凹、轴对齐凹区和显式嵌套模式行为不变。仅为有限的二维预览，不提供旧审核文件，不证明完整去料、夹具余量或实机安全，也不生成 ENG/NC。
 
 
+## 原多段线凹外框与单圆岛的同排多区间
+
+Commands／登记 MCP 的独立单道复核仍依次使用 `preview_engraving_intent`、`inspect_engraving_region`、`inspect_engraving_region_recipe` 和 `preview_engraving_region_toolpath`。先明确外框 `pocket` 和唯一保留圆 `island` 的稳定 ID，再按现有 `slanted_island_pocket` 配方补齐 S13 平底刀、毛坯、工件原点、毫米步距、浅于料底的层深和虚拟安全 Z。不拼接，不猜选，不把邻近圆自动当岛。只在旧单道确认为同高有多个外域区间而不能试算时，接受由 4–16 条原始直边组成、至少有一条斜边的原生闭合凹 `POLYLINE`（零 bulge）及一个原生 `CIRCLE`；原来成功的单带输出、旧参数和其他拒绝条件不变。
+
+- 用原有限边检查全域狭颈和完整圆盘的净空，包括未取样高度；在原图及往返坐标逐段证实安全区间。圆岛使用原圆和有理弦宽外界，不用圆的外接框或浮点近似弦替代。必须同时出现有证的外框多段行、圆岛两侧切段；三种坐标表示不一致、相切、过窄、超限或证据缺失均不返回部分结果。
+- 新结果以 `raster_variant: "standalone_region_recipe_multispan_circle"` 标识。原多段线 ID 和零基出边索引、原圆 ID 分别约束切段起终点；`scan_spans[path_index]` 对应 `path_ref=[layer,path_index]`。所有层及全部实切段按行往返。跨圆或凹口只可在虚拟安全 Z 移动，不跨空隙切削。全证据绑定当前配方和模型摘要；后续分页须使用当前 `model_hash`。
+- 这是可能留料的有界离线试算，不证明完整清料或机床可用。只开放该单道 Commands／登记 MCP，未扩展桌面、两道配方、S22、存档、写出或设备入口。
+
+
 ## 独立原 LINE 的斜边凹外域，无岛
 
 从 R12 以明确毫米导入后，Commands／登记 MCP 可用 `preview_slanted_line_region_toolpath(edges, spec, setup, document_id, expected_revision, offset=0, limit=50, model_hash=null)`。不必先把散线合并成多段线，也不会从当前选择猜外边。该入口不是已有凸环的 `preview_convex_line_region_toolpath`。

@@ -1,4 +1,4 @@
-"""Offline multi-span raster for one original simple, oblique concave LINE ring."""
+"""Offline multi-span raster for reviewed original simple oblique concave boundaries."""
 
 from dataclasses import dataclass
 from fractions import Fraction as F
@@ -6,13 +6,15 @@ from itertools import combinations, zip_longest
 from math import ceil
 
 from . import cam, convex_line_contour_toolpath as exact, pocket, pocket_slanted as finite
-from . import pocket_split_slanted as original, toolpath_model, toolpath_preview
+from . import pocket_slanted_islands, pocket_split_slanted as original, toolpath_model, toolpath_preview
 from .document import WorkbenchError
 from .geometry import Line, bounds_of
 
 MODE = "multispan_line_pocket"
 SCOPE = "offline_multispan_line_region_toolpath"
 VERIFICATION = "rational_multispan_native_line_capsule_clearance"
+RIM_CIRCLE_VERIFICATION = "rational_multispan_native_polygon_and_circle_clearance"
+RIM_CIRCLE_SCOPE = "standalone_region_recipe_multispan_circle"
 PRECISION = "MULTISPAN_POCKET_PRECISION"
 TOPOLOGY = "MULTISPAN_POCKET_TOPOLOGY"
 MAX_SPANS = 384
@@ -185,9 +187,53 @@ def _prove(points, boundaries, stock, radius):
             raise WorkbenchError(PRECISION, "实际有限切段或回映不能严格证实原图、毛坯及完整刀盘净空。")
 
 
+def _cut_circle(sections, circle, y, guard, disk_index):
+    cx, cy, radius, _ = circle
+    remain = (radius+guard)**2 - (y-cy)**2
+    if remain < 0:
+        return sections, False
+    if remain == 0:
+        raise WorkbenchError(PRECISION, "扫描行与保守圆岛边界相切，不能稳定确认两个切段。")
+    near, far = exact._sqrt(remain)
+    if near <= exact._MIN_FEATURE:
+        raise WorkbenchError(PRECISION, "圆岛本行有理弦宽无法与相切区分。")
+    # The full conservative chord must belong to exactly one certified outer
+    # span, with positive cut lengths on both sides. Do not silently drop an
+    # arm, merge with the perimeter collar, or use a floating-point chord.
+    low, high = cx-far, cx+far
+    parents = [span for span in sections if span.lo < high and low < span.hi]
+    if (len(parents) != 1 or min(low-parents[0].lo, parents[0].hi-high) <= exact._MIN_FEATURE):
+        raise WorkbenchError("POCKET_ISLAND_CLEARANCE", "圆岛本行不能由一个可靠的外域区间完整保留并证明两侧。")
+    parent, = parents
+    index = sections.index(parent)
+    return sections[:index] + (Interval(parent.lo, low, parent.left, (disk_index,)),
+                              Interval(high, parent.hi, (disk_index,), parent.right)) + sections[index+1:], True
+
+
+def _prove_circle(points, circles, cutter_radius):
+    for (a, b), (cx, cy, radius, _) in zip(_frames(points), circles, strict=True):
+        center = cx, cy
+        if finite._point_segment_sq(center, a, b) <= (radius+cutter_radius)**2:
+            raise WorkbenchError("POCKET_ISLAND_CLEARANCE", "实际有限切段或往返回映不能严格避开原圆及刀盘。")
+
+
 def preview(entities, ordered, params):
     ring = original._directed_ring(entities, ordered)
     drawing = tuple(tuple(map(F, a)) for a, _ in ring)
+    return _preview(entities[0], entities, drawing, params)
+
+
+def preview_polyline_circle(entities, params):
+    """Original closed linear DXF ring and the one reviewed CIRCLE, never split into CAD objects."""
+    if (len(entities) != 2 or params.get("mode") != pocket_slanted_islands.MODE):
+        raise WorkbenchError("INVALID_ARGUMENT", "多区间圆岛只支持已核原生凹多段线与一个明确圆岛。")
+    border, islands, drawing, _, circles = pocket_slanted_islands.identify(entities)
+    if border.id != entities[0].id or islands[0].id != entities[1].id or len(drawing) > 16:
+        raise WorkbenchError("INVALID_ARGUMENT", "只支持按原序的 4 至 16 边闭合凹多段线及一个圆岛。")
+    return _preview(border, [border], drawing, params, circle=circles[0])
+
+
+def _preview(outer, fingerprint_entities, drawing, params, *, circle=None):
     origin, stock = tuple(map(F, params["work_origin_mm"])), tuple(map(F, params["stock_bounds_mm"]))
     ideal = tuple(finite._delta(p, origin) for p in drawing)
     radius, spacing = F(params["tool_diameter_mm"])/2, F(params["stepover_mm"])
@@ -204,6 +250,16 @@ def preview(entities, ordered, params):
     boundaries = tuple(row[0] for row in checks)
     if any(row[1] != checks[0][1] for row in checks):
         raise WorkbenchError(PRECISION, "原转点在实际／来回工件坐标改变。")
+    circles = ()
+    if circle is not None:
+        cx, cy, ir, island_id = circle
+        centre = exact._position(exact._point_box(finite._delta((cx, cy), origin)), origin, budget,
+                                 original=(cx, cy))
+        circles = tuple((*p, ir, island_id) for (p,) in _frames((centre,)))
+        for edges, disk in zip(boundaries, circles, strict=True):
+            # Covers the entire original island and cutter allowance to every
+            # finite original outside edge, including between sampled rows.
+            pocket_slanted_islands._clearance(edges, (disk,), guard)
     step = spacing - 2*budget
     low, high = min(y for _, y in ideal)+guard, max(y for _, y in ideal)-guard
     if step <= 0 or high-low <= exact._MIN_FEATURE:
@@ -213,6 +269,7 @@ def preview(entities, ordered, params):
         raise WorkbenchError("TOO_COMPLEX", f"最多复核 {pocket.MAX_SCAN_ROWS} 个扫描行。")
     depths = tuple(toolpath_preview.split_contour_depths(params, precision_code=PRECISION, label="多区间凹外域"))
     slots, empty, coords, spans, last_y = [], [], [], [], None
+    outer_multispan_rows, disk_rows = [], []
     for row in range(rows):
         y = low+(high-low)*F(2*row+1, 2*rows)
         position = exact._position(exact._point_box((ideal[0][0], y)), origin, budget)
@@ -223,6 +280,18 @@ def preview(entities, ordered, params):
         sections = tuple(_row(edges, scan_y, guard) for edges, scan_y in zip(boundaries, ys, strict=True))
         if any(len(s) != len(sections[0]) for s in sections):
             raise WorkbenchError(PRECISION, "实际与来回工件的区间数不一致。")
+        if circle is not None:
+            if len(sections[0]) >= 2:
+                for parts in zip(*sections, strict=True):
+                    _intersection(parts)
+                outer_multispan_rows.append(row)
+            results = tuple(_cut_circle(section, disk, at_y, guard, len(drawing))
+                            for section, disk, at_y in zip(sections, circles, ys, strict=True))
+            if any(used != results[0][1] for _, used in results):
+                raise WorkbenchError(PRECISION, "原圆岛与扫描行的相交状态在三种坐标中不一致。")
+            sections = tuple(section for section, _ in results)
+            if results[0][1]:
+                disk_rows.append(row)
         by_x = tuple(_intersection(parts) for parts in zip(*sections, strict=True))
         if not by_x:
             empty.append(row)
@@ -235,6 +304,8 @@ def preview(entities, ordered, params):
             points = tuple(exact._position(exact._point_box((x, y)), origin, budget)
                            for x in (interval.lo, interval.hi))
             _prove(points, boundaries, stock, radius)
+            if circles:
+                _prove_circle(points, circles, radius)
             xs = tuple((a[0], b[0]) for a, b in _frames(points))
             if previous is not None and any(lo-hi <= exact._MIN_FEATURE
                                             for (lo, _), (_, hi) in zip(xs, previous, strict=True)):
@@ -246,22 +317,40 @@ def preview(entities, ordered, params):
             start, end = (interval.right, interval.left) if row % 2 else (interval.left, interval.right)
             line = Line(a, b)
             index = len(spans)
-            spans.append({"path_index": index, "scan_row": row, "span_in_travel_order": ordinal,
-                          "start_work_xy_mm": list(a), "end_work_xy_mm": list(b),
-                          "start_edge_indices": list(start), "end_edge_indices": list(end)})
-            coords.append(({"entity_id": entities[0].id, "scan_row": row, "role": "pocket_scan",
-                            "closed": False, "nesting_depth": None}, line, "inside", bounds_of(line)))
+            witness = {"path_index": index, "scan_row": row, "span_in_travel_order": ordinal,
+                       "start_work_xy_mm": list(a), "end_work_xy_mm": list(b)}
+            if circle is None:
+                witness.update(start_edge_indices=list(start), end_edge_indices=list(end))
+            else:
+                def limits(indices):
+                    return [{"entity_id": outer.id, "edge_index": i} if i < len(drawing)
+                            else {"entity_id": circle[3], "edge_index": None} for i in indices]
+                witness.update(start_sources=limits(start), end_sources=limits(end))
+            spans.append(witness)
+            coords.append(({"entity_id": outer.id, "scan_row": row, "role": "pocket_scan",
+                            "closed": False, "nesting_depth": None}, line,
+                           "inside" if circle is None else "keep_island", bounds_of(line)))
     if not slots or max(r["span_count"] for r in slots) < 2:
         raise WorkbenchError(TOPOLOGY, "当前步距下没有证明同排两个实际切段，不返回单带替代结果。")
+    if circle is not None and (not outer_multispan_rows or not disk_rows):
+        raise WorkbenchError(TOPOLOGY, "须分别有原凹外环多区间与原圆岛两侧的实际切段见证。")
     area2 = sum(a[0]*b[1]-a[1]*b[0] for a, b in zip(drawing, drawing[1:]+drawing[:1], strict=True))
-    report = {"verification": VERIFICATION, "cutter_clearance_proof": "finite_original_edges_three_coordinate_frames",
+    verification = VERIFICATION if circle is None else RIM_CIRCLE_VERIFICATION
+    report = {"verification": verification, "cutter_clearance_proof": "finite_original_edges_three_coordinate_frames",
               "all_nonadjacent_pairs_checked_per_frame": checks[0][2],
               "outer_winding": "counterclockwise" if area2 > 0 else "clockwise",
-              "outer_geometry_hash": cam.geometry_fingerprint(entities), "scanline_axis": "work_x",
+              "outer_geometry_hash": cam.geometry_fingerprint(fingerprint_entities), "scanline_axis": "work_x",
               "sampled_row_count": rows, "empty_scan_rows": empty, "scan_rows": slots, "scan_spans": spans,
               "depths_mm": list(depths), "coverage_verified": False, "residual_material_possible": True,
               "machine_ready": False, "toolpath_exportable": False, "writes_files": False}
-    return cam._finish_preview(coords, params, VERIFICATION, depths=depths), report
+    if circle is not None:
+        report |= {"raster_variant": RIM_CIRCLE_SCOPE, "outer_id": outer.id,
+                   "rim_edge_count": len(drawing), "outer_multispan_scan_rows": outer_multispan_rows,
+                   "original_circle_split_scan_rows": disk_rows, "keepout_buffer": "exact_circle_with_rational_chord_upper",
+                   "circle_source": {"entity_id": circle[3], "center_drawing_mm": list(map(float, circle[:2])),
+                                     "radius_mm": float(circle[2])},
+                   "supports_save": False, "supports_export": False}
+    return cam._finish_preview(coords, params, verification, depths=depths), report
 
 
 def verify_packaged(operation, evidence, ids, safety_z):
@@ -287,3 +376,79 @@ def verify_packaged(operation, evidence, ids, safety_z):
                 or motion.path_closed is not False
                 or (motion.motion, motion.start, motion.end, motion.path_ref) != witness):
             raise WorkbenchError("INVALID_TOOLPATH", "多区间实际切段或虚拟连接不符合原扫描证据。")
+
+
+def verify_polyline_circle_packaged(operation, evidence, entities, params):
+    """Check the new row, source, and action witnesses before exposing any page."""
+    def invalid():
+        return WorkbenchError("INVALID_TOOLPATH", "多区间圆岛的原件、行或端点见证不符合实际路径。")
+
+    border, _, _, edges, ((cx, cy, radius, circle_id),) = pocket_slanted_islands.identify(entities)
+    if (evidence.get("verification") != RIM_CIRCLE_VERIFICATION
+            or evidence.get("raster_variant") != RIM_CIRCLE_SCOPE or evidence.get("outer_id") != border.id
+            or evidence.get("outer_geometry_hash") != cam.geometry_fingerprint([border])
+            or evidence.get("rim_edge_count") != len(edges)
+            or evidence.get("circle_source") != {"entity_id": circle_id, "center_drawing_mm": [float(cx), float(cy)],
+                                                  "radius_mm": float(radius)}):
+        raise invalid()
+    verify_packaged(operation, evidence, [border.id, circle_id], params["safety_z_mm"])
+
+    # A source label must really identify a nearby finite edge or the true
+    # original circle. This upper bound only checks the attribution. A cut
+    # must independently keep the strict lower clearance in all three frames.
+    influence = F(params["tool_diameter_mm"])/2 + F(pocket._CLEARANCE_MM) + 10*exact._MAX_ERROR
+    ox, oy = map(F, params["work_origin_mm"])
+    total = evidence["sampled_row_count"]
+    spans, rows = evidence["scan_spans"], evidence["scan_rows"]
+    empty = set(evidence["empty_scan_rows"])
+    if (not 1 <= total <= pocket.MAX_SCAN_ROWS or len(empty) != len(evidence["empty_scan_rows"])
+            or any(not 0 <= r < total for r in empty)):
+        raise invalid()
+    cuts, outer_multispan, disk_rows, last_row, last_y = 0, [], [], None, None
+    for report, row in zip_longest(rows, (r for r in range(total) if r not in empty)):
+        if row is None or report is None or report.get("scan_row") != row:
+            raise invalid()
+        y, count = report["work_y_mm"], report["span_count"]
+        if (last_y is not None and not 0 < F(y)-F(last_y) <= F(params["stepover_mm"])
+                and row == last_row + 1):
+            raise invalid()
+        if (last_y is not None and y <= last_y) or not 0 < count <= len(spans) - cuts:
+            raise invalid()
+        last_row, last_y = row, y
+        prior, disk_endpoints = None, []
+        sign = -1 if row % 2 else 1
+        for ordinal, span in enumerate(spans[cuts:cuts+count]):
+            a, b = span["start_work_xy_mm"], span["end_work_xy_mm"]
+            if (span["scan_row"], span["span_in_travel_order"], a[1], b[1]) != (row, ordinal, y, y):
+                raise invalid()
+            if not sign*(F(b[0])-F(a[0])) > exact._MIN_FEATURE or (
+                    prior is not None and not sign*(F(a[0])-F(prior)) > exact._MIN_FEATURE):
+                raise invalid()
+            prior = b[0]
+            for which, endpoint in (("start_sources", a), ("end_sources", b)):
+                q = (F(endpoint[0])+ox, F(endpoint[1])+oy)
+                labels = span[which]
+                if not labels:
+                    raise invalid()
+                for label in labels:
+                    index = label.get("edge_index")
+                    if set(label) != {"entity_id", "edge_index"}:
+                        raise invalid()
+                    if label["entity_id"] == circle_id and index is None:
+                        if (q[0]-cx)**2+(q[1]-cy)**2 > (radius+influence)**2:
+                            raise invalid()
+                        disk_endpoints.append(q[0])
+                    elif (label["entity_id"] != border.id or type(index) is not int or not 0 <= index < len(edges)
+                            or finite._point_segment_sq(q, *edges[index]) > influence**2):
+                        raise invalid()
+        cuts += count
+        if disk_endpoints:
+            if len(disk_endpoints) != 2 or not min(disk_endpoints) < cx < max(disk_endpoints):
+                raise invalid()
+            disk_rows.append(row)
+        if count - bool(disk_endpoints) > 1:
+            outer_multispan.append(row)
+    if (cuts != len(spans) or not outer_multispan or not disk_rows
+            or outer_multispan != evidence["outer_multispan_scan_rows"]
+            or disk_rows != evidence["original_circle_split_scan_rows"]):
+        raise invalid()
