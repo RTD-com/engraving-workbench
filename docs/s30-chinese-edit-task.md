@@ -77,7 +77,7 @@
 1. 复用编辑**定稿**报告的 `result_id`、`result_hash`、`document_id`、`revision` 和 `selection_epoch`，调用 `prepare_chinese_edit_engraving_pair(result_id, result_hash, spec, document_id, expected_revision, expected_selection_epoch)`。其中 `spec` 只有 `operations`：按明确顺序给两道，各用原 S18 的相应 `recipe`。沿线行是 `kind: "on_line"`、`sources` 和 `recipe`；配方里不用再手填 `entity_ids`。清料行是 `kind: "split_convex_line_pocket"`、`edges` 和 `recipe`；逐条按顺序声明 3–16 条原 LINE，另填各自的 `reverse`，不自动接边。
 2. 每个来源用 `{"result_entity_index": n}` 明确指定定稿 `entities` 列表的第 n 行（**从 0 开始**，不是中文步骤号或画面序号）。如果还需使用未列于本次读回的其它原图对象，另给 `{"entity_id": "完整ID"}`。每条区域边在上述二选一的字段旁还须填 `"reverse": true` 或 `false`。两道不共用或重复对象；至少一个来源必须实际受这次编辑影响。道类型只明确本次只读的工艺角色、保留原端点，不改变绘图中已存角色；已存角色冲突、图层不可用或原几何不符，不会改用别的对象。
 3. 审阅每道原 ID、角色、独立设置及缺项。配方或来源不齐时，没有可用 `handoff_hash`；此步从不试算刀路。两道皆核对通过后，独立调用 `preview_chinese_edit_engraving_pair(result_id, result_hash, spec, handoff_hash, document_id, expected_revision, expected_selection_epoch, operation_index=0, offset=0, limit=50, review_hash=null)`。两道完整通过才返回指定道的真实动作、各自设置和原来源；首次读取第 0 道，后页或换道须提供此次返回的 `review_hash`，不能用源 S18 摘要代替。
-4. 待确认或未实际改变图纸的结果不能启用交接；后续编辑、撤销、另开工程、更换定稿或选区改回均使旧交接失效。原两道任何一项失效或晚道失败，不返回前道片段。桌面与 Commands／登记 MCP 共用此流程，不持久保存配方、不写文件、不使用外部模型，也不放行设备、ENG 或 NC。
+4. 待确认或未实际改变图纸的结果不能启用交接；后续编辑、撤销、另开工程、更换定稿或选区改回均使旧交接失效。原两道任何一项失效或晚道失败，不返回前道片段。桌面与 Commands／登记 MCP 共用此只读试算，试算本身不保存配方、不写文件、不使用外部模型，也不放行设备、ENG 或 NC。另行明确确认存入工程见下文。
 
 
 ### 桌面从真实定稿选源
@@ -89,3 +89,20 @@
 3. 在「真实动作」明确选道或分页，按各自工件系看 XYZ、方向有符号的真弧或清料原扫描层／行、两端限制原边。虚拟抬刀及横移不是切削；此预览不证明完整去料或机床可用。窗口只读所核完整动作，不随分页重新计算两道。
 
 改动来源或任一道参数（改回亦然）、切离本页、隐藏／关窗、换工程、工程或选区变化及更换 S30 收据会清旧核对和动作。坏页或任一道失败不保留任何动作。原来已完成的编辑仍可按正常流程撤销；本页不改轮廓角色、保存工程、写文件、调用模型或对接设备。现有独立 S18 与 DXF 文件交接入口不变。
+
+### 另行确认存入工程的 v19 声明
+
+这一步目前只用 Commands／登记 MCP，不在桌面试算页自动保存。取得上述实际两道试算的 `review_hash` 后，另行明确同意才调用：
+
+```text
+confirm_chinese_edit_engraving_pair_plan(
+    name, result_id, result_hash, spec, handoff_hash, review_hash,
+    document_id, expected_revision, expected_selection_epoch, confirmed=true,
+    expected_plan_id=null, expected_record_hash=null
+)
+```
+
+- 仍用同一次当前 S30 确认读回与完全相同的两道声明。只认 **本次 S30 的 `review_hash`**，不能拿底层 `source_pair_hash`、尚未试算的 `handoff_hash`、其它收据或旧页代替。确认时重验两道的实际模型和 v19 原边、角色、动作证据；任一道、原图、选区或当前收据失效都不存。
+- 只提交旧 [v19 专用离线方案](s21-project-recipe-pair-plan.md#沿线与斜凸原-line-无岛清料的独立已核方案)的名称、原对象声明／工件设置和原验证摘要。不复制刀路、试算摘要或临时 S30 收据。非空进给／主轴观察不能在存入时静默丢弃：须先明确清空，同一当前定稿重新核对并试算，才另行确认。
+- 专用槽已有内容时默认拒绝。确要替换，两项 `expected_plan_id` 与 `expected_record_hash` 均须与当前原记录吻合；只传一项或原记录已变化都不应用。真正变化只进当前工程内存的一次可撤销编辑，返回新的工程修订；旧修订不能重放。只有普通保存才写项目文件。若声明及名称相同、且原比较身份仍有效，沿用 v19 无净变化语义。
+- 用既有 v19 查看和重开复算工具继续，返回当前原方案，不重用历史动作。本确认不成为活动工序，不产生道间动作、文件、设备权或写出资格。明确同意由调用者另行给出，接口不会从原中文编辑确认推定此同意。

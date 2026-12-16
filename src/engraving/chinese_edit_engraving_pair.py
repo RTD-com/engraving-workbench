@@ -1,13 +1,15 @@
-"""Read-only S30 receipt → already supported S18 offline pair, with separate digests."""
+"""S30 receipt → verified S18 offline pair → optional confirmed v19 declaration."""
 
 from dataclasses import dataclass
 import json
 
 from . import cam, chinese_edit_task, convex_line_contour_toolpath, engraving_intent, engraving_recipe, selection_candidates
+from .engraving_recipe_pair_preset import project_plan_name
 from .document import WorkbenchError
 
 HANDOFF_SCOPE = "chinese_edit_engraving_pair_handoff"
 PREVIEW_SCOPE = "chinese_edit_engraving_pair_preview"
+CONFIRM_SCOPE = "chinese_edit_engraving_pair_plan_confirmation"
 _SCHEMA = 1
 _SPLIT = engraving_recipe.SPLIT_CONVEX_PAIR_KIND
 _MAX_TRACE_SOURCES = min(48, engraving_intent.MAX_ASSIGNMENTS - convex_line_contour_toolpath.MAX_EDGES)
@@ -174,6 +176,7 @@ def prepare(commands, result_id, result_hash, spec, document_id, expected_revisi
 class _Snapshot:
     current: _Current
     pair: tuple
+    handoff: dict
     identity: dict
     digest: str
 
@@ -225,7 +228,7 @@ def snapshot(commands, result_id, result_hash, spec, handoff_hash, document_id, 
             raise WorkbenchError("PREVIEW_MISMATCH", "实际道序、来源或配方与当前 S30 确证交接不符。")
     identity = {"scope": PREVIEW_SCOPE, **current.identity(), "handoff_hash": handoff_hash,
                 "source_pair_hash": summary["batch_hash"]}
-    return _Snapshot(current, (paths, summary), identity, cam.canonical_digest(identity))
+    return _Snapshot(current, (paths, summary), handoff, identity, cam.canonical_digest(identity))
 
 
 def preview(commands, result_id, result_hash, spec, handoff_hash, document_id, expected_revision,
@@ -236,3 +239,28 @@ def preview(commands, result_id, result_hash, spec, handoff_hash, document_id, e
     frozen = snapshot(commands, result_id, result_hash, spec, handoff_hash, document_id, expected_revision,
                       expected_selection_epoch)
     return frozen.page(operation_index, offset, limit, review_hash)
+
+
+def confirm_plan(commands, name, result_id, result_hash, spec, handoff_hash, review_hash, document_id, expected_revision,
+                 expected_selection_epoch, *, confirmed, expected_plan_id, expected_record_hash):
+    if confirmed is not True:
+        raise WorkbenchError("PROJECT_RECIPE_PLAN_CONFIRMATION_REQUIRED", "须另行明确确认当前 S30 完整双道复核后才入档。")
+    project_plan_name(name)
+    if not selection_candidates.valid_hash(review_hash):
+        _invalid("须提供本次 S30 两道实际试算的专用复核摘要，不接受底层交接或试算摘要。")
+    frozen = snapshot(commands, result_id, result_hash, spec, handoff_hash, document_id, expected_revision,
+                      expected_selection_epoch)
+    if frozen.digest != review_hash:
+        raise WorkbenchError("PREVIEW_MISMATCH", "S30 定稿、配方或实际两道的专用复核摘要不符，未存入任何声明。")
+    # Only this local bridge sees its authentically rebuilt S18 handoff. Reuse
+    # the v19 full-typed-path/evidence verifier and archive CAS even with a
+    # computed snapshot; neither flattened paths nor a caller's hash suffice.
+    result = commands._confirm_project_split_convex_recipe_pair_plan(
+        name, frozen.handoff, frozen.identity["source_pair_hash"], document_id, expected_revision,
+        confirmed=confirmed, expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash,
+        offline_snapshot=frozen.pair, receipt_current=frozen.current.require,
+    )
+    # The revision in the v19 response is the committed revision. The S30
+    # identity is useful to the caller, but is not persisted with the record.
+    return result | {"confirmation_scope": CONFIRM_SCOPE, "confirmed_review_hash": review_hash,
+                     "source_result_id": result_id, "source_revision": expected_revision}

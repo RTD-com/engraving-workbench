@@ -1581,6 +1581,20 @@ def make_server(workspace: Path) -> MCPServer:
                     offset=offset, limit=limit, review_hash=review_hash)
 
     @server.strict_tool
+    def confirm_chinese_edit_engraving_pair_plan(
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        result_id: ChineseEditId, result_hash: ChineseEditHash, spec: dict[str, Any], handoff_hash: ChineseEditHash,
+        review_hash: ChineseEditHash, document_id: StrictStr, expected_revision: NonNegativeInt,
+        expected_selection_epoch: NonNegativeInt, confirmed: StrictBool,
+        expected_plan_id: ProjectRecipeDraftId | None = None, expected_record_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """另行明确确认当前 S30 双道复核，只将原配方存为 v19 工程内存声明，不写出或启用加工。"""
+        return call("confirm_chinese_edit_engraving_pair_plan", name=name, result_id=result_id, result_hash=result_hash,
+                    spec=spec, handoff_hash=handoff_hash, review_hash=review_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch, confirmed=confirmed,
+                    expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash)
+
+    @server.strict_tool
     def preview_chinese_edit_dxf(result_id: ChineseEditId, result_hash: ChineseEditHash, filename: ChineseDxfFilename,
                                  entity_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_CHINESE_DXF_IDS)],
                                  format: Literal["dxf-r12"], document_id: StrictStr,

@@ -76,7 +76,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "query_selection_candidates", "read_selection_candidates", "confirm_selection_candidates",
     "preview_edit_transaction", "confirm_edit_transaction",
     "resolve_chinese_edit_task", "preview_chinese_edit_task", "confirm_chinese_edit_task", "read_chinese_edit_result",
-    "prepare_chinese_edit_engraving_pair", "preview_chinese_edit_engraving_pair",
+    "prepare_chinese_edit_engraving_pair", "preview_chinese_edit_engraving_pair", "confirm_chinese_edit_engraving_pair_plan",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
     "preview_height_grid_design_datum", "confirm_height_grid_design_datum",
     "preview_relief_finishing", "preview_relief_finishing_ball_end", "preview_relief_finishing_l_boundary",
@@ -2430,6 +2430,18 @@ class Commands:
         return chinese_edit_engraving_pair.preview(self, result_id, result_hash, spec, handoff_hash, document_id,
                                                     expected_revision, expected_selection_epoch, operation_index,
                                                     offset, limit, review_hash)
+
+    def confirm_chinese_edit_engraving_pair_plan(
+            self, name: str, result_id: str, result_hash: str, spec: dict, handoff_hash: str, review_hash: str,
+            document_id: str, expected_revision: int, expected_selection_epoch: int, *, confirmed: bool,
+            expected_plan_id: str | None = None, expected_record_hash: str | None = None,
+    ) -> dict:
+        """Explicitly retain the current S30-reviewed pair as ordinary v19 declarations in memory."""
+        return chinese_edit_engraving_pair.confirm_plan(
+            self, name, result_id, result_hash, spec, handoff_hash, review_hash, document_id, expected_revision,
+            expected_selection_epoch, confirmed=confirmed, expected_plan_id=expected_plan_id,
+            expected_record_hash=expected_record_hash,
+        )
 
     def _dismiss_chinese_edit_task_preview(self, preview_id: str, task_hash: str) -> None:
         self._chinese_edit_tasks.dismiss_preview(self, preview_id, task_hash)
@@ -6105,9 +6117,10 @@ class Commands:
         self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
         return self._split_convex_pair_plan_metadata(doc, row, issues=issues, count=count)
 
-    def _verify_split_convex_pair_plan_trial(self, handoff, *, batch_hash=None):
+    def _verify_split_convex_pair_plan_trial(self, handoff, *, batch_hash=None, snapshot=None):
         try:
-            snapshot = self._engraving_recipe_pair_snapshot(**handoff)
+            if snapshot is None:
+                snapshot = self._engraving_recipe_pair_snapshot(**handoff)
             # The temporary whole-pair model/digest verifier checks both
             # complete typed paths, not just the first page.
             self._page_engraving_recipe_pair(snapshot, 0, 0, 1, batch_hash)
@@ -6127,7 +6140,7 @@ class Commands:
 
     def _confirm_project_split_convex_recipe_pair_plan(
         self, name, handoff, batch_hash, document_id, expected_revision, *, confirmed,
-        expected_plan_id=None, expected_record_hash=None, view_current=None,
+        expected_plan_id=None, expected_record_hash=None, view_current=None, offline_snapshot=None, receipt_current=None,
     ):
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
@@ -6152,7 +6165,7 @@ class Commands:
             raise WorkbenchError("STALE_DOCUMENT", "原斜凸双道交接不属于此工程或修订。")
         split_convex_recipe_pair_plan.check_pair(current["operations"])
         sources = archive.source_geometry(doc, current["assignments"], current["draft_hash"])
-        _, evidence = self._verify_split_convex_pair_plan_trial(current, batch_hash=batch_hash)
+        _, evidence = self._verify_split_convex_pair_plan_trial(current, batch_hash=batch_hash, snapshot=offline_snapshot)
         candidate = split_convex_recipe_pair_plan.build(
             old.id if old else uuid4().hex, name, current, sources, dict(drawing.contour_roles), evidence,
         )
@@ -6164,6 +6177,8 @@ class Commands:
         if view_current is not None and not view_current():
             raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_CONFIRMATION", "原斜凸双道确认窗口已失效，未存入方案。")
         self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        if receipt_current is not None:
+            receipt_current()  # Includes the original S30 selection and same-revision receipt identity.
         changed = candidate != old
         if changed:
             doc.edit(replace(drawing, split_convex_recipe_pair_plan=candidate))
