@@ -1,4 +1,4 @@
-"""Review two recipes, one input draft and one confirmed offline plan without writing files."""
+"""Review offline recipe pairs, draft declarations and confirmed plans without writing files."""
 
 from contextlib import contextmanager
 import json
@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from . import mixed_recipe_pair_plan
+from . import mixed_recipe_pair_plan, split_convex_recipe_pair_plan
 from .document import WorkbenchError
 from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES as MAX_INPUT_BYTES, SPLIT_CONVEX_PAIR_KIND, load_pair_json
 from .engraving_recipe_pair_builder import PairRecipeBuilder
@@ -156,10 +156,24 @@ def _eng_report_text(report, pair):
     return "\n".join(lines)
 
 
+def _checked_pair_page(result, summary, path, operation_index, offset, limit):
+    # Compare the wire page with the already checked typed actions, not a
+    # second calculation or any reinterpreted geometry.
+    lane = summary["operations"][operation_index]
+    end = offset + limit
+    expected = {"operation_index": operation_index, "model_hash": lane["model_hash"], "offset": offset,
+                "next_offset": end if end < len(path.steps) else None,
+                "steps": [{"index": i, **step.as_dict()} for i, step in enumerate(path.steps[offset:end], offset)]}
+    if result != summary | {"page": expected}:
+        raise WorkbenchError("PREVIEW_MISMATCH", "分层分页不属于本次两道冻结动作或原线见证。")
+    return result
+
+
 class _PairReview(QWidget):
-    def __init__(self, is_current, page, *, prefix=_PREFIX, digest_key="batch_hash", digest_label="整组摘要"):
+    def __init__(self, is_current, page, *, prefix=_PREFIX, digest_key="batch_hash", digest_label="整组摘要",
+                 pair_paths=lambda snapshot: snapshot[0]):
         super().__init__()
-        self._is_current, self._page = is_current, page
+        self._is_current, self._page, self._pair_paths = is_current, page, pair_paths
         self._digest_key, self._digest_label = digest_key, digest_label
         view = QVBoxLayout(self)
         self.summary = QPlainTextEdit(objectName=prefix + "Summary", readOnly=True)
@@ -279,14 +293,15 @@ class _PairReview(QWidget):
         self._split_rows = summary["scan_rows"] if split else ()
         if split:
             limits = ("\n斜凸原 LINE 无岛清料：不保证完整去料；表中首原线 ID 只是动作锚点。"
-                      "切段详情可核实际层、扫描行与起末原边；虚拟连接不算切削。仅临时复核。")
+                      "切段详情可核实际层、扫描行与起末原边；虚拟连接不算切削。"
+                      + ("仅临时复核。" if self._digest_key == "batch_hash" else "仅本次只读复算，不是历史刀路。"))
         if self._split_lane != (index if split else None):
             self._split_lane = index if split else None
             with QSignalBlocker(self.layer):
                 self.layer.clear()
                 self.layer.setVisible(split)
                 if split:
-                    for action, step in enumerate(snapshot[0][index].steps):
+                    for action, step in enumerate(self._pair_paths(snapshot)[index].steps):
                         if step.motion == "cut" and step.path_ref[1] == 0:
                             self.layer.addItem(f"第 {step.path_ref[0]+1} 层 · Z {step.end[2]} mm", action)
                     self.layer.setCurrentIndex(-1)
@@ -377,17 +392,19 @@ class _PairReview(QWidget):
 
 _PLAN_PREFIX = _PREFIX + "Plan"
 _MIXED_PLAN_PREFIX = _PREFIX + "MixedPlan"
+_SPLIT_PLAN_PREFIX = _PREFIX + "SplitConvexPlan"
 _PLAN_ACTIONS = {"store": "存入", "replace": "替换", "remove": "移除"}
 _PLAN_READ_SCOPE = "offline_project_recipe_pair_plan_review"
 
 
-def _project_plan_report_text(result, *, mixed=False):
+def _project_plan_report_text(result, *, mixed=False, split=False):
     record = result["plan"]
     if result["status"] == "different_variant":
         return ("已核槽由原单矩形岛方案占用；请到「工程已核方案」查看。不能从混合页替换或移除。"
                 if mixed else "已核槽由混合双岛方案占用；请到「混合双岛已核方案」查看，不是本页的单矩形岛方案。")
     if record is None:
-        return "当前工程没有已核混合双岛离线方案。" if mixed else "当前工程没有已核两道离线方案。"
+        return ("当前工程没有已核斜凸双道离线方案。" if split else
+                "当前工程没有已核混合双岛离线方案。" if mixed else "当前工程没有已核两道离线方案。")
     text = [f"名称：{json.dumps(record['name'], ensure_ascii=False)}", f"方案 ID：{record['id']}",
             f"记录摘要：{record['record_hash']}",
             ("原来源匹配。尚未计算本次动作，另点重算。" if result["status"] == "ready_to_recalculate" else
@@ -397,6 +414,23 @@ def _project_plan_report_text(result, *, mixed=False):
         for index, island in enumerate(record["islands"], 1):
             text.append(f"原岛 {index}：{mixed_labels[island['shape']]} {_json(island['entity_id'])}")
         text.append("按原道序：" + " → ".join(_NAMES[row["kind"]] for row in record["operations"]) + "。")
+    if split:
+        text.append(f"两道复算证据摘要：{record['replay_evidence_hash']}")
+        for index, op in enumerate(record["operations"], 1):
+            spec = op["recipe"]
+            frame, tool, stock = (spec[key] for key in ("frame", "tool", "stock"))
+            text.extend((
+                f"第 {index} 道 · {_NAMES[op['kind']]}",
+                f"原工件系 {_json(frame['frame_id'])}；图纸原点 ({_coords(frame['origin_drawing_xy_mm'])}) mm；"
+                f"刀具 {_json(tool['tool_id'])} Ø{tool['diameter_mm']} mm；毛坯 {_json(stock['stock_id'])}。",
+                f"目标切深 {spec['depth_mm']} mm；最大层深 {spec['max_stepdown_mm']} mm；虚拟安全 Z {spec['safety_z_mm']} mm。"
+                + (f"清料行距 {spec['stepover_mm']} mm。" if op["kind"] == SPLIT_CONVEX_PAIR_KIND else ""),
+            ))
+            if op["kind"] == SPLIT_CONVEX_PAIR_KIND:
+                for i, edge in enumerate(op["edges"], 1):
+                    text.append(f"原边 {i} {_json(edge['entity_id'])}（{'反向' if edge['reverse'] else '沿原方向'}）")
+            else:
+                text.append("原沿线对象：" + "、".join(_json(key) for key in spec["entity_ids"]))
     for row in result["source_issues"]:
         code, entity = row["code"], row["entity_id"]
         suffix = f" · 原对象 {_json(entity)}" if entity is not None else ""
@@ -410,13 +444,19 @@ def _project_plan_report_text(result, *, mixed=False):
 class _SavedPairPlan(QWidget):
     """Distinct plan slot and one read-only recalculation after an explicit click."""
 
-    def __init__(self, commands, guard, active, trial, refresh, committed_here, *, mixed=False):
+    def __init__(self, commands, guard, active, trial, refresh, committed_here, *, variant=None):
         super().__init__()
-        self._mixed = mixed
-        prefix = _MIXED_PLAN_PREFIX if mixed else _PLAN_PREFIX
-        if mixed:
+        self._variant = variant
+        self._mixed = mixed = variant == mixed_recipe_pair_plan.VARIANT
+        self._split = split = variant == split_convex_recipe_pair_plan.VARIANT
+        if split:
+            prefix, self._stem = _SPLIT_PLAN_PREFIX, "split_convex_recipe_pair_plan"
+            self._scope, self._read_scope = split_convex_recipe_pair_plan.SCOPE, split_convex_recipe_pair_plan.REVIEW_SCOPE
+        elif mixed:
+            prefix, self._stem = _MIXED_PLAN_PREFIX, "mixed_recipe_pair_plan"
             self._scope, self._read_scope = mixed_recipe_pair_plan.SCOPE, mixed_recipe_pair_plan.REVIEW_SCOPE
         else:
+            prefix, self._stem = _PLAN_PREFIX, "recipe_pair_plan"
             self._scope, self._read_scope = PROJECT_PLAN_SCOPE, _PLAN_READ_SCOPE
         self._c, self._guard, self._trial = commands, guard, trial
         self._active = lambda: active(self)
@@ -428,11 +468,14 @@ class _SavedPairPlan(QWidget):
         root.addWidget(self.stack, 1)
         self.overview = QWidget()
         view = QVBoxLayout(self.overview)
-        recipe_type = "沿线＋矩形与正交 L 混合双岛" if mixed else "沿线＋矩形外框单矩形岛"
+        recipe_type = ("沿线＋斜凸原 LINE 无岛清料" if split else
+                       "沿线＋矩形与正交 L 混合双岛" if mixed else "沿线＋矩形外框单矩形岛")
+        record_note = ("本页使用独立工程槽，不存动作，不进入设备或输出。" if split else "两种方案共用一槽。")
         view.addWidget(_text(prefix + "Instructions",
             f"已核方案与配方草稿分开。存入或替换须有本窗口刚完成的{recipe_type}试算。"
-            "不能含进给或转速记录。两种方案共用一槽，确认仅改内存；另用普通保存或另存为。"))
-        self.inspect = _button("Inspect", "读取混合已核方案" if mixed else "读取工程已核方案", prefix=prefix)
+            f"不能含进给或转速记录。{record_note}确认仅改内存；另用普通保存或另存为。"))
+        read_label = "读取斜凸已核方案" if split else "读取混合已核方案" if mixed else "读取工程已核方案"
+        self.inspect = _button("Inspect", read_label, prefix=prefix)
         view.addWidget(self.inspect, alignment=Qt.AlignmentFlag.AlignLeft)
         self.report = QPlainTextEdit(objectName=prefix + "Report", readOnly=True)
         self.report.setAccessibleName("工程已核方案名称、原身份摘要与来源状态")
@@ -464,9 +507,10 @@ class _SavedPairPlan(QWidget):
         view.addLayout(ask)
         self.stack.addWidget(self.overview)
 
-        page = commands._page_project_mixed_recipe_pair_plan if mixed else commands._page_project_recipe_pair_plan
-        self.result = _PairReview(self._can_browse, page, prefix=prefix,
-                                  digest_key="review_hash", digest_label="本次复算摘要")
+        page = self._split_page if split else self._method("_page_project_{}")
+        review_options = {"pair_paths": lambda frozen: frozen[0][0]} if split else {}
+        self.result = _PairReview(self._can_browse, page, prefix=prefix, digest_key="review_hash",
+                                  digest_label="本次复算摘要", **review_options)
         self.result_tabs = self.probe = None
         self.result_view = self.result
         self.back = _button("Back", "返回工程方案记录（清除本次动作）", prefix=prefix)
@@ -490,6 +534,28 @@ class _SavedPairPlan(QWidget):
         self.back.clicked.connect(self._field_changed)
         self.sync()
 
+    def _method(self, pattern):
+        return getattr(self._c, pattern.format(self._stem))
+
+    def _split_page(self, frozen, index, offset, limit, digest):
+        ticket = self.epoch
+        try:
+            result = self._method("_page_project_{}")(frozen, index, offset, limit, digest)
+            if not self._live(ticket) or self.result.snapshot is not frozen or not self._can_browse():
+                return None
+            return _checked_pair_page(result, frozen[1], frozen[0][0][index], index, offset, limit)
+        except (WorkbenchError, AttributeError, KeyError, TypeError, ValueError, IndexError, OverflowError) as error:
+            if self._live(ticket) and self.result.snapshot is frozen:
+                self._read_failure(error)
+            return None
+
+    def _read_failure(self, error):
+        self._clear_page()
+        message = (f"[{error.code}]：{error}" if isinstance(error, WorkbenchError)
+                   else "[PREVIEW_MISMATCH]：两道复算的动作、原边或分页证据不完整")
+        self.status.setText(f"未得到完整的两道复算 {message}。未显示任何动作。")
+        self.sync()
+
     def _trial_issue(self, trial):
         if trial is None:
             return "尚无本窗口实际计算的当前两道试算。"
@@ -501,7 +567,9 @@ class _SavedPairPlan(QWidget):
                 or not valid_record_hash(summary.get("batch_hash"))):
             return "当前试算摘要不对应原交接与工程修订。"
         try:
-            if self._mixed:
+            if self._split:
+                split_convex_recipe_pair_plan.check_pair(handoff["operations"])
+            elif self._mixed:
                 mixed_recipe_pair_plan.check_pair(handoff["operations"])
             else:
                 check_project_plan_trial(handoff["operations"])
@@ -605,17 +673,16 @@ class _SavedPairPlan(QWidget):
         ticket = self.epoch
         with self._working():
             try:
-                read = (self._c.inspect_project_mixed_recipe_pair_plan if self._mixed
-                        else self._c.inspect_project_recipe_pair_plan)
-                result = read(**self._guard)
+                result = self._method("inspect_project_{}")(**self._guard)
                 if not self._live(ticket):
                     return
-                if result.get("scope") != self._scope or not self._matches_guard(result):
+                if (result.get("scope") != self._scope or not self._matches_guard(result)
+                        or self._split and result.get("status") not in ("empty", "ready_to_recalculate", "stale")):
                     raise WorkbenchError("STALE_DOCUMENT", "已核方案状态不属于当前工程修订或类型。")
                 record = result["plan"]
-                if record is not None and record.get("variant") != (mixed_recipe_pair_plan.VARIANT if self._mixed else None):
+                if record is not None and record.get("variant") != self._variant:
                     raise WorkbenchError("PREVIEW_MISMATCH", "已核槽记录不属于此方案类型。")
-                text = _project_plan_report_text(result, mixed=self._mixed)
+                text = _project_plan_report_text(result, mixed=self._mixed, split=self._split)
                 self.seen = result
                 self.report.setPlainText(text)
                 if self._live(ticket) and self.seen is result:
@@ -635,7 +702,7 @@ class _SavedPairPlan(QWidget):
         try:
             if trial is not None:
                 request, snapshot = trial
-                if self._mixed:
+                if self._mixed or self._split:
                     # Validate the already visible batch and witness digest;
                     # only the later explicit confirmation recalculates.
                     self._c._page_engraving_recipe_pair(snapshot, 0, 0, 1, snapshot[1]["batch_hash"])
@@ -652,6 +719,8 @@ class _SavedPairPlan(QWidget):
         action = _PLAN_ACTIONS[mode]
         self.confirm.setText(f"确认在内存{action}方案")
         detail = f"原批次摘要：{trial[1][1]['batch_hash']}。" if trial else ""
+        if self._split and current is not None:
+            detail += f"目标为已读取的「{current['name']}」；原 ID 与原记录摘要见上。"
         self.status.setText(f"待确认：{action}方案「{name}」。{detail}不会写盘或加入加工工序。")
         self.sync()
 
@@ -671,16 +740,15 @@ class _SavedPairPlan(QWidget):
             try:
                 record = seen["plan"]
                 if mode == "remove":
-                    remove = (self._c._remove_project_mixed_recipe_pair_plan if self._mixed
-                              else self._c._remove_project_recipe_pair_plan)
-                    result = remove(record["id"], name, record["record_hash"], **self._guard, view_current=current)
+                    remove = self._method("_remove_project_{}")
+                    confirmed = {"confirmed": True} if self._split else {}
+                    result = remove(record["id"], name, record["record_hash"], **self._guard, view_current=current, **confirmed)
                 else:
                     replace_guard = {} if record is None else {
                         "expected_plan_id": record["id"], "expected_record_hash": record["record_hash"],
                     }
                     request, snapshot = trial
-                    confirm = (self._c._confirm_project_mixed_recipe_pair_plan if self._mixed
-                               else self._c._confirm_project_recipe_pair_plan)
+                    confirm = self._method("_confirm_project_{}")
                     result = confirm(name, request, snapshot[1]["batch_hash"], **self._guard, confirmed=True,
                                      view_current=current, **replace_guard)
                 if result["changed"]:
@@ -703,8 +771,7 @@ class _SavedPairPlan(QWidget):
         self.result.clear()
         with self._working():
             try:
-                snapshot = (self._c._project_mixed_recipe_pair_plan_snapshot if self._mixed
-                            else self._c._project_recipe_pair_plan_snapshot)
+                snapshot = self._method("_project_{}_snapshot")
                 frozen = snapshot(record["id"], record["name"], record["record_hash"], **self._guard)
                 if not self._live(ticket) or self.seen is not seen:
                     return
@@ -712,7 +779,8 @@ class _SavedPairPlan(QWidget):
                 if (not self._matches_guard(summary) or summary.get("scope") != self._read_scope
                         or (summary.get("plan_id"), summary.get("name"), summary.get("record_hash"))
                             != (record["id"], record["name"], record["record_hash"])
-                        or not valid_record_hash(summary.get("review_hash"))):
+                        or not valid_record_hash(summary.get("review_hash"))
+                        or self._split and summary.get("replay_evidence_hash") != record["replay_evidence_hash"]):
                     raise WorkbenchError("PREVIEW_MISMATCH", "复算快照不属于当前方案与工程。")
                 self.stack.setCurrentWidget(self.result_view)
                 if not self._live(ticket) or self.seen is not seen or self.stack.currentWidget() is not self.result_view:
@@ -722,11 +790,11 @@ class _SavedPairPlan(QWidget):
                     self.probe.install(frozen)
                 if not self._live(ticket) and isValid(self.result) and self.result.snapshot is frozen:
                     self._clear_page()
-            except WorkbenchError as error:
-                if not self._live(ticket) or self.seen is not seen:
-                    return
-                self._clear_page()
-                self.status.setText(f"未得到完整的两道复算 [{error.code}]：{error}。未显示任何动作。")
+            except (WorkbenchError, AttributeError, KeyError, TypeError, ValueError, IndexError, OverflowError) as error:
+                if not self._split and not isinstance(error, WorkbenchError):
+                    raise
+                if self._live(ticket) and self.seen is seen:
+                    self._read_failure(error)
 
 
 class _PairReviewVisibility(_FormVisibility):
@@ -815,16 +883,7 @@ def open_engraving_recipe_pair(window):
             # Compare the returned wire page to the already checked typed
             # actions, not to a second calculation or a reinterpreted geometry.
             paths, summary = snapshot
-            lane = summary["operations"][operation_index]
-            path = paths[operation_index]
-            end = offset + limit
-            expected_page = {"operation_index": operation_index, "model_hash": lane["model_hash"], "offset": offset,
-                             "next_offset": end if end < len(path.steps) else None,
-                             "steps": [{"index": i, **step.as_dict()}
-                                       for i, step in enumerate(path.steps[offset:end], offset)]}
-            if result != summary | {"page": expected_page}:
-                raise WorkbenchError("PREVIEW_MISMATCH", "分层分页不属于本次两道冻结动作或原线见证。")
-            return result
+            return _checked_pair_page(result, summary, paths[operation_index], operation_index, offset, limit)
         except (WorkbenchError, AttributeError, KeyError, TypeError, ValueError, IndexError) as error:
             if not split:
                 raise
@@ -947,8 +1006,12 @@ def open_engraving_recipe_pair(window):
 
     plan = _SavedPairPlan(commands, guard, plan_active, trial_for_plan, lambda: refresh(), committed_here)
     plan_panes[tabs.addTab(plan, "工程已核方案")] = plan
-    mixed_plan = _SavedPairPlan(commands, guard, plan_active, trial_for_plan, lambda: refresh(), committed_here, mixed=True)
+    mixed_plan = _SavedPairPlan(commands, guard, plan_active, trial_for_plan, lambda: refresh(), committed_here,
+                               variant=mixed_recipe_pair_plan.VARIANT)
     plan_panes[tabs.addTab(mixed_plan, "混合双岛已核方案")] = mixed_plan
+    split_plan = _SavedPairPlan(commands, guard, plan_active, trial_for_plan, lambda: refresh(), committed_here,
+                               variant=split_convex_recipe_pair_plan.VARIANT)
+    plan_panes[tabs.addTab(split_plan, "斜凸双道已核方案")] = split_plan
 
     def split_points_current(frozen):
         return (current() and not running and not plan_busy() and tabs.currentIndex() == split_points_tab
