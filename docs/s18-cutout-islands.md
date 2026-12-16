@@ -39,6 +39,17 @@ MCP 沿用 `cam_inspect`、`cam_preview`，模式 `"cutout_island_pocket"`。给
 
 每段保留外框 ID、零基 `scan_row` 和排序后的 `island_entity_ids`。同行可分为多段，保持原行方向，跨段仅使用原有虚拟安全 Z 空移，不填跨岛切削线。输出标记 `analytic_2d_slanted_circle_islands_clearance`。预览不写工程；按既有流程显式保存工序后，几何变化会使其过期。无岛斜凹、轴对齐凹区和显式嵌套模式行为不变。仅为有限的二维预览，不提供旧审核文件，不证明完整去料、夹具余量或实机安全，也不生成 ENG/NC。
 
+
+## 独立原 LINE 的斜边凹外域，无岛
+
+从 R12 以明确毫米导入后，Commands／登记 MCP 可用 `preview_slanted_line_region_toolpath(edges, spec, setup, document_id, expected_revision, offset=0, limit=50, model_hash=null)`。不必先把散线合并成多段线，也不会从当前选择猜外边。该入口不是已有凸环的 `preview_convex_line_region_toolpath`。
+
+1. 按闭环顺序提供 4–16 个原生 LINE 的 `{"entity_id":"…","reverse":false}`。每边必须明确原向或反向，严格对接，至少有一条斜边及一处凹角；微缝、重边、自交和角色冲突整次拒绝。隐藏和锁定原边不可用。不推断岛；需保留岛的场合不要用这个无岛入口。
+2. `spec.mode` 设为 `"slanted_pocket"`，明确填写 `work_origin_mm`、`stock_bounds_mm`、`tool_diameter_mm`、`stepover_mm`、`depth_mm`、`max_stepdown_mm`、`safety_z_mm`，及相配的 S13 平底刀／毛坯／坐标声明。只可清到料底以上。共用[已有凹域算法与限制](#斜边凹区无岛)，只支持内移后仍为单一扫描带，无部分成功；工件坐标和实际往返图纸均核对整条有限切段。
+3. `scope: "offline_split_slanted_line_region_toolpath"` 返回全部原线 ID、方向、扫描行端点和层深。每条切段的 `path_ref=[layer,scan_row]` 指向实际扫描行；首条线是路径锚点，不是唯一来源。分页须带当前 `model_hash`。跨行的虚拟安全连接不是切削。
+
+这是可能留料的保守离线试算。不改原图、选择和工序，不增加桌面、保存、ENG／NC 或设备入口，不证明完全覆盖或实机可用。
+
 ## 独立原 LINE 的斜边凸外域，无岛
 
 以前的 `cam_preview` 加 `mode:"convex_pocket"` 仍用于已有一条直边闭合多段线的图纸。分开的 R12 或原生 `LINE` 不必先合并；现在可用 Commands／登记 MCP 的 `preview_convex_line_region_toolpath(edges, spec, setup, document_id, expected_revision, offset=0, limit=50, model_hash=null)` 单独进行区域清料试算。这不是 S17 的沿边或轮廓补偿。

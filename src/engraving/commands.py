@@ -34,7 +34,7 @@ from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_spl
 from . import chinese_edit_engraving_pair
 from . import relief_rough_ball_playback
 from . import recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_plan, split_convex_recipe_pair_probe
-from . import split_convex_round_island_probe
+from . import pocket_split_slanted, split_convex_round_island_probe
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -151,7 +151,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "get_machining_setup", "preview_machining_setup", "commit_machining_setup",
     "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath", "preview_capsule_contour_toolpath",
     "preview_convex_line_contour_toolpath", "preview_convex_line_region_toolpath", "preview_convex_line_round_island_toolpath",
-    "inspect_convex_line_round_island_preview_points",
+    "inspect_convex_line_round_island_preview_points", "preview_slanted_line_region_toolpath",
     "preview_rectangle_contour_toolpath",
     "inspect_project_capsule_contour_plan", "confirm_project_capsule_contour_plan",
     "read_project_capsule_contour_plan", "remove_project_capsule_contour_plan",
@@ -4441,6 +4441,46 @@ class Commands:
         page = self._page_convex_line_region_toolpath(snapshot, offset, limit, model_hash)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "区域分页期间工程已变化，不输出旧页。")
+        return page
+
+    def preview_slanted_line_region_toolpath(
+            self, edges: list[dict], spec: dict, setup: dict, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Explicit native LINEs around one slanted concavity, no island, read-only."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        algorithm = pocket_split_slanted
+        ordered = algorithm.order(edges)
+        parameters, declared = algorithm.normalize(spec, setup)
+        ids = [key for key, _ in ordered]
+        entities = self._cam_entities(doc, ids)
+        roles = dict(drawing.contour_roles)
+        layers = {layer.name.casefold(): layer for layer in drawing.layers}
+        for entity in entities:
+            layer = layers[entity.layer.casefold()]
+            if not layer.visible or layer.locked or roles.get(entity.id) not in (None, "outline", "region"):
+                raise WorkbenchError("INVALID_SPLIT_SLANTED_POCKET_SOURCE",
+                                     f"原 LINE {entity.id} 隐藏、锁定或角色冲突。")
+        machining_setup.check_geometry(declared, entities)
+        preview, evidence = algorithm.preview(entities, ordered, parameters)
+        source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
+        witness_hash = cam.canonical_digest({"scope": algorithm.SCOPE, "source_edges": source_edges, **evidence})
+        operation, report = self._package_design_toolpath(
+            doc, ids, entities, parameters, declared, "clear_split_slanted_region",
+            toolpath_model.OFFLINE_RECIPE_SOURCE, preview,
+            binding={"scope": algorithm.SCOPE, "source_edges": source_edges, "source_roles": [roles.get(key) for key in ids],
+                     "scan_witness_hash": witness_hash},
+        )
+        algorithm.verify_packaged(operation, evidence, ids, parameters["safety_z_mm"])
+        report |= evidence | {
+            "scope": algorithm.SCOPE, "source_edges": source_edges, "boundary_path_anchor_id": ids[0], "island_ids": [],
+            "scan_witness_hash": witness_hash, "supports_save": False, "supports_export": False,
+            "unresolved_process_parameters": ["feed", "spindle"],
+        }
+        page = self._page_design_toolpath(operation, report, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "斜凹区域试算或分页期间原工程已变化，不返回部分切段。")
         return page
 
     def preview_convex_line_round_island_toolpath(
