@@ -30,6 +30,7 @@ from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import DESIGN_Z, HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
 from . import height_grid_datum, relief_ball_finishing, relief_rough_ball
 from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, pocket_split_convex_round_island
+from . import relief_rough_ball_playback
 from . import recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_plan, split_convex_recipe_pair_probe
 from . import split_convex_round_island_probe
 from .precision import (
@@ -96,6 +97,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_relief_playback_l_boundary", "read_relief_playback_l_boundary_frame",
     "inspect_relief_playback_rectangular_keepout", "read_relief_playback_rectangular_keepout_frame",
     "inspect_relief_playback_two_tools", "read_relief_playback_two_tools_frame",
+    "inspect_relief_playback_rough_ball_finish", "read_relief_playback_rough_ball_finish_frame",
     "inspect_planar_playback_cells", "inspect_planar_playback_cell_union",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
@@ -1736,6 +1738,74 @@ class Commands:
         page = snapshot.page(phase, frame_index, offset, limit)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "双刀名义样点分页期间工程已变化。")
+        return page
+
+    def _relief_playback_rough_ball_snapshot(
+            self, operation_id: str, spec: dict, source_plan_hash: str, document_id: str, expected_revision: int, *,
+            reviewed: relief_job.SavedRoughBallReliefSnapshot | None = None
+    ) -> relief_rough_ball_playback.RoughBallPlaybackSnapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._require_relief_hash(source_plan_hash)
+        if type(spec) is not dict or spec.keys() != {"points_work_mm"}:
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确声明唯一的共用工件样点参数 points_work_mm。")
+        points = planar_playback.probe_coordinates(spec["points_work_mm"],
+                                                    max_count=relief_rough_ball_playback.MAX_POINTS, exact=True)
+        _, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=RoughBallReliefOperation)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "平底粗与球刀精复核项已过期；请先重算完整两相并明确确认。")
+        rough_setup = info["parameters"]["phases"][0]["setup"]
+        relief_playback.explicit_point_domain(points, rough_setup["bounds_work_mm"])
+        saved = (reviewed if reviewed is not None else
+                 self._read_saved_rough_ball_relief(operation_id, document_id, expected_revision))
+        if (type(saved) is not relief_job.SavedRoughBallReliefSnapshot
+                or saved.scope != relief_job.ROUGH_BALL_SAVED_SCOPE or saved.operation_id != operation.id
+                or type(saved.preview) is not relief_rough_ball.RoughBallReview
+                or saved.plan_hash != source_plan_hash
+                or saved.plan_hash != relief_job.saved_plan_identity(operation, saved.preview.plan_hash,
+                                                                     relief_job.ROUGH_BALL_SAVED_SCOPE)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "样点须绑定当前 v20 已存两相的完整复算，不接受试算或刷新候选。")
+        relief_rough_ball.require_current(saved.preview, grid, info["parameters"], document_id, expected_revision)
+        snapshot = relief_rough_ball_playback.build(saved, points)
+        if snapshot.source is not saved or snapshot.points_work_mm != points:
+            raise WorkbenchError("PREVIEW_MISMATCH", "冻结样点不是当前所选已存两相与明确工件 XY。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "两相样点构建期间工程已变化。")
+        return snapshot
+
+    def inspect_relief_playback_rough_ball_finish(self, operation_id: str, spec: dict, source_plan_hash: str,
+                                                  document_id: str, expected_revision: int) -> dict:
+        """Validate both v20 phases before returning any nominal point history."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        snapshot = self._relief_playback_rough_ball_snapshot(operation_id, spec, source_plan_hash,
+                                                             document_id, expected_revision)
+        result = snapshot.summary()
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "两相样点摘要期间工程已变化。")
+        return result
+
+    def read_relief_playback_rough_ball_finish_frame(
+            self, operation_id: str, spec: dict, source_plan_hash: str, phase: str, frame_index: int,
+            playback_hash: str, document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50
+    ) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if (type(phase) is not str or phase not in relief_rough_ball.PHASES
+                or type(frame_index) is not int or not 0 <= frame_index <= relief_process.MAX_LAYERS
+                or type(offset) is not int or not 0 <= offset <= relief_rough_ball_playback.MAX_POINTS
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确指定相、有效层帧、样点偏移和每页 1–100 点。")
+        self._require_relief_hash(playback_hash)
+        snapshot = self._relief_playback_rough_ball_snapshot(operation_id, spec, source_plan_hash,
+                                                             document_id, expected_revision)
+        if snapshot.playback_hash != playback_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原工程、v20 配方、完整动作或明确样点已变化。")
+        page = snapshot.page(phase, frame_index, offset, limit)
+        snapshot.require_frozen_page(page, phase, frame_index, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "两相样点分页期间工程已变化。")
         return page
 
     def read_relief_playback_frame(self, operation_id: str, spec: dict, frame_index: int, playback_hash: str,

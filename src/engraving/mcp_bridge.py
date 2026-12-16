@@ -1093,6 +1093,27 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, offset=offset, limit=limit)
 
     @server.strict_tool
+    def inspect_relief_playback_rough_ball_finish(
+        operation_id: StrictStr, spec: dict[str, Any], source_plan_hash: StrictStr, document_id: StrictStr,
+        expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """以当前 v20 已存两相摘要审核同一明确工件 XY，只给各相独立的名义样点，不累计去料。"""
+        return call("inspect_relief_playback_rough_ball_finish", operation_id=operation_id, spec=spec,
+                    source_plan_hash=source_plan_hash, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_relief_playback_rough_ball_finish_frame(
+        operation_id: StrictStr, spec: dict[str, Any], source_plan_hash: StrictStr, phase: Literal["rough", "finish"],
+        frame_index: NonNegativeInt, playback_hash: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """两相完整验证才读所选相的名义 Z、球面高度界及真实动作；不写出。"""
+        return call("read_relief_playback_rough_ball_finish_frame", operation_id=operation_id, spec=spec,
+                    source_plan_hash=source_plan_hash, phase=phase, frame_index=frame_index,
+                    playback_hash=playback_hash, document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
     def read_relief_playback_frame(
         operation_id: StrictStr, spec: dict[str, Any], frame_index: NonNegativeInt, playback_hash: StrictStr,
         document_id: StrictStr, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
