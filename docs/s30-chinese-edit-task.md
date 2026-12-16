@@ -16,6 +16,15 @@
 
 原中文编辑、普通批绘制、桌面向导和原编辑文件交接维持各自原有范围。绘制本身不调用外部模型，不自动保存工程，不导出文件或连接设备。
 
+### 从同一定稿单独审阅一个已有 S17 矩形轮廓
+
+不必导出 DXF 再导回。用 `prepare_chinese_drawing_rectangle_profile(result_id, result_hash, edges, spec, setup, intent, document_id, expected_revision, expected_selection_epoch)` 先审阅：
+
+- `edges` 只选这份当前绘制定稿的四个原生 LINE，按闭环顺序逐项明确 `{"entity_id":"原线完整ID","reverse":false}`。已有 S17 要求严格相接的轴向矩形。角色按原工程校验；不会改写图层、选择、原件或用途，不根据几何猜加工。报告显式列出未选定稿对象，包括圆孔，不会替它们生成路径。
+- `spec.mode` 设为 `closed_profile`，明确内外补偿、`clockwise`／`counterclockwise`、刀径、总深、最大分层、虚拟安全 Z、工件检查框与原点。传一致的 [S13 声明](s13-machining-setup.md)，并明确 `profile` 或 `through_cut` 意图。这里的切穿只指计算深度等于声明料厚，不是机床许可。
+- 核对原边、实际尺寸、排除件和 S13 资料后，再以同一输入和 `review_hash` 调用 `preview_chinese_drawing_rectangle_profile` 只读试算。[原 S17 算法](s17-design-toolpath.md#四条原生直线的轴向矩形轮廓)生成真实 S14 层和动作，保留原边和外侧真 90° 圆角，内侧使用精确交角。续页使用本入口 `model_hash`；底层 S17 摘要不可作为本入口分页授权。
+- 任意版本／选区回改、错摘要、晚段失精或偏离声明范围拒绝整次。审阅本身不表示试算已完成。预览不保存工序、不换刀或钻孔、不生成文件，不声称实机安全。
+
 ### 将这份绘制定稿另行交接成 R12 DXF
 
 决定交接时，先以当前 `read_chinese_drawing_result` 的实际定稿调用 `preview_chinese_drawing_dxf(result_id, result_hash, filename, entity_ids, format, document_id, expected_revision, expected_selection_epoch)`。必须明确按定稿顺序给本次实际创建的**全部**原生直线、圆 ID；不接子集、替身、选区或其它工程。格式明确填 `dxf-r12`，文件只可为当前工作区根尚不存在的普通 `.dxf` 名称。预检不写文件，报告已独立读取的模型空间类型、毫米几何、图层及计划 SHA-256。

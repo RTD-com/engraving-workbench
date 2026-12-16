@@ -484,6 +484,10 @@ class SplitCapsuleContourSpec(BaseModel):
     work_origin_mm: DraftingXY
 
 
+class ChineseDrawingRectangleSpec(SplitCapsuleContourSpec):
+    direction: Literal["clockwise", "counterclockwise"]
+
+
 class ConvexLineRegionSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     mode: Literal["convex_pocket"]
@@ -1638,6 +1642,34 @@ def make_server(workspace: Path) -> MCPServer:
         return call("read_chinese_drawing_result", result_id=result_id, result_hash=result_hash,
                     document_id=document_id, expected_revision=expected_revision,
                     expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
+    def prepare_chinese_drawing_rectangle_profile(
+        result_id: ChineseEditId, result_hash: ChineseEditHash,
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=4, max_length=4)],
+        spec: ChineseDrawingRectangleSpec, setup: dict[str, Any], intent: Literal["profile", "through_cut"],
+        document_id: StrictStr, expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只核定本次定稿明确的 S17 四线矩形、排除件及加工参数，不生成刀路。"""
+        return call("prepare_chinese_drawing_rectangle_profile", result_id=result_id, result_hash=result_hash,
+                    edges=[edge.model_dump() for edge in edges], spec=spec.model_dump(), setup=setup, intent=intent,
+                    document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
+    def preview_chinese_drawing_rectangle_profile(
+        result_id: ChineseEditId, result_hash: ChineseEditHash,
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=4, max_length=4)],
+        spec: ChineseDrawingRectangleSpec, setup: dict[str, Any], intent: Literal["profile", "through_cut"],
+        review_hash: ChineseEditHash, document_id: StrictStr, expected_revision: NonNegativeInt,
+        expected_selection_epoch: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, model_hash: ChineseEditHash | None = None,
+    ) -> dict[str, Any]:
+        """提交同一定稿审阅摘要后，只读试算原 S17 矩形，分页不保存或连设备。"""
+        return call("preview_chinese_drawing_rectangle_profile", result_id=result_id, result_hash=result_hash,
+                    edges=[edge.model_dump() for edge in edges], spec=spec.model_dump(), setup=setup, intent=intent,
+                    review_hash=review_hash, document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch, offset=offset, limit=limit, model_hash=model_hash)
 
     @server.strict_tool
     def resolve_chinese_edit_task(task: ChineseEditText, document_id: StrictStr,

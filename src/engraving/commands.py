@@ -28,7 +28,7 @@ from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import DESIGN_Z, HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
-from . import chinese_drawing_task, drawing_batch, jdp_relief_selection
+from . import chinese_drawing_rectangle_profile, chinese_drawing_task, drawing_batch, jdp_relief_selection
 from . import height_grid_datum, relief_ball_finishing, relief_rough_ball
 from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, pocket_split_convex_round_island
 from . import chinese_edit_engraving_pair
@@ -107,6 +107,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_planar_playback_cells", "inspect_planar_playback_cell_union",
     "preview_drawing_batch", "confirm_drawing_batch", "read_drawing_batch_result",
     "preview_chinese_drawing_task", "confirm_chinese_drawing_task", "read_chinese_drawing_result",
+    "prepare_chinese_drawing_rectangle_profile", "preview_chinese_drawing_rectangle_profile",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
@@ -2471,6 +2472,23 @@ class Commands:
         return self._chinese_drawing_tasks.read(self, result_id, result_hash, document_id, expected_revision,
                                                 expected_selection_epoch)
 
+    def prepare_chinese_drawing_rectangle_profile(
+            self, result_id: str, result_hash: str, edges: list[dict], spec: dict, setup: dict, intent: str,
+            document_id: str, expected_revision: int, expected_selection_epoch: int) -> dict:
+        """Review exactly four current Chinese-drawn LINEs, not a computed toolpath."""
+        return chinese_drawing_rectangle_profile.prepare(self, result_id, result_hash, edges, spec, setup, intent,
+                                                          document_id, expected_revision, expected_selection_epoch)
+
+    def preview_chinese_drawing_rectangle_profile(
+            self, result_id: str, result_hash: str, edges: list[dict], spec: dict, setup: dict, intent: str,
+            review_hash: str, document_id: str, expected_revision: int, expected_selection_epoch: int, *,
+            offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Compute and page the separately reviewed S17 rectangle only, never a device path."""
+        return chinese_drawing_rectangle_profile.preview(
+            self, result_id, result_hash, edges, spec, setup, intent, review_hash, document_id, expected_revision,
+            expected_selection_epoch, offset, limit, model_hash,
+        )
+
     def resolve_chinese_edit_task(self, task: str, document_id: str, expected_revision: int) -> dict:
         return self._chinese_edit_tasks.resolve(self, task, document_id, expected_revision)
 
@@ -4702,13 +4720,10 @@ class Commands:
             raise WorkbenchError("STALE_DOCUMENT", "凸直线闭环试算期间工程已变化，不输出旧页。")
         return operation, report | evidence | {"scope": scope, "source_edges": source_edges}, cuts
 
-    def _rectangle_contour_toolpath_snapshot(self, edges, spec, setup, intent, document_id, expected_revision):
-        doc = self._write_guard(document_id, expected_revision)
-        drawing = doc.drawing
+    def _rectangle_contour_inputs(self, doc, drawing, edges, spec, setup, intent):
         ordered = toolpath_preview.order_four_contour_edges(edges)
         parameters, declaration = rectangle_contour_toolpath.normalize_configuration(spec, setup, intent)
-        ids = [key for key, _ in ordered]
-        entities = self._cam_entities(doc, ids)
+        entities = self._cam_entities(doc, [key for key, _ in ordered])
         roles = dict(drawing.contour_roles)
         layers = {layer.name.casefold(): layer for layer in drawing.layers}
         for entity in entities:
@@ -4716,6 +4731,15 @@ class Commands:
             if not layer.visible or layer.locked or roles.get(entity.id) not in (None, "outline"):
                 raise WorkbenchError("INVALID_RECTANGLE_PROFILE_SOURCE",
                                      f"原件 {entity.id} 隐藏、锁定或已声明不同的工艺角色。")
+        return ordered, parameters, declaration, entities
+
+    def _rectangle_contour_toolpath_snapshot(self, edges, spec, setup, intent, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        ordered, parameters, declaration, entities = self._rectangle_contour_inputs(
+            doc, drawing, edges, spec, setup, intent,
+        )
+        ids = [key for key, _ in ordered]
         steps, cuts, evidence = rectangle_contour_toolpath.preview(entities, ordered, parameters)
         machining_setup.check_geometry(declaration, entities)
         scope = rectangle_contour_toolpath.SCOPE
