@@ -127,7 +127,7 @@ def _fields(row, keys):
         raise ValueError("精加工参数字段缺失或包含未支持项。")
 
 
-def parameters(spec):
+def parameters(spec, *, _tool_kind="flat_end"):
     """Normalize one declared offline frame; never use the grid datum as work zero."""
     try:
         _fields(spec, "units bounds_work_mm tool frame stock_thickness_mm stepover_mm max_span_mm safety_z_mm")
@@ -147,8 +147,9 @@ def parameters(spec):
         if left >= right or bottom >= upper:
             raise ValueError("工件加工矩形必须有正宽度及高度。")
         tool = machining_setup.normalize_tool(spec["tool"])
-        if tool["kind"] != "flat_end":
-            raise ValueError("本阶段只支持明确声明的平底刀。")
+        if tool["kind"] != _tool_kind:
+            raise ValueError("本阶段只支持明确声明的球头刀。" if _tool_kind == "ball_end"
+                             else "本阶段只支持明确声明的平底刀。")
         diameter = _bounded(tool["diameter_mm"])
         stock, step, span, safe = (_bounded(spec[key]) for key in
                                    ("stock_thickness_mm", "stepover_mm", "max_span_mm", "safety_z_mm"))

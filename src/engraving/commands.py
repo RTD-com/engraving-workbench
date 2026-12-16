@@ -28,7 +28,7 @@ from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import DESIGN_Z, HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
-from . import height_grid_datum
+from . import height_grid_datum, relief_ball_finishing
 from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, pocket_split_convex_round_island
 from . import recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_plan, split_convex_recipe_pair_probe
 from . import split_convex_round_island_probe
@@ -76,7 +76,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "resolve_chinese_edit_task", "preview_chinese_edit_task", "confirm_chinese_edit_task", "read_chinese_edit_result",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
     "preview_height_grid_design_datum", "confirm_height_grid_design_datum",
-    "preview_relief_finishing", "preview_relief_finishing_l_boundary", "preview_relief_finishing_rectangular_keepout",
+    "preview_relief_finishing", "preview_relief_finishing_ball_end", "preview_relief_finishing_l_boundary",
+    "preview_relief_finishing_rectangular_keepout",
     "preview_relief_process", "preview_relief_process_l_boundary", "preview_relief_process_rectangular_keepout",
     "preview_relief_process_two_tools",
     "cam_commit_relief_process", "cam_read_relief_process",
@@ -579,6 +580,28 @@ class Commands:
                                  offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
         return self._page_relief_finishing(self._relief_finishing_snapshot, grid_id, spec,
                                            document_id, expected_revision, offset, limit, plan_hash)
+
+    def preview_relief_finishing_ball_end(
+            self, grid_id: str, spec: dict, document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        """Preview one explicitly declared ball-end tool in a rectangular relief domain, without output."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+
+        def require_current():
+            if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+                raise WorkbenchError("STALE_DOCUMENT", "球刀精加工试算期间原工程或网格已变化。")
+
+        def solve(grid_id, spec, document_id, expected_revision):
+            grid = self._height_grid(doc, grid_id)
+            snapshot = relief_ball_finishing.build(grid, spec, document_id, expected_revision)
+            require_current()
+            return snapshot
+
+        page = self._page_relief_finishing(solve, grid_id, spec, document_id, expected_revision,
+                                           offset, limit, plan_hash)
+        require_current()
+        return page
 
     def preview_relief_finishing_l_boundary(self, grid_id: str, spec: dict, corner_cutout_work_mm: list[float],
                                             document_id: str, expected_revision: int, *, offset: int = 0,

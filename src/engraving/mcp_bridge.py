@@ -738,6 +738,16 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
 
     @server.strict_tool
+    def preview_relief_finishing_ball_end(
+        grid_id: DraftingId, spec: dict[str, Any], document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """独立复核矩形域、明确球头刀和原生网格的连续球尖包络；只读分页，不保存或输出。"""
+        return call("preview_relief_finishing_ball_end", grid_id=grid_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
     def preview_relief_finishing_l_boundary(
         grid_id: DraftingId, spec: dict[str, Any], corner_cutout_work_mm: WorkCellBounds,
         document_id: StrictStr, expected_revision: NonNegativeInt,
