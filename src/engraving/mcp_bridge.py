@@ -36,7 +36,7 @@ from .jdp_rounded_evidence import MAX_PATH_CHARS as REFERENCE_MAX_PATH_CHARS
 from .line_depth_profile import MAX_DEPTH_ANCHORS, MAX_DEPTH_SAMPLES, MAX_GEOMETRY_MM
 from .segments import EPSILON
 from .local_ipc import request_tool
-from .mixed_recipe_pair_probe import MAX_POINTS_PER_LANE as MAX_MIXED_PLAN_PROBE_POINTS
+from .recipe_pair_probe import MAX_POINTS_PER_LANE as MAX_RECIPE_PAIR_PROBE_POINTS
 from .mixed_v_groove_width import MAX_V_ANGLE_DEG, MIN_EFFECTIVE_DIAMETER_MM, MIN_V_ANGLE_DEG
 from .mixed_v_groove_width_batch import MAX_WIDTH_BATCH_CASES
 from .mixed_v_groove_width_check import MAX_WIDTH_CHECKS, MAX_WIDTH_TOLERANCE_MM, MIN_WIDTH_TOLERANCE_MM
@@ -162,6 +162,11 @@ type EngravingTrialPairOperationInput = Annotated[
 ]
 
 
+type EngravingSplitConvexProbeOperationInput = Annotated[
+    EngravingPairOnLineInput | EngravingTrialPairSplitConvexInput, Field(discriminator="kind"),
+]
+
+
 class EngravingPairHandoffInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)]
@@ -195,7 +200,7 @@ class MixedPlanProbeLaneInput(BaseModel):
     model_hash: ProjectRecipeDigest
     entity_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_ASSIGNMENTS)]
     frame: MixedPlanProbeFrameInput
-    points_work_xy_mm: Annotated[list[ExactWorkXY], Field(min_length=1, max_length=MAX_MIXED_PLAN_PROBE_POINTS)]
+    points_work_xy_mm: Annotated[list[ExactWorkXY], Field(min_length=1, max_length=MAX_RECIPE_PAIR_PROBE_POINTS)]
 
 
 class EngravingPairOnLineDraft(BaseModel):
@@ -2328,6 +2333,21 @@ def make_server(workspace: Path) -> MCPServer:
                     operations=[row.model_dump(exclude_unset=True) for row in operations],
                     document_id=document_id, expected_revision=expected_revision, operation_index=operation_index,
                     offset=offset, limit=limit, batch_hash=batch_hash)
+
+    @server.strict_tool
+    def inspect_engraving_split_convex_recipe_pair_points(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: ProjectRecipeDigest,
+        operations: Annotated[list[EngravingSplitConvexProbeOperationInput], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt, batch_hash: ProjectRecipeDigest,
+        lanes: Annotated[list[MixedPlanProbeLaneInput], Field(min_length=2, max_length=2)],
+    ) -> dict[str, Any]:
+        """在各自工件系中复核临时真沿线与斜凸原 LINE 无岛清料样点；只计本道真实切段。"""
+        return call("inspect_engraving_split_convex_recipe_pair_points",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    operations=[row.model_dump(exclude_unset=True) for row in operations],
+                    document_id=document_id, expected_revision=expected_revision, batch_hash=batch_hash,
+                    lanes=[lane.model_dump(exclude_unset=True) for lane in lanes])
 
     @server.strict_tool
     def inspect_engraving_recipe_pair_eng_requirements(

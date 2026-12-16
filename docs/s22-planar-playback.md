@@ -23,6 +23,15 @@
 - 二维桌面和 Commands/MCP 使用同一复核，已有浮雕桌面播放不变。不会更新工序/工程、写设备文件或运行设备。原版、真实 Windows 环境和实物核对仍由本地完成。见[顺序台账](jdpaint-test-ledger.md)。
 
 
+## 临时真沿线与斜凸原 LINE 清料的逐道样点
+
+Commands／登记 MCP 的 `inspect_engraving_split_convex_recipe_pair_points` 只接[同图一道真沿线与一道斜凸原 LINE 无岛清料](engraving-intent.md#r12-导入后并列复核沿线与斜凸原线无岛清料)的临时试算。不是已存项目方案、旧单道样点或设备准备入口。
+
+1. 用原 `prepare_engraving_recipe_pair` 核对明确角色和原线，再用返回的五字段 `handoff` 请求 `preview_engraving_recipe_pair`，取得当前实际 `batch_hash`。向样点工具明确提供这五字段、该 `batch_hash` 和两项按原道序的 `lanes`。每项逐道照录原报表中的 `operation_index`、`operation_id`、`model_hash`、有序 `entity_ids` 和完整 `frame`，再填写这一道自己工件系内的 `points_work_xy_mm: [[x,y],…]`。每道 1–16 个不同的、可表示的毛坯内毫米点；不默认选点，不将同数值的 XY 当作跨道同一位置。
+2. 两道重新按当前声明计算，核对原角色／原边次序、两道实际 S14 刀路、独立刀具和工件系、整组摘要及原线扫描见证。只计同层定深的实际有限切线或真有向圆弧。虚拟横移、垂直进入／抬刀及另一道都不会触达或降低本道样点。每道最多 64 层，两道合计最多 60 万次点／切段检查和 256 KiB 报告。任一道料外、摘要或尾段无效或超限时不返回任何一道，不提供部分报告或分页。
+3. `lanes` 从料顶初始帧开始，随后按本道真实层结束逐帧回报样点的名义 Z、状态、首次触达和最后降低的零起动作号。 `cut_actions` 只列实际参与的本道切段，保留起末 XYZ、原对象、真实圆心／半径／有向扫角或有限直线。清料切段另有 `scan_witness` 的零起层／扫描行、`start_edges` 和 `end_edges`（各自原边索引、ID 和声明的反向标志）；表中动作的首原 LINE ID 仍仅为锚点。 `probe_hash` 区分本次两道和实际手填点，不能替代试算的 `batch_hash`。
+4. `unreached` 表示本道未取得名义触达证据，不证明实物没切，也不推算点间覆盖、清角或真实去料。此入口不改图、选区、已存工序、S23 或桌面，不写文件或设备，也不生成跨道连接。Windows、原版、仿真和实物仍待本地。
+
 ## 已核混合双岛方案的逐道明确样点
 
 [工程 v15 混合双岛已核方案](s21-project-recipe-pair-plan.md#矩形与正交-l-混合双岛的已核方案)可通过 Commands／登记 MCP 的 `inspect_project_mixed_recipe_pair_plan_points` 检查两道各自在工件坐标下的名义逐层样点。它不是普通工序，也不接原单矩形岛方案、未确认的混合配方、工程草稿、可移植预设或任何外部路径。桌面与 Commands／MCP 复用同一已核模型、名义判定和报告；不会另起一条刀路。

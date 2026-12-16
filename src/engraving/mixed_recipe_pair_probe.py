@@ -2,56 +2,18 @@
 
 import json
 
-from . import cam, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, mixed_recipe_pair_plan, planar_playback
+from . import cam, engraving_recipe, engraving_recipe_pair_preset, mixed_recipe_pair_plan, planar_playback
 from . import pocket_mixed_islands, relief_playback, toolpath_model
 from .document import WorkbenchError
+from .recipe_pair_probe import LANE_IDENTITY_FIELDS, MAX_REPORT_BYTES, requests, witness_actions
+# Existing v15 desktop point editor reads this limit from the stored-plan probe.
+from .recipe_pair_probe import MAX_POINTS_PER_LANE as MAX_POINTS_PER_LANE
 
 SCOPE = "offline_project_mixed_recipe_pair_point_probe"
-MAX_POINTS_PER_LANE = 16
-MAX_REPORT_BYTES = 256 * 1024
-LANE_IDENTITY_FIELDS = ("operation_index", "operation_id", "model_hash", "entity_ids", "frame")
-_LANE_FIELDS = {*LANE_IDENTITY_FIELDS, "points_work_xy_mm"}
-_FRAME_FIELDS = {"frame_id", "origin_drawing_xy_mm", "xy_axes", "z_zero"}
-_INDEX_FIELDS = ("first_contact_action_index", "last_lowering_action_index")
-
-
-def _invalid(message):
-    return WorkbenchError("INVALID_ARGUMENT", message)
 
 
 def _mismatch(message):
     return WorkbenchError("PREVIEW_MISMATCH", message)
-
-
-def _id(value):
-    return type(value) is str and 1 <= len(value) <= 128
-
-
-def requests(lanes):
-    """Detach two strictly ordered, explicit point lists from the caller."""
-    if type(lanes) is not list or len(lanes) != 2:
-        raise _invalid("须明确按已核原顺序提供两道各自的工件样点。")
-    result = []
-    for index, row in enumerate(lanes):
-        if (type(row) is not dict or row.keys() != _LANE_FIELDS or type(row["operation_index"]) is not int
-                or row["operation_index"] != index or not _id(row["operation_id"])
-                or not engraving_recipe_pair_preset.valid_record_hash(row["model_hash"])):
-            raise _invalid("两道样点须按零起原顺序、原实际工序 ID 和完整模型摘要分别给定。")
-        ids, frame = row["entity_ids"], row["frame"]
-        if (type(ids) is not list or not 1 <= len(ids) <= engraving_intent.MAX_ASSIGNMENTS or not all(map(_id, ids))
-                or len(set(ids)) != len(ids)):
-            raise _invalid(f"第 {index+1} 道须明确给出按原顺序的不同原对象 ID。")
-        if (type(frame) is not dict or frame.keys() != _FRAME_FIELDS or not _id(frame["frame_id"])
-                or frame["xy_axes"] != "drawing_xy_aligned" or frame["z_zero"] != "stock_top"):
-            raise _invalid(f"第 {index+1} 道须明确提供原工件系、图纸毫米原点、同向 XY 与料顶 Z=0。")
-        try:
-            origin, = planar_playback.probe_coordinates([frame["origin_drawing_xy_mm"]], max_count=1, exact=True)
-            points = planar_playback.probe_coordinates(row["points_work_xy_mm"], max_count=MAX_POINTS_PER_LANE, exact=True)
-        except WorkbenchError as error:
-            raise _invalid(f"第 {index+1} 道的工件系或样点无效：{error}") from error
-        result.append(row | {"entity_ids": list(ids), "frame": frame | {"origin_drawing_xy_mm": list(origin)},
-                             "points_work_xy_mm": points})
-    return tuple(result)
 
 
 def _binding(lane, op, report, record, context, roles):
@@ -76,21 +38,6 @@ def _binding(lane, op, report, record, context, roles):
     return planar_playback.Source(context["document_id"], context["expected_revision"], report["model_hash"], op,
                                   stock["stock_id"], tuple(stock["bounds_work_mm"]), stock["thickness_mm"],
                                   report["parameters"]["safety_z_mm"])
-
-
-def _witness_actions(operation, frames, entities):
-    indices = {sample[key] for frame in frames for sample in frame["samples"]
-               for key in _INDEX_FIELDS if sample[key] is not None}
-    cut_actions = []
-    original = set(entities)
-    for index in sorted(indices):
-        if not 0 <= index < len(operation.steps):
-            raise _mismatch("样点见证动作超出本道真实范围。")
-        step = operation.steps[index]
-        if not isinstance(step, toolpath_model.Motion) or step.motion != "cut" or step.entity_id not in original:
-            raise _mismatch("样点证据不能引用虚拟动作或其它道的原对象。")
-        cut_actions.append({"index": index, **step.as_dict()})
-    return cut_actions
 
 
 def inspect(plan, frozen, lanes, document_id, revision, review_hash):
@@ -129,7 +76,7 @@ def inspect(plan, frozen, lanes, document_id, revision, review_hash):
         entry |= {
             "kind": report["kind"], "source": report["source"], "stock": source.stock(), "tool": report["tool"],
             "safety_z_mm": source.safety_z_mm, "point_count": len(prepared.points),
-            "cut_actions": _witness_actions(source.operation, result["frames"], lane["entity_ids"]), **result,
+            "cut_actions": witness_actions(source.operation, result["frames"], lane["entity_ids"]), **result,
         }
         if report["kind"] == pocket_mixed_islands.MODE:
             entry |= {"pocket_id": report["pocket_id"], "islands": row["islands"],

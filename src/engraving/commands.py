@@ -28,7 +28,7 @@ from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
-from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, relief_two_tool_playback, relief_two_tools
+from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_probe
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -114,7 +114,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_engraving_orthogonal_channels",
     "inspect_engraving_region_recipe", "preview_engraving_region_toolpath", "inspect_engraving_region_preview_points",
     "inspect_engraving_region_preview_cells", "inspect_engraving_region_preview_cell_union",
-    "prepare_engraving_recipe_pair", "preview_engraving_recipe_pair",
+    "prepare_engraving_recipe_pair", "preview_engraving_recipe_pair", "inspect_engraving_split_convex_recipe_pair_points",
     "capture_engraving_recipe_pair_preset", "rebind_engraving_recipe_pair_preset",
     "inspect_project_recipe_pair_draft", "store_project_recipe_pair_draft",
     "remove_project_recipe_pair_draft", "rebind_project_recipe_pair_draft",
@@ -5844,6 +5844,40 @@ class Commands:
             "page": {key: page[key] for key in ("operation_index", "model_hash", "offset", "next_offset", "steps")},
         }
         return deepcopy(result) if split else result
+
+    def inspect_engraving_split_convex_recipe_pair_points(
+        self, assignments: list[dict], draft_hash: str, operations: list[dict], document_id: str,
+        expected_revision: int, batch_hash: str, lanes: list[dict],
+    ) -> dict:
+        """Check explicit points in both original work frames of one temporary split-LINE batch."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if not engraving_recipe_pair_preset.valid_record_hash(batch_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前实际试算的完整当前两道摘要。")
+        self._check_engraving_recipe_pair_requests(operations, allow_split_convex=True)
+        if not any(row["kind"] == engraving_recipe.SPLIT_CONVEX_PAIR_KIND for row in operations):
+            raise WorkbenchError("UNSUPPORTED_PLANAR_PROBE_RECIPE", "此样点入口仅支持真沿线与斜凸原 LINE 无岛清料。")
+        queries = recipe_pair_probe.requests(lanes)
+        arguments = json.loads(self._engraving_recipe_pair_handoff_json(
+            {"assignments": assignments, "draft_hash": draft_hash, "operations": operations,
+             "document_id": document_id, "expected_revision": expected_revision},
+        ))
+
+        def current():
+            if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+                raise WorkbenchError("STALE_DOCUMENT", "两道样点复核期间原图已变化，不返回部分样点。")
+
+        snapshot = self._engraving_recipe_pair_snapshot(**arguments)
+        current()
+        # This verifies both typed action sequences and the authentic whole
+        # batch plus scan-witness digest, even when the selected point set is tiny.
+        self._page_engraving_recipe_pair(snapshot, 0, 0, 1, batch_hash)
+        result = split_convex_recipe_pair_probe.inspect(
+            snapshot, queries, arguments["operations"], document_id=document_id, revision=expected_revision,
+            draft_hash=arguments["draft_hash"], batch_hash=batch_hash,
+        )
+        current()
+        return result
 
     def _offline_toolpath_model(self, operation_ids: list[str], document_id: str, expected_revision: int):
         doc = self._write_guard(document_id, expected_revision)
