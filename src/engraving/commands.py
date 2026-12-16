@@ -63,6 +63,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
     "compare_eng_reference_to_split_convex_recipe_pair", "read_split_convex_recipe_pair_eng_comparison_rows",
     "compare_eng_reference_to_relief_process_rough_ball_finish", "read_rough_ball_relief_eng_comparison_rows",
     "preview_chinese_edit_dxf", "confirm_chinese_edit_dxf", "read_chinese_edit_dxf",
+    "preview_chinese_drawing_dxf", "confirm_chinese_drawing_dxf", "read_chinese_drawing_dxf",
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
     "verify_extended_trace_offline_audit", "compare_jdp_dxf_extended_open_chain",
     "verify_extended_trace_offline_depth_schedule",
@@ -184,6 +185,7 @@ class Commands:
         self._edit_transaction_generation = 0
         self._chinese_edit_tasks = chinese_edit_task.Workflow()
         self._chinese_edit_exports = chinese_edit_dxf.Workflow()
+        self._chinese_drawing_exports = chinese_edit_dxf.Workflow(drawing_result=True)
         self._model_suggestions = model_suggestion.Workflow(model_suggestion_transport)
 
     def _changed(self) -> None:
@@ -201,6 +203,7 @@ class Commands:
         self._chinese_drawing_tasks.invalidate(doc)
         self._chinese_edit_tasks.invalidate(doc)
         self._chinese_edit_exports.invalidate(doc)
+        self._chinese_drawing_exports.invalidate(doc)
         self._model_suggestions.invalidate(doc)
         if self.on_change is not None:
             self.on_change()
@@ -2583,6 +2586,25 @@ class Commands:
                               *, workspace: Path) -> dict:
         return self._chinese_edit_exports.read(self, workspace, result_id, result_hash, filename, export_id, file_sha256,
                                                 document_id, expected_revision, expected_selection_epoch)
+
+    def preview_chinese_drawing_dxf(self, result_id: str, result_hash: str, filename: str, entity_ids: list[str],
+                                    format: str, document_id: str, expected_revision: int, expected_selection_epoch: int,
+                                    *, workspace: Path) -> dict:
+        return self._chinese_drawing_exports.preview(self, workspace, result_id, result_hash, filename, entity_ids, format,
+                                                      document_id, expected_revision, expected_selection_epoch)
+
+    def confirm_chinese_drawing_dxf(self, result_id: str, result_hash: str, filename: str, export_preview_id: str,
+                                    export_hash: str, document_id: str, expected_revision: int, expected_selection_epoch: int,
+                                    confirmed: bool, *, workspace: Path) -> dict:
+        return self._chinese_drawing_exports.confirm(self, workspace, result_id, result_hash, filename, export_preview_id,
+                                                      export_hash, document_id, expected_revision, expected_selection_epoch,
+                                                      confirmed)
+
+    def read_chinese_drawing_dxf(self, result_id: str, result_hash: str, filename: str, export_id: str, file_sha256: str,
+                                 document_id: str, expected_revision: int, expected_selection_epoch: int,
+                                 *, workspace: Path) -> dict:
+        return self._chinese_drawing_exports.read(self, workspace, result_id, result_hash, filename, export_id, file_sha256,
+                                                   document_id, expected_revision, expected_selection_epoch)
 
     def list_entities(self, document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50,
                       layer: str | None = None) -> dict:

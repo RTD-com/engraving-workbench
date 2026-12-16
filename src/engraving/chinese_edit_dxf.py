@@ -14,12 +14,12 @@ from uuid import uuid4
 from ezdxf.filemanagement import dxf_stream_info
 from ezdxf.lldxf.const import DXFError
 
-from . import selection_candidates, storage
+from . import chinese_drawing_task, selection_candidates, storage
 from .cam import canonical_digest
 from .chinese_edit_task import Context, _epoch, _identifier
 from .document import Drawing, WorkbenchError
 from .geometry import (Arc, Circle, Geometry, Line, Polyline, Vertex, arc_span, bulge_span,
-                       geometry_dict, geometry_type)
+                       bounds_of, geometry_dict, geometry_type)
 
 FORMAT = "dxf-r12"
 MAX_FILENAME_CHARS = 120
@@ -472,7 +472,10 @@ class Receipt:
 
 
 class Workflow:
-    def __init__(self):
+    def __init__(self, *, drawing_result=False):
+        self._drawing_result = drawing_result
+        self._preview_scope = "chinese_drawing_dxf_preview" if drawing_result else "chinese_edit_dxf_preview"
+        self._result_scope = "chinese_drawing_dxf_result" if drawing_result else "chinese_edit_dxf_result"
         self.draft: Draft | None = None
         self._confirming: Draft | None = None
         self.receipt: Receipt | None = None
@@ -501,22 +504,52 @@ class Workflow:
         draft = self.draft
         return bool(self._same_draft(draft, preview_id, digest)
                     and monotonic() < draft.expires and draft.context.matches(commands.document)
-                    and commands._chinese_edit_result_is_current(draft.result_id, draft.result_hash))
+                    and self._receipt_source_is_current(commands, draft))
 
     def receipt_is_current(self, commands, export_id, file_hash):
         # This is only receipt authority, not a claim about current on-disk bytes.
         entry = self.receipt
         return bool(entry is not None and entry.id == export_id and entry.draft.file_hash == file_hash
                     and entry.draft.context.matches(commands.document)
-                    and commands._chinese_edit_result_is_current(entry.draft.result_id, entry.draft.result_hash))
+                    and self._receipt_source_is_current(commands, entry.draft))
 
-    @staticmethod
-    def _current(commands, context, result_id, result_hash):
-        result = commands.read_chinese_edit_result(result_id, result_hash, context.document.id,
-                                                   context.revision, context.selection_epoch)
+    def _receipt_source_is_current(self, commands, draft):
+        if not self._drawing_result:
+            return commands._chinese_edit_result_is_current(draft.result_id, draft.result_hash)
+        try:
+            self._current(commands, draft.context, draft.result_id, draft.result_hash)
+            return True
+        except WorkbenchError:
+            return False
+
+    def _current(self, commands, context, result_id, result_hash):
+        if self._drawing_result:
+            result = commands.read_chinese_drawing_result(result_id, result_hash, context.document.id,
+                                                          context.revision, context.selection_epoch)
+            if (result.get("scope") != chinese_drawing_task.SCOPE or result.get("applied") is not True
+                    or result.get("readback_status") != "current"):
+                raise _error("DXF_RESULT_CHANGED", "不是当前已核实的中文绘制定稿。")
+        else:
+            result = commands.read_chinese_edit_result(result_id, result_hash, context.document.id,
+                                                       context.revision, context.selection_epoch)
         if not context.matches(commands.document):
             raise _error("DXF_RESULT_CHANGED", "交接时原结果与当前工程不再一致。")
         return result
+
+    def _target(self, commands, result, ids):
+        if not self._drawing_result:
+            return _subset(commands, result, ids)
+        rows = result.get("entities")
+        if (type(ids) is not list or type(rows) is not list or not 1 <= len(rows) <= MAX_ENTITY_IDS
+                or any(type(row) is not dict or row.get("type") not in ("LINE", "CIRCLE") for row in rows)
+                or ids != [row.get("id") for row in rows]):
+            raise _error("INVALID_DXF_SCOPE", "须按定稿顺序明确给出本批全部实际直线／圆 ID，不得遗漏、增添或换序。")
+        target = _subset(commands, {"entities": [{"entity_id": key} for key in ids]}, ids)
+        actual = [{"index": idx, **entity.as_dict(), "bounds_mm": bounds_of(entity.geometry).as_dict()}
+                  for idx, entity in enumerate(target.entities)]
+        if actual != rows:
+            raise _error("DXF_RESULT_CHANGED", "实际原生几何、图层或绘制顺序不再对应这份中文定稿。")
+        return target
 
     def preview(self, commands, workspace, result_id, result_hash, filename, entity_ids, format,
                 document_id, expected_revision, expected_selection_epoch):
@@ -525,7 +558,7 @@ class Workflow:
             raise _error("UNSUPPORTED_DXF_FORMAT", "本阶段只接受精确指定的 dxf-r12。")
         context = Context.capture(commands._candidate_context(document_id, expected_revision, _epoch(expected_selection_epoch)))
         result = self._current(commands, context, result_id, result_hash)
-        target = _subset(commands, result, entity_ids)
+        target = self._target(commands, result, entity_ids)
         directory = Workspace.capture(workspace)
         with _open_workspace(directory) as opened:
             opened.absent(name)
@@ -540,7 +573,7 @@ class Workflow:
             opened.absent(name)
         if generation != self._generation:
             raise _error("DXF_PREVIEW_UNAVAILABLE", "已有更新的交接预检。")
-        public = {"scope": "chinese_edit_dxf_preview", "schema_version": 1, **context.report(),
+        public = {"scope": self._preview_scope, "schema_version": 1, **context.report(),
                   "result_id": result_id, "result_hash": result_hash, "format": FORMAT, "filename": name,
                   "entity_ids": [entity.id for entity in target.entities], "planned_file_sha256": file_hash,
                   "bytes_planned": len(raw), "format_check": checked, "confirmation_required": True,
@@ -552,7 +585,7 @@ class Workflow:
 
     def _receipt_report(self, entry, evidence, readback, *, writes_files):
         draft = entry.draft
-        return {"scope": "chinese_edit_dxf_result", "schema_version": 1, **draft.context.report(),
+        return {"scope": self._result_scope, "schema_version": 1, **draft.context.report(),
                 "result_id": draft.result_id, "result_hash": draft.result_hash, "format": FORMAT, "filename": draft.filename,
                 "export_id": entry.id, "export_hash": draft.digest, "file_sha256": evidence.digest,
                 "bytes_written": len(evidence.raw), "entity_ids": list(draft.entity_ids),
@@ -586,7 +619,7 @@ class Workflow:
     def _confirm(self, commands, draft, generation):
         name, result_id, result_hash = draft.filename, draft.result_id, draft.result_hash
         original = self._current(commands, draft.context, result_id, result_hash)
-        expected = _subset(commands, original, list(draft.entity_ids))
+        expected = self._target(commands, original, list(draft.entity_ids))
         verified = _file_report(draft.raw, name, expected)
         if canonical_digest(verified) != draft.scope_hash or sha256(draft.raw).hexdigest() != draft.file_hash:
             raise _error("DXF_PREVIEW_MISMATCH", "原几何或试写字节与已审阅预检不同。")
@@ -622,7 +655,7 @@ class Workflow:
             if not written:
                 raise error
             # A completed publication cannot be rolled back or misreported as a failed edit.
-            return {"scope": "chinese_edit_dxf_result", "schema_version": 1, **draft.context.report(),
+            return {"scope": self._result_scope, "schema_version": 1, **draft.context.report(),
                     "result_id": result_id, "result_hash": result_hash, "format": FORMAT, "filename": name,
                     "status": "written", "readback_status": "unavailable", "writes_files": True, "export_id": None,
                     "export_hash": draft.digest, "file_sha256": None, "planned_file_sha256": draft.file_hash,
@@ -645,7 +678,7 @@ class Workflow:
                 or draft.file_hash != file_sha256 or draft.workspace.path != Path(workspace)):
             raise _error("DXF_RESULT_MISMATCH", "指定的工作区、名称、原结果或实际文件哈希不匹配。")
         original = self._current(commands, draft.context, result_id, result_hash)
-        expected = _subset(commands, original, list(draft.entity_ids))
+        expected = self._target(commands, original, list(draft.entity_ids))
         with _open_workspace(draft.workspace) as directory:
             evidence = _read_file(directory, name)
             if (evidence.path_state != entry.path_state or evidence.handle_state != entry.handle_state

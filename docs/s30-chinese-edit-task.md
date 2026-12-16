@@ -14,7 +14,15 @@
 - 先调用 `preview_chinese_drawing_task(task, document_id, expected_revision)` 审阅原句、按序实际几何、图层、毫米外框及待建 ID。预览不改图。审阅后用同一次票据 `confirm_chinese_drawing_task(preview_id, plan_hash, document_id, expected_revision, expected_selection_epoch, confirmed=true)` 另行确认。整批一笔写入，可一次撤销、重做；`false` 取消匹配票据。原句和几何绑定，不能用普通批绘制或中文编辑接口消费这张票，也不能替换参数。
 - 定稿只有在 `applied:true` 且 `readback_status:"current"` 时才给出实际对象和可复核摘要。用 `read_chinese_drawing_result(result_id, result_hash, document_id, expected_revision, expected_selection_epoch)` 按提交后的当前工程、版本和选区再次读取。它不会重放绘制。变更或过期后的旧票不能重新确认；已提交但同步时版本又变化会明确报告已应用但无法读回。
 
-原中文编辑、普通批绘制、桌面向导和文件交接维持各自原有范围。此入口不调用外部模型，不自动保存工程，不导出文件或连接设备。
+原中文编辑、普通批绘制、桌面向导和原编辑文件交接维持各自原有范围。绘制本身不调用外部模型，不自动保存工程，不导出文件或连接设备。
+
+### 将这份绘制定稿另行交接成 R12 DXF
+
+决定交接时，先以当前 `read_chinese_drawing_result` 的实际定稿调用 `preview_chinese_drawing_dxf(result_id, result_hash, filename, entity_ids, format, document_id, expected_revision, expected_selection_epoch)`。必须明确按定稿顺序给本次实际创建的**全部**原生直线、圆 ID；不接子集、替身、选区或其它工程。格式明确填 `dxf-r12`，文件只可为当前工作区根尚不存在的普通 `.dxf` 名称。预检不写文件，报告已独立读取的模型空间类型、毫米几何、图层及计划 SHA-256。
+
+审阅后才另行调用 `confirm_chinese_drawing_dxf(result_id, result_hash, filename, export_preview_id, export_hash, document_id, expected_revision, expected_selection_epoch, confirmed=true)`。绘制授权不允许写文件。合格时原子新建并独立读回，不覆盖同名文件；确认之前若工程、修订、选区或路径身份变化则拒绝。发布成功但之后无法证实读回时仍显示已写入、未验证，不提供有效交接 ID，不擅自删除文件或重试覆盖。
+
+复核调用 `read_chinese_drawing_dxf(result_id, result_hash, filename, export_id, file_sha256, document_id, expected_revision, expected_selection_epoch)`，须用已验证回执中的真实 ID 和 SHA-256。除了逐项几何，也核对同一实际文件身份；同字节替换也拒绝。R12 没有内嵌单位，接收方导入须明确毫米；图元 ID 只在交接报告映射到行，不写进 DXF。不影响原编辑交接的子集功能。不保存工程、生成刀路或给设备发送文件。
 
 ## 1. 用明确的语句查找对象
 

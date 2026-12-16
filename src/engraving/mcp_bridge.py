@@ -1738,6 +1738,36 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
 
     @server.strict_tool
+    def preview_chinese_drawing_dxf(result_id: ChineseEditId, result_hash: ChineseEditHash, filename: ChineseDxfFilename,
+                                    entity_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_CHINESE_DXF_IDS)],
+                                    format: Literal["dxf-r12"], document_id: StrictStr,
+                                    expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt) -> dict[str, Any]:
+        """核对本次中文绘制定稿的全部原生直线、圆及新工作区根文件名；不写磁盘。"""
+        return call("preview_chinese_drawing_dxf", result_id=result_id, result_hash=result_hash, filename=filename,
+                    entity_ids=entity_ids, format=format, document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
+    def confirm_chinese_drawing_dxf(result_id: ChineseEditId, result_hash: ChineseEditHash, filename: ChineseDxfFilename,
+                                    export_preview_id: ChineseEditId, export_hash: ChineseEditHash, document_id: StrictStr,
+                                    expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+                                    confirmed: StrictBool) -> dict[str, Any]:
+        """另行明确授权后新建已核定的 R12 文件，不覆盖并独立读回，不触发设备。"""
+        return call("confirm_chinese_drawing_dxf", result_id=result_id, result_hash=result_hash, filename=filename,
+                    export_preview_id=export_preview_id, export_hash=export_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch,
+                    confirmed=confirmed)
+
+    @server.strict_tool
+    def read_chinese_drawing_dxf(result_id: ChineseEditId, result_hash: ChineseEditHash, filename: ChineseDxfFilename,
+                                 export_id: ChineseEditId, file_sha256: ChineseEditHash, document_id: StrictStr,
+                                 expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt) -> dict[str, Any]:
+        """只读核对同一次绘制、文件身份和哈希，不重新输出。"""
+        return call("read_chinese_drawing_dxf", result_id=result_id, result_hash=result_hash, filename=filename,
+                    export_id=export_id, file_sha256=file_sha256, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
     def list_entities(document_id: str, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
                       limit: Annotated[StrictInt, Field(ge=1, le=ENTITY_PAGE_LIMIT)] = 50,
                       layer: str | None = None) -> dict[str, Any]:
