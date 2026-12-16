@@ -10,17 +10,20 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from . import ordered_job_review
+from . import ordered_job_review, split_convex_recipe_pair_plan
 from .cam_operation_panel import operation_mode_text, operation_status_text
 from .document import WorkbenchError
-from .eng_reference_compare import ALIGNMENT, MAX_PAIRS
-from .relief_finishing_panel import _FormVisibility, _text
+from .eng_reference_compare import ALIGNMENT, MAX_PAIRS, SPLIT_CONVEX_SCOPE, hash_value
+from .engraving_recipe import SPLIT_CONVEX_PAIR_KIND
+from .relief_finishing_panel import _FormVisibility, _strict_mm, _text
 from .relief_job import PLANAR
 
 MENU_TITLE = "对照 ENG 参考记录…"
 DIALOG_TITLE = "对照 ENG 参考记录（只读）"
 ORDERED_MENU_TITLE = "三道顺序复核 · 对照 ENG 参考…"
 ORDERED_DIALOG_TITLE = "三道顺序复核 · 对照 ENG 参考（只读）"
+SPLIT_CONVEX_MENU_TITLE = "斜凸双道方案 · 对照 ENG 参考…"
+SPLIT_CONVEX_DIALOG_TITLE = "斜凸双道方案 · 对照 ENG 参考（只读）"
 _PREFIX = "engComparison"
 _PAGE = 12
 _WATCH_MS = 300
@@ -35,6 +38,9 @@ _INDEX_FIELDS = (("BlockIndex", "block_index"), ("RecordStart", "record_start"),
 _AXES = ("TranslateX", "TranslateY", "TranslateZ")
 _TOLERANCES = (("PositionTolerance", "position_tolerance_mm"), ("AngleTolerance", "angle_tolerance_deg"))
 _ORDER_LABELS = {ordered_job_review.PLANAR: "已存二维", ordered_job_review.PAIR: "已核两道方案"}
+_SPLIT_LABELS = {"on_line": "沿线", SPLIT_CONVEX_PAIR_KIND: "斜凸原 LINE 无岛清料"}
+_ROW_REASONS = {"reference_motion_record_does_not_identify_events": "参考位置记录不能辨认计划的辅助事件。",
+                "plan_motion_is_not_a_cut": "计划是虚拟横移或进退等非切段；保留位置，不与参考判定匹配。"}
 
 
 def _named(cls, name, *args, **kwargs):
@@ -95,8 +101,11 @@ def _pair_text(view):
         f"参考刀表 {ref['index']} · {ref['name']} · 字节 {_hex(ref['offset'])}；"
         f"计划刀具 {plan['tool_id']}（{plan['kind']}）",
     ]
-    if "source_kind" in view:
+    if "source_record_id" in view:
         lines.append(f"来源 {_ORDER_LABELS[view['source_kind']]} · 原记录 {view['source_record_id']} · "
+                     f"本道容差 {view['position_tolerance_mm']} mm / {view['angle_tolerance_deg']}°")
+    elif view.get("operation_kind") in _SPLIT_LABELS and "source_kind" in view:
+        lines.append(f"来源：本次复算的斜凸双道 · {_SPLIT_LABELS[view['operation_kind']]} · "
                      f"本道容差 {view['position_tolerance_mm']} mm / {view['angle_tolerance_deg']}°")
     lines += [f"{_TOOLS[key]}：参考 {value['reference']}，计划 {value['plan']}，"
               f"差 {value['delta']} · {_grade(value)}" for key, value in tool["checks"].items()]
@@ -137,9 +146,16 @@ def _row_text(row, pair):
         if plan["type"] == "arc":
             lines.append(f"计划圆心 XYZ (mm) {_coords(plan['center_mm'])} · 半径 {plan['radius_mm']} mm"
                          f" · 起角 {plan['start_angle_deg']}° · 扫角 {_angle(plan['sweep_deg'])}")
+    if witness := row.get("plan_scan_witness"):
+        def edges(key):
+            return "、".join(f"原边 {edge['edge_index']} {edge['entity_id']}（{'反向' if edge['reverse'] else '沿原方向'}）"
+                            for edge in witness[key])
+        lines.extend((f"真实清料 · 层 {witness['layer_index']} · 扫描行 {witness['scan_row']}（零基）",
+                      f"起点限制原边：{edges('start_edges')}；末点限制原边：{edges('end_edges')}。"
+                      "原边见证属于计划，不是参考文件的加工证据。"))
     for key, check in row["checks"].items():
         if key == "reason":
-            lines.append("参考位置记录不能辨认计划的辅助事件。")
+            lines.append(_ROW_REASONS.get(check, "参考记录不能核对计划动作类别。"))
             continue
         text = f"{_CHECKS[key]}：{_grade(check)}"
         if "reference_work_mm" in check:
@@ -154,11 +170,12 @@ def _row_text(row, pair):
 class PairForm(QWidget):
     """One explicitly filled comparison mapping; no automatic alignment."""
 
-    def __init__(self, operations, declaration, changed, *, lane=None):
+    def __init__(self, operations, declaration, changed, *, lane=None, split_convex=False):
         super().__init__()
         self.lines = {name: _named(QLineEdit, name) for name, _ in _INDEX_FIELDS}
         self.lines.update({name: _named(QLineEdit, name) for name in _AXES})
         self.lane = lane
+        self._split_convex = split_convex
         self.operation = None
         if lane is None:
             self.operation = _named(QComboBox, "Operation")
@@ -203,10 +220,10 @@ class PairForm(QWidget):
             row = lane if self.operation is None else self.operation.currentData()
             if self.operation is None:
                 frame = lane["frame"]
+                source = (f"本次复算 · {_SPLIT_LABELS[lane['kind']]}" if self._split_convex else
+                          f"{_ORDER_LABELS[lane['source_kind']]} · 原记录 {lane['source_record_id']}")
                 notice = (f"坐标 {frame['frame_id']} · 图纸 XY 原点 (mm) {_coords(frame['origin_drawing_xy_mm'])}"
-                          f" · Z 零点 {frame['z_zero']}\n"
-                          f"{_ORDER_LABELS[lane['source_kind']]} · 原记录 {lane['source_record_id']} · "
-                          f"{lane['step_count']} 个原动作（零基）")
+                          f" · Z 零点 {frame['z_zero']}\n{source} · {lane['step_count']} 个原动作（零基）")
             else:
                 frame, notice = declaration(row) if row is not None else (None, "")
             with QSignalBlocker(self.frame):
@@ -233,13 +250,19 @@ class PairForm(QWidget):
                 and self.aligned.isChecked() and all(field.text().strip() for field in self.lines.values()))
 
     def spec(self):
+        def supplied_number(field):
+            entry = self.lines[field]
+            if self._split_convex:
+                return _strict_mm(entry.text().strip(), entry.accessibleName())
+            return float(entry.text())
+
         row = self.lane if self.operation is None else self.operation.currentData()
         mapping = {key: int(self.lines[field].text()) for field, key in _INDEX_FIELDS} | {
             "operation_id": row["operation_id"], "work_frame_id": self.frame.currentData(),
-            "alignment": ALIGNMENT, "reference_to_work_mm": [float(self.lines[field].text()) for field in _AXES],
+            "alignment": ALIGNMENT, "reference_to_work_mm": [supplied_number(field) for field in _AXES],
         }
         if self.lane is not None:
-            mapping.update({key: float(self.lines[field].text()) for field, key in _TOLERANCES})
+            mapping.update({key: supplied_number(field) for field, key in _TOLERANCES})
         return mapping
 
 
@@ -270,6 +293,7 @@ class EngComparisonReview(QWidget):
         self.progress = _text(_PREFIX + "Progress")
         self.snapshot = self.page = self.offset = self.selected_index = None
         self._pair_rows = ()
+        self._epoch = 0
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -296,6 +320,7 @@ class EngComparisonReview(QWidget):
                 self.previous, self.next, self.progress)
 
     def clear(self):
+        self._epoch += 1
         self.timer.stop()
         self.snapshot = self.page = self.offset = self.selected_index = None
         self._pair_rows = ()
@@ -311,26 +336,36 @@ class EngComparisonReview(QWidget):
         self.previous.setEnabled(False)
         self.next.setEnabled(False)
 
+    def _still_bound(self, ticket, snapshot):
+        return (isValid(self) and self._active() and snapshot is self.snapshot and self._epoch == ticket)
+
     def _usable(self):
-        if not self._active() or self.snapshot is None:
+        ticket, snapshot = self._epoch, self.snapshot
+        if snapshot is None or not self._still_bound(ticket, snapshot):
             return False
         try:
-            self.snapshot.assert_current()
+            snapshot.assert_current()
         except WorkbenchError as error:
-            self._failed(error)
+            if self._still_bound(ticket, snapshot):
+                self._failed(error)
             return False
-        return True
+        return self._still_bound(ticket, snapshot)
 
     def show_snapshot(self, snapshot):
         self.clear()
         self.snapshot = snapshot
+        ticket = self._epoch
         if not self._usable():
             return
         report = snapshot.summary()
+        if not self._still_bound(ticket, snapshot):
+            return
         self._pair_rows = tuple(report["pairs"])
         counts = "，".join(f"{label} {report['counts'].get(key, 0)}" for key, label in _STATUSES.items())
+        scope = ("仅比所选计划切段的位置和真弧；虚拟横移、进退不判定匹配。"
+                 if report.get("scope") == SPLIT_CONVEX_SCOPE else "仅比所选位置和真弧。")
         self.summary.setText(f"{report['pair_count']} 对 · {report['row_count']} 行 · {counts}\n"
-                             "仅比所选位置和真弧。未验证运动分类、设备或整文件完整性。")
+                             f"{scope}未验证运动分类、设备或整文件完整性。")
         with QSignalBlocker(self.pairs):
             for pair in self._pair_rows:
                 self.pairs.addItem(f"映射 {pair['pair_index']} · 块 {pair['block_index']} · "
@@ -342,8 +377,17 @@ class EngComparisonReview(QWidget):
     def _render(self, offset):
         if not self._usable():
             return False
-        page = self.snapshot.page(offset, _PAGE)
-        rows = page["rows"]
+        snapshot, ticket = self.snapshot, self._epoch
+        try:
+            page = snapshot.page(offset, _PAGE)
+            rows = page["rows"]
+        except (WorkbenchError, KeyError, TypeError, ValueError) as issue:
+            if self._still_bound(ticket, snapshot):
+                self._failed(issue if isinstance(issue, WorkbenchError) else
+                             WorkbenchError("PREVIEW_MISMATCH", "当前参考对照页不完整。"))
+            return False
+        if not self._still_bound(ticket, snapshot) or not self._usable():
+            return False
         self.page, self.offset, self.selected_index = page, offset, None
         self.detail.clear()
         with QSignalBlocker(self.rows):
@@ -579,11 +623,55 @@ class _OrderedComparisonVisibility(_FormVisibility):
 
 def open_ordered_eng_comparison(window):
     """Bind authentic S14 lanes first; use exactly the registered S24 comparison."""
+    _open_fixed_eng_comparison(window)
+
+
+def open_split_convex_eng_comparison(window):
+    """Read only the separately identified v19 plan in its actual recorded order."""
+    _open_fixed_eng_comparison(window, split_convex=True)
+
+
+def _require_split_binding(actual, scope):
+    try:
+        if (actual["scope"] == split_convex_recipe_pair_plan.REVIEW_SCOPE
+                and actual["status"] == "recalculated" and actual["units"] == "mm"
+                and (actual["document_id"], actual["revision"]) == (scope["document_id"], scope["expected_revision"])
+                and all(actual[key] == scope[key] for key in ("plan_id", "name", "record_hash"))
+                and hash_value(actual["review_hash"])
+                and [row["operation_index"] for row in actual["operations"]] == [0, 1]
+                and {row["kind"] for row in actual["operations"]} == set(_SPLIT_LABELS)):
+            return
+    except (KeyError, TypeError):
+        pass
+    raise WorkbenchError("PREVIEW_MISMATCH", "当前斜凸双道完整复算不属于所选方案，未建立参考映射。")
+
+
+def _require_split_report(report, binding, spec):
+    try:
+        if (report["scope"] == SPLIT_CONVEX_SCOPE and report["source_review_hash"] == binding["review_hash"]
+                and (report["document_id"], report["revision"]) == (binding["document_id"], binding["expected_revision"])
+                and (report["source_record_id"], report["source_record_name"], report["source_record_hash"]) ==
+                    (binding["plan_id"], binding["name"], binding["record_hash"])
+                and hash_value(report["comparison_hash"])
+                and all(all(actual.get(key) == expected for key, expected in declared.items())
+                        for actual, declared in zip(report["pairs"], spec["pairs"], strict=True))):
+            return
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise WorkbenchError("PREVIEW_MISMATCH", "返回的对照与当前斜凸双道或明确映射不符，未显示任何动作。")
+
+
+def _open_fixed_eng_comparison(window, *, split_convex=False):
     commands = window.commands
     guard = commands.guard()
-    jobs = commands.cam_list(guard["document_id"])["operations"]
-    project = commands.inspect_project_recipe_pair_plan(**guard)
-    widgets = window._command_form(ORDERED_DIALOG_TITLE)
+    count = 2 if split_convex else 3
+    if split_convex:
+        project = commands.inspect_project_split_convex_recipe_pair_plan(**guard)
+        jobs = ()
+    else:
+        jobs = commands.cam_list(guard["document_id"])["operations"]
+        project = commands.inspect_project_recipe_pair_plan(**guard)
+    widgets = window._command_form(SPLIT_CONVEX_DIALOG_TITLE if split_convex else ORDERED_DIALOG_TITLE)
     if widgets is None:
         return
     dialog, layout, _ = widgets
@@ -597,28 +685,37 @@ def open_ordered_eng_comparison(window):
     scroller.setWidget(options)
     panes.addWidget(scroller)
 
-    planar = _named(QComboBox, "PlanarSource")
-    planar.addItem("请选择已存二维工序", None)
-    for row in jobs:
-        if row["kind"] == PLANAR:
-            planar.addItem(f"{row['operation_id']} · {operation_mode_text(row)} · {operation_status_text(row)}",
-                           row["operation_id"])
     pair_source = _named(QComboBox, "PairSource")
-    pair_source.addItem("请选择当前工程的已核两道方案", None)
     if plan := project["plan"]:
         status = "来源已变化" if project["status"] == "stale" else "可明确申请复核"
         pair_source.addItem(f"{plan['name']} · {plan['id']} · {status}", plan)
-    order = _named(QComboBox, "SourceOrder")
-    order.addItem("请选择两个来源的复核顺序", None)
-    for ordered_kinds in (list(ordered_job_review.SOURCE_KINDS), list(reversed(ordered_job_review.SOURCE_KINDS))):
-        order.addItem(" → ".join(_ORDER_LABELS[kind] for kind in ordered_kinds), ordered_kinds)
-    form.addRow("已存二维", planar)
-    form.addRow("已核两道", pair_source)
-    form.addRow("复核顺序", order)
-    bind = _button("BindSources", "核对并绑定三道原工序")
+    if split_convex:
+        pair_source.insertItem(0, "请选择当前工程的已核斜凸双道方案", None)
+        selectors = (pair_source,)
+        form.addRow("已核斜凸双道", pair_source)
+        prompt = ("先在「两道离线配方复核…」明确存入斜凸双道方案。" if pair_source.count() < 2 else
+                  "先明确选择已核斜凸双道并完整复算。沿线和清料的原顺序不在此页调整。")
+    else:
+        pair_source.insertItem(0, "请选择当前工程的已核两道方案", None)
+        planar = _named(QComboBox, "PlanarSource")
+        planar.addItem("请选择已存二维工序", None)
+        for row in jobs:
+            if row["kind"] == PLANAR:
+                planar.addItem(f"{row['operation_id']} · {operation_mode_text(row)} · {operation_status_text(row)}",
+                               row["operation_id"])
+        order = _named(QComboBox, "SourceOrder")
+        order.addItem("请选择两个来源的复核顺序", None)
+        for ordered_kinds in (list(ordered_job_review.SOURCE_KINDS), list(reversed(ordered_job_review.SOURCE_KINDS))):
+            order.addItem(" → ".join(_ORDER_LABELS[kind] for kind in ordered_kinds), ordered_kinds)
+        selectors = (planar, pair_source, order)
+        form.addRow("已存二维", planar)
+        form.addRow("已核两道", pair_source)
+        form.addRow("复核顺序", order)
+        prompt = ("请先保存一道二维工序与一份已核两道方案。" if planar.count() < 2 or pair_source.count() < 2 else
+                  "先明确选择两个来源和顺序；不调整已核两道方案内部顺序。")
+    pair_source.setCurrentIndex(0)
+    bind = _button("BindSources", "核对并绑定斜凸双道" if split_convex else "核对并绑定三道原工序")
     form.addRow(bind)
-    prompt = ("请先保存一道二维工序与一份已核两道方案。" if planar.count() < 2 or pair_source.count() < 2 else
-              "先明确选择两个来源和顺序；不调整已核两道方案内部顺序。")
     source_text = _text(_PREFIX + "SourceSummary", prompt)
     form.addRow(source_text)
 
@@ -631,14 +728,16 @@ def open_ordered_eng_comparison(window):
     form.addRow("参考 ENG 相对路径", path_line)
     mappings = _named(QTabWidget, "Mappings")
     form.addRow(mappings)
-    form.addRow(_text(_PREFIX + "Scope", "三道各用一个不同参考块，按块原序；只核毫米位置与真弧，不写文件或推定道间动作。"))
+    scope_text = ("两道各用一个不同参考块，按块原序；只核计划切段位置与真弧，不写文件或推定道间动作。"
+                  if split_convex else "三道各用一个不同参考块，按块原序；只核毫米位置与真弧，不写文件或推定道间动作。")
+    form.addRow(_text(_PREFIX + "Scope", scope_text))
     error = _text("error")
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
     close = buttons.button(QDialogButtonBox.StandardButton.Close)
     close.setText("关闭")
     close.setAutoDefault(False)
     close.setDefault(False)
-    prepare = _button("Prepare", "计算三道只读对照")
+    prepare = _button("Prepare", "计算斜凸双道只读对照" if split_convex else "计算三道只读对照")
     buttons.addButton(prepare, QDialogButtonBox.ButtonRole.ActionRole)
     buttons.rejected.connect(dialog.reject)
 
@@ -672,9 +771,9 @@ def open_ordered_eng_comparison(window):
         if not isValid(dialog):
             return
         current = active() and not busy
-        bind.setEnabled(current and all(control.currentData() is not None for control in (planar, pair_source, order)))
-        prepare.setEnabled(current and binding is not None and bool(path.text().strip()) and mappings.count() == 3
-                           and all(mappings.widget(i).ready() for i in range(3)))
+        bind.setEnabled(current and all(control.currentData() is not None for control in selectors))
+        prepare.setEnabled(current and binding is not None and bool(path.text().strip()) and mappings.count() == count
+                           and all(mappings.widget(i).ready() for i in range(count)))
 
     def retire():
         nonlocal binding
@@ -708,19 +807,26 @@ def open_ordered_eng_comparison(window):
             return
         retire()
         plan = pair_source.currentData()
-        scope = {"planar_operation_id": planar.currentData(), "plan_id": plan["id"], "name": plan["name"],
-                 "record_hash": plan["record_hash"], "source_order": order.currentData(), **guard}
+        scope = {"plan_id": plan["id"], "name": plan["name"], "record_hash": plan["record_hash"], **guard}
+        if not split_convex:
+            scope |= {"planar_operation_id": planar.currentData(), "source_order": order.currentData()}
         stamp = generation
         busy = True
         controls()
         try:
-            actual = commands.inspect_ordered_offline_job(**scope)
+            actual = (commands.read_project_split_convex_recipe_pair_plan(**scope, limit=1) if split_convex
+                      else commands.inspect_ordered_offline_job(**scope))
             if active() and generation == stamp:
-                for lane in actual["operations"]:
-                    title = f"道 {lane['operation_index'] + 1} · {_ORDER_LABELS[lane['source_kind']]}"
-                    mappings.addTab(PairForm((), None, mapping_changed, lane=lane), title)
+                if split_convex:
+                    _require_split_binding(actual, scope)
+                with QSignalBlocker(mappings):
+                    for lane in actual["operations"]:
+                        kind = _SPLIT_LABELS[lane["kind"]] if split_convex else _ORDER_LABELS[lane["source_kind"]]
+                        title = f"道 {lane['operation_index'] + 1} · {kind}"
+                        mappings.addTab(PairForm((), None, mapping_changed, lane=lane, split_convex=split_convex), title)
                 binding = scope | {"review_hash": actual["review_hash"]}
-                source_text.setText(f"已绑当前 S14 · 工程修订 {actual['revision']} · 摘要 {actual['review_hash']}")
+                label = "已绑当前 S21 斜凸双道复算" if split_convex else "已绑当前 S14"
+                source_text.setText(f"{label} · 工程修订 {actual['revision']} · 摘要 {actual['review_hash']}")
         except WorkbenchError as issue:
             if active() and generation == stamp:
                 failed(issue)
@@ -735,16 +841,21 @@ def open_ordered_eng_comparison(window):
         clear()
         stamp = generation
         try:
-            spec = {"units": "mm", "pairs": [mappings.widget(i).spec() for i in range(3)]}
+            spec = {"units": "mm", "pairs": [mappings.widget(i).spec() for i in range(count)]}
         except (ValueError, OverflowError):
             error.setText("请填写有效数字；块/动作/记录请填整数，毫米和角度小数使用点号。")
             return
         busy = True
         controls()
         try:
-            snapshot = commands._ordered_job_eng_comparison(path.text(), spec, **binding, workspace=window.workspace)
+            compute = (commands._split_convex_recipe_pair_eng_comparison if split_convex
+                       else commands._ordered_job_eng_comparison)
+            snapshot = compute(path.text(), spec, **binding, workspace=window.workspace)
             if active() and generation == stamp:
-                review.show_snapshot(snapshot)
+                if split_convex:
+                    _require_split_report(snapshot.summary(), binding, spec)
+                if active() and generation == stamp:
+                    review.show_snapshot(snapshot)
         except WorkbenchError as issue:
             if active() and generation == stamp:
                 failed(issue)
@@ -775,7 +886,7 @@ def open_ordered_eng_comparison(window):
             dialog.removeEventFilter(watcher)
 
     dialog.finished.connect(detach)
-    for selector in (planar, pair_source, order):
+    for selector in selectors:
         selector.currentIndexChanged.connect(source_changed)
     path.textChanged.connect(mapping_changed)
     browse.clicked.connect(pick)

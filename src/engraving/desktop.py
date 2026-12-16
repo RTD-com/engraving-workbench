@@ -36,7 +36,8 @@ from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_e
 from .document import WorkbenchError
 from .eng_comparison_panel import (
     MENU_TITLE as ENG_COMPARISON_TITLE, ORDERED_MENU_TITLE as ORDERED_ENG_COMPARISON_TITLE,
-    open_eng_comparison, open_ordered_eng_comparison,
+    SPLIT_CONVEX_MENU_TITLE as SPLIT_CONVEX_ENG_COMPARISON_TITLE, open_eng_comparison, open_ordered_eng_comparison,
+    open_split_convex_eng_comparison,
 )
 from .eng_reference import ENG_PAGE
 from .engraving_recipe_pair_panel import MENU_TITLE as ENGRAVING_RECIPE_PAIR_TITLE, open_engraving_recipe_pair
@@ -346,6 +347,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, TOOLPATH_TITLE, lambda: open_toolpath_panel(self))
         self._action(cam_menu, ENG_COMPARISON_TITLE, lambda: open_eng_comparison(self))
         self._action(cam_menu, ORDERED_ENG_COMPARISON_TITLE, lambda: open_ordered_eng_comparison(self))
+        self._action(cam_menu, SPLIT_CONVEX_ENG_COMPARISON_TITLE, lambda: open_split_convex_eng_comparison(self))
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
         self._action(cam_menu, CAM_OPERATION_TITLE, lambda: open_cam_operation_state(self))
         self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)
