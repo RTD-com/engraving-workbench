@@ -1,8 +1,10 @@
 """Ordered multi-height contours, with strict total workload bounds."""
 
 import asyncio
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -59,6 +61,51 @@ class ReliefBatchTests(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [self.path])
         self.assertEqual(self.path.read_bytes(), raw)
         self.assertEqual((c.guard(), c.document.drawing), before)
+
+    def test_registered_total_limit_across_two_levels_exact_equality_and_late_overflow(self):
+        from engraving.local_ipc import LocalCommandServer
+        from engraving.mcp_bridge import make_server
+
+        def dispatch(workspace, tool, arguments):
+            payload = json.dumps({"tool": tool, "arguments": arguments}).encode()
+            return LocalCommandServer._execute(SimpleNamespace(commands=self.c, workspace=workspace), payload)
+
+        async def request():
+            with patch("engraving.mcp_bridge.request_tool", side_effect=dispatch) as routed:
+                response = await make_server(self.root).call_tool("relief_level_batch", {
+                    "path": self.path.name, **SCALE, "levels_z_mm": [80., 300., 20.],
+                })
+                routed.assert_called_once()
+                return response.structured_content
+
+        def grid(width):
+            return png(tuple(tuple((x+y) % 2 * 255 for x in range(width)) for y in range(33)))
+
+        before = (self.c.get_document(), self.c.document.drawing, self.c.document.selection)
+        raw = grid(33)
+        self.path.write_bytes(raw)
+        good = asyncio.run(request())
+        self.assertTrue(good["ok"])
+        result = good["result"]
+        self.assertEqual(result["segment_count"], 4096)
+        self.assertEqual([layer["level_z_mm"] for layer in result["levels"]], [80., 300., 20.])
+        self.assertEqual([layer["segment_count"] for layer in result["levels"]], [2048, 0, 2048])
+        self.assertEqual(result["levels"], [
+            self.c.relief_level_paths(self.path, **SCALE, level_z_mm=level) for level in (80., 300., 20.)
+        ])
+        self.assertEqual(self.path.read_bytes(), raw)
+
+        wider = grid(34)
+        self.path.write_bytes(wider)
+        for level in (80., 20.):
+            self.assertEqual(self.c.relief_level_paths(self.path, **SCALE, level_z_mm=level)["segment_count"], 2112)
+        bad = asyncio.run(request())
+        self.assertEqual(set(bad), {"ok", "error"})
+        self.assertIs(bad["ok"], False)
+        self.assertEqual(bad["error"]["code"], "RELIEF_BATCH_LIMIT")
+        self.assertEqual(list(self.root.iterdir()), [self.path])
+        self.assertEqual(self.path.read_bytes(), wider)
+        self.assertEqual((self.c.get_document(), self.c.document.drawing, self.c.document.selection), before)
 
     def test_desktop_layer_selector_matches_mcp_and_clears_on_edit(self):
         from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QLabel, QLineEdit, QPushButton
