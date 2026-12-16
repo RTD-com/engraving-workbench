@@ -1,5 +1,7 @@
 """Read supported DXF geometry and commit project files atomically."""
 
+from collections import Counter
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -100,41 +102,122 @@ def _geometry(entity, scale: float):
     return geometry
 
 
-def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False) -> Drawing:
+@contextmanager
+def _dxf_input(path: Path):
     _input_file(path, ".dxf")
     try:
-        source = ezdxf.readfile(path)
-        scale = _scale(source, source_unit)
-        layers = {}
-        for layer in source.layers:
-            layers[layer.dxf.name.casefold()] = Layer(
-                layer.dxf.name, _display_color(layer.color, layer=True),
-                off=layer.is_off(), frozen=layer.is_frozen(), locked=layer.is_locked(),
-            )
-        entities = []
-        omissions = set()
-        for item in source.modelspace():
-            kind = item.dxftype()
-            if kind not in PLANAR_TYPES:
-                omissions.add(kind)
-                continue
-            try:
-                layer_name = item.dxf.layer
-                layer = layers.setdefault(layer_name.casefold(), Layer(layer_name))
-                if item.dxf.get("invisible", 0) or (not preserve_layer_state and not layer.visible):
-                    raise ValueError("含隐藏或冻结的轮廓。")
-                geometry = _geometry(item, scale)
-                entities.append(Entity(uuid4().hex, geometry, layer_name, _display_color(item.dxf.color)))
-            except (DXFError, TypeError, ValueError, OverflowError) as error:
-                omissions.add(f"{kind}（{error}）")
-        if omissions:
-            names = "、".join(sorted(omissions))
-            raise WorkbenchError("UNSUPPORTED_GEOMETRY", f"无法按 R12 覆盖范围导入 {names}。")
-        return Drawing(tuple(layers.values()), tuple(entities))
+        yield ezdxf.readfile(path)
     except WorkbenchError:
         raise
     except (DXFError, OSError, ValueError, UnicodeError, TypeError, OverflowError) as error:
         raise WorkbenchError("INVALID_FILE", f"无法读取 DXF 文件 {path.name}。") from error
+
+
+def _dxf_layers(source) -> dict[str, Layer]:
+    return {layer.dxf.name.casefold(): Layer(
+        layer.dxf.name, _display_color(layer.color, layer=True),
+        off=layer.is_off(), frozen=layer.is_frozen(), locked=layer.is_locked(),
+    ) for layer in source.layers}
+
+
+def _dxf_checks(source, layers, scale, preserve_layer_state):
+    """Yield one accounted result per modelspace entity for both preflight and import."""
+    for item in source.modelspace():
+        kind = item.dxftype()
+        layer_name = "0"
+        try:
+            layer_name = getattr(item.dxf, "layer", "0")
+            if kind not in PLANAR_TYPES:
+                yield kind, layer_name, ("UNSUPPORTED_TYPE", "不在工作台支持的二维实体范围。"), None
+                continue
+            layer = layers.setdefault(layer_name.casefold(), Layer(layer_name))
+            if item.dxf.get("invisible", 0) or (not preserve_layer_state and not layer.visible):
+                raise ValueError("含隐藏或冻结的轮廓。")
+            color = _display_color(item.dxf.color)
+            checked = (_geometry(item, scale), color) if scale is not None else None
+        except (DXFError, TypeError, ValueError, OverflowError) as error:
+            yield kind, layer_name, ("NOT_IMPORTABLE", str(error)), None
+        else:
+            yield kind, layer_name, None, checked
+
+
+def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False) -> Drawing:
+    with _dxf_input(path) as source:
+        scale = _scale(source, source_unit)
+        layers = _dxf_layers(source)
+        entities = []
+        omissions = set()
+        for kind, layer_name, issue, checked in _dxf_checks(source, layers, scale, preserve_layer_state):
+            if issue is not None:
+                code, detail = issue
+                omissions.add(kind if code == "UNSUPPORTED_TYPE" else f"{kind}（{detail}）")
+            else:
+                geometry, color = checked
+                entities.append(Entity(uuid4().hex, geometry, layer_name, color))
+        if omissions:
+            names = "、".join(sorted(omissions))
+            raise WorkbenchError("UNSUPPORTED_GEOMETRY", f"无法按 R12 覆盖范围导入 {names}。")
+        return Drawing(tuple(layers.values()), tuple(entities))
+
+
+_DXF_GROUP_LIMIT = 32
+_DXF_ISSUE_LIMIT = 20
+
+
+def _count_group(groups: Counter, key: str) -> int:
+    """Count exactly for listed groups; return one for each entity in unlisted groups."""
+    if key not in groups and len(groups) >= _DXF_GROUP_LIMIT:
+        return 1
+    groups[key] += 1
+    return 0
+
+
+def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False) -> dict:
+    """Inspect a snapshot of ordinary DXF modelspace; do not construct or save a workbench drawing."""
+    with _dxf_input(path) as source:
+        header = source.header.get("$INSUNITS", 0)
+        unit_error = None
+        try:
+            scale = _scale(source, source_unit)
+        except WorkbenchError as error:
+            unit_error = {"code": error.code, "message": str(error)}
+            scale = None
+        layers = _dxf_layers(source)
+        kinds, occupied = Counter(), Counter()
+        count = accepted = rejected = unchecked = unlisted_kinds = unlisted_layers = 0
+        issues = []
+        for kind, layer, issue, checked in _dxf_checks(source, layers, scale, preserve_layer_state):
+            count += 1
+            unlisted_kinds += _count_group(kinds, kind)
+            unlisted_layers += _count_group(occupied, layer.casefold())
+            if issue is not None:
+                rejected += 1
+                if len(issues) < _DXF_ISSUE_LIMIT:
+                    issues.append({"modelspace_index": count, "type": kind[:80], "layer": layer[:255],
+                                   "reason": issue[0], "message": issue[1][:256]})
+            elif checked is None:
+                unchecked += 1
+            else:
+                accepted += 1
+        return {
+            "dxf_version": source.dxfversion,
+            "ready_to_import": unit_error is None and rejected == 0,
+            "preserve_layer_state": preserve_layer_state,
+            "units": {"header_code": header if type(header) is int else None,
+                      "source": ("header" if header else "explicit") if unit_error is None else None,
+                      "scale_to_mm": scale, "needs_source_unit": unit_error is not None and not header
+                      and unit_error["code"] == "UNIT_REQUIRED", "error": unit_error},
+            "modelspace_count": count, "accepted_count": accepted, "rejected_count": rejected,
+            "unchecked_count": unchecked,
+            "types": [{"type": key[:80], "count": n} for key, n in kinds.items()],
+            "layers": [{"name": layers[key].name[:255], "count": n, "off": layers[key].off,
+                        "frozen": layers[key].frozen, "locked": layers[key].locked}
+                       if key in layers else {"name": key[:255], "count": n, "off": False,
+                                              "frozen": False, "locked": False}
+                       for key, n in occupied.items()],
+            "unlisted_type_entities": unlisted_kinds, "unlisted_layer_entities": unlisted_layers,
+            "issues": issues, "unlisted_issue_count": rejected - len(issues),
+        }
 
 
 def read_project(path: Path) -> Drawing:
