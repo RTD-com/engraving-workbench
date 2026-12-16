@@ -1,24 +1,31 @@
-"""Explicit, non-persistent Qt view of a frozen independent flat/ball group."""
+"""Preview and explicitly retain a frozen independent flat/ball relief declaration."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import json
+from uuid import uuid4
 
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget
 from shiboken6 import isValid
 
-from . import relief_rough_ball
-from .document import WorkbenchError
+from . import relief_job, relief_rough_ball
+from .cam_operation_panel import operation_status_text
+from .document import RoughBallReliefOperation, WorkbenchError
 from .relief_finishing_panel import _text
 from .relief_process_panel import ProcessReview, _button, _ownership
 from .relief_two_tool_panel import _close_buttons, _declare, _setup_controls, _window_guard
 
 MENU_TITLE = "平底粗与球头精独立预览…"
-DIALOG_TITLE = "平底粗与球头精独立预览（只读）"
+DIALOG_TITLE = "平底粗与球头精独立预览"
+SAVED_DIALOG_TITLE = "已存平底粗与球头精离线复核"
 _PREFIX = "reliefRoughBall"
 _LABELS = {"rough": "平底粗相", "finish": "球头精相"}
 _TOOLS = {"rough": "平底刀", "finish": "球头刀"}
 _MOTIONS = {"approach": "竖直进刀（非扫描）", "cut": "真实扫描切段",
             "connect": "虚拟横移（非切削）", "retract": "竖直退刀（非切削）"}
+_SAVED_REASONS = {"MISSING_OPERATION_GRID": "原高度网格缺失，不能替换网格。",
+                  "OPERATION_GRID_CHANGED": "原网格已变化，需另行复核完整两相。",
+                  "OPERATION_DEPENDENCIES_CHANGED": "配方绑定不符，不能重算。"}
 _EXTRA = ("原 S19 动作号", "平底间隙上界 (mm)", "球尖下界 (mm)", "名义球面间隙上界 (mm)")
 
 
@@ -26,6 +33,7 @@ _EXTRA = ("原 S19 动作号", "平底间隙上界 (mm)", "球尖下界 (mm)", "
 class _PhasePage:
     group: relief_rough_ball.RoughBallReview
     phase: str
+    saved: relief_job.SavedRoughBallReliefSnapshot | None = None
 
     @property
     def operand(self):
@@ -40,8 +48,20 @@ class _PhasePage:
         return self.source.steps if self.phase == "finish" else self.operand.process.steps
 
     def page(self, offset, limit):
-        report = self.group.page(self.phase, offset, limit)
-        self.group.require_page(report, self.phase, offset, limit)
+        if self.saved is None:
+            report = self.group.page(self.phase, offset, limit)
+            self.group.require_page(report, self.phase, offset, limit)
+        else:
+            report = self.saved.page(self.phase, offset, limit)
+            binding = {"scope": self.saved.scope, "operation_id": self.saved.operation_id,
+                       "review_only": True, "preview_plan_hash": self.group.plan_hash,
+                       "plan_hash": self.saved.plan_hash}
+            if type(report) is not dict or any(report.get(key) != value for key, value in binding.items()):
+                raise WorkbenchError("PREVIEW_MISMATCH", "动作页不属于本次选择的已存或重算复核组。")
+            # Check the actual rows, not just the persisted wrapper's hash.
+            source = {key: value for key, value in report.items() if key not in binding}
+            self.group.require_page(source | {"scope": relief_rough_ball.SCOPE, "plan_hash": self.group.plan_hash},
+                                    self.phase, offset, limit)
         return report | {"stages": [self.operand.stage.report()]}
 
 
@@ -74,8 +94,7 @@ class _Table(ProcessReview):
                     self.table.setItem(row, col, cell)
 
 
-def _summarize(label, operand):
-    data = operand.report()
+def _summarize(label, data):
     phase = data["phase"]
     spec, stage = data["setup"], data["stage"]
     tool = spec["tool"]
@@ -85,6 +104,90 @@ def _summarize(label, operand):
                   f"行距 ≤ {spec['stepover_mm']}、段长 ≤ {spec['max_span_mm']}、虚拟安全 Z {spec['safety_z_mm']} mm\n"
                   f"{stage['layer_count']} 层 / {data['step_count']} 动作 · 下切 ≤ {stage['max_stepdown_mm']} mm · {note}")
     label.setToolTip(f"S19 来源摘要 {data['source_plan_hash']}\n专用相摘要 {data['phase_hash']}")
+
+
+class _Review(QWidget):
+    def __init__(self, current):
+        super().__init__(objectName=f"{_PREFIX}Review")
+        self.current = current
+        self.group = self.saved = None
+        layout = QVBoxLayout(self)
+        layout.addWidget(_text(f"{_PREFIX}Scope",
+            "两相独立复核；球头精相从原料顶核下切，不借粗相去料。不计算跨相连接或换刀。"
+            "名义间隙不是实际剩料、覆盖或设备验证，不输出刀路。"))
+        labels = QHBoxLayout()
+        self.summaries = tuple(_text(f"{_PREFIX}{phase.title()}Summary") for phase in relief_rough_ball.PHASES)
+        for summary in self.summaries:
+            labels.addWidget(summary, 1)
+        layout.addLayout(labels)
+        self.binding = _text(f"{_PREFIX}Binding")
+        layout.addWidget(self.binding)
+        self.phase = QComboBox(objectName=f"{_PREFIX}Phase")
+        self.phase.addItem("请选择已核阶段", None)
+        for key, name in _LABELS.items():
+            self.phase.addItem(name, key)
+        layout.addWidget(self.phase)
+        self.table = _Table(lambda: current() and self.group is not None
+                            and self.phase.currentData() in relief_rough_ball.PHASES)
+        layout.addWidget(self.table, 1)
+        self.phase.currentIndexChanged.connect(self._select_phase)
+        self.clear()
+
+    def deselect(self):
+        with QSignalBlocker(self.phase):
+            self.phase.setCurrentIndex(0)
+        self.table.clear()
+
+    def clear(self):
+        self.group = self.saved = None
+        self.deselect()
+        self.phase.setEnabled(False)
+        for key, caption in _LABELS.items():
+            self.phase.setItemText(self.phase.findData(key), caption)
+        for label in (self.binding, *self.summaries):
+            label.clear()
+            label.setToolTip("")
+
+    def bind(self, group, *, owns, saved=None):
+        reports = tuple(operand.report() for operand in group.operands)
+        if not owns():
+            return
+        self.clear()
+        self.group, self.saved = group, saved
+        for key, label, data in zip(_LABELS, self.summaries, reports, strict=True):
+            _summarize(label, data)
+            tool_id = data["setup"]["tool"]["tool_id"]
+            self.phase.setItemText(self.phase.findData(key), f"{_LABELS[key]} · {tool_id}")
+        source = group.operands[0].source
+        spec, frame = source.parameters, source.parameters["frame"]
+        title = ("当前已存配方完整复算 · " if saved is not None and saved.scope == relief_job.ROUGH_BALL_SAVED_SCOPE
+                 else "重算候选 · 尚未更新原配方\n" if saved is not None else "")
+        self.binding.setText(title + f"共同工件框 {frame['frame_id']} · 原点图纸 XY {frame['origin_drawing_xy_mm']} mm"
+                             f" · 料顶设计 Z {frame['design_height_at_stock_top_mm']} mm"
+                             f" · 毛坯 {group.stock_id} / {group.material_id}\n"
+                             f"工件矩形 {spec['bounds_work_mm']} mm · 厚度 {spec['stock_thickness_mm']} mm")
+        tag = ("" if saved is None else f"\n已选工序 {saved.operation_id}\n"
+               f"{'重算确认' if saved.scope == relief_job.ROUGH_BALL_REFRESH_SCOPE else '已存复核'}摘要 {saved.plan_hash}")
+        self.binding.setToolTip(f"网格 {source.grid_id}\n工程修订 {source.revision}\n完整组摘要 {group.plan_hash}" + tag)
+        self.phase.setEnabled(True)
+
+    def _select_phase(self, _index):
+        choice = self.phase.currentData()
+        if self.group is not None and self.current() and choice in relief_rough_ball.PHASES:
+            self.table.show_snapshot(_PhasePage(self.group, choice, self.saved))
+        else:
+            self.table.clear()
+
+    def owned_widgets(self):
+        return self, self.phase, self.binding, *self.summaries
+
+
+@dataclass(frozen=True, slots=True)
+class _ConfirmDeclaration:
+    grid_id: str
+    settings_json: str
+    group: relief_rough_ball.RoughBallReview
+    request_id: str
 
 
 def open_relief_rough_ball(window):
@@ -102,120 +205,270 @@ def open_relief_rough_ball(window):
     layout.addWidget(tabs, 1)
     picker, common, phase_fields = _setup_controls(tabs, grids, _PREFIX, phase_labels=_LABELS, tool_labels=_TOOLS)
     current, active = _window_guard(window, dialog, doc, drawing, guard)
-
-    result = QWidget()
-    result_layout = QVBoxLayout(result)
-    result_layout.addWidget(_text(f"{_PREFIX}Scope",
-        "两相独立试算；球头精相从原料顶核下切，不借粗相去料。不计算跨相连接或换刀。"
-        "名义间隙不是实际剩料、覆盖或设备验证。不保存、不输出。"))
-    labels = QHBoxLayout()
-    summaries = tuple(_text(f"{_PREFIX}{phase.title()}Summary") for phase in relief_rough_ball.PHASES)
-    for summary in summaries:
-        labels.addWidget(summary, 1)
-    result_layout.addLayout(labels)
-    binding = _text(f"{_PREFIX}Binding")
-    result_layout.addWidget(binding)
-    phase_picker = QComboBox(objectName=f"{_PREFIX}Phase")
-    phase_picker.addItem("请选择已核阶段", None)
-    for key, name in _LABELS.items():
-        phase_picker.addItem(name, key)
-    result_layout.addWidget(phase_picker)
-    review = _Table(lambda: active() and group is not None and tabs.currentIndex() == 1
-                    and phase_picker.currentData() in relief_rough_ball.PHASES)
-    result_layout.addWidget(review, 1)
-    tabs.addTab(result, "两相对照与动作")
+    review = _Review(lambda: active() and tabs.currentIndex() == 1)
+    tabs.addTab(review, "两相对照与动作")
     error = _text("error")
     layout.addWidget(error)
     buttons = _close_buttons(dialog, layout)
     prepare = _button(buttons, f"{_PREFIX}Prepare", "计算独立粗精预览")
-    prepare.setDefault(False)
+    save = _button(buttons, f"{_PREFIX}Save", "确认加入工程（仅配方）")
+    save.setToolTip("只将已核的两相声明加入工程内存，不保存轨迹或写盘。请另行保存工程文件。")
+    generation, running, pending = 0, False, None
 
-    generation = 0
-    running = False
-    group = None
-
-    def clear_phase():
-        with QSignalBlocker(phase_picker):
-            phase_picker.setCurrentIndex(0)
-        review.clear()
+    def sync():
+        available = not running and current()
+        prepare.setEnabled(available)
+        save.setEnabled(available and tabs.currentIndex() == 1 and pending is not None
+                        and review.group is pending.group)
 
     def clear():
-        nonlocal group, generation
+        nonlocal pending, generation
         generation += 1
-        group = None
-        clear_phase()
-        phase_picker.setEnabled(False)
-        for key, caption in _LABELS.items():
-            phase_picker.setItemText(phase_picker.findData(key), caption)
-        for label in (binding, *summaries):
-            label.clear()
-            label.setToolTip("")
+        pending = None
+        review.clear()
         tabs.setTabEnabled(1, False)
         error.clear()
+        sync()
 
     def compute():
-        nonlocal running, group
+        nonlocal running, pending
         if running or not active():
             return
-        clear()
-        ticket = generation
         running = True
-        prepare.setEnabled(False)
+        ticket = generation + 1
+
+        def owns():
+            return ticket == generation and active()
+
         try:
+            clear()
+            if not owns():
+                return
             grid_id = picker.currentData()
             if grid_id is None:
                 raise ValueError("请明确选择同一原生高度网格。")
             spec = _declare(common, phase_fields, tool_kinds=("flat_end", "ball_end"))
             snapshot = commands._relief_rough_ball_snapshot(grid_id, spec, **guard)
-            if ticket != generation or not active():
+            if not owns():
                 return
             relief_rough_ball.require_current(snapshot, commands._height_grid(doc, grid_id), spec, doc.id, doc.revision)
-            if ticket != generation or not active():
+            if not owns():
                 return
-            group = snapshot
-            for key, label, operand in zip(_LABELS, summaries, group.operands, strict=True):
-                _summarize(label, operand)
-                tool_id = operand.source.parameters["tool"]["tool_id"]
-                phase_picker.setItemText(phase_picker.findData(key), f"{_LABELS[key]} · {tool_id}")
-            setup = group.operands[0].source.parameters
-            frame = setup["frame"]
-            binding.setText(f"共同工件框 {frame['frame_id']} · 原点图纸 XY {frame['origin_drawing_xy_mm']} mm"
-                            f" · 料顶设计 Z {frame['design_height_at_stock_top_mm']} mm"
-                            f" · 毛坯 {group.stock_id} / {group.material_id}\n"
-                            f"工件矩形 {setup['bounds_work_mm']} mm · 厚度 {setup['stock_thickness_mm']} mm")
-            binding.setToolTip(f"网格 {grid_id}\n工程修订 {doc.revision}\n完整组摘要 {group.plan_hash}")
-            if ticket == generation and active():
-                phase_picker.setEnabled(True)
+            settings = relief_job.rough_ball_settings_json(spec)
+            review.bind(snapshot, owns=owns)
+            if owns() and review.group is snapshot:
                 tabs.setTabEnabled(1, True)
                 tabs.setCurrentIndex(1)
+            if owns() and review.group is snapshot:
+                pending = _ConfirmDeclaration(grid_id, settings, snapshot, uuid4().hex)
         except (ValueError, WorkbenchError, OverflowError) as issue:
-            if ticket == generation and active():
+            if owns():
                 clear()
                 error.setText(f"{issue.code}：{issue}" if isinstance(issue, WorkbenchError) else str(issue))
         finally:
             running = False
             if isValid(prepare):
-                prepare.setEnabled(current())
+                sync()
 
-    def select_phase(_index):
-        phase = phase_picker.currentData()
-        if group is not None and tabs.currentIndex() == 1 and active() and phase in relief_rough_ball.PHASES:
-            review.show_snapshot(_PhasePage(group, phase))
+    def confirm():
+        nonlocal running
+        if (running or not active() or tabs.currentIndex() != 1 or pending is None
+                or review.group is not pending.group or not save.isEnabled()):
+            return
+        request = pending
+        running = True
+        ticket = generation + 1
+
+        def owns():
+            return ticket == generation and active()
+
+        try:
+            clear()
+            if not owns():
+                return
+            result = commands._confirm_rough_ball_relief_recipe(
+                request.grid_id, json.loads(request.settings_json), **guard, plan_hash=request.group.plan_hash,
+                request_id=request.request_id, still_current=owns)
+        except WorkbenchError as issue:
+            if owns():
+                error.setText(f"{issue.code}：{issue}")
+            return
+        finally:
+            running = False
+            if isValid(prepare):
+                sync()
+        if isValid(window) and window._operation_form is dialog:
+            dialog.accept()
+            window.status.setText("两相配方已在工程内存中；请另行保存工程文件。" if not result["replayed"]
+                                  else "本次配方已在工程内存中，没有重复加入。")
+
+    def tab_changed(index):
+        if index != 1 and review.group is not None:
+            clear()
         else:
-            review.clear()
+            sync()
 
     def reject_page(message):
         clear()
         error.setText(message)
 
     fields = (*common.values(), *(field for controls in phase_fields for field in controls.values()))
-    _ownership(window, dialog, clear, review, tabs, phase_picker, picker, binding, error, prepare, *summaries, *fields)
+    _ownership(window, dialog, clear, review.table, tabs, picker, error, prepare, save, *review.owned_widgets(), *fields)
     prepare.clicked.connect(compute)
+    save.clicked.connect(confirm)
     for field in fields:
         field.textChanged.connect(clear)
     picker.currentIndexChanged.connect(clear)
-    tabs.currentChanged.connect(lambda index: clear_phase() if index != 1 else None)
-    phase_picker.currentIndexChanged.connect(select_phase)
-    review.page_rejected.connect(reject_page)
+    tabs.currentChanged.connect(tab_changed)
+    review.table.page_rejected.connect(reject_page)
     clear()
+    dialog.open()
+
+
+def open_saved_rough_ball_relief(window, row, guard):
+    """A v20 declaration cannot be opened or refreshed in the v17/flat windows."""
+    commands = window.commands
+    doc, operation_id = commands.document, row["operation_id"]
+    drawing = doc.drawing
+    operation = next((item for item in drawing.cam_operations if item.id == operation_id), None)
+    if (guard != commands.guard() or row["kind"] != relief_job.ROUGH_BALL_KIND
+            or type(operation) is not RoughBallReliefOperation or operation.grid_id != row["grid_id"]
+            or operation.enabled != row["enabled"] or json.loads(operation.settings_json) != row["parameters"]):
+        return
+    widgets = window._command_form(SAVED_DIALOG_TITLE)
+    if widgets is None:
+        return
+    dialog, layout, form = widgets
+    dialog.setObjectName(f"{_PREFIX}SavedDialog")
+    dialog.resize(975, 570)
+    form.addRow("平底粗与球头精复核项 ID", _text(f"{_PREFIX}OperationId", operation_id))
+    form.addRow("原高度网格 ID", _text(f"{_PREFIX}SavedGrid", row["grid_id"]))
+    initial = operation_status_text(row) + "。只含两相声明；普通保存才写工程。"
+    for reason in row["stale_reasons"]:
+        initial += " " + _SAVED_REASONS.get(reason, "保存的配方依赖已变化。")
+    status, error = _text(f"{_PREFIX}SavedStatus", initial), _text("error")
+    layout.addWidget(status)
+    current, active = _window_guard(window, dialog, doc, drawing, guard)
+    review = _Review(active)
+    layout.addWidget(review, 1)
+    layout.addWidget(error)
+    buttons = _close_buttons(dialog, layout)
+    load = _button(buttons, f"{_PREFIX}LoadSaved", "读取已存两相")
+    recalc = _button(buttons, f"{_PREFIX}Refresh", "仅重算并查看两相候选")
+    apply = _button(buttons, f"{_PREFIX}ApplyRefresh", "确认更新原复核配方")
+    apply.setToolTip("按已核两相重新绑定原网格，仅更新工程内存。")
+    can_load = row["enabled"] and not row["stale"]
+    can_recalc = (row["enabled"] and row["stale"] and row["dependency_status"] == "current"
+                  and "MISSING_OPERATION_GRID" not in row["stale_reasons"])
+    generation, running, pending = 0, False, None
+
+    def sync():
+        available = not running and current()
+        load.setEnabled(available and can_load)
+        recalc.setEnabled(available and can_recalc)
+        apply.setEnabled(available and pending is not None and review.saved is pending)
+
+    def clear():
+        nonlocal generation, pending
+        generation += 1
+        pending = None
+        review.clear()
+        status.setText(initial)
+        error.clear()
+        sync()
+
+    def reject_page(message):
+        clear()
+        error.setText(message)
+
+    def load_view(refreshing):
+        nonlocal running, pending
+        if running or not active() or not (can_recalc if refreshing else can_load):
+            return
+        running = True
+        ticket = generation + 1
+
+        def owns():
+            return ticket == generation and active()
+
+        try:
+            clear()
+            if not owns():
+                return
+            if refreshing:
+                old, updated, _, saved = commands._refresh_saved_rough_ball_relief(operation_id, **guard)
+            else:
+                saved = commands._read_saved_rough_ball_relief(operation_id, **guard)
+            if not owns():
+                return
+            if type(saved) is not relief_job.SavedRoughBallReliefSnapshot or saved.operation_id != operation_id:
+                raise WorkbenchError("PREVIEW_MISMATCH", "结果不属于所选的平底粗与球头精复核项。")
+            grid = commands._height_grid(doc, operation.grid_id)
+            group = saved.preview
+            relief_rough_ball.require_current(group, grid, row["parameters"], doc.id, doc.revision)
+            if refreshing:
+                scope = relief_job.ROUGH_BALL_REFRESH_SCOPE
+                expected = replace(operation, source_hash=relief_job.source_hash(grid))
+                if old is not operation or updated != expected:
+                    raise WorkbenchError("PREVIEW_MISMATCH", "候选没有绑定同一原配方和当前原网格。")
+                digest = relief_job.refresh_identity(operation, expected, doc.id, doc.revision, group.plan_hash, scope)
+            else:
+                scope = relief_job.ROUGH_BALL_SAVED_SCOPE
+                digest = relief_job.saved_plan_identity(operation, group.plan_hash, scope)
+            if saved.scope != scope or saved.plan_hash != digest:
+                raise WorkbenchError("PREVIEW_MISMATCH", "复核摘要不属于所选工序、方案版本或当前读取方式。")
+            if not owns():
+                return
+            review.bind(group, owns=owns, saved=saved)
+            if owns() and refreshing and review.saved is saved:
+                if updated != operation:
+                    pending = saved
+                else:
+                    status.setText("依赖已是最新，无需更新。")
+        except WorkbenchError as issue:
+            if owns():
+                clear()
+                error.setText(f"{issue.code}：{issue}")
+        finally:
+            running = False
+            if isValid(load):
+                sync()
+
+    def confirm():
+        nonlocal running
+        if (running or not active() or pending is None or review.saved is not pending
+                or not apply.isEnabled()):
+            return
+        digest = pending.plan_hash
+        running = True
+        ticket = generation + 1
+
+        def owns():
+            return ticket == generation and active()
+
+        try:
+            clear()
+            if not owns():
+                return
+            result = commands._confirm_rough_ball_relief_refresh(operation_id, **guard, refresh_hash=digest,
+                                                                still_current=owns)
+        except WorkbenchError as issue:
+            if owns():
+                error.setText(f"{issue.code}：{issue}")
+            return
+        finally:
+            running = False
+            if isValid(load):
+                sync()
+        if isValid(window) and window._operation_form is dialog:
+            dialog.accept()
+            window.status.setText("已在工程内存中更新原配方，可撤销；请另行保存工程文件。"
+                                  if result["changed"] else "原配方无变化，不需要更新。")
+
+    _ownership(window, dialog, clear, review.table, status, error, load, recalc, apply, *review.owned_widgets())
+    load.clicked.connect(lambda: load_view(False))
+    recalc.clicked.connect(lambda: load_view(True))
+    apply.clicked.connect(confirm)
+    review.table.page_rejected.connect(reject_page)
+    sync()
     dialog.open()

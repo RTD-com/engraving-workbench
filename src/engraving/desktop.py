@@ -69,7 +69,7 @@ from .relief_process_panel import (
     MENU_TITLE as RELIEF_PROCESS_TITLE, open_relief_process, open_saved_keepout_relief_process,
     open_saved_l_relief_process, open_saved_relief_process,
 )
-from .relief_rough_ball_panel import MENU_TITLE as RELIEF_ROUGH_BALL_TITLE, open_relief_rough_ball
+from .relief_rough_ball_panel import MENU_TITLE as RELIEF_ROUGH_BALL_TITLE, open_relief_rough_ball, open_saved_rough_ball_relief
 from .relief_two_tool_panel import MENU_TITLE as RELIEF_TWO_TOOL_TITLE, open_relief_two_tool, open_saved_two_tool_relief
 from .selection_candidates_panel import MENU_TITLE as SELECTION_CANDIDATES_TITLE, open_selection_candidates
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
@@ -1507,7 +1507,8 @@ class WorkbenchWindow(QMainWindow):
                 open_saved_keepout_relief_process(self, row, guard)
             return
         if row["kind"] == ROUGH_BALL_RELIEF_OPERATION_KIND:
-            self.status.setText("此项仅存平底粗与球刀精离线声明；当前可通过专用 MCP 核对两相。")
+            if self.commands.document is doc and self._context_stamp() == chooser_context:
+                open_saved_rough_ball_relief(self, row, guard)
             return
         if row["kind"] == TWO_TOOL_RELIEF_OPERATION_KIND:
             if self.commands.document is doc and self._context_stamp() == chooser_context:
