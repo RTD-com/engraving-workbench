@@ -12,7 +12,7 @@ from shiboken6 import isValid
 
 from . import mixed_recipe_pair_plan
 from .document import WorkbenchError
-from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES as MAX_INPUT_BYTES, load_pair_json
+from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES as MAX_INPUT_BYTES, SPLIT_CONVEX_PAIR_KIND, load_pair_json
 from .engraving_recipe_pair_builder import PairRecipeBuilder
 from .mixed_recipe_pair_probe_panel import MixedRecipePairProbePanel
 from .engraving_recipe_pair_preset import (
@@ -33,7 +33,8 @@ _INPUT_FIELDS = ("assignments", "draft_hash", "operations", "document_id", "expe
 _NAMES = {"on_line": "沿线", MODE: "矩形岛清料", PAIR_MODE: "双矩形岛清料",
           ORTHOGONAL_L_ISLAND: "正交 L 岛清料", ORTHOGONAL_U_ISLAND: "正交 U 岛清料",
           ORTHOGONAL_L_PERIMETER: "正交 L 外框与矩形岛清料",
-          ORTHOGONAL_L_PERIMETER_PAIR: "正交 L 外框与双矩形岛清料", MIXED_ISLANDS: "矩形与正交 L 混合岛清料"}
+          ORTHOGONAL_L_PERIMETER_PAIR: "正交 L 外框与双矩形岛清料", MIXED_ISLANDS: "矩形与正交 L 混合岛清料",
+          SPLIT_CONVEX_PAIR_KIND: "斜凸原 LINE 无岛清料"}
 _MOTIONS = {"approach": "垂直进入", "cut": "切削预览", "retract": "虚拟抬刀", "connect": "虚拟横移"}
 
 
@@ -46,9 +47,12 @@ def _request(text):
     return parsed
 
 
-def _mixed_trial(settings):
-    return settings is not None and any(row["kind"] == MIXED_ISLANDS for row in settings["operations"])
+def _includes(settings, *kinds):
+    return settings is not None and any(row["kind"] in kinds for row in settings["operations"])
 
+
+def _temporary_trial(settings):
+    return _includes(settings, MIXED_ISLANDS, SPLIT_CONVEX_PAIR_KIND)
 
 def _json(value):
     # Escaped representations keep line breaks, bidi markers and rich text out of cells.
@@ -164,7 +168,14 @@ class _PairReview(QWidget):
         view.addWidget(self.summary)
         self.operation = QComboBox(objectName=prefix + "Operation")
         self.operation.setAccessibleName("要查看的独立工序")
-        view.addWidget(self.operation)
+        nav = QHBoxLayout()
+        nav.addWidget(self.operation, 1)
+        self.layer = QComboBox(objectName=prefix + "ReviewLayer")
+        self.layer.setAccessibleName("跳到斜凸清料的实际切深层")
+        self.layer.setPlaceholderText("跳到实际清料层")
+        self.layer.hide()
+        nav.addWidget(self.layer)
+        view.addLayout(nav)
         self.info = _text(prefix + "OperationInfo")
         self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         view.addWidget(self.info)
@@ -193,14 +204,21 @@ class _PairReview(QWidget):
         nav.addWidget(self.next)
         view.addLayout(nav)
         self.operation.currentIndexChanged.connect(lambda index: self._draw(index, 0))
+        self.layer.activated.connect(self._jump_layer)
         self.table.itemSelectionChanged.connect(self._select)
         self.previous.clicked.connect(lambda: self._move(-1))
         self.next.clicked.connect(lambda: self._move(1))
+        self._draw_epoch = 0
         self.clear()
 
     def clear(self):
+        self._draw_epoch += 1
         self.snapshot = self.offset = self.next_offset = None
         self._mixed_layers = {}
+        self._split_edges, self._split_rows, self._split_lane = (), (), None
+        with QSignalBlocker(self.layer):
+            self.layer.clear()
+            self.layer.hide()
         with QSignalBlocker(self.operation):
             self.operation.clear()
         with QSignalBlocker(self.table):
@@ -236,8 +254,10 @@ class _PairReview(QWidget):
         if self.snapshot is None or index not in (0, 1) or not self._is_current():
             return
         snapshot = self.snapshot
+        self._draw_epoch += 1
+        mark = self._draw_epoch
         result = self._page(snapshot, index, offset, PAGE_SIZE, snapshot[1][self._digest_key])
-        if self.snapshot is not snapshot or not self._is_current():
+        if result is None or mark != self._draw_epoch or self.snapshot is not snapshot or not self._is_current():
             return
         summary, page = result["operations"][index], result["page"]
         frame, tool, stock = (summary[key] for key in ("frame", "tool", "stock"))
@@ -254,6 +274,22 @@ class _PairReview(QWidget):
             ORTHOGONAL_L_PERIMETER_PAIR: "\n两条原臂和两个原矩形岛各自两侧都有离线切线；可能留余料，不代表完整覆盖。",
         }.get(summary["kind"], "")
         self._mixed_layers = {}
+        split = summary["kind"] == SPLIT_CONVEX_PAIR_KIND
+        self._split_edges = summary["source_edges"] if split else ()
+        self._split_rows = summary["scan_rows"] if split else ()
+        if split:
+            limits = ("\n斜凸原 LINE 无岛清料：不保证完整去料；表中首原线 ID 只是动作锚点。"
+                      "切段详情可核实际层、扫描行与起末原边；虚拟连接不算切削。仅临时复核。")
+        if self._split_lane != (index if split else None):
+            self._split_lane = index if split else None
+            with QSignalBlocker(self.layer):
+                self.layer.clear()
+                self.layer.setVisible(split)
+                if split:
+                    for action, step in enumerate(snapshot[0][index].steps):
+                        if step.motion == "cut" and step.path_ref[1] == 0:
+                            self.layer.addItem(f"第 {step.path_ref[0]+1} 层 · Z {step.end[2]} mm", action)
+                    self.layer.setCurrentIndex(-1)
         if summary["kind"] == MIXED_ISLANDS:
             witness = summary["mixed_island_pair_witnesses"]
             # Only values from the guarded page, already bound to this batch
@@ -300,6 +336,15 @@ class _PairReview(QWidget):
         if offset is not None:
             self._draw(self.operation.currentIndex(), offset)
 
+    def _jump_layer(self, index):
+        if self.snapshot is None or self._split_lane is None or index < 0 or not self._is_current():
+            return
+        action, lane = self.layer.itemData(index), self._split_lane
+        offset = action // PAGE_SIZE * PAGE_SIZE
+        self._draw(lane, offset)
+        if self._split_lane == lane and self.snapshot is not None and self.offset == offset and self._is_current():
+            self.table.selectRow(action - offset)
+
     def _select(self):
         if self.snapshot is None or not self._is_current():
             return
@@ -316,6 +361,16 @@ class _PairReview(QWidget):
             text += (f"本层混合岛几何见证：Z={witness['depth_mm']} mm，同排 Y={witness['work_y_mm']} mm，"
                      f"三条切段为道内动作 {actions}（按 X 排列），"
                      f"原 L 凹角切段为动作 {witness['concavity_action_index'] + 1}（与表格同序号）。\n")
+        if self._split_rows and step["motion"] == "cut" and ref is not None:
+            row = self._split_rows[ref[1]]
+
+            def edge_labels(indices):
+                return "、".join(f"原边 {i+1} {_json(self._split_edges[i]['entity_id'])}"
+                                f"（{'反向' if self._split_edges[i]['reverse'] else '沿原方向'}）" for i in indices)
+
+            text += (f"清料第 {ref[0]+1} 层 · 扫描行 {ref[1]+1} · 切深 Z={step['end_mm'][2]} mm。\n"
+                     f"起点限制原边：{edge_labels(row['start_edge_indices'])}；"
+                     f"末点限制原边：{edge_labels(row['end_edge_indices'])}。\n")
         self.detail.setPlainText(text + json.dumps(step, ensure_ascii=True, indent=2))
 
 
@@ -746,7 +801,42 @@ def open_engraving_recipe_pair(window):
         return (owned() and dialog.isVisible() and window.isVisible()
                 and not dialog.isMinimized() and not window.isMinimized())
 
-    review = _PairReview(current, commands._page_engraving_recipe_pair)
+    def review_page(snapshot, operation_index, offset, limit, digest):
+        ticket = generation, tab_epoch
+        split = _includes(prepared, SPLIT_CONVEX_PAIR_KIND)
+        try:
+            result = commands._page_engraving_recipe_pair(snapshot, operation_index, offset, limit, digest)
+            if not split:
+                return result
+            if ticket[0] != generation or not current():
+                return None
+            if ticket[1] != tab_epoch:
+                raise WorkbenchError("PREVIEW_MISMATCH", "等待分层分页时已切换复核页面。")
+            # Compare the returned wire page to the already checked typed
+            # actions, not to a second calculation or a reinterpreted geometry.
+            paths, summary = snapshot
+            lane = summary["operations"][operation_index]
+            path = paths[operation_index]
+            end = offset + limit
+            expected_page = {"operation_index": operation_index, "model_hash": lane["model_hash"], "offset": offset,
+                             "next_offset": end if end < len(path.steps) else None,
+                             "steps": [{"index": i, **step.as_dict()}
+                                       for i, step in enumerate(path.steps[offset:end], offset)]}
+            if result != summary | {"page": expected_page}:
+                raise WorkbenchError("PREVIEW_MISMATCH", "分层分页不属于本次两道冻结动作或原线见证。")
+            return result
+        except (WorkbenchError, AttributeError, KeyError, TypeError, ValueError, IndexError) as error:
+            if not split:
+                raise
+            if ticket[0] == generation and current():
+                invalidate()
+                tabs.setCurrentIndex(0)
+                message = str(error) if isinstance(error, WorkbenchError) else "分层分页数据不完整。"
+                status.setText(f"整组未显示：{message} 请重新核对交接。")
+                refresh()
+            return None
+
+    review = _PairReview(current, review_page)
     check_eng = _button("EngInspect", "查看 ENG 写出缺项…")
     review.layout().addWidget(check_eng, alignment=Qt.AlignmentFlag.AlignLeft)
     tabs.addTab(review, "逐道复核")
@@ -829,9 +919,14 @@ def open_engraving_recipe_pair(window):
         return (current() and not running and tabs.currentWidget() is pane
                 and not any(other.busy for other in plan_panes.values() if other is not pane))
 
+    def split_builder_edit():
+        if _includes(prepared, SPLIT_CONVEX_PAIR_KIND):
+            invalidate()
+            refresh()
+
     builder = PairRecipeBuilder(commands, guard,
                                 lambda panel: current() and not running and not plan_busy() and tabs.currentWidget() is panel,
-                                lambda text: load_handoff(text, builder_tab))
+                                lambda text: load_handoff(text, builder_tab), split_builder_edit)
     builder_tab = tabs.addTab(builder, "表单准备交接")
 
     def trial_for_plan():
@@ -864,7 +959,7 @@ def open_engraving_recipe_pair(window):
         change = draft_pending is not None
         draft_name.setEnabled(active)
         draft_inspect.setEnabled(active and not change)
-        can_use_prepared = prepared is not None and not _mixed_trial(prepared)
+        can_use_prepared = prepared is not None and not _temporary_trial(prepared)
         draft_store.setEnabled(active and seen and not occupied and can_use_prepared and named and not change)
         draft_replace.setEnabled(active and occupied and can_use_prepared and named and not change)
         draft_remove.setEnabled(active and occupied and not change)
@@ -926,10 +1021,10 @@ def open_engraving_recipe_pair(window):
             enabled = owned() and not running and not plan_busy()
             inspect.setEnabled(enabled)
             calculate.setEnabled(enabled and prepared is not None)
-            copy_preset.setEnabled(enabled and prepared is not None and not _mixed_trial(prepared))
+            copy_preset.setEnabled(enabled and prepared is not None and not _temporary_trial(prepared))
             rebind_preset.setEnabled(enabled and bool(preset_input.toPlainText().strip()))
             load_rebound.setEnabled(enabled and rebound is not None)
-            check_eng.setEnabled(enabled and prepared is not None and not _mixed_trial(prepared) and review.snapshot is not None)
+            check_eng.setEnabled(enabled and prepared is not None and not _temporary_trial(prepared) and review.snapshot is not None)
             sync_draft(enabled and current())
             for pane in plan_panes.values():
                 pane.sync()
@@ -940,19 +1035,41 @@ def open_engraving_recipe_pair(window):
         if running or plan_busy() or not current():
             return
         invalidate()
-        ticket = generation
+        ticket = generation, tab_epoch
+        split = False
         running = True
         refresh()
+
+        def still_inspecting():
+            return (ticket[0] == generation and current()
+                    and (not split or (ticket[1] == tab_epoch and tabs.currentIndex() == 0)))
+
         try:
             settings = _request(payload.toPlainText())
             if any(settings[key] != value for key, value in guard.items()):
                 raise ValueError("JSON 的工程 ID 或修订不是该窗口的当前值。")
             requests = settings["operations"]
-            commands._check_engraving_recipe_pair_requests(requests, allow_mixed=True)
+            commands._check_engraving_recipe_pair_requests(requests, allow_mixed=True, allow_split_convex=True)
+            split = _includes(settings, SPLIT_CONVEX_PAIR_KIND)
+            if split:
+                if not still_inspecting():
+                    return
+                raw = [{key: value for key, value in row.items() if key not in {"region_hash", "recipe_hash"}}
+                       for row in requests]
+                checked = commands.prepare_engraving_recipe_pair(settings["assignments"], raw, **guard)
+                if not still_inspecting():
+                    return
+                if checked["handoff"] != settings:
+                    status.setText((_preset_report_text(checked) if checked["status"] != "ready_for_preview" else
+                                    "原线、顺序、方向或配方摘要不符，请重新准备并载入交接。") + "\n未计算任何刀路。")
+                    return
+                prepared = settings
+                status.setText("两份配方及摘要已核对，尚未计算刀路。斜凸原 LINE 组合仅供临时复核，请另点试算。")
+                return
             base = {k: settings[k] for k in _INPUT_FIELDS if k != "operations"}
             messages = []
             for index, row in enumerate(requests):
-                if ticket != generation or not current():
+                if not still_inspecting():
                     return
                 prefix = f"第 {index+1} 道（{_NAMES[row['kind']]}）"
                 try:
@@ -970,7 +1087,7 @@ def open_engraving_recipe_pair(window):
                         messages.append(prefix + "配方摘要不符，请重新核对当前配方。")
                 except WorkbenchError as error:
                     messages.append(prefix + f"：{error}")
-            if ticket != generation or not current():
+            if not still_inspecting():
                 return
             if messages:
                 status.setText("\n".join(messages) + "\n未计算任何刀路。")
@@ -978,7 +1095,7 @@ def open_engraving_recipe_pair(window):
                 prepared = settings
                 status.setText("两份配方及摘要已核对，尚未计算刀路。请另点试算。")
         except (ValueError, WorkbenchError) as error:
-            if ticket == generation and current():
+            if still_inspecting():
                 status.setText(f"未核对交接：{error}")
         finally:
             running = False
@@ -987,7 +1104,7 @@ def open_engraving_recipe_pair(window):
     def copy_checked_preset():
         nonlocal running
         settings = prepared
-        if running or plan_busy() or settings is None or _mixed_trial(settings) or not current() or tabs.currentIndex() != 0:
+        if running or plan_busy() or settings is None or _temporary_trial(settings) or not current() or tabs.currentIndex() != 0:
             return
         ticket = generation, tab_epoch
 
@@ -1236,29 +1353,50 @@ def open_engraving_recipe_pair(window):
         nonlocal running, prepared, reviewed_trial
         if running or plan_busy() or prepared is None or not current():
             return
-        ticket = generation
         settings = prepared
+        split = _includes(settings, SPLIT_CONVEX_PAIR_KIND)
+        if split and tabs.currentIndex() != 0:
+            return
         reviewed_trial = None
         running = True
         refresh()
         clear_eng()
         review.clear()
         tabs.setTabEnabled(1, False)
+        ticket = generation, tab_epoch
+
+        def still_calculating():
+            return (ticket[0] == generation and prepared is settings and current()
+                    and (not split or (ticket[1] == tab_epoch and tabs.currentIndex() == 0)))
+
         try:
             snapshot = commands._engraving_recipe_pair_snapshot(**settings)
-            if ticket != generation or prepared is not settings or not current():
+            if not still_calculating():
                 return
+            if split:
+                summary = snapshot[1]
+                requests, lanes = settings["operations"], summary["operations"]
+                if (summary.get("scope") != "offline_engraving_recipe_pair" or summary.get("document_id") != doc.id
+                        or summary.get("revision") != doc.revision or summary.get("draft_hash") != settings["draft_hash"]
+                        or len(lanes) != len(requests) or not valid_record_hash(summary.get("batch_hash"))
+                        or any(lane["kind"] != row["kind"] or lane["recipe_hash"] != row["recipe_hash"] or (
+                            row["kind"] == SPLIT_CONVEX_PAIR_KIND and (
+                                lane["source_edges"] != row["edges"] or lane["region_hash"] != row["region_hash"]))
+                            for lane, row in zip(lanes, requests, strict=True))):
+                    raise WorkbenchError("PREVIEW_MISMATCH", "整组动作不属于当前工程、角色、原 LINE 或两道顺序。")
             review.install(snapshot)
-            if ticket != generation or review.snapshot is not snapshot or not current():
+            if not still_calculating() or review.snapshot is not snapshot:
                 return
             reviewed_trial = (settings, snapshot)
             tabs.setTabEnabled(1, True)
             tabs.setCurrentIndex(1)
-        except WorkbenchError as error:
-            if ticket == generation and current():
-                prepared = None
-                review.clear()
-                status.setText(f"整组未生成：{error} 请重新核对交接。")
+        except (WorkbenchError, AttributeError, KeyError, TypeError, ValueError, IndexError) as error:
+            if not split and not isinstance(error, WorkbenchError):
+                raise
+            if still_calculating():
+                invalidate()
+                message = str(error) if isinstance(error, WorkbenchError) else "两道冻结结果不完整。"
+                status.setText(f"整组未生成：{message} 请重新核对交接。")
         finally:
             running = False
             refresh()
@@ -1266,7 +1404,7 @@ def open_engraving_recipe_pair(window):
     def diagnose_eng():
         nonlocal running
         snapshot, settings = review.snapshot, prepared
-        if running or plan_busy() or snapshot is None or settings is None or _mixed_trial(settings) or not current() or tabs.currentIndex() != 1:
+        if running or plan_busy() or snapshot is None or settings is None or _temporary_trial(settings) or not current() or tabs.currentIndex() != 1:
             return
         ticket = generation
 

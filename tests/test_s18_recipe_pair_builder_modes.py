@@ -14,6 +14,7 @@ import test_s18_r12_u_island_pair as u
 import test_s18_recipe_pair_builder_desktop as form
 
 _PREPARE = "prepare_engraving_recipe_pair"
+_SPLIT_CONVEX = "split_convex_line_pocket"
 _COUNTS = {
     "rectangular_island_pocket": 1,
     "two_rectangular_islands_pocket": 2,
@@ -53,7 +54,8 @@ class S18PairBuilderModeTests(unittest.TestCase):
         mode = self.widget("Mode", QComboBox)
         second = self.widget("Island2", QComboBox)
         self.assertEqual(mode.currentIndex(), -1)
-        self.assertEqual({mode.itemData(i) for i in range(mode.count())}, set(_COUNTS))
+        kinds = [mode.itemData(i) for i in range(mode.count())]
+        self.assertEqual(kinds, [*_COUNTS, _SPLIT_CONVEX])
         self.assertFalse(self.widget("Outer", QComboBox).isEnabled())
         self.assertTrue(second.isHidden())
         self.click("Prepare")
@@ -62,6 +64,7 @@ class S18PairBuilderModeTests(unittest.TestCase):
         for kind, count in _COUNTS.items():
             with self.subTest(kind=kind):
                 mode.setCurrentIndex(mode.findData(kind))
+                self.assertTrue(self.widget("EdgeCount", QComboBox).isHidden())
                 self.assertEqual(second.isHidden(), count == 1)
                 self.assertEqual(second.isEnabled(), count == 2)
                 self.widget("Outer", QComboBox).setEditText(ids["Rim"])
@@ -82,6 +85,23 @@ class S18PairBuilderModeTests(unittest.TestCase):
                     self.assertNotIn("island_ids", region)
                 # A topology mismatch or missing trial inputs never offers a partially prepared pair.
                 self.assertFalse(self.widget("Use").isEnabled())
+
+        mode.setCurrentIndex(mode.findData(_SPLIT_CONVEX))
+        for name in ("Outer", "Island", "Island2"):
+            control = self.widget(name, QComboBox)
+            self.assertTrue(control.isHidden())
+            self.assertFalse(control.isEnabled())
+            self.assertEqual(control.currentText(), "")
+        edge_count = self.widget("EdgeCount", QComboBox)
+        self.assertTrue(edge_count.isVisible())
+        self.assertEqual(edge_count.currentIndex(), -1)
+        self.assertEqual([edge_count.itemData(i) for i in range(edge_count.count())], list(range(3, 17)))
+        self.click("Prepare")
+        self.assertIn("口袋原线数量", self.widget("Status", QLabel).text())
+        edge_count.setCurrentIndex(edge_count.findData(3))
+        for index in range(1, 4):
+            self.assertEqual(self.widget(f"Edge{index}", QComboBox).currentIndex(), -1)
+            self.assertEqual(self.widget(f"Reverse{index}", QComboBox).currentIndex(), -1)
 
     def test_far_native_u_and_signed_arcs_remain_actual_after_form_and_preset_rebind(self):
         raw, ids, geo = self.load(clear_u=True)
