@@ -793,6 +793,17 @@ def make_server(workspace: Path) -> MCPServer:
                     offset=offset, limit=limit, plan_hash=plan_hash)
 
     @server.strict_tool
+    def preview_relief_process_rough_ball_finish(
+        grid_id: DraftingId, spec: dict[str, Any], phase: Literal["rough", "finish"], document_id: StrictStr,
+        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """分别核对平底分层粗相与球刀精相；不借前序去料、不保存或执行。"""
+        return call("preview_relief_process_rough_ball_finish", grid_id=grid_id, spec=spec, phase=phase,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    plan_hash=plan_hash)
+
+    @server.strict_tool
     def preview_relief_process_l_boundary(
         grid_id: DraftingId, spec: dict[str, Any], corner_cutout_work_mm: WorkCellBounds,
         document_id: StrictStr, expected_revision: NonNegativeInt,

@@ -115,7 +115,7 @@ class ProcessSnapshot:
         return report
 
 
-def parameters(spec) -> tuple[dict, tuple[Stage, ...]]:
+def parameters(spec, *, _tool_kind="flat_end") -> tuple[dict, tuple[Stage, ...]]:
     """No inferred stage list, allowance, or transition policy."""
     try:
         if type(spec) is not dict or spec.keys() != {"setup", "connection", "stages"}:
@@ -149,7 +149,7 @@ def parameters(spec) -> tuple[dict, tuple[Stage, ...]]:
             raise ValueError("至少显式启用一道工序。")
     except (KeyError, TypeError, ValueError, OverflowError) as error:
         raise WorkbenchError("INVALID_RELIEF_PROCESS_SETUP", str(error)) from error
-    return relief_finishing.parameters(spec["setup"]), tuple(result)
+    return relief_finishing.parameters(spec["setup"], _tool_kind=_tool_kind), tuple(result)
 
 
 def _drop(start: tuple[float, float], end: tuple[float, float], stage: Stage) -> float:

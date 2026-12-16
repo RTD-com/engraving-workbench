@@ -28,7 +28,7 @@ from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import DESIGN_Z, HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
-from . import height_grid_datum, relief_ball_finishing
+from . import height_grid_datum, relief_ball_finishing, relief_rough_ball
 from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, pocket_split_convex_round_island
 from . import recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_plan, split_convex_recipe_pair_probe
 from . import split_convex_round_island_probe
@@ -79,7 +79,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "preview_relief_finishing", "preview_relief_finishing_ball_end", "preview_relief_finishing_l_boundary",
     "preview_relief_finishing_rectangular_keepout",
     "preview_relief_process", "preview_relief_process_l_boundary", "preview_relief_process_rectangular_keepout",
-    "preview_relief_process_two_tools",
+    "preview_relief_process_two_tools", "preview_relief_process_rough_ball_finish",
     "cam_commit_relief_process", "cam_read_relief_process",
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
     "cam_commit_relief_process_l_boundary", "cam_read_relief_process_l_boundary",
@@ -741,6 +741,52 @@ class Commands:
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "双刀独立试算分页期间原工程已变化。")
         return page
+
+    def preview_relief_process_rough_ball_finish(
+            self, grid_id: str, spec: dict, phase: str, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        """Only one page from a complete, independent flat rough / ball finish review."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._check_two_tool_page(phase, offset, limit, plan_hash)
+        snapshot = self._relief_rough_ball_snapshot(grid_id, spec, document_id, expected_revision)
+        if plan_hash is not None and plan_hash != snapshot.plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "平底粗与球刀精的复核组或设置变化，请重新读首屏。")
+        page = snapshot.page(phase, offset, limit)
+        snapshot.require_page(page, phase, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "平底粗与球刀精分页期间原工程已变化。")
+        return page
+
+    def _relief_rough_ball_snapshot(self, grid_id, spec, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+
+        def current():
+            if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+                raise WorkbenchError("STALE_DOCUMENT", "平底粗与球刀精试算期间原工程已变化。")
+
+        try:
+            relief_job.require_grid_id(grid_id)
+        except ValueError as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+        stock, material, ((rough_setup, rough_stage), (ball_setup, ball_stage)) = relief_rough_ball.parameters(spec)
+        grid = self._height_grid(doc, grid_id)
+        try:
+            flat = self._relief_finishing_snapshot(grid.id, rough_setup, document_id, expected_revision)
+            rough = relief_rough_ball.rough_phase(flat, rough_stage, grid, doc.id, expected_revision, rough_setup)
+        except WorkbenchError as error:
+            raise WorkbenchError(error.code, f"平底粗相 {rough_stage.stage_id}：{error}") from error
+        current()
+        try:
+            ball = self._relief_finishing_ball_snapshot(grid.id, ball_setup, document_id, expected_revision)
+            finish = relief_rough_ball.finish_phase(ball, ball_stage, grid, doc.id, expected_revision, ball_setup)
+        except WorkbenchError as error:
+            raise WorkbenchError(error.code, f"球刀精相 {ball_stage.stage_id}：{error}") from error
+        current()
+        result = relief_rough_ball.assemble(stock, material, rough, finish)
+        current()
+        return result
 
     def _check_two_tool_page(self, phase, offset, limit, digest):
         if (type(phase) is not str or phase not in relief_two_tools.PHASES
