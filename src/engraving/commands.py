@@ -7165,7 +7165,7 @@ class Commands:
         return comparison.page(offset, limit)
 
     def _rough_ball_relief_eng_comparison(
-        self, path, spec, operation_id, source_plan_hash, preview_plan_hash, document_id, expected_revision, *, workspace,
+        self, path, spec, operation_id, source_plan_hash, preview_plan_hash, document_id, expected_revision, *, workspace, reviewed=None,
     ) -> eng_reference_compare.Snapshot:
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
@@ -7181,7 +7181,10 @@ class Commands:
                                                                  expected_type=RoughBallReliefOperation)
         if info["stale"]:
             raise WorkbenchError("STALE_OPERATION", "平底粗与球刀精复核项已过期，不能对照参考。")
-        saved = self._read_saved_rough_ball_relief(operation_id, document_id, expected_revision)
+        # A saved desktop view may reuse its exact frozen group; it still
+        # passes the same native ownership, hashes and complete source verifier.
+        saved = (reviewed if reviewed is not None else
+                 self._read_saved_rough_ball_relief(operation_id, document_id, expected_revision))
         source = eng_reference_compare.bind_rough_ball_source(
             saved, operation, found[0], grid, info["parameters"], mapping, document_id, expected_revision,
             source_plan_hash, preview_plan_hash,

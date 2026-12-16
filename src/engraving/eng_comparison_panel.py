@@ -13,7 +13,7 @@ from shiboken6 import isValid
 from . import ordered_job_review, split_convex_recipe_pair_plan
 from .cam_operation_panel import operation_mode_text, operation_status_text
 from .document import WorkbenchError
-from .eng_reference_compare import ALIGNMENT, MAX_PAIRS, SPLIT_CONVEX_SCOPE, hash_value
+from .eng_reference_compare import ALIGNMENT, MAX_PAIRS, ROUGH_BALL_SCOPE, SPLIT_CONVEX_SCOPE, hash_value
 from .engraving_recipe import SPLIT_CONVEX_PAIR_KIND
 from .relief_finishing_panel import _FormVisibility, _strict_mm, _text
 from .relief_job import PLANAR
@@ -39,6 +39,9 @@ _AXES = ("TranslateX", "TranslateY", "TranslateZ")
 _TOLERANCES = (("PositionTolerance", "position_tolerance_mm"), ("AngleTolerance", "angle_tolerance_deg"))
 _ORDER_LABELS = {ordered_job_review.PLANAR: "已存二维", ordered_job_review.PAIR: "已核两道方案"}
 _SPLIT_LABELS = {"on_line": "沿线", SPLIT_CONVEX_PAIR_KIND: "斜凸原 LINE 无岛清料"}
+_ROUGH_BALL_LABELS = {"rough": "平底粗相", "finish": "球头精相"}
+_RELIEF_MOTIONS = {"cut": "真实扫描切段", "approach": "进刀（非扫描切段）",
+                   "retract": "退刀（非切削）", "connect": "虚拟安全横移（非切削）"}
 _ROW_REASONS = {"reference_motion_record_does_not_identify_events": "参考位置记录不能辨认计划的辅助事件。",
                 "plan_motion_is_not_a_cut": "计划是虚拟横移或进退等非切段；保留位置，不与参考判定匹配。"}
 
@@ -101,7 +104,10 @@ def _pair_text(view):
         f"参考刀表 {ref['index']} · {ref['name']} · 字节 {_hex(ref['offset'])}；"
         f"计划刀具 {plan['tool_id']}（{plan['kind']}）",
     ]
-    if "source_record_id" in view:
+    if view.get("phase") in _ROUGH_BALL_LABELS:
+        lines.append(f"来源：{_ROUGH_BALL_LABELS[view['phase']]} · 本相位置容差 {view['position_tolerance_mm']} mm"
+                     " · 刀表数值不验证刀型或身份。")
+    elif "source_record_id" in view:
         lines.append(f"来源 {_ORDER_LABELS[view['source_kind']]} · 原记录 {view['source_record_id']} · "
                      f"本道容差 {view['position_tolerance_mm']} mm / {view['angle_tolerance_deg']}°")
     elif view.get("operation_kind") in _SPLIT_LABELS and "source_kind" in view:
@@ -119,6 +125,9 @@ def _row_text(row, pair):
     ref, plan = row["reference"], row["plan"]
     lines = [f"行 {row['index']} · 映射 {row['pair_index']} · {_STATUSES[row['status']]}",
              f"工序 {pair['operation_id']} · 工件坐标 {pair['work_frame_id']}"]
+    phase = _ROUGH_BALL_LABELS.get(row.get("phase"))
+    if phase:
+        lines.append(phase + " · 相内动作、层、扫描行／跨度和原 S19 动作号均为零基。")
     if ref is None:
         lines.append("参考：本区间无对应记录。")
     else:
@@ -141,7 +150,13 @@ def _row_text(row, pair):
             evidence.append(f"层 {level} · 路径 {path} · 图形 {plan['entity_id']}")
         elif "stage_id" in plan:
             evidence.append(f"阶段 {plan['stage_id']} · 层 {plan['layer_index']} · 行 {plan['row_index']}")
-        lines.append(" · ".join((f"计划动作 {row['action_index']}", plan["motion"], *evidence)))
+        motion = plan["motion"]
+        if phase:
+            evidence.extend((f"跨度 {plan['span_index'] if plan['span_index'] is not None else '—'}",
+                             f"原 S19 动作 {plan['source_s19_action_index'] if plan['source_s19_action_index'] is not None else '—'}",
+                             f"网格 {plan['grid_id']}"))
+            motion = _RELIEF_MOTIONS[motion]
+        lines.append(" · ".join((f"计划动作 {row['action_index']}", motion, *evidence)))
         lines.append(f"计划工件 XYZ (mm) {_coords(plan['start_mm'])} → {_coords(plan['end_mm'])}")
         if plan["type"] == "arc":
             lines.append(f"计划圆心 XYZ (mm) {_coords(plan['center_mm'])} · 半径 {plan['radius_mm']} mm"
@@ -164,18 +179,22 @@ def _row_text(row, pair):
             text += f" · 参考 {check['reference']}，计划 {check['plan']}，差 {check['delta']}"
         lines.append(text)
     lines.append("不核参考运动分类、进给、暂停、跨块动作或整文件完整性。")
+    if phase:
+        lines.append("几何匹配不证明相间换刀、粗后毛坯、目标格式、实机或写出资格。")
     return "\n".join(lines)
 
 
 class PairForm(QWidget):
     """One explicitly filled comparison mapping; no automatic alignment."""
 
-    def __init__(self, operations, declaration, changed, *, lane=None, split_convex=False):
+    def __init__(self, operations, declaration, changed, *, lane=None, split_convex=False, rough_ball=False):
         super().__init__()
         self.lines = {name: _named(QLineEdit, name) for name, _ in _INDEX_FIELDS}
         self.lines.update({name: _named(QLineEdit, name) for name in _AXES})
         self.lane = lane
         self._split_convex = split_convex
+        self._rough_ball = rough_ball
+        self._tolerances = _TOLERANCES[:1] if rough_ball else _TOLERANCES
         self.operation = None
         if lane is None:
             self.operation = _named(QComboBox, "Operation")
@@ -184,7 +203,7 @@ class PairForm(QWidget):
                 self.operation.addItem(
                     f"{row['operation_id']} · {operation_mode_text(row)} · {operation_status_text(row)}", row)
         else:
-            self.lines.update({name: _named(QLineEdit, name) for name, _ in _TOLERANCES})
+            self.lines.update({name: _named(QLineEdit, name) for name, _ in self._tolerances})
         self.frame = _named(QComboBox, "WorkFrame")
         self.note = _text(_PREFIX + "OperationNote")
         self.aligned = _named(QCheckBox, "Aligned", "确认参考与这一工件同手性、同向 XYZ；只平移")
@@ -213,15 +232,22 @@ class PairForm(QWidget):
         form.addRow("计划区间（零基）", fields((("ActionStart", "首动作"), ("ActionCount", "条数"))))
         form.addRow("参考→工件平移 (mm)", fields(tuple(zip(_AXES, "XYZ", strict=True))))
         if lane is not None:
-            form.addRow("本道容差", fields((("PositionTolerance", "位置 (mm)"), ("AngleTolerance", "角度 (°)"))))
+            titles = ("位置 (mm)",) if self._rough_ball else ("位置 (mm)", "角度 (°)")
+            form.addRow("本相容差" if self._rough_ball else "本道容差",
+                        fields(tuple((key, title) for (key, _), title in zip(self._tolerances, titles, strict=True))))
         form.addRow(self.aligned)
 
         def selected(*_):
             row = lane if self.operation is None else self.operation.currentData()
             if self.operation is None:
                 frame = lane["frame"]
-                source = (f"本次复算 · {_SPLIT_LABELS[lane['kind']]}" if self._split_convex else
-                          f"{_ORDER_LABELS[lane['source_kind']]} · 原记录 {lane['source_record_id']}")
+                if self._rough_ball:
+                    cutter = lane["tool"]
+                    source = f"{_ROUGH_BALL_LABELS[lane['phase']]} · {cutter['tool_id']} · Ø{cutter['diameter_mm']} mm"
+                elif self._split_convex:
+                    source = f"本次复算 · {_SPLIT_LABELS[lane['kind']]}"
+                else:
+                    source = f"{_ORDER_LABELS[lane['source_kind']]} · 原记录 {lane['source_record_id']}"
                 notice = (f"坐标 {frame['frame_id']} · 图纸 XY 原点 (mm) {_coords(frame['origin_drawing_xy_mm'])}"
                           f" · Z 零点 {frame['z_zero']}\n{source} · {lane['step_count']} 个原动作（零基）")
             else:
@@ -252,7 +278,7 @@ class PairForm(QWidget):
     def spec(self):
         def supplied_number(field):
             entry = self.lines[field]
-            if self._split_convex:
+            if self._split_convex or self._rough_ball:
                 return _strict_mm(entry.text().strip(), entry.accessibleName())
             return float(entry.text())
 
@@ -262,23 +288,25 @@ class PairForm(QWidget):
             "alignment": ALIGNMENT, "reference_to_work_mm": [supplied_number(field) for field in _AXES],
         }
         if self.lane is not None:
-            mapping.update({key: supplied_number(field) for field, key in _TOLERANCES})
+            mapping.update({key: supplied_number(field) for field, key in self._tolerances})
+        if self._rough_ball:
+            mapping["phase"] = row["phase"]
         return mapping
 
 
 class EngComparisonReview(QWidget):
     """Page and locate once-computed rows; only recheck the reference stamp."""
 
-    def __init__(self, active, failed):
+    def __init__(self, active, failed, *, check_page=None, compact=False):
         super().__init__(objectName=_PREFIX + "Review")
-        self._active, self._failed = active, failed
+        self._active, self._failed, self._check_page = active, failed, check_page
         self.timer = _named(QTimer, "Watch", self)
         self.timer.setInterval(_WATCH_MS)
         self.timer.timeout.connect(self._usable)
         self.summary = _text(_PREFIX + "Summary")
         self.pairs = _named(QComboBox, "Pairs")
         self.pairs.setAccessibleName("从第一行查看指定映射")
-        self.pair_detail = _readout("PairDetail", 67)
+        self.pair_detail = _readout("PairDetail", 56 if compact else 67)
         self.rows = _named(QTableWidget, "Rows")
         self.rows.setColumnCount(5)
         self.rows.setHorizontalHeaderLabels(("行 / 映射", "对照状态", "参考记录 / 字节", "计划动作", "未通过项"))
@@ -287,7 +315,7 @@ class EngComparisonReview(QWidget):
         self.rows.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.rows.verticalHeader().hide()
         self.rows.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.rows.setMinimumHeight(144)
+        self.rows.setMinimumHeight(105 if compact else 144)
         self.detail = _readout("Detail", 79)
         self.previous, self.next = _button("Previous", "上一页"), _button("Next", "下一页")
         self.progress = _text(_PREFIX + "Progress")
@@ -299,10 +327,22 @@ class EngComparisonReview(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.summary)
         layout.addWidget(self.pairs)
-        panes = QSplitter(Qt.Orientation.Vertical)
-        for widget in (self.pair_detail, self.rows, self.detail):
-            panes.addWidget(widget)
-        panes.setStretchFactor(1, 2)
+        if compact:
+            panes = QSplitter(Qt.Orientation.Horizontal)
+            table_side = QWidget()
+            table_layout = QVBoxLayout(table_side)
+            table_layout.setContentsMargins(0, 0, 0, 0)
+            table_layout.addWidget(self.rows, 2)
+            table_layout.addWidget(self.pair_detail, 1)
+            panes.addWidget(table_side)
+            panes.addWidget(self.detail)
+            panes.setStretchFactor(0, 3)
+            panes.setStretchFactor(1, 2)
+        else:
+            panes = QSplitter(Qt.Orientation.Vertical)
+            for widget in (self.pair_detail, self.rows, self.detail):
+                panes.addWidget(widget)
+            panes.setStretchFactor(1, 2)
         layout.addWidget(panes, 1)
         pager = QHBoxLayout()
         pager.addWidget(self.previous)
@@ -362,13 +402,19 @@ class EngComparisonReview(QWidget):
             return
         self._pair_rows = tuple(report["pairs"])
         counts = "，".join(f"{label} {report['counts'].get(key, 0)}" for key, label in _STATUSES.items())
-        scope = ("仅比所选计划切段的位置和真弧；虚拟横移、进退不判定匹配。"
-                 if report.get("scope") == SPLIT_CONVEX_SCOPE else "仅比所选位置和真弧。")
+        if report.get("scope") == ROUGH_BALL_SCOPE:
+            scope = "仅比两相所选真实直线切段的起末 XYZ；进退与虚拟横移不可比。"
+        elif report.get("scope") == SPLIT_CONVEX_SCOPE:
+            scope = "仅比所选计划切段的位置和真弧；虚拟横移、进退不判定匹配。"
+        else:
+            scope = "仅比所选位置和真弧。"
         self.summary.setText(f"{report['pair_count']} 对 · {report['row_count']} 行 · {counts}\n"
                              f"{scope}未验证运动分类、设备或整文件完整性。")
         with QSignalBlocker(self.pairs):
             for pair in self._pair_rows:
-                self.pairs.addItem(f"映射 {pair['pair_index']} · 块 {pair['block_index']} · "
+                phase = _ROUGH_BALL_LABELS.get(pair.get("phase"))
+                name = f"{phase} · " if phase else ""
+                self.pairs.addItem(f"{name}映射 {pair['pair_index']} · 块 {pair['block_index']} · "
                                    f"工序 {pair['operation_id']}", pair["first_row_index"])
         self.pairs.setEnabled(True)
         if self._render(0):
@@ -380,8 +426,10 @@ class EngComparisonReview(QWidget):
         snapshot, ticket = self.snapshot, self._epoch
         try:
             page = snapshot.page(offset, _PAGE)
+            if self._check_page is not None:
+                self._check_page(snapshot, page, offset, _PAGE)
             rows = page["rows"]
-        except (WorkbenchError, KeyError, TypeError, ValueError) as issue:
+        except (WorkbenchError, IndexError, KeyError, TypeError, ValueError) as issue:
             if self._still_bound(ticket, snapshot):
                 self._failed(issue if isinstance(issue, WorkbenchError) else
                              WorkbenchError("PREVIEW_MISMATCH", "当前参考对照页不完整。"))
@@ -397,7 +445,9 @@ class EngComparisonReview(QWidget):
                 ref, action = row["reference"], row["action_index"]
                 failed = "、".join(_CHECKS[key] for key, check in row["checks"].items()
                                   if key in _CHECKS and not check["within_tolerance"])
-                cells = (f"{row['index']} / {row['pair_index']}", _STATUSES[row["status"]],
+                phase = _ROUGH_BALL_LABELS.get(row.get("phase"))
+                name = f" · {phase}" if phase else ""
+                cells = (f"{row['index']} / {row['pair_index']}{name}", _STATUSES[row["status"]],
                          f"{row['record_index']} / {_hex(ref['offset'])}" if ref is not None else "—",
                          str(action) if action is not None else "—", failed or "—")
                 for j, text in enumerate(cells):

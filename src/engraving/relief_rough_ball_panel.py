@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QPlainTextEdit, QPushButton, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QComboBox, QHBoxLayout, QPlainTextEdit, QPushButton, QStackedWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
@@ -17,6 +17,7 @@ from .relief_finishing_panel import _text
 from .relief_process_panel import ProcessReview, _button, _ownership
 from .relief_rough_ball_eng_panel import failure_text, report_text
 from .relief_rough_ball_probe_panel import RoughBallProbePanel
+from .relief_rough_ball_reference_panel import RoughBallReferencePanel
 from .relief_two_tool_panel import _close_buttons, _declare, _setup_controls, _window_guard
 
 MENU_TITLE = "平底粗与球头精独立预览…"
@@ -353,8 +354,19 @@ def open_saved_rough_ball_relief(window, row, guard):
     status, error = _text(f"{_PREFIX}SavedStatus", initial), _text("error")
     layout.addWidget(status)
     current, active = _window_guard(window, dialog, doc, drawing, guard)
+    views = QStackedWidget(objectName=f"{_PREFIX}SavedViews")
     tabs = QTabWidget(objectName=f"{_PREFIX}SavedTabs")
-    review = _Review(lambda: active() and tabs.currentIndex() == 0)
+    views.addWidget(tabs)
+    review = _Review(lambda: active() and views.currentWidget() is tabs and tabs.currentIndex() == 0)
+    open_reference = QPushButton("对照 ENG 参考记录…", objectName=f"{_PREFIX}ReferenceOpen",
+                                 autoDefault=False, default=False)
+    review_layout = review.layout()
+    phase_index = review_layout.indexOf(review.phase)
+    review_layout.removeWidget(review.phase)
+    phase_bar = QHBoxLayout()
+    phase_bar.addWidget(review.phase, 1)
+    phase_bar.addWidget(open_reference)
+    review_layout.insertLayout(phase_index, phase_bar)
     # This sibling tab's minimum also applies while the point tab is visible.
     review.table.table.setMinimumHeight(123)
     probes = RoughBallProbePanel(commands, guard, lambda saved: active() and tabs.currentIndex() == 1
@@ -373,7 +385,12 @@ def open_saved_rough_ball_relief(window, row, guard):
     diagnostic_layout.addWidget(eng_back)
     eng_tab = tabs.addTab(diagnostic, "ENG 导出缺项（只读）")
     tabs.setTabEnabled(eng_tab, False)
-    layout.addWidget(tabs, 1)
+    reference = RoughBallReferencePanel(
+        window, dialog, guard, lambda frozen: active() and views.currentWidget() is reference
+        and tabs.currentWidget() is review and saved_source() is frozen, lambda: back_from_reference(),
+    )
+    views.addWidget(reference)
+    layout.addWidget(views, 1)
     layout.addWidget(error)
     buttons = _close_buttons(dialog, layout)
     load = _button(buttons, f"{_PREFIX}LoadSaved", "读取已存两相")
@@ -387,7 +404,7 @@ def open_saved_rough_ball_relief(window, row, guard):
                   and "MISSING_OPERATION_GRID" not in row["stale_reasons"])
     generation, eng_epoch, running, pending = 0, 0, False, None
 
-    def eng_source():
+    def saved_source():
         saved = review.saved
         if (can_load and type(saved) is relief_job.SavedRoughBallReliefSnapshot
                 and saved.scope == relief_job.ROUGH_BALL_SAVED_SCOPE and saved.operation_id == operation_id
@@ -396,13 +413,18 @@ def open_saved_rough_ball_relief(window, row, guard):
         return None
 
     def sync():
-        available = not running and current()
+        showing_actions = views.currentWidget() is tabs
+        available = showing_actions and not running and current()
+        for control in (load, recalc, apply):
+            control.setVisible(showing_actions)
         load.setEnabled(available and can_load)
         recalc.setEnabled(available and can_recalc)
         apply.setEnabled(available and pending is not None and review.saved is pending)
-        diagnose.setVisible(tabs.currentWidget() is review and can_load)
-        diagnose.setEnabled(available and tabs.currentWidget() is review and eng_source() is not None)
-        eng_back.setEnabled(not running and tabs.currentWidget() is diagnostic)
+        diagnose.setVisible(showing_actions and tabs.currentWidget() is review and can_load)
+        diagnose.setEnabled(available and tabs.currentWidget() is review and saved_source() is not None)
+        open_reference.setVisible(showing_actions and tabs.currentWidget() is review and can_load)
+        open_reference.setEnabled(available and tabs.currentWidget() is review and saved_source() is not None)
+        eng_back.setEnabled(showing_actions and not running and tabs.currentWidget() is diagnostic)
 
     def retire_diagnostic():
         nonlocal eng_epoch
@@ -413,11 +435,32 @@ def open_saved_rough_ball_relief(window, row, guard):
                 tabs.setCurrentWidget(review)
             tabs.setTabEnabled(eng_tab, False)
 
+    def retire_reference():
+        reference.retire()
+        if views.currentWidget() is reference:
+            views.setCurrentWidget(tabs)
+        sync()
+
+    def back_from_reference():
+        if views.currentWidget() is reference:
+            retire_reference()
+
+    def start_reference():
+        saved = saved_source()
+        if not active() or saved is None or not open_reference.isEnabled():
+            return
+        retire_diagnostic()
+        error.clear()
+        views.setCurrentWidget(reference)
+        reference.bind(saved)
+        sync()
+
     def clear():
         nonlocal generation, pending
         generation += 1
         pending = None
         retire_diagnostic()
+        retire_reference()
         review.clear()
         probes.bind(None)
         tabs.setTabEnabled(1, False)
@@ -431,7 +474,8 @@ def open_saved_rough_ball_relief(window, row, guard):
 
     def load_view(refreshing):
         nonlocal running, pending
-        if running or not active() or not (can_recalc if refreshing else can_load):
+        if (running or not active() or views.currentWidget() is not tabs
+                or not (can_recalc if refreshing else can_load)):
             return
         running = True
         ticket = generation + 1
@@ -519,7 +563,7 @@ def open_saved_rough_ball_relief(window, row, guard):
 
     def inspect_eng():
         nonlocal running
-        saved = eng_source()
+        saved = saved_source()
         if running or not diagnose.isEnabled() or not active() or saved is None or tabs.currentWidget() is not review:
             return
         retire_diagnostic()
@@ -527,7 +571,7 @@ def open_saved_rough_ball_relief(window, row, guard):
 
         def owns(view, when):
             return (isValid(eng_text) and original == generation and when == eng_epoch and active()
-                    and eng_source() is saved and tabs.currentWidget() is view)
+                    and saved_source() is saved and tabs.currentWidget() is view)
 
         running = True
         sync()
@@ -556,6 +600,8 @@ def open_saved_rough_ball_relief(window, row, guard):
 
     def tab_changed(index):
         nonlocal eng_epoch
+        if views.currentWidget() is reference:
+            retire_reference()
         probes.retire()
         if index != 0:
             review.deselect()
@@ -569,10 +615,18 @@ def open_saved_rough_ball_relief(window, row, guard):
         if not running and active() and tabs.currentWidget() is diagnostic:
             tabs.setCurrentWidget(review)
 
-    _ownership(window, dialog, clear, review.table, status, error, load, recalc, apply, tabs,
-               *review.owned_widgets(), *probes.controls(), diagnose, diagnostic, eng_text, eng_back)
+    def phase_changed(*_):
+        if views.currentWidget() is reference:
+            retire_reference()
+            review._select_phase(review.phase.currentIndex())
+        retire_diagnostic()
+
+    _ownership(window, dialog, clear, review.table, status, error, load, recalc, apply, tabs, views,
+               *review.owned_widgets(), *probes.controls(), diagnose, diagnostic, eng_text, eng_back,
+               open_reference, *reference.controls())
     tabs.currentChanged.connect(tab_changed)
-    review.phase.currentIndexChanged.connect(retire_diagnostic)
+    review.phase.currentIndexChanged.connect(phase_changed)
+    open_reference.clicked.connect(start_reference)
     load.clicked.connect(lambda: load_view(False))
     recalc.clicked.connect(lambda: load_view(True))
     apply.clicked.connect(confirm)
