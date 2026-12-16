@@ -28,7 +28,8 @@ from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
-from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_plan, split_convex_recipe_pair_probe
+from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, pocket_split_convex_round_island
+from . import recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_plan, split_convex_recipe_pair_probe
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -134,7 +135,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "cam_refresh_preview", "cam_refresh_commit",
     "get_machining_setup", "preview_machining_setup", "commit_machining_setup",
     "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath", "preview_capsule_contour_toolpath",
-    "preview_convex_line_contour_toolpath", "preview_convex_line_region_toolpath",
+    "preview_convex_line_contour_toolpath", "preview_convex_line_region_toolpath", "preview_convex_line_round_island_toolpath",
     "preview_rectangle_contour_toolpath",
     "inspect_project_capsule_contour_plan", "confirm_project_capsule_contour_plan",
     "read_project_capsule_contour_plan", "remove_project_capsule_contour_plan",
@@ -3983,6 +3984,50 @@ class Commands:
         page = self._page_convex_line_region_toolpath(snapshot, offset, limit, model_hash)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "区域分页期间工程已变化，不输出旧页。")
+        return page
+
+    def preview_convex_line_round_island_toolpath(
+            self, edges: list[dict], island_id: str, spec: dict, setup: dict, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Keep one original circle in an explicitly ordered slanted convex LINE rim; offline only."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        ordered = convex_line_contour_toolpath.order(edges)
+        ids = [key for key, _ in ordered]
+        if type(island_id) is not str or not 1 <= len(island_id) <= 128 or island_id in ids:
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供一个独立的原生 CIRCLE 岛 ID，不得也是外边。")
+        all_ids = [*ids, island_id]
+        entities = self._cam_entities(doc, all_ids)
+        roles = dict(drawing.contour_roles)
+        layers = {layer.name.casefold(): layer for layer in drawing.layers}
+        for entity in entities:
+            layer = layers[entity.layer.casefold()]
+            allowed = (None, "region") if entity.id == island_id else (None, "outline", "region")
+            if not layer.visible or layer.locked or roles.get(entity.id) not in allowed:
+                raise WorkbenchError("INVALID_SPLIT_CONVEX_ROUND_ISLAND_SOURCE",
+                                     f"原对象 {entity.id} 隐藏、锁定或已声明不同的工艺角色。")
+        algorithm = pocket_split_convex_round_island
+        parameters, declared = algorithm.normalize(spec, setup)
+        machining_setup.check_geometry(declared, entities)
+        preview, evidence = algorithm.preview(entities[:-1], ordered, entities[-1], parameters)
+        source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
+        scope = algorithm.SCOPE
+        witness_hash = cam.canonical_digest({"scope": scope, "edges": source_edges, **evidence})
+        operation, report = self._package_design_toolpath(
+            doc, all_ids, entities, parameters, declared, "clear_split_convex_round_island_region",
+            toolpath_model.OFFLINE_RECIPE_SOURCE, preview,
+            binding={"scope": scope, "source_edges": source_edges, "source_roles": [roles.get(key) for key in all_ids],
+                     "island_id": island_id, "scan_witness_hash": witness_hash},
+        )
+        algorithm.verify_packaged(operation, evidence, all_ids, parameters["safety_z_mm"])
+        page = self._page_design_toolpath(operation, report | evidence | {
+            "scope": scope, "source_edges": source_edges, "boundary_path_anchor_id": ids[0], "island_ids": [island_id],
+            "scan_witness_hash": witness_hash, "supports_save": False, "supports_export": False,
+            "unresolved_process_parameters": ["feed", "spindle"],
+        }, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "圆岛区域试算或分页期间原工程已变化，不返回部分切段。")
         return page
 
     def _convex_line_region_toolpath_snapshot(self, edges, spec, setup, document_id, expected_revision):

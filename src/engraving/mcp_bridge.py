@@ -452,6 +452,10 @@ class ConvexLineRegionSpec(BaseModel):
     work_origin_mm: DraftingXY
 
 
+class ConvexLineRoundIslandSpec(ConvexLineRegionSpec):
+    mode: Literal["split_convex_line_round_island_pocket"]
+
+
 class CapsuleCamStageInput(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -2793,6 +2797,19 @@ def make_server(workspace: Path) -> MCPServer:
                     spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup,
                     document_id=document_id, expected_revision=expected_revision, offset=offset,
                     limit=limit, model_hash=model_hash)
+
+    @server.strict_tool
+    def preview_convex_line_round_island_toolpath(
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=3, max_length=16)], island_id: DraftingId,
+        spec: ConvexLineRoundIslandSpec, setup: dict[str, Any], document_id: StrictStr,
+        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """按明确原 LINE 和一个原 CIRCLE 生成只读离线清料，保留扫描端来源；不保存或输出。"""
+        return call("preview_convex_line_round_island_toolpath", edges=[edge.model_dump() for edge in edges],
+                    island_id=island_id, spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    model_hash=model_hash)
 
     @server.strict_tool
     def inspect_project_capsule_contour_plan(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:

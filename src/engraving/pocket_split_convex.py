@@ -72,7 +72,8 @@ def _require_clear(point, planes, radius_sq):
             raise WorkbenchError(_PRECISION, "实际扫描段不能严格保留原边的刀具半径净距。")
 
 
-def preview(entities, ordered, parameters):
+def _checked_rim(entities, ordered, parameters):
+    """Preserve original native edges in the canonical and represented work frames."""
     drawing, directions, sign = source._outline(entities, ordered)
     origin = tuple(map(F, parameters["work_origin_mm"]))
     exact = tuple(source._sub(p, origin) for p in drawing)
@@ -80,19 +81,24 @@ def preview(entities, ordered, parameters):
     radius = F(parameters["tool_diameter_mm"])/2
     if radius <= source._MIN_FEATURE:
         raise WorkbenchError(_PRECISION, "刀具半径低于可核最小尺寸。")
-    radius_sq = radius**2
-    reserve = F(pocket._CLEARANCE_MM)
     budget = min(source._MAX_ERROR, radius / 1_000_000)
     anchors = tuple(source._position(source._point_box(p), origin, budget, original=d)
                     for p, d in zip(exact, drawing, strict=True))
     represented = tuple(tuple(map(F, p.work)) for p in anchors)
+    reprojected = tuple(p.reprojected for p in anchors)
     if not source._convex(represented, sign):
         raise WorkbenchError(_PRECISION, "原线回到实际工件坐标时失去严格凸性。")
     for (a, b), vector in zip(source._pairs(anchors), directions, strict=True):
         source._directions_match(a, b, vector)
-    if any(not _inside_stock(q, stock) for frame in (exact, represented, tuple(p.reprojected for p in anchors)) for q in frame):
+    if any(not _inside_stock(q, stock) for frame in (exact, represented, reprojected) for q in frame):
         raise WorkbenchError("OUT_OF_BOUNDS", "原闭合外域在精确或实际工件坐标超出声明的毛坯。")
+    return exact, represented, reprojected, sign, origin, stock, radius, budget
 
+
+def preview(entities, ordered, parameters):
+    exact, represented, _, sign, origin, stock, radius, budget = _checked_rim(entities, ordered, parameters)
+    radius_sq = radius**2
+    reserve = F(pocket._CLEARANCE_MM)
     planes = _planes(exact, sign)
     represented_planes = _planes(represented, sign)
     # The original drawing roundtrip must exactly retain the original LINE anchors.
