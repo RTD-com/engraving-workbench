@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from fractions import Fraction
 from hashlib import sha256
 from io import StringIO
 import os
@@ -17,11 +18,13 @@ from . import selection_candidates, storage
 from .cam import canonical_digest
 from .chinese_edit_task import Context, _epoch, _identifier
 from .document import Drawing, WorkbenchError
-from .geometry import Arc, Circle, Line, arc_span, geometry_dict, geometry_type
+from .geometry import (Arc, Circle, Geometry, Line, Polyline, Vertex, arc_span, bulge_span,
+                       geometry_dict, geometry_type)
 
 FORMAT = "dxf-r12"
 MAX_FILENAME_CHARS = 120
 MAX_ENTITY_IDS = 12  # S30 has at most one explicit target in each of twelve steps.
+MAX_POLYLINE_VERTICES = 64
 MAX_DXF_BYTES = 256 * 1024
 _PREVIEW_SECONDS = 300
 _WINDOWS = os.name == "nt"
@@ -285,6 +288,66 @@ def _publish(directory, name, payload, guard):
     return owner, written, cleaned
 
 
+def _bulge_midpoint_representable(first: Vertex, second: Vertex) -> bool:
+    # An oriented bulge gives the true arc midpoint analytically (also for a
+    # major arc). Exact arithmetic tests whether its sagitta survives the
+    # drawing coordinates; the rational midpoint is not written to DXF.
+    x, y = map(Fraction, first.xy)
+    dx, dy = Fraction(second.x) - x, Fraction(second.y) - y
+    half_bulge = Fraction(first.bulge) / 2
+    mx, my = x + dx / 2 + dy * half_bulge, y + dy / 2 - dx * half_bulge
+    ex, ey = Fraction(float(mx)) - mx, Fraction(float(my)) - my
+    cross_error = dx * ey - dy * ex
+    cross_sagitta = -half_bulge * (dx * dx + dy * dy)
+    # A deliberately conservative representation gate, not an export tolerance:
+    # the stored vertices and bulges must still round-trip exactly.
+    return 16 * abs(cross_error) <= abs(cross_sagitta)
+
+
+def geometry_problem(geometry: Geometry) -> str | None:
+    """A refusal reason for the shared desktop and Commands CAD scope."""
+    if isinstance(geometry, Arc):
+        if not 0 < abs(geometry.end_angle-geometry.start_angle) < 360:
+            return "零扫角、整周或超周圆弧不在交接范围。"
+    elif isinstance(geometry, Polyline):
+        if geometry.closed or not 2 <= len(geometry.vertices) <= MAX_POLYLINE_VERTICES:
+            return f"只交接 2–{MAX_POLYLINE_VERTICES} 个顶点的原生开口二维多段线。"
+        if geometry.vertices[-1].bulge != 0:
+            return "开口多段线末顶点没有出边，凸度必须为零。"
+        if geometry.vertices[0].xy == geometry.vertices[-1].xy:
+            return "开口多段线首尾不能重合。"
+        for segment, (first, second) in enumerate(geometry.segments(), 1):
+            if first.xy == second.xy:
+                return f"多段线第 {segment} 段的相邻顶点重合。"
+            if first.bulge:
+                try:
+                    if not _bulge_midpoint_representable(first, second):
+                        return f"多段线第 {segment} 段凸度在当前坐标精度下不能保真。"
+                except (OverflowError, ValueError):
+                    return f"多段线第 {segment} 段凸度在当前坐标精度下不能保真。"
+        try:
+            storage._check_r12_geometry(geometry)
+        except ValueError as error:
+            return str(error)
+    elif not isinstance(geometry, (Line, Circle)):
+        return "不是已支持的原生二维直线、圆、真圆弧或开口直弧多段线。"
+    return None
+
+
+def _polyline_segments(geometry: Polyline) -> list[dict]:
+    rows = []
+    for index, (first, second) in enumerate(geometry.segments()):
+        row = {"segment_index": index, "kind": "arc" if first.bulge else "line",
+               "start_mm": list(first.xy), "end_mm": list(second.xy), "bulge": first.bulge}
+        if first.bulge:
+            # The shared scope and the strict independent reader both validate
+            # this nonzero bulge before reporting any segment.
+            row.update(xy_direction="ccw" if first.bulge > 0 else "cw",
+                       sweep_deg=bulge_span(first, second).sweep)
+        rows.append(row)
+    return rows
+
+
 def _subset(commands, result, ids):
     if (type(ids) is not list or not 1 <= len(ids) <= MAX_ENTITY_IDS
             or any(not selection_candidates.valid_id(key) for key in ids) or len(set(ids)) != len(ids)):
@@ -298,11 +361,8 @@ def _subset(commands, result, ids):
         raise _error("DXF_RESULT_CHANGED", "本次结果对象未完整对应到当前图纸。")
     commands._require_editable(commands.document, list(entities))
     for entity in entities:
-        geometry = entity.geometry
-        if not isinstance(geometry, (Line, Arc, Circle)):
-            raise _error("UNSUPPORTED_DXF_GEOMETRY", f"对象 {entity.id} 不是已支持的原生二维直线、圆或真圆弧。")
-        if isinstance(geometry, Arc) and not 0 < abs(geometry.end_angle-geometry.start_angle) < 360:
-            raise _error("UNSUPPORTED_DXF_GEOMETRY", f"对象 {entity.id} 的零扫角、整周或超周圆弧不在交接范围。")
+        if problem := geometry_problem(entity.geometry):
+            raise _error("UNSUPPORTED_DXF_GEOMETRY", f"对象 {entity.id}：{problem}")
     names = {"0", *(entity.layer.casefold() for entity in entities)}
     layers = tuple(layer for layer in source.layers if layer.name.casefold() in names)
     return Drawing(layers, entities)
@@ -364,6 +424,8 @@ def _file_report(raw, name, expected):
                 if (item.dxftype() != geometry_type(prior.geometry) or item.dxf.layer != prior.layer
                         or item.dxf.color != prior.color or item.dxf.get("invisible", 0)):
                     raise ValueError(f"模型空间 #{index+1} 的真实类型、图层、色号或可见性不同。")
+                if isinstance(prior.geometry, Polyline) and item.dxf.flags != 0:
+                    raise ValueError(f"模型空间 #{index+1} 不是普通开口 R12 多段线。")
                 geometry = storage._geometry(item, 1.0, None, 0, ellipse_arc=False, exact_r12=True)
                 if geometry != prior.geometry:
                     raise ValueError(f"模型空间 #{index+1} 的坐标、顺序或真实弧参数不同。")
@@ -373,6 +435,10 @@ def _file_report(raw, name, expected):
                     arc = arc_span(geometry)
                     row["arc"] = {"xy_direction": "ccw", "sweep_deg": arc.sweep,
                                   "start_mm": list(arc.at(arc.start)), "end_mm": list(arc.at(arc.start+arc.sweep))}
+                elif isinstance(geometry, Polyline):
+                    # Equality above is exact, including open flag, original
+                    # vertex order and every signed vertex bulge.
+                    row["polyline_segments"] = _polyline_segments(geometry)
                 entities.append(row)
             return {"dxf_version": "AC1009", "space": "modelspace", "units": "mm", "unit_basis": "explicit",
                     "embedded_units": None, "modelspace_entity_count": len(entities), "source_ids_in_file": False,

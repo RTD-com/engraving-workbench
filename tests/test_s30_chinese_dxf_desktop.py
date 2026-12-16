@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication, QLabel
 import ezdxf
 from engraving import chinese_edit_dxf as dxf, storage
 import test_s30_chinese_edit_desktop as edit
-from test_s30_chinese_edit_dxf import export_args, read_args
+from test_s30_chinese_edit_dxf import authored_open_polyline, export_args, read_args
 from test_s30_chinese_edit_task import moving, role
 
 
@@ -40,7 +40,7 @@ class ChineseEditDxfDesktopTests(unittest.TestCase):
             return h+r*cos(radians(angle)), k+r*sin(radians(angle))
         b = c.create_arc(point(325-variation*10), point(357), point(46+variation*22), layer=layer, **c.guard())["entity_id"]
         circle = c.create_circle((x+7.25, y-2.875), 2.25+variation, **c.guard())["entity_id"]
-        poly = c.create_polyline([(x-4, y+9), (x-3, y+11), (x-2, y+9)], **c.guard())["entity_id"]
+        poly = c.create_polyline([(x-4, y+9), (x-3, y+11), (x-2, y+9)], closed=True, **c.guard())["entity_id"]
         other = c.create_line((x-7., y-7.), (x-9., y-6.), **c.guard())["entity_id"]
         c.select_entities([other])
         return a, b, circle, poly, other
@@ -140,6 +140,59 @@ class ChineseEditDxfDesktopTests(unittest.TestCase):
             self.assertIn("这次独立复核通过", h.result_text.toPlainText())
             self.assertFalse(h.result["writes_files"])
             dialog.close()
+
+    def test_actual_menu_exports_only_explicit_open_stroke_and_reports_both_true_directions(self):
+        for x, y, orientation, stem in ((-4.25, 7.5, 1, "近笔画"), (636_010.5, -464_614.25, -1, "远镜笔画")):
+            with self.subTest(orientation=orientation):
+                c = self.c
+                source = self.workspace / f"{stem} 原图.dxf"
+                expected = authored_open_polyline(source, x, y, orientation)
+                c.import_dxf(source, source_unit="mm", **c.guard())
+                line, stroke = (entity.id for entity in c.document.drawing.entities)
+                c.select_entities([line])
+                dialog, panel = self.open()
+                self.load(panel, moving(stroke, ".125", ".375"))
+                panel.confirm_button.click()
+                panel.tabs.setCurrentIndex(1)
+                h = panel.dxf
+                self.assertEqual(h.subset.rowCount(), 1)
+                check = self.choice(h, stroke)
+                self.assertIsNotNone(check)
+                self.assertFalse(check.isChecked())
+                self.assertIsNone(self.choice(h, line))
+                filename = f"{stem} 开口定稿.dxf"
+                h.filename.setText(filename)
+                self.assertFalse(h.preview_button.isEnabled())
+                stable = self.state()
+                expected_report = self.mcp("preview_chinese_edit_dxf", self.args(h, filename, [stroke]))["result"]
+                draft = self.stage(h, filename, stroke)
+                self.assertEqual(draft["format_check"], expected_report["format_check"])
+                self.assertIn("开口多段线第 2 段 · 真圆弧", h.plan_text.toPlainText())
+                self.assertIn("逆时针有符号扫角", h.plan_text.toPlainText())
+                self.assertIn("顺时针有符号扫角", h.plan_text.toPlainText())
+                self.assertEqual(self.state(), stable)
+                # Remove and restore the same checkbox: old consent cannot revive.
+                check.setChecked(False)
+                check.setChecked(True)
+                self.assertIsNone(h.preview)
+                h.confirm_button.clicked.emit()
+                self.assertEqual(self.state(), stable)
+                draft = self.stage(h, filename, stroke)
+                QTest.mouseClick(h.confirm_button, Qt.MouseButton.LeftButton)
+                self.assertEqual(h.result["readback_status"], "verified")
+                self.assertEqual(h.result["readback"], draft["format_check"])
+                output = self.workspace / filename
+                poly, = ezdxf.readfile(output).modelspace()
+                self.assertEqual(poly.dxftype(), "POLYLINE")
+                self.assertFalse(poly.is_closed)
+                self.assertEqual([(v.dxf.location.x, v.dxf.location.y, v.dxf.bulge) for v in poly.vertices],
+                                 [(vx+.125, vy+.375, bulge) for vx, vy, bulge in expected])
+                self.assertEqual(self.mcp("read_chinese_edit_dxf", read_args(h.result))["result"],
+                                 h.result | {"writes_files": False})
+                self.assertEqual(self.state()[:-1], stable[:-1])
+                self.assertEqual(set(self.state()[-1]), set(stable[-1]) | {filename})
+                dialog.close()
+                c.undo(**c.guard())
 
     def test_bad_name_and_exact_no_replace_collisions_never_undo_or_discard_others(self):
         _, panel, (a, *_rest) = self.current()

@@ -4,7 +4,7 @@ import asyncio
 from hashlib import sha256
 from io import StringIO
 import json
-from math import cos, radians, sin
+from math import atan, cos, degrees, radians, sin
 import os
 from pathlib import Path
 import stat
@@ -33,6 +33,21 @@ def export_args(preview, flag=True):
 def read_args(receipt):
     return {key: receipt[key] for key in ("result_id", "result_hash", "filename", "export_id", "file_sha256", "document_id")} | {
         "expected_revision": receipt["revision"], "expected_selection_epoch": receipt["selection_epoch"]}
+
+
+def authored_open_polyline(path, x, y, orientation):
+    """A real R12 input with a native straight segment and distinct ± bulged arcs."""
+    target = ezdxf.new("R12")
+    target.encoding = "gbk"
+    target.header["$DWGCODEPAGE"] = "ANSI_936"
+    target.layers.new("原笔画 层", dxfattribs={"color": 3})
+    space = target.modelspace()
+    space.add_line((x, y-8.5), (x+orientation*17, y-6), dxfattribs={"layer": "原笔画 层", "color": 4})
+    vertices = [(x+orientation*a, y+b, orientation*c) for a, b, c in
+                ((-4.125, 1.25, 0), (.875, 2.5, .375), (6.75, 4, -1.25), (12.375, -.5, 0), (19, 5.125, 0))]
+    space.add_polyline2d(vertices, format="xyb", close=False, dxfattribs={"layer": "原笔画 层", "color": 6})
+    target.saveas(path)
+    return vertices
 
 
 class ChineseDxfHandoffTests(unittest.TestCase):
@@ -272,10 +287,10 @@ class ChineseDxfHandoffTests(unittest.TestCase):
         self.refuse("DXF_RESULT_UNAVAILABLE", self.read, archive, expected_revision=c.document.revision)
         self.assertFalse(list(path.iterdir()))
 
-    def test_known_geometric_scope_rejects_full_turn_polylines_and_wrong_R12_bytes_wholly(self):
+    def test_known_geometric_scope_rejects_closed_polylines_and_wrong_R12_bytes_wholly(self):
         c = self.c
         line = c.create_line((1, 2), (3, 7), **c.guard())["entity_id"]
-        pl = c.create_polyline([(6., 2.), (9., 3.), (11., 0.)], False, **c.guard())["entity_id"]
+        pl = c.create_polyline([(6., 2.), (9., 3.), (11., 0.)], closed=True, **c.guard())["entity_id"]
         result = self.task(role(pl, "沿线")+"；"+role(line, "沿线"))
         self.refuse("UNSUPPORTED_DXF_GEOMETRY", self.preview, result, "拒绝整组.dxf", [line, pl])
         name = "试算校验.dxf"
@@ -324,6 +339,153 @@ class ChineseDxfHandoffTests(unittest.TestCase):
                 self.assertEqual(len(self.files()), len(files)+1)
                 self.assertEqual(self.state(), before)
         asyncio.run(run())
+
+    def test_real_import_and_registered_mcp_preserve_native_mirrored_mixed_polyline(self):
+
+        def request(workspace, name, args):
+            return LocalCommandServer._execute(SimpleNamespace(commands=self.c, workspace=workspace),
+                json.dumps({"tool": name, "arguments": args}).encode())
+
+        async def run():
+            with patch("engraving.mcp_bridge.request_tool", side_effect=request):
+                api = make_server(self.workspace)
+
+                async def call(tool, args):
+                    response = (await api.call_tool(tool, args)).structured_content
+                    self.assertIn("result", response, response)
+                    return response["result"]
+
+                for x, y, orientation, stem in ((-8.25, 2.5, 1, "近位"), (630_453.125, -437_431.5, -1, "镜像远位")):
+                    with self.subTest(orientation=orientation):
+                        c = self.c = Commands()
+                        source = self.workspace / f"{stem} 原设计.dxf"
+                        vertices = authored_open_polyline(source, x, y, orientation)
+                        await call("import_dxf", dict(path=source.name, source_unit="mm", **c.guard()))
+                        line, stroke = (entity.id for entity in c.document.drawing.entities)
+                        c.select_entities([line])
+                        text = moving(stroke, ".375", "-.625")+"；"+role(line, "外框")
+                        resolution = await call("resolve_chinese_edit_task", dict(task=text, **c.guard()))
+                        plan = await call("preview_chinese_edit_task",
+                            dict(task=text, resolution_hash=resolution["resolution_hash"], choices=[],
+                                 expected_selection_epoch=resolution["selection_epoch"], **c.guard()))
+                        result = await call("confirm_chinese_edit_task", confirmed(plan))
+                        before, files = self.state(), self.files()
+                        filename = f"{stem} 定稿.dxf"
+                        draft = await call("preview_chinese_edit_dxf",
+                            dict(result_id=result["result_id"], result_hash=result["result_hash"], filename=filename,
+                                 expected_selection_epoch=result["selection_epoch"], format="dxf-r12",
+                                 entity_ids=[stroke, line], **c.guard()))
+                        self.assertEqual(self.files(), files)
+                        self.assertEqual(draft["entity_ids"], [line, stroke])
+                        outcome = await call("confirm_chinese_edit_dxf", export_args(draft))
+                        native = ezdxf.readfile(self.workspace / filename)
+                        self.assertEqual((native.dxfversion, native.header.get("$INSUNITS", 0)), ("AC1009", 0))
+                        straight, poly = native.modelspace()
+                        self.assertEqual((straight.dxftype(), poly.dxftype()), ("LINE", "POLYLINE"))
+                        self.assertTrue(poly.is_2d_polyline)
+                        self.assertFalse(poly.is_closed)
+                        self.assertEqual(poly.dxf.flags, 0)
+                        self.assertEqual((poly.dxf.layer, poly.dxf.color, native.layers.get(poly.dxf.layer).color),
+                                         ("原笔画 层", 6, 3))
+                        expected = [(vx+.375, vy-.625, bulge) for vx, vy, bulge in vertices]
+                        self.assertEqual([(v.dxf.location.x, v.dxf.location.y, v.dxf.bulge) for v in poly.vertices], expected)
+                        self.assertEqual([v.dxf.location.z for v in poly.vertices], [0.]*len(vertices))
+                        row = outcome["readback"]["entities"][1]
+                        self.assertEqual(row["entity_id"], stroke)
+                        self.assertFalse(outcome["readback"]["source_ids_in_file"])
+                        self.assertEqual(row["geometry"],
+                            {"type": "POLYLINE", "closed": False, "vertices": [list(v) for v in expected]})
+                        proof = row["polyline_segments"]
+                        self.assertEqual([r["kind"] for r in proof], ["line", "arc", "arc", "line"])
+                        for index, (segment, start, end) in enumerate(zip(proof, expected, expected[1:])):
+                            self.assertEqual((segment["segment_index"], segment["start_mm"], segment["end_mm"], segment["bulge"]),
+                                             (index, list(start[:2]), list(end[:2]), start[2]))
+                            if start[2]:
+                                self.assertEqual(segment["sweep_deg"], degrees(4 * atan(start[2])))
+                                self.assertEqual(segment["xy_direction"], "ccw" if start[2] > 0 else "cw")
+                        self.assertEqual(outcome["readback"], draft["format_check"])
+                        seen = await call("read_chinese_edit_dxf", read_args(outcome))
+                        self.assertEqual(seen, outcome | {"writes_files": False})
+                        raw = (self.workspace / filename).read_bytes()
+                        self.assertEqual(outcome["file_sha256"], sha256(raw).hexdigest())
+                        self.assertEqual(self.state(), before)
+                        self.assertEqual(self.files(), files | {filename: raw})
+
+        asyncio.run(run())
+
+    def test_polyline_tail_degeneracy_limits_or_changed_last_arc_reject_whole_before_write(self):
+        c = self.c
+        line = c.create_line((4, 2), (9, 8), **c.guard())["entity_id"]
+        far = (635_419.25, -453_990.625)
+        cases = (
+            ([(1, 1), (3, 2, .25)], "末顶点"),
+            ([(1, 1), (1, 1, -.5), (5, 2)], "相邻顶点重合"),
+            ([(1, 1, .25), (5, 2, -.5), (1, 1)], "首尾"),
+            ([(i, i % 2, 0) for i in range(65)], "64"),
+            ([(far[0], far[1], 2**-35), (far[0]+1, far[1])], "当前坐标精度"),
+            ([(0, 0, 1e-15), (1, 0)], "无法表示"),
+        )
+        for vertices, expected in cases:
+            with self.subTest(reason=expected):
+                target = c.create_polyline(vertices, False, **c.guard())["entity_id"]
+                result = self.task(role(target, "沿线")+"；"+role(line, "沿线"))
+                with patch.object(storage, "_r12_bytes", side_effect=AssertionError("rejected scope must not serialize")):
+                    message = self.refuse("UNSUPPORTED_DXF_GEOMETRY", self.preview, result, "拒绝混合整组.dxf", [line, target])
+                self.assertIn(expected, message)
+                self.assertIn(target, message)
+
+        valid = c.create_polyline([(11, 2, .375), (18, 3, -.625), (28, 6)], False, **c.guard())["entity_id"]
+        result = self.task(role(line, "外框")+"；"+role(valid, "沿线"))
+        serialize = storage._r12_bytes
+
+        def loses_last_arc(drawing):
+            native = ezdxf.read(StringIO(serialize(drawing).decode("gbk"), newline=None))
+            list(native.modelspace())[-1].vertices[-2].dxf.bulge = 0
+            stream = StringIO(newline="\r\n")
+            native.write(stream)
+            return stream.getvalue().encode("gbk")
+
+        with patch.object(storage, "_r12_bytes", side_effect=loses_last_arc):
+            self.refuse("DXF_HANDOFF_VERIFY_FAILED", self.preview, result, "末 arc 失真.dxf", [line, valid])
+        self.assertFalse(any(p.suffix == ".dxf" for p in self.workspace.iterdir()))
+
+    def test_polyline_collision_and_same_bytes_replacement_at_final_readback_are_not_verified(self):
+        c = self.c
+        poly = c.create_polyline([(2, 3, -.75), (9, -2, .25), (16, 6)], False, **c.guard())["entity_id"]
+        result = self.task(moving(poly, ".25", "-.375"))
+        name = "已占用.dxf"
+        preview = self.preview(result, name, [poly])
+        target = self.workspace / name
+        target.write_bytes(b"existing data")
+        self.refuse("OUTPUT_EXISTS", self.confirm, preview)
+        self.assertEqual(target.read_bytes(), b"existing data")
+        self.assertFalse(list(self.workspace.glob(".engraving-s30-*")))
+
+        name = "独立核读.dxf"
+        preview = self.preview(result, name, [poly])
+        original_file_report = dxf._file_report
+        target = self.workspace / name
+        changed = []
+
+        def replace_during_final_read(raw, filename, drawing):
+            report = original_file_report(raw, filename, drawing)
+            if target.is_file() and not changed:
+                same = self.workspace / "同字节新文件.bin"
+                same.write_bytes(raw)
+                same.replace(target)
+                changed.append(True)
+            return report
+
+        before = self.state()
+        with patch.object(dxf, "_file_report", side_effect=replace_during_final_read):
+            outcome = self.confirm(preview)
+        self.assertEqual(changed, [True])
+        self.assertEqual((outcome["status"], outcome["readback_status"]), ("written", "unavailable"))
+        self.assertEqual(outcome["readback_error"]["code"], "DXF_OUTPUT_CHANGED")
+        self.assertIsNone(outcome["export_id"])
+        self.assertEqual(sha256(target.read_bytes()).hexdigest(), preview["planned_file_sha256"])
+        self.assertFalse(list(self.workspace.glob(".engraving-s30-*")))
+        self.assertEqual(self.state(), before)
 
     def test_windows_handle_and_path_use_birthtime_across_interfaces_and_own_ctime_within(self):
         from types import SimpleNamespace

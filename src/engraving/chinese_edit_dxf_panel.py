@@ -7,8 +7,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFormLayout, QHeade
                                QLineEdit, QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
-from .chinese_edit_dxf import FORMAT, MAX_FILENAME_CHARS
+from .chinese_edit_dxf import FORMAT, MAX_FILENAME_CHARS, geometry_problem
 from .document import WorkbenchError
+from .geometry import geometry_from_dict
 from .relief_finishing_panel import _text
 
 _PREFIX = "chineseTaskDxf"
@@ -40,6 +41,13 @@ def _proof(checked):
         lines.append(f"#{row['modelspace_index']+1} · {row['entity_id']} · {row['layer']} · ACI {row['color']} · {geometry}")
         if arc := row.get("arc"):
             lines.append(f"  真圆弧 · XY 逆时针扫角 {arc['sweep_deg']}° · 起点 {arc['start_mm']} mm · 终点 {arc['end_mm']} mm")
+        for segment in row.get("polyline_segments", ()):
+            description = "直线"
+            if segment["kind"] == "arc":
+                direction = "逆时针" if segment["xy_direction"] == "ccw" else "顺时针"
+                description = f"真圆弧 · XY {direction}有符号扫角 {segment['sweep_deg']}° · 凸度 {segment['bulge']}"
+            lines.append(f"  开口多段线第 {segment['segment_index']+1} 段 · {description} · "
+                         f"起点 {segment['start_mm']} mm · 终点 {segment['end_mm']} mm")
     return lines
 
 
@@ -142,9 +150,8 @@ class ChineseDxfPanel(QWidget):
         for index, row in enumerate(rows):
             entity_id, geometry = row["entity_id"], row["geometry"]
             kind = geometry["type"]
-            supported = kind in ("LINE", "CIRCLE") or (kind == "ARC" and
-                            0 < abs(geometry["end_angle"]-geometry["start_angle"]) < 360)
-            if supported:
+            problem = geometry_problem(geometry_from_dict(kind, geometry))
+            if problem is None:
                 check = QCheckBox(objectName=_PREFIX + "Choice")
                 check.setProperty("entity_id", entity_id)
                 check.setAccessibleName(f"明确交接对象 {entity_id}")
@@ -152,7 +159,7 @@ class ChineseDxfPanel(QWidget):
                 self.subset.setCellWidget(index, 0, check)
                 self._choices.append(check)
             for col, content in enumerate((entity_id, f"{row['layer']} · {kind}",
-                                           "可明确勾选" if supported else "此几何不在当前 R12 交接范围"), 1):
+                                           problem or "可明确勾选"), 1):
                 item = QTableWidgetItem(content)
                 item.setToolTip(f"<qt>{escape(content)}</qt>")
                 self.subset.setItem(index, col, item)
