@@ -43,6 +43,7 @@ class _Preview:
     context: _Context
     entities: tuple[Entity, ...]
     expires_at: float
+    source_task: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,14 +59,17 @@ def _rows(entities):
             for index, e in enumerate(entities)]
 
 
-def _plan_body(context, entities):
-    return {"scope": SCOPE, "units": "mm", **context.report(),
+def _plan_body(scope, context, entities, source_task):
+    return {"scope": scope, "units": "mm", **context.report(),
             "entities": _rows(entities), "entity_count": len(entities), "selection_changed": False,
-            "existing_entities_changed": False, "writes_files": False}
+            "existing_entities_changed": False, "writes_files": False,
+            **({"source_task": source_task} if source_task is not None else {})}
 
 
-def _receipt_body(preview, context, actual):
-    return _plan_body(context, actual) | {"plan_hash": preview.digest, "applied": True, "readback_status": "current"}
+def _receipt_body(scope, preview, context, actual):
+    return _plan_body(scope, context, actual, preview.source_task) | {
+        "plan_hash": preview.digest, "applied": True, "readback_status": "current",
+    }
 
 
 def _identifier(value):
@@ -155,10 +159,15 @@ def _stage(commands, context, items):
 
 
 class Workflow:
-    def __init__(self):
+    def __init__(self, *, scope=SCOPE):
+        self._scope = scope
         self._preview = None
         self._receipt = None
         self._generation = 0
+
+    def discard_preview(self):
+        self._generation += 1
+        self._preview = None
 
     def invalidate(self, doc):
         if self._preview is not None and (not self._preview.context.current(doc)
@@ -173,18 +182,19 @@ class Workflow:
         if generation != self._generation:
             raise WorkbenchError("DRAWING_BATCH_PREVIEW_UNAVAILABLE", "本次绘制预览已被另一份请求替换。")
 
-    def preview(self, commands, items, document_id, expected_revision):
+    def preview(self, commands, items, document_id, expected_revision, *, source_task=None):
         doc = commands._write_guard(document_id, expected_revision)
         context = _Context.capture(doc)
         self._generation += 1
         generation = self._generation
         self._preview = None
         staged = _stage(commands, context, items)
-        body = _plan_body(context, staged)
+        body = _plan_body(self._scope, context, staged, source_task)
         identifier = uuid4().hex
         digest = canonical_digest(body | {"preview_id": identifier})
         self._require(commands, context, generation)
-        self._preview = _Preview(identifier, digest, context, staged, monotonic() + edit_transaction.TICKET_SECONDS)
+        self._preview = _Preview(identifier, digest, context, staged,
+                                 monotonic() + edit_transaction.TICKET_SECONDS, source_task)
         return body | {"preview_id": identifier, "plan_hash": digest, "confirmation_required": True,
                        "expires_in_seconds": edit_transaction.TICKET_SECONDS}
 
@@ -200,7 +210,7 @@ class Workflow:
             raise WorkbenchError("PREVIEW_MISMATCH", "确认与已展示的绘制预览不符。")
         self._preview = None  # A matching decline and a matching confirmation both consume the ticket.
         if not confirmed:
-            return {"scope": SCOPE, **preview.context.report(), "plan_hash": preview.digest,
+            return {"scope": self._scope, **preview.context.report(), "plan_hash": preview.digest,
                     "applied": False, "readback_status": "cancelled"}
         self._generation += 1
         generation = self._generation
@@ -209,7 +219,7 @@ class Workflow:
         for entity in preview.entities:
             _validate_geometry(entity.geometry)
             commands._target_layer(doc, entity.layer)
-        body = _plan_body(preview.context, preview.entities)
+        body = _plan_body(self._scope, preview.context, preview.entities, preview.source_task)
         if canonical_digest(body | {"preview_id": preview.id}) != preview.digest:
             raise WorkbenchError("PREVIEW_MISMATCH", "重核无法证明这是已审阅的同一批几何。")
         if monotonic() >= preview.expires_at:
@@ -219,7 +229,7 @@ class Workflow:
         doc.edit(replace(original, entities=original.entities + preview.entities))
         committed = _Context.capture(doc)
         identifier = uuid4().hex
-        digest = canonical_digest(_receipt_body(preview, committed, preview.entities) | {"result_id": identifier})
+        digest = canonical_digest(_receipt_body(self._scope, preview, committed, preview.entities) | {"result_id": identifier})
         receipt = _Receipt(identifier, digest, preview, committed)
         self._receipt = receipt
         commands._changed()
@@ -228,7 +238,7 @@ class Workflow:
         except WorkbenchError:
             if self._receipt is receipt:
                 self._receipt = None
-            return {"scope": SCOPE, **committed.report(), "plan_hash": preview.digest,
+            return {"scope": self._scope, **committed.report(), "plan_hash": preview.digest,
                     "applied": True, "readback_status": "unavailable"}
 
     def _read_current(self, commands, receipt):
@@ -241,7 +251,7 @@ class Workflow:
         if (document.drawing.entities[:n] != original.entities or actual != receipt.preview.entities
                 or document.selection != receipt.preview.context.selection):
             raise WorkbenchError("DRAWING_BATCH_RESULT_UNAVAILABLE", "实际定稿与原图或已确认图元不符。")
-        body = _receipt_body(receipt.preview, receipt.context, actual) | {"result_id": receipt.id}
+        body = _receipt_body(self._scope, receipt.preview, receipt.context, actual) | {"result_id": receipt.id}
         if canonical_digest(body) != receipt.digest or not receipt.context.current(commands.document):
             raise WorkbenchError("DRAWING_BATCH_RESULT_UNAVAILABLE", "复核时结果已变化。")
         return body | {"result_hash": receipt.digest}

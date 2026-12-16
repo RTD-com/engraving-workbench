@@ -15,6 +15,7 @@ from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
 from .capsule_contour_plan import NAME_LIMIT as CAPSULE_CONTOUR_NAME_LIMIT
 from .convex_line_contour_plan import NAME_LIMIT as CONVEX_LINE_PLAN_NAME_LIMIT
 from .capsule_contour_probe import MAX_POINTS as MAX_CAPSULE_CONTOUR_PROBE_POINTS
+from .chinese_drawing_task import MAX_TASK_CHARS as MAX_CHINESE_DRAWING_CHARS
 from .chinese_edit_task import MAX_CLAUSES, TASK_MAX_CHARS
 from .chinese_edit_dxf import MAX_ENTITY_IDS as MAX_CHINESE_DXF_IDS, MAX_FILENAME_CHARS
 from .drawing_batch import MAX_ITEMS as MAX_DRAWING_BATCH
@@ -324,6 +325,7 @@ class DrawingBatchCircleInput(BaseModel):
 type DrawingBatchInput = Annotated[DrawingBatchLineInput | DrawingBatchCircleInput, Field(discriminator="kind")]
 
 
+type ChineseDrawingText = Annotated[StrictStr, Field(min_length=1, max_length=MAX_CHINESE_DRAWING_CHARS)]
 type ChineseEditText = Annotated[StrictStr, Field(min_length=1, max_length=TASK_MAX_CHARS)]
 type ChineseEditId = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{32}$")]
 type ChineseEditHash = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -1612,6 +1614,30 @@ def make_server(workspace: Path) -> MCPServer:
         """从当前图纸复核本次批绘制的真实原生对象，不重跑编辑。"""
         return call("read_drawing_batch_result", result_id=result_id, result_hash=result_hash, document_id=document_id,
                     expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
+    def preview_chinese_drawing_task(task: ChineseDrawingText, document_id: StrictStr,
+                                     expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """从空白工作台按固定句式预览原生直线／圆，不在预览时写图。"""
+        return call("preview_chinese_drawing_task", task=task, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_chinese_drawing_task(preview_id: ChineseEditId, plan_hash: ChineseEditHash, document_id: StrictStr,
+                                     expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+                                     confirmed: StrictBool) -> dict[str, Any]:
+        """审阅固定中文绘制预览后另行确认，一笔内存操作，不改文件。"""
+        return call("confirm_chinese_drawing_task", preview_id=preview_id, plan_hash=plan_hash,
+                    document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch, confirmed=confirmed)
+
+    @server.strict_tool
+    def read_chinese_drawing_result(result_id: ChineseEditId, result_hash: ChineseEditHash, document_id: StrictStr,
+                                    expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt) -> dict[str, Any]:
+        """复核本次中文批绘制的现有真实对象，不再次绘制或导出。"""
+        return call("read_chinese_drawing_result", result_id=result_id, result_hash=result_hash,
+                    document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch)
 
     @server.strict_tool
     def resolve_chinese_edit_task(task: ChineseEditText, document_id: StrictStr,
