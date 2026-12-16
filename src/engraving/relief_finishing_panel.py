@@ -212,12 +212,13 @@ class _FormVisibility(QObject):
 
 
 
-def _settings(fields, *, strict_mm=False):
+def _settings(fields, *, strict_mm=False, tool_kind="flat_end"):
     values = {key: control.text().strip() for key, control in fields.items()}
     for group in _FIELDS:
         for key, label in group:
             if not values[key]:
-                raise ValueError(f"请明确填写{label}。")
+                name = fields[key].accessibleName() if tool_kind == "ball_end" else label
+                raise ValueError(f"请明确填写{name}。")
     if strict_mm:
         numeric = {key: _strict_mm(text, fields[key].accessibleName())
                    for key, text in values.items() if key not in {"ToolId", "FrameId"}}
@@ -227,7 +228,7 @@ def _settings(fields, *, strict_mm=False):
         except ValueError as error:
             raise ValueError("请输入毫米数值（小数使用点号）。") from error
     return {"units": "mm", "bounds_work_mm": [numeric[key] for key in ("Left", "Bottom", "Right", "Top")],
-            "tool": {"tool_id": values["ToolId"], "kind": "flat_end", "diameter_mm": numeric["Diameter"]},
+            "tool": {"tool_id": values["ToolId"], "kind": tool_kind, "diameter_mm": numeric["Diameter"]},
             "frame": {"frame_id": values["FrameId"], "origin_drawing_xy_mm": [numeric["OriginX"], numeric["OriginY"]],
                       "xy_axes": "drawing_xy_aligned", "z_zero": "stock_top",
                       "design_height_at_stock_top_mm": numeric["StockTop"]},

@@ -123,6 +123,13 @@ class BallPreview:
         return self.path.plan_hash
 
     def page(self, offset, limit):
+        return self._report(offset, limit)
+
+    def require_page(self, report, offset, limit):
+        if type(report) is not dict or report != self._report(offset, limit):
+            raise WorkbenchError("PREVIEW_MISMATCH", "球刀动作页不属于本次已核快照。")
+
+    def _report(self, offset, limit):
         result = self.path.page(offset, limit)
         result.update(
             certificate=_CERTIFICATE, subtile_count=self.subtile_count,
@@ -135,6 +142,32 @@ class BallPreview:
             result_step["nominal_ball_gap_upper_mm"] = result_step.pop("residual_upper_mm")
             result_step["ball_tip_floor_mm"] = self.tip_floors[result_step["index"]]
         return result
+
+
+
+def _identity(document_id, revision, grid, boundary, params, steps, floors, subtiles):
+    return canonical_digest({
+        "certificate": _CERTIFICATE, "subtiles": subtiles, "tip_floors": floors,
+        "base": base.plan_identity(document_id, revision, grid, SCOPE, boundary, params, steps),
+    })
+
+
+def require_current(snapshot, grid, spec, document_id, revision):
+    """Check a view's actual frozen sources and steps without solving again."""
+    params = base.parameters(spec, _tool_kind="ball_end")
+    if not isinstance(snapshot, BallPreview) or not isinstance(snapshot.path, base.ReliefSnapshot):
+        raise WorkbenchError("PREVIEW_MISMATCH", "球刀结果不是本次专用快照。")
+    path = snapshot.path
+    boundary = "ball-" + base.boundary_identity(params)
+    cuts = [step for step in path.steps if step.motion == "cut"]
+    if ((path.scope, path.document_id, path.revision, path.grid_id, path.boundary_id)
+            != (SCOPE, document_id, revision, grid.id, boundary) or path.parameters != params
+            or not cuts or path.cut_span_count != len(cuts)
+            or path.residual_max_upper_mm != max(step.residual_upper_mm for step in cuts)
+            or len(path.steps) != len(snapshot.tip_floors)
+            or path.plan_hash != _identity(document_id, revision, grid, boundary, params, path.steps,
+                                           snapshot.tip_floors, snapshot.subtile_count)):
+        raise WorkbenchError("PREVIEW_MISMATCH", "球刀结果与当前网格、参数、动作或摘要不符。")
 
 
 def build(grid: HeightGrid, spec: dict, document_id: str, revision: int) -> BallPreview:
@@ -202,10 +235,7 @@ def build(grid: HeightGrid, spec: dict, document_id: str, revision: int) -> Ball
     _validate_steps(steps, floors, bottom, safe)
     cuts = [step for step in steps if step.motion == "cut"]
     boundary = "ball-" + base.boundary_identity(params)
-    digest = canonical_digest({
-        "certificate": _CERTIFICATE, "subtiles": setup.subtiles, "tip_floors": floors,
-        "base": base.plan_identity(document_id, revision, grid, SCOPE, boundary, params, steps),
-    })
+    digest = _identity(document_id, revision, grid, boundary, params, steps, floors, setup.subtiles)
     path = base.ReliefSnapshot(document_id, revision, grid.id, boundary, json.dumps(params, allow_nan=False),
                                digest, tuple(steps), len(cuts), max(step.residual_upper_mm for step in cuts), SCOPE)
     return BallPreview(path, tuple(floors), setup.subtiles)

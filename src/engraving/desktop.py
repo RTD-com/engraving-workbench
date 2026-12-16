@@ -55,6 +55,7 @@ from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open
 from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, open_paired_plaque_check
 from .paired_plaque_panel import MENU_TITLE as PAIRED_PLAQUE_REVIEW_TITLE, open_paired_plaque_review
 from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count
+from .relief_ball_panel import MENU_TITLE as RELIEF_BALL_TITLE, open_relief_ball
 from .relief_finishing_panel import MENU_TITLE as RELIEF_FINISHING_TITLE, open_relief_finishing
 from .relief_job import KEEP_OUT_KIND as KEEP_OUT_RELIEF_OPERATION_KIND
 from .relief_job import KIND as RELIEF_OPERATION_KIND
@@ -342,6 +343,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, HEIGHT_EDIT_TITLE, lambda: open_grid_edit(self))
         self._action(cam_menu, HEIGHT_VIEW_TITLE, lambda: open_grid_view(self))
         self._action(cam_menu, RELIEF_FINISHING_TITLE, lambda: open_relief_finishing(self))
+        self._action(cam_menu, RELIEF_BALL_TITLE, lambda: open_relief_ball(self))
         self._action(cam_menu, RELIEF_PROCESS_TITLE, lambda: open_relief_process(self))
         self._action(cam_menu, RELIEF_TWO_TOOL_TITLE, lambda: open_relief_two_tool(self))
         self._action(cam_menu, RELIEF_PLAYBACK_TITLE, lambda: open_relief_playback(self))

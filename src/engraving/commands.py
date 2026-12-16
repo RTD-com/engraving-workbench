@@ -592,16 +592,26 @@ class Commands:
             if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
                 raise WorkbenchError("STALE_DOCUMENT", "球刀精加工试算期间原工程或网格已变化。")
 
-        def solve(grid_id, spec, document_id, expected_revision):
-            grid = self._height_grid(doc, grid_id)
-            snapshot = relief_ball_finishing.build(grid, spec, document_id, expected_revision)
-            require_current()
-            return snapshot
-
-        page = self._page_relief_finishing(solve, grid_id, spec, document_id, expected_revision,
-                                           offset, limit, plan_hash)
+        page = self._page_relief_finishing(self._relief_finishing_ball_snapshot, grid_id, spec,
+                                           document_id, expected_revision, offset, limit, plan_hash)
         require_current()
         return page
+
+    def _relief_finishing_ball_snapshot(self, grid_id, spec, document_id, expected_revision):
+        """The single verified preview, for both the public tool and the desktop form."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        grid = self._height_grid(doc, grid_id)
+        snapshot = relief_ball_finishing.build(grid, spec, document_id, expected_revision)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "球刀精加工试算期间原工程或网格已变化。")
+        return snapshot
+
+    def _require_relief_ball_view_plan(self, snapshot, grid_id, spec, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        relief_ball_finishing.require_current(snapshot, self._height_grid(doc, grid_id), spec,
+                                              document_id, expected_revision)
+        self._write_guard(document_id, expected_revision)
 
     def preview_relief_finishing_l_boundary(self, grid_id: str, spec: dict, corner_cutout_work_mm: list[float],
                                             document_id: str, expected_revision: int, *, offset: int = 0,
