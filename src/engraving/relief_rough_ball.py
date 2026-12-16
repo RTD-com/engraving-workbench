@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from fractions import Fraction
 
-from . import cam, machining_setup, relief_ball_finishing, relief_process, relief_two_tools
+from . import cam, machining_setup, relief_ball_finishing, relief_finishing, relief_process, relief_two_tools
 from .document import WorkbenchError
 
 SCOPE = "offline_relief_flat_rough_ball_finish_separated_preview"
@@ -113,6 +113,11 @@ class FinishPhase:
 def rough_phase(source, stage, grid, document_id, revision, setup):
     # The legacy stage verifier works only on independently proven flat S19.
     model = relief_two_tools.from_source(source, stage, grid, document_id, revision, setup).snapshot
+    return _rough_operand(model)
+
+
+def _rough_operand(model):
+    source = model.source
     # Each independently verified layer contains all S19 moves,
     # possibly preceded by a virtual transfer created by S20 itself.
     source_indices = (None, *range(len(source.steps)))
@@ -187,3 +192,27 @@ def assemble(stock_id, material_id, rough, finish):
                                   "material_id": material_id, "phases": [p.report() for p in operands],
                                   "stock_transition_verified": False, "inter_phase_connection": None})
     return RoughBallReview(stock_id, material_id, operands, digest)
+
+def require_current(review, grid, spec, document_id, revision):
+    """Check a desktop binding to the frozen source actions, without solving XY or Z again."""
+    stock, material, ((flat_setup, flat_stage), (ball_setup, ball_stage)) = parameters(spec)
+    if not isinstance(review, RoughBallReview) or len(review.operands) != 2:
+        raise WorkbenchError("PREVIEW_MISMATCH", "结果不是完整的平底粗与球刀精复核组。")
+    rough, finish = review.operands
+    if (not isinstance(rough, RoughPhase) or not isinstance(finish, FinishPhase)
+            or (review.stock_id, review.material_id) != (stock, material)):
+        raise WorkbenchError("PREVIEW_MISMATCH", "复核组的刀型、毛坯或材质与声明不符。")
+    model, source = rough.process, rough.source
+    boundary = relief_finishing.boundary_identity(flat_setup)
+    if ((source.scope, source.document_id, source.revision, source.grid_id, source.boundary_id)
+            != (relief_finishing.SCOPE, document_id, revision, grid.id, boundary) or source.parameters != flat_setup
+            or tuple(p.stage for p in model.stages) != (flat_stage,)
+            or source.plan_hash != relief_finishing.plan_identity(document_id, revision, grid, source.scope,
+                                                                 boundary, flat_setup, source.steps)
+            or model.plan_hash != relief_process.plan_identity(source, model.stages, model.steps)
+            or rough != _rough_operand(model)):
+        raise WorkbenchError("PREVIEW_MISMATCH", "平底粗相与原网格、设置或完整动作不符。")
+    relief_process.rectangular_single_stage_layout(model)
+    if (finish != finish_phase(finish.ball, ball_stage, grid, document_id, revision, ball_setup)
+            or review.plan_hash != assemble(stock, material, rough, finish).plan_hash):
+        raise WorkbenchError("PREVIEW_MISMATCH", "球刀精相或完整组与冻结声明、动作不符。")

@@ -43,7 +43,7 @@ def _stage(fields, phase):
     return result
 
 
-def _declare(common, phase_fields):
+def _declare(common, phase_fields, *, tool_kinds=("flat_end", "flat_end")):
     label = {}
     for key, name in (("StockId", "毛坯 ID"), ("MaterialId", "材质 ID")):
         label[key] = common[key].text().strip()
@@ -51,10 +51,11 @@ def _declare(common, phase_fields):
             raise ValueError(f"请明确填写{name}。")
     setup_fields = {key: value for key, value in common.items() if key not in label}
     phases = []
-    for phase, fields in zip(relief_two_tools.PHASES, phase_fields, strict=True):
+    for phase, fields, kind in zip(relief_two_tools.PHASES, phase_fields, tool_kinds, strict=True):
         scoped = {key: fields[key] for key in _TOOL_FIELDS}
         try:
-            phases.append({"setup": _settings(setup_fields | scoped, strict_mm=True), "stage": _stage(fields, phase)})
+            setup = _settings(setup_fields | scoped, strict_mm=True, tool_kind=kind)
+            phases.append({"setup": setup, "stage": _stage(fields, phase)})
         except ValueError as issue:
             raise ValueError(f"{_PHASE_LABELS[phase]}：{issue}") from issue
     return {"stock_id": label["StockId"], "material_id": label["MaterialId"], "phases": phases}
@@ -245,6 +246,54 @@ def _window_guard(window, dialog, doc, drawing, guard):
     return current, active
 
 
+def _setup_controls(tabs, grids, prefix, *, phase_labels=_PHASE_LABELS, tool_labels=None):
+    """Common blank stock/frame and two explicitly declared stage input groups."""
+    scroll = QScrollArea(objectName=f"{prefix}SetupScroll")
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    settings_page = QWidget(scroll)
+    settings_layout = QVBoxLayout(settings_page)
+    form = QFormLayout()
+    settings_layout.addLayout(form)
+    picker = QComboBox(objectName=f"{prefix}Grid")
+    picker.addItem("请选择原生高度网格", None)
+    for grid in grids:
+        picker.addItem(f"{grid['name']} · {grid['nx']} × {grid['ny']}", grid["id"])
+    form.addRow("共同高度网格", picker)
+    common = _row(form, (("StockId", "毛坯 ID"), ("MaterialId", "材质 ID")), prefix)
+    for group in _FIELDS:
+        shared = [(key, title) for key, title in group if key not in _TOOL_FIELDS]
+        if shared:
+            common.update(_row(form, shared, prefix))
+    settings_layout.addWidget(_text(f"{prefix}InputScope",
+        "同一原网格、矩形毛坯和同向工件 XY；工件 Z=0 对应明确填写的料顶设计 Z。"
+        "毫米，不填默认值；两阶段固定先粗后精。材质 ID 只是标签，不代表已设定进给、转速或设备参数。"))
+
+    parallel = QHBoxLayout()
+    phase_fields = []
+    for phase in relief_two_tools.PHASES:
+        phase_prefix = prefix + phase.title()
+        box = QGroupBox(phase_labels[phase], objectName=f"{phase_prefix}Fields")
+        phase_form = QFormLayout(box)
+        entries = {key: title for group in _FIELDS for key, title in group if key in _TOOL_FIELDS}
+        if tool_labels is not None:
+            entries["ToolId"] = tool_labels[phase] + " ID"
+        entries = {"StageId": "阶段 ID", **entries, "Stepdown": "单层最大下切"}
+        if phase == "rough":
+            entries["Allowance"] = "粗加工留量"
+        controls = {}
+        for key, title in entries.items():
+            controls.update(_row(phase_form, ((key, title),), phase_prefix))
+        phase_fields.append(controls)
+        parallel.addWidget(box, 1)
+    settings_layout.addLayout(parallel)
+    settings_layout.addStretch(1)
+    scroll.setWidget(settings_page)
+    tabs.addTab(scroll, "明确设置")
+
+    return picker, common, phase_fields
+
+
 def open_relief_two_tool(window):
     commands = window.commands
     guard, doc = commands.guard(), commands.document
@@ -260,46 +309,7 @@ def open_relief_two_tool(window):
     dialog.resize(975, 640)
     tabs = QTabWidget(objectName=f"{_PREFIX}Tabs")
     layout.addWidget(tabs, 1)
-    scroll = QScrollArea(objectName=f"{_PREFIX}SetupScroll")
-    scroll.setWidgetResizable(True)
-    scroll.setFrameShape(QFrame.Shape.NoFrame)
-    settings_page = QWidget(scroll)
-    settings_layout = QVBoxLayout(settings_page)
-    form = QFormLayout()
-    settings_layout.addLayout(form)
-    picker = QComboBox(objectName=f"{_PREFIX}Grid")
-    picker.addItem("请选择原生高度网格", None)
-    for grid in grids:
-        picker.addItem(f"{grid['name']} · {grid['nx']} × {grid['ny']}", grid["id"])
-    form.addRow("共同高度网格", picker)
-    common = _row(form, (("StockId", "毛坯 ID"), ("MaterialId", "材质 ID")), _PREFIX)
-    for group in _FIELDS:
-        shared = [(key, title) for key, title in group if key not in _TOOL_FIELDS]
-        if shared:
-            common.update(_row(form, shared, _PREFIX))
-    settings_layout.addWidget(_text(f"{_PREFIX}InputScope",
-        "同一原网格、矩形毛坯和同向工件 XY；工件 Z=0 对应明确填写的料顶设计 Z。"
-        "毫米，不填默认值；两阶段固定先粗后精。材质 ID 只是标签，不代表已设定进给、转速或设备参数。"))
-
-    parallel = QHBoxLayout()
-    phase_fields = []
-    for phase in relief_two_tools.PHASES:
-        prefix = _PREFIX + phase.title()
-        box = QGroupBox(_PHASE_LABELS[phase], objectName=f"{prefix}Fields")
-        phase_form = QFormLayout(box)
-        entries = {key: title for group in _FIELDS for key, title in group if key in _TOOL_FIELDS}
-        entries = {"StageId": "阶段 ID", **entries, "Stepdown": "单层最大下切"}
-        if phase == "rough":
-            entries["Allowance"] = "粗加工留量"
-        controls = {}
-        for key, title in entries.items():
-            controls.update(_row(phase_form, ((key, title),), prefix))
-        phase_fields.append(controls)
-        parallel.addWidget(box, 1)
-    settings_layout.addLayout(parallel)
-    settings_layout.addStretch(1)
-    scroll.setWidget(settings_page)
-    tabs.addTab(scroll, "明确设置")
+    picker, common, phase_fields = _setup_controls(tabs, grids, _PREFIX)
 
     current, active = _window_guard(window, dialog, doc, drawing, guard)
     results = _TwoPhaseReview(lambda: active() and tabs.currentIndex() == 1)

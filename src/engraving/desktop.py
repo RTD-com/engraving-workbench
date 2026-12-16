@@ -68,6 +68,7 @@ from .relief_process_panel import (
     MENU_TITLE as RELIEF_PROCESS_TITLE, open_relief_process, open_saved_keepout_relief_process,
     open_saved_l_relief_process, open_saved_relief_process,
 )
+from .relief_rough_ball_panel import MENU_TITLE as RELIEF_ROUGH_BALL_TITLE, open_relief_rough_ball
 from .relief_two_tool_panel import MENU_TITLE as RELIEF_TWO_TOOL_TITLE, open_relief_two_tool, open_saved_two_tool_relief
 from .selection_candidates_panel import MENU_TITLE as SELECTION_CANDIDATES_TITLE, open_selection_candidates
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
@@ -346,6 +347,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, RELIEF_BALL_TITLE, lambda: open_relief_ball(self))
         self._action(cam_menu, RELIEF_PROCESS_TITLE, lambda: open_relief_process(self))
         self._action(cam_menu, RELIEF_TWO_TOOL_TITLE, lambda: open_relief_two_tool(self))
+        self._action(cam_menu, RELIEF_ROUGH_BALL_TITLE, lambda: open_relief_rough_ball(self))
         self._action(cam_menu, RELIEF_PLAYBACK_TITLE, lambda: open_relief_playback(self))
         self._action(cam_menu, PLANAR_PLAYBACK_TITLE, lambda: open_planar_playback(self))
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
