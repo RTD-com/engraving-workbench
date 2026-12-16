@@ -4,7 +4,7 @@ from math import fsum, isfinite
 
 from .document import WorkbenchError
 from .geometry import geometry_from_dict
-from .segments import segments_of
+from .segments import EPSILON, segments_of
 
 MAX_AUDIT_PAGE = 64
 
@@ -16,6 +16,32 @@ def validate_options(plan_hash: str, level_index: int, path_index: int, offset: 
     if (any(type(n) is not int or n < 0 for n in (level_index, path_index, offset))
             or type(limit) is not int or not 1 <= limit <= MAX_AUDIT_PAGE):
         raise WorkbenchError("INVALID_ARGUMENT", f"层、路径和偏移从 0 起，每页 1 至 {MAX_AUDIT_PAGE} 行。")
+
+
+def _stock_sweep(bounds: dict, parameters: dict) -> dict:
+    """Bounds of the cutter disc along the cutting XY geometry, not the 3D tool."""
+    radius = parameters["tool_diameter_mm"] / 2
+    stock = parameters["stock_bounds_mm"]
+    left, bottom, right, top = stock
+    x0, y0, x1, y1 = (bounds[k] for k in ("min_x", "min_y", "max_x", "max_y"))
+    swept = [x0 - radius, y0 - radius, x1 + radius, y1 + radius]
+    # Subtract nearby positions first to avoid losing a small radius in a large translated coordinate.
+    margins = dict(left=(x0 - left) - radius, bottom=(y0 - bottom) - radius,
+                   right=(right - x1) - radius, top=(top - y1) - radius)
+    minimum = min(margins.values())
+    if minimum < -EPSILON:
+        state = "overhang"
+    elif minimum <= EPSILON:
+        state = "at_boundary"
+    else:
+        state = "inside"
+    return {
+        "basis": "ideal_circular_xy_cut_only", "status": state,
+        "cutter_radius_mm": radius, "tolerance_mm": EPSILON,
+        "stock_bounds_mm": stock, "swept_bounds_mm": swept,
+        # JSON has no infinity. Even a valid stock rectangle can have an unrepresentable distant margin.
+        "edge_margins_mm": {edge: gap if isfinite(gap) else None for edge, gap in margins.items()},
+    }
 
 
 def audit_page(preview: dict, level_index: int, path_index: int, offset: int, limit: int) -> dict:
@@ -75,6 +101,7 @@ def audit_page(preview: dict, level_index: int, path_index: int, offset: int, li
         "path_count": len(paths), "path_index": path_index,
         "entity_id": path["entity_id"], "role": path["role"], "closed": path["closed"],
         "side": path["side"], "cut_length_mm": cut_length,
+        "stock_sweep": _stock_sweep(path["bounds_mm"], preview["parameters"]),
         "total_rows": total, "offset": offset,
         "next_offset": offset + len(page) if offset + len(page) < total else None,
         "rows": page,
