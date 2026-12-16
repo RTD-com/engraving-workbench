@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 ENTITY_PAGE_LIMIT = 100
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
-FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
+FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds",
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "move_entities", "undo", "redo",
@@ -218,6 +218,11 @@ class Commands:
         self.document = Document(drawing, source_path=source, project_path=source)
         self._changed()
         return self.get_document()
+
+    def preflight_jdp(self, path: Path | str, source_unit: str | None = None) -> dict:
+        from .jdp import preflight_jdp
+
+        return preflight_jdp(Path(path), source_unit)
 
     def import_jdp(self, path: Path | str, *, document_id: str, expected_revision: int,
                    source_unit: str | None = None) -> dict:

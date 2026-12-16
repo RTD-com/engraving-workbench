@@ -1,11 +1,12 @@
 """Read the verified planar records in JDPaint 5.21 (0x5021) projects."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import cos, degrees, dist, isclose, isfinite, sin, tan, tau
 import mmap
 import os
 from pathlib import Path
 from struct import Struct
+from typing import Callable, TypeVar
 from uuid import uuid4
 
 from ezdxf.colors import DXF_DEFAULT_COLORS, int2rgb
@@ -31,6 +32,10 @@ _VISIBLE = 0x04
 _LOCKED = 0x10
 _JOINT_TOLERANCE_MM = 0.005
 _MAX_GAP_MM = 0.1
+_MAX_REPORTED_LAYERS = 64
+_MAX_REPORTED_ISSUES = 20
+_MAX_REPORTED_ISSUE_TYPES = 32
+_T = TypeVar("_T")
 _PALETTE = tuple((aci, int2rgb(color)) for aci, color in enumerate(DXF_DEFAULT_COLORS) if aci)
 
 
@@ -38,10 +43,65 @@ def _invalid(offset: int, message: str) -> WorkbenchError:
     return WorkbenchError("INVALID_FILE", f"JDP 偏移 0x{offset:X}。{message}")
 
 
-def _unsupported(offset: int, message: str) -> WorkbenchError:
-    return WorkbenchError(
-        "UNSUPPORTED_GEOMETRY", f"JDP 偏移 0x{offset:X}。{message}请在 JDPaint 中导出 R12 DXF。"
-    )
+class _JdpUnsupported(WorkbenchError):
+    def __init__(self, offset: int, message: str, *, segment_type: int | None = None):
+        super().__init__("UNSUPPORTED_GEOMETRY",
+                         f"JDP 偏移 0x{offset:X}。{message}请在 JDPaint 中导出 R12 DXF。")
+        self.offset = offset
+        self.segment_type = segment_type
+
+
+def _unsupported(offset: int, message: str, *, segment_type: int | None = None) -> _JdpUnsupported:
+    return _JdpUnsupported(offset, message, segment_type=segment_type)
+
+
+@dataclass
+class _Preflight:
+    declared_layer_count: int = 0
+    layer_count: int = 0
+    object_count: int = 0
+    readable_count: int = 0
+    issue_count: int = 0
+    unlisted_type_issue_count: int = 0
+    issue_types: dict[tuple[str, int, int | None], int] = field(default_factory=dict)
+    layers: list[dict] = field(default_factory=list)
+    issues: list[dict] = field(default_factory=list)
+
+    def layer(self, name: str, count: int, readable: int) -> None:
+        self.layer_count += 1
+        self.object_count += count
+        self.readable_count += readable
+        if len(self.layers) < _MAX_REPORTED_LAYERS:
+            self.layers.append(dict(name=name, object_count=count, readable_count=readable,
+                                    blocked_count=count - readable))
+
+    def issue(self, error: _JdpUnsupported, category: str, **details) -> None:
+        self.issue_count += 1
+        key = (category, details["object_type"], error.segment_type)
+        if key in self.issue_types or len(self.issue_types) < _MAX_REPORTED_ISSUE_TYPES:
+            self.issue_types[key] = self.issue_types.get(key, 0) + 1
+        else:
+            self.unlisted_type_issue_count += 1
+        if len(self.issues) < _MAX_REPORTED_ISSUES:
+            row = dict(category=category, code=error.code, offset=error.offset, message=str(error), **details)
+            if error.segment_type is not None:
+                row["segment_type"] = error.segment_type
+            self.issues.append(row)
+
+    def result(self) -> dict:
+        return dict(format="JDP", jdp_version=f"0x{_VERSION:04X}", units="mm",
+                    importable=self.issue_count == 0, declared_layer_count=self.declared_layer_count,
+                    layer_count=self.layer_count, layers=self.layers,
+                    omitted_layer_count=self.layer_count - len(self.layers),
+                    object_count=self.object_count, readable_count=self.readable_count,
+                    blocked_count=self.object_count - self.readable_count,
+                    issue_count=self.issue_count, issues=self.issues,
+                    omitted_issue_count=self.issue_count - len(self.issues),
+                    issue_type_counts=[
+                        dict(category=category, object_type=kind, segment_type=child, issue_count=count)
+                        for (category, kind, child), count in self.issue_types.items()
+                    ],
+                    unlisted_type_issue_count=self.unlisted_type_issue_count)
 
 
 def _read(layout: Struct, data: mmap.mmap, offset: int, limit: int) -> tuple:
@@ -92,7 +152,7 @@ def _segment(data: mmap.mmap, offset: int, limit: int) -> tuple[_Segment, int]:
         first = (x + radius * cos(start), y + radius * sin(start))
         last = (x + radius * cos(end), y + radius * sin(end))
         return _Segment(first, last, tan((end - start) / 4)), offset + _UINT16.size + _ARC.size
-    raise _unsupported(offset, f"未支持的多段线子段类型 {kind}。")
+    raise _unsupported(offset, f"未支持的多段线子段类型 {kind}。", segment_type=kind)
 
 
 def _composite(data: mmap.mmap, start: int, end: int) -> Polyline:
@@ -128,14 +188,17 @@ def _composite(data: mmap.mmap, start: int, end: int) -> Polyline:
     return Polyline(tuple(vertices), bool(closed))
 
 
+def _object_header(data: mmap.mmap, offset: int, limit: int) -> tuple:
+    fields = _read(_OBJECT, data, offset, limit)
+    if not offset + _OBJECT.size < fields[1] <= limit:
+        raise _invalid(offset, "对象结束位置无效。")
+    return fields
+
+
 def _object(
     data: mmap.mmap, offset: int, limit: int, layer_name: str, layer_color: int
 ) -> tuple[Entity, int]:
-    kind, next_offset, _, flags, _, meta_first, meta_second, color, _ = _read(
-        _OBJECT, data, offset, limit
-    )
-    if not offset + _OBJECT.size < next_offset <= limit:
-        raise _invalid(offset, "对象结束位置无效。")
+    kind, next_offset, _, flags, _, meta_first, meta_second, color, _ = _object_header(data, offset, limit)
     if not flags & _VISIBLE or flags & _LOCKED:
         raise _unsupported(offset, "独立对象带隐藏或锁定状态。")
     if (meta_first, meta_second) != (1, 1):
@@ -163,7 +226,7 @@ def _object(
     return Entity(uuid4().hex, geometry, layer_name, color), next_offset
 
 
-def _drawing(data: mmap.mmap) -> Drawing:
+def _drawing(data: mmap.mmap, audit: _Preflight | None = None) -> Drawing | dict:
     size = len(data)
     if size < _HEADER_SIZE or data[:8] != b"JDPAINT\0":
         raise _invalid(0, "文件签名或头部长度无效。")
@@ -184,7 +247,10 @@ def _drawing(data: mmap.mmap) -> Drawing:
     for offset in range(first_count, size, _PAIR.size):
         count, kind = _read(_PAIR, data, offset, size)
         if count:
-            raise _unsupported(offset, f"工程含其他模型或加工对象，类型 {kind}，数量 {count}。")
+            error = _unsupported(offset, f"工程含其他模型或加工对象，类型 {kind}，数量 {count}。")
+            if audit is None:
+                raise error
+            audit.issue(error, "declared_extra_objects", object_type=kind, declared_count=count)
     section_type, linked_table = _read(_PAIR, data, layer_section, next_section)
     if section_type != 0 or linked_table != layer_table:
         raise _unsupported(layer_section, "未覆盖的二维模型区段。")
@@ -193,6 +259,8 @@ def _drawing(data: mmap.mmap) -> Drawing:
     if layer_count > (next_section - offset) // _LAYER.size:
         raise _invalid(layer_table, "图层数量超出区段长度。")
 
+    if audit is not None:
+        audit.declared_layer_count = layer_count
     layers: dict[str, Layer] = {}
     entities = []
     for _ in range(layer_count):
@@ -219,17 +287,33 @@ def _drawing(data: mmap.mmap) -> Drawing:
         offset += _LAYER.size
         if count > (next_section - offset) // _OBJECT.size:
             raise _invalid(layer_start + 64, "对象数量超出图层区段。")
+        readable = 0
         for _ in range(count):
-            entity, offset = _object(data, offset, next_section, name, color)
-            entities.append(entity)
+            try:
+                entity, offset = _object(data, offset, next_section, name, color)
+            except _JdpUnsupported as error:
+                if audit is None:
+                    raise
+                # Resume at the validated parent end. A child with unknown framing
+                # makes the whole object unreadable; never seek through its payload.
+                kind, end, *_ = _object_header(data, offset, next_section)
+                audit.issue(error, "blocked_object", layer=name, object_type=kind)
+                offset = end
+            else:
+                if audit is None:
+                    entities.append(entity)
+                readable += 1
+        if audit is not None:
+            audit.layer(name, count, readable)
     if offset != next_section:
         raise _unsupported(offset, "二维图层之后有未识别的记录。")
+    if audit is not None:
+        return audit.result()
     layers.setdefault("0", Layer("0"))
     return Drawing(tuple(layers.values()), tuple(entities))
 
 
-def read_jdp(path: Path, source_unit: str | None = None) -> Drawing:
-    """Read one supported millimetre JDP. Return a drawing only after full validation."""
+def _load(path: Path, source_unit: str | None, reader: Callable[[mmap.mmap], _T]) -> _T:
     path = Path(path)
     if path.suffix.lower() != ".jdp":
         raise WorkbenchError("INVALID_FILE", "请选择 .jdp 文件。")
@@ -240,8 +324,18 @@ def read_jdp(path: Path, source_unit: str | None = None) -> Drawing:
             if os.fstat(source.fileno()).st_size < _HEADER_SIZE:
                 raise _invalid(0, "文件头不完整。")
             with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                return _drawing(data)
+                return reader(data)
     except FileNotFoundError as error:
         raise WorkbenchError("FILE_NOT_FOUND", f"找不到文件 {path.name}。") from error
     except (OSError, ValueError) as error:
         raise WorkbenchError("INVALID_FILE", f"无法读取 JDP 文件 {path.name}。") from error
+
+
+def read_jdp(path: Path, source_unit: str | None = None) -> Drawing:
+    """Read one supported millimetre JDP. Return a drawing only after full validation."""
+    return _load(path, source_unit, _drawing)
+
+
+def preflight_jdp(path: Path, source_unit: str | None = None) -> dict:
+    """Count individually readable top-level records without importing them."""
+    return _load(path, source_unit, lambda data: _drawing(data, _Preflight()))

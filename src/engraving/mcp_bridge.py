@@ -127,6 +127,11 @@ def make_server(workspace: Path) -> MCPServer:
         return call("open_project", path=path, document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def preflight_jdp(path: str, source_unit: Literal["mm"] | None = None) -> dict[str, Any]:
+        """只读检查项目内 0x5021 JDP 的可读图形和导入阻塞，不改变当前工程。"""
+        return call("preflight_jdp", path=path, source_unit=source_unit)
+
+    @server.strict_tool
     def import_jdp(path: str, document_id: str, expected_revision: StrictInt,
                    source_unit: Literal["mm"] | None = None) -> dict[str, Any]:
         """只读导入支持的 JDPaint 5.21 二维 0x5021 工程。"""
