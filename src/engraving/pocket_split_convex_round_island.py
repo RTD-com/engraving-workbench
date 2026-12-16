@@ -27,6 +27,11 @@ def witness_digest(edges, report):
     return cam.canonical_digest({"scope": SCOPE, "edges": edges, **{key: report[key] for key in _WITNESS_FIELDS}})
 
 
+def source_binding(edges, roles, island_id, witness_hash):
+    return {"scope": SCOPE, "source_edges": edges, "source_roles": roles, "island_id": island_id,
+            "scan_witness_hash": witness_hash}
+
+
 def normalize(spec, setup):
     if type(spec) is not dict or spec.get("mode") != MODE:
         raise WorkbenchError("INVALID_ARGUMENT", "须明确选择原 LINE 斜凸外域与一个圆岛的离线清料。")

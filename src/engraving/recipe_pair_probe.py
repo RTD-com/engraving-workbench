@@ -50,16 +50,16 @@ def requests(lanes):
     return tuple(result)
 
 
-def witness_actions(operation, frames, entities):
+def witness_actions(operation, frames, entities, *, motions=("cut",)):
     indices = {sample[key] for frame in frames for sample in frame["samples"]
                for key in _INDEX_FIELDS if sample[key] is not None}
-    cut_actions = []
+    actions = []
     original = set(entities)
     for index in sorted(indices):
         if not 0 <= index < len(operation.steps):
             raise _mismatch("样点见证动作超出本道真实范围。")
         step = operation.steps[index]
-        if not isinstance(step, toolpath_model.Motion) or step.motion != "cut" or step.entity_id not in original:
+        if not isinstance(step, toolpath_model.Motion) or step.motion not in motions or step.entity_id not in original:
             raise _mismatch("样点证据不能引用虚拟动作或其它道的原对象。")
-        cut_actions.append({"index": index, **step.as_dict()})
-    return cut_actions
+        actions.append({"index": index, **step.as_dict()})
+    return actions

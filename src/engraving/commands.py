@@ -30,6 +30,7 @@ from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
 from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, pocket_split_convex_round_island
 from . import recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_plan, split_convex_recipe_pair_probe
+from . import split_convex_round_island_probe
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -136,6 +137,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "get_machining_setup", "preview_machining_setup", "commit_machining_setup",
     "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath", "preview_capsule_contour_toolpath",
     "preview_convex_line_contour_toolpath", "preview_convex_line_region_toolpath", "preview_convex_line_round_island_toolpath",
+    "inspect_convex_line_round_island_preview_points",
     "preview_rectangle_contour_toolpath",
     "inspect_project_capsule_contour_plan", "confirm_project_capsule_contour_plan",
     "read_project_capsule_contour_plan", "remove_project_capsule_contour_plan",
@@ -4002,7 +4004,7 @@ class Commands:
         return page
 
     def _convex_line_round_island_toolpath_snapshot(self, edges, island_id, spec, setup,
-                                                  document_id, expected_revision):
+                                                 document_id, expected_revision):
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         ordered = convex_line_contour_toolpath.order(edges)
@@ -4029,8 +4031,7 @@ class Commands:
         operation, report = self._package_design_toolpath(
             doc, all_ids, entities, parameters, declared, "clear_split_convex_round_island_region",
             toolpath_model.OFFLINE_RECIPE_SOURCE, preview,
-            binding={"scope": scope, "source_edges": source_edges, "source_roles": [roles.get(key) for key in all_ids],
-                     "island_id": island_id, "scan_witness_hash": witness_hash},
+            binding=algorithm.source_binding(source_edges, [roles.get(key) for key in all_ids], island_id, witness_hash),
         )
         algorithm.verify_packaged(operation, evidence, all_ids, parameters["safety_z_mm"])
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
@@ -4040,6 +4041,47 @@ class Commands:
             "scan_witness_hash": witness_hash, "supports_save": False, "supports_export": False,
             "unresolved_process_parameters": ["feed", "spindle"],
         }
+
+    def inspect_convex_line_round_island_preview_points(
+        self, edges: list[dict], island_id: str, spec: dict, setup: dict, model_hash: str, scan_witness_hash: str,
+        points_work_xy_mm: list[list[float]], document_id: str, expected_revision: int,
+    ) -> dict:
+        """Only the current read-only original LINE + CIRCLE S18 single-lane preview is eligible."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(0, 1, model_hash)
+        if model_hash is None or not engraving_recipe_pair_preset.valid_record_hash(scan_witness_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "圆岛样点须提供当前实际单道的模型和扫描证据两份摘要。")
+        points = planar_playback.probe_coordinates(points_work_xy_mm, max_count=split_convex_round_island_probe.MAX_POINTS,
+                                                   exact=True)
+
+        def current():
+            if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+                raise WorkbenchError("STALE_DOCUMENT", "圆岛样点复核期间工程已变化，不返回任何帧。")
+
+        frozen = self._convex_line_round_island_toolpath_snapshot(
+            edges, island_id, spec, setup, document_id, expected_revision,
+        )
+        current()
+        algorithm = pocket_split_convex_round_island
+        parameters, declaration = algorithm.normalize(spec, setup)
+        ordered = convex_line_contour_toolpath.order(edges)
+        source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
+        ids = [key for key, _ in ordered] + [island_id]
+        entities = self._cam_entities(doc, ids)
+        roles = dict(drawing.contour_roles)
+        binding = algorithm.source_binding(source_edges, [roles.get(key) for key in ids], island_id, scan_witness_hash)
+        intent = "clear_split_convex_round_island_region"
+        request_id = self._design_toolpath_request_id(doc, cam.geometry_fingerprint(entities), parameters,
+                                                      declaration, intent, toolpath_model.OFFLINE_RECIPE_SOURCE, binding)
+        expected = {"document_id": document_id, "revision": expected_revision, "operation_id": f"preview:{request_id}",
+                    "source_edges": source_edges, "entity_ids": ids, "model_hash": model_hash,
+                    "scan_witness_hash": scan_witness_hash, "intent": intent, "parameters": parameters,
+                    **{key: declaration[key] for key in ("stock", "tool", "frame")}}
+        current()
+        result = split_convex_round_island_probe.inspect(frozen, points, expected, entities[-1])
+        current()
+        return result
 
     def _convex_line_region_toolpath_snapshot(self, edges, spec, setup, document_id, expected_revision):
         doc = self._write_guard(document_id, expected_revision)

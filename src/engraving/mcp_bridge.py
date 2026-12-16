@@ -45,6 +45,7 @@ from .part_measurements import (
 )
 from .planar_cell_union import MAX_CELLS as MAX_UNION_CELLS
 from .planar_playback import MAX_PROBE_CELLS, MAX_PROBE_POINTS
+from .split_convex_round_island_probe import MAX_POINTS as MAX_CONVEX_ROUND_PROBE_POINTS
 from .precision import AlignMode, SnapKind
 from .relief import MAX_BATCH_LEVELS
 
@@ -2810,6 +2811,19 @@ def make_server(workspace: Path) -> MCPServer:
                     island_id=island_id, spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup,
                     document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
                     model_hash=model_hash)
+
+    @server.strict_tool
+    def inspect_convex_line_round_island_preview_points(
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=3, max_length=16)], island_id: DraftingId,
+        spec: ConvexLineRoundIslandSpec, setup: dict[str, Any], model_hash: StrictStr, scan_witness_hash: StrictStr,
+        points_work_xy_mm: Annotated[list[ExactWorkXY], Field(min_length=1, max_length=MAX_CONVEX_ROUND_PROBE_POINTS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """当前斜凸原 LINE＋单圆岛离线清料的明确工件 XY 名义样点；原圆边界及内部不评估。"""
+        return call("inspect_convex_line_round_island_preview_points", edges=[edge.model_dump() for edge in edges],
+                    island_id=island_id, spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup,
+                    model_hash=model_hash, scan_witness_hash=scan_witness_hash, points_work_xy_mm=points_work_xy_mm,
+                    document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
     def inspect_project_capsule_contour_plan(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
