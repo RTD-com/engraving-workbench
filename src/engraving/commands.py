@@ -479,6 +479,20 @@ class Commands:
         return self._jdp_relief_selection.confirm(self, workspace, preview_id, plan_hash, confirmed,
                                                   document_id, expected_revision)
 
+    def _inspect_jdp_relief_sources_with_identity(self, path, document_id, expected_revision, *, workspace):
+        return self._jdp_relief_selection.inspect_with_identity(self, workspace, path, document_id, expected_revision)
+
+    def _preview_jdp_height_grid_import_owned(self, path, source_hash, index, name, document_id, expected_revision,
+                                              *, workspace, owner):
+        return self._jdp_relief_selection.preview(self, workspace, path, source_hash, index, name,
+                                                  document_id, expected_revision, owner=owner)
+
+    def _dismiss_jdp_height_grid_import_owned(self, owner):
+        self._jdp_relief_selection.dismiss_owned(owner)
+
+    def _jdp_height_grid_import_owned_current(self, owner, preview_id, plan_hash):
+        return self._jdp_relief_selection.owned_current(owner, self.document, preview_id, plan_hash)
+
     def list_height_grids(self, document_id: str) -> dict:
         doc = self._check(document_id)
         return {"document_id": doc.id, "revision": doc.revision, "units": "mm",

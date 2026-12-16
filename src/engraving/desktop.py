@@ -51,6 +51,7 @@ from .model_suggestion import HTTPSChatTransport
 from .height_design_panel import EDIT_TITLE as HEIGHT_EDIT_TITLE, GRAY_TITLE as HEIGHT_GRAY_TITLE, VIEW_TITLE as HEIGHT_VIEW_TITLE
 from .height_design_panel import open_gray_grid, open_grid_edit, open_grid_view
 from .height_grid_datum_panel import MENU_TITLE as HEIGHT_GRID_DATUM_TITLE, open_height_grid_datum
+from .jdp_relief_selection_panel import open_jdp_relief_selection
 from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open_paired_plaque_author
 from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, open_paired_plaque_check
 from .paired_plaque_panel import MENU_TITLE as PAIRED_PLAQUE_REVIEW_TITLE, open_paired_plaque_review
@@ -1031,25 +1032,7 @@ class WorkbenchWindow(QMainWindow):
             self.show_error(error)
 
     def import_jdp_height_grid(self):
-        guard = self.commands.guard()
-        filename, _ = QFileDialog.getOpenFileName(self, "JDP 5.21：追加浮雕网格",
-                                                   str(self.workspace), "JDP (*.jdp)")
-        if not filename:
-            return
-        try:
-            count = self.commands.inspect_jdp_sections(filename)["relief_count"]
-            if count == 0:
-                raise WorkbenchError("OBJECT_NOT_FOUND", "此文件没有可读取的浮雕网格。")
-            selected = 1
-            if count > 1:
-                selected, ok = QInputDialog.getInt(self, "追加浮雕网格", "请选择文件顺序中的浮雕序号：",
-                                                    1, 1, count)
-                if not ok:
-                    return
-            grid = self.commands.import_jdp_height_grid(filename, selected - 1, **guard)["height_grid"]
-            self.status.setText(f"已追加 {grid['nx']} × {grid['ny']} 高度网格，来源 Z 基准未确认。")
-        except WorkbenchError as error:
-            self.show_error(error)
+        open_jdp_relief_selection(self)
 
     def inspect_height_grids(self):
         rows = self.commands.list_height_grids(self.commands.document.id)["height_grids"]

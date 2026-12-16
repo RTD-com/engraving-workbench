@@ -138,6 +138,7 @@ class _Ticket:
     index: int
     grid: HeightGrid
     expires_at: float
+    owner: object | None
 
     def current(self, doc):
         return (self.document is doc and self.drawing is doc.drawing and self.revision == doc.revision
@@ -158,6 +159,20 @@ class Workflow:
             if ticket is not None and not ticket.current(doc):
                 setattr(self, slot, None)
 
+    def dismiss_owned(self, owner):
+        """An opaque in-process lease can only retire its exact desktop ticket."""
+        if owner is None:
+            return
+        for slot in ("pending", "confirming"):
+            ticket = getattr(self, slot)
+            if ticket is not None and ticket.owner is owner:
+                setattr(self, slot, None)
+
+    def owned_current(self, owner, doc, preview_id, plan_hash):
+        ticket = self.pending
+        return (owner is not None and ticket is not None and ticket.owner is owner and ticket.current(doc)
+                and ticket.matches(preview_id, plan_hash))
+
     @staticmethod
     def _context(commands, doc, drawing, selection_epoch, document_id, expected_revision):
         if (commands._write_guard(document_id, expected_revision) is not doc
@@ -165,17 +180,23 @@ class Workflow:
             raise WorkbenchError("STALE_DOCUMENT", "原工程或选择已变化，请重新核对原生 JDP 浮雕。")
 
     def inspect(self, commands, workspace, path, document_id, expected_revision):
+        return self.inspect_with_identity(commands, workspace, path, document_id, expected_revision)[0]
+
+    def inspect_with_identity(self, commands, workspace, path, document_id, expected_revision):
         doc = commands._write_guard(document_id, expected_revision)
         drawing, selection_epoch = doc.drawing, doc.selection_epoch
         source = _file(workspace, path)
         rows = [record.report() for record in _records(source)]
         _check_file(source, workspace)
         self._context(commands, doc, drawing, selection_epoch, document_id, expected_revision)
-        return {"scope": CATALOG_SCOPE, "units": "mm", "document_id": doc.id, "revision": doc.revision,
-                "source_hash": source.source_hash, "source_file_sha256": source.sha256, "file_size": source.size,
-                "relief_count": len(rows), "reliefs": rows, "writes_files": False, "changes_project": False}
+        report = {"scope": CATALOG_SCOPE, "units": "mm", "document_id": doc.id, "revision": doc.revision,
+                  "source_hash": source.source_hash, "source_file_sha256": source.sha256, "file_size": source.size,
+                  "relief_count": len(rows), "reliefs": rows, "writes_files": False, "changes_project": False}
+        # The desktop only retains path and fstat observations, not file bytes.
+        return report, replace(source.snapshot, data=b"")
 
-    def preview(self, commands, workspace, path, source_hash, index, name, document_id, expected_revision):
+    def preview(self, commands, workspace, path, source_hash, index, name, document_id, expected_revision, *,
+                owner=None):
         doc = commands._write_guard(document_id, expected_revision)
         drawing, selection_epoch = doc.drawing, doc.selection_epoch
         if (not _id(source_hash) or type(index) is not int or not 0 <= index < MAX_RELIEFS
@@ -204,7 +225,7 @@ class Workflow:
                   "work_zero_changed": False, "imports_recorded_paths": False}
         digest = cam.canonical_digest(report)
         self.pending = _Ticket(doc, drawing, expected_revision, selection_epoch, _workspace_digest(workspace),
-                               path, source_hash, preview_id, digest, index, grid, monotonic() + PREVIEW_SECONDS)
+                               path, source_hash, preview_id, digest, index, grid, monotonic() + PREVIEW_SECONDS, owner)
         return report | {"plan_hash": digest}
 
     def confirm(self, commands, workspace, preview_id, plan_hash, confirmed, document_id, expected_revision):

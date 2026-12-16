@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from mcp.server.mcpserver.exceptions import ToolError
-from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QPlainTextEdit
+from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QLineEdit, QPlainTextEdit, QPushButton
 
 from engraving import storage
 from engraving.commands import Commands
@@ -240,6 +240,8 @@ class S08HeightGridTests(unittest.TestCase):
         window = WorkbenchWindow(self.root)
         self.addCleanup(app.processEvents)
         self.addCleanup(window.deleteLater)
+        window.show()
+        app.processEvents()
         c = window.commands
         line = c.create_line([1, 4], [3, 5], **c.guard())["entity_id"]
         c.select_entities([line])
@@ -247,11 +249,21 @@ class S08HeightGridTests(unittest.TestCase):
         launch = next(a for a in window.actions() if a.text() == "JDP 5.21：追加浮雕网格…")
         view = next(a for a in window.actions() if a.text() == "查看工程高度网格…")
         with patch.object(QFileDialog, "getOpenFileName", return_value=(str(self.source), "JDP")):
-            with patch.object(QInputDialog, "getInt", return_value=(1, False)):
-                launch.trigger()
-                self.assertEqual(c.get_document(), before)
-            with patch.object(QInputDialog, "getInt", return_value=(2, True)):
-                launch.trigger()
+            launch.trigger()
+            form = window._operation_form
+            form.findChild(QPushButton, "jdpReliefSourcePick").click()
+            form.findChild(QPushButton, "jdpReliefSourceInspect").click()
+            grid = form.findChild(QComboBox, "jdpReliefSourceGrid")
+            self.assertIsNone(grid.currentData())
+            grid.setCurrentIndex(2)
+            form.findChild(QLineEdit, "jdpReliefSourceName").setText("明确追加")
+            form.findChild(QPushButton, "jdpReliefSourcePreview").click()
+            self.assertTrue(form.findChild(QPushButton, "jdpReliefSourceConfirm").isEnabled())
+            form.findChild(QPushButton, "jdpReliefSourceCancel").click()
+            self.assertEqual(c.get_document(), before)
+            self.assertFalse(form.findChild(QPushButton, "jdpReliefSourceConfirm").isEnabled())
+            form.findChild(QPushButton, "jdpReliefSourcePreview").click()
+            form.findChild(QPushButton, "jdpReliefSourceConfirm").click()
         self.assertEqual(c.document.selection, (line,))
         self.assertEqual(c.document.drawing.height_grids[0].origin_xy_mm, (-12, 19))
         view.trigger()
