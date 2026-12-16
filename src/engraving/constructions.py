@@ -9,7 +9,7 @@ from .geometry import (
 )
 from .drawing_curves import spline_shape
 from .segments import (
-    Segment, angle_at, arc_through, cross, dot, intersections, polyline_from_segments, segments_of, subtract,
+    EPSILON, Segment, angle_at, arc_through, cross, dot, intersections, polyline_from_segments, segments_of, subtract,
 )
 
 type ReferenceGeometry = Line | Arc | Circle
@@ -44,6 +44,39 @@ def finite_line(start: Point, end: Point) -> Line:
     if start == end:
         raise ValueError("直线长度必须大于零。")
     return Line(start, end)
+
+
+def rounded_rectangle(lower_left_mm, width_mm, height_mm, radius_mm) -> Polyline:
+    """Counterclockwise outline; each quarter-circle is an analytic bulge."""
+    x, y = point(lower_left_mm)
+    width, height, r = number(width_mm), number(height_mm), positive_radius(radius_mm)
+    if r >= min(width, height) / 2:
+        raise ValueError("圆角半径须小于矩形短边的一半。")
+    right, top = point((x + width, y + height))
+    x0, x1 = x + r, right - r
+    y0, y1 = y + r, top - r
+    # The eight joins must remain distinct in the recorded coordinates.
+    if min(x0 - x, x1 - x0, right - x1, y0 - y, y1 - y0, top - y1) <= EPSILON:
+        raise ValueError("圆角或边太短，无法在当前坐标下保留有效线段。")
+    # Distinct vertices can still be rounded to different X and Y corner offsets.
+    offsets = (x0 - x, right - x1, y0 - y, top - y1)
+    if (abs(right - x - width) > EPSILON or abs(top - y - height) > EPSILON
+            or any(abs(offset - r) > EPSILON for offset in offsets)):
+        raise ValueError("当前坐标精度不足以保留矩形尺寸或圆角半径。")
+    arc = tan(radians(90) / 4)
+    outline = Polyline((
+        Vertex(x0, y), Vertex(x1, y, arc),
+        Vertex(right, y0), Vertex(right, y1, arc),
+        Vertex(x1, top), Vertex(x0, top, arc),
+        Vertex(x, y1), Vertex(x, y0, arc),
+    ), True)
+    centers = ((x1, y0), (x1, y1), (x0, y1), (x0, y0))
+    corners = ((a, b) for a, b in outline.segments() if a.bulge)
+    for (a, b), center in zip(corners, centers, strict=True):
+        span = bulge_span(a, b)
+        if span is None or not (dist(span.center, center) <= EPSILON and abs(span.radius - r) <= EPSILON):
+            raise ValueError("当前坐标精度不足以保留相切圆角。")
+    return outline
 
 
 def _line_ref(geometry: ReferenceGeometry) -> Line:
