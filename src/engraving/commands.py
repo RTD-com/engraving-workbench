@@ -27,7 +27,8 @@ from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_c
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
-from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
+from .height_grid import DESIGN_Z, HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
+from . import height_grid_datum
 from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, pocket_split_convex_round_island
 from . import recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_plan, split_convex_recipe_pair_probe
 from . import split_convex_round_island_probe
@@ -74,6 +75,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "preview_edit_transaction", "confirm_edit_transaction",
     "resolve_chinese_edit_task", "preview_chinese_edit_task", "confirm_chinese_edit_task", "read_chinese_edit_result",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
+    "preview_height_grid_design_datum", "confirm_height_grid_design_datum",
     "preview_relief_finishing", "preview_relief_finishing_l_boundary", "preview_relief_finishing_rectangular_keepout",
     "preview_relief_process", "preview_relief_process_l_boundary", "preview_relief_process_rectangular_keepout",
     "preview_relief_process_two_tools",
@@ -160,6 +162,7 @@ class Commands:
         self._snap_candidates: tuple[SnapCandidate, ...] = ()
         self._intersection_drawing = None
         self._intersection_segments = ()
+        self._height_grid_datum_ticket: height_grid_datum.Ticket | None = None
         self._edit_transaction_ticket: edit_transaction.Ticket | None = None
         self._edit_transaction_confirming: edit_transaction.Ticket | None = None
         self._edit_transaction_generation = 0
@@ -174,6 +177,9 @@ class Commands:
                                    or ticket.revision != doc.revision or ticket.selection_epoch != doc.selection_epoch
                                    or monotonic() >= ticket.expires_at):
             self._edit_transaction_ticket = None
+        datum = self._height_grid_datum_ticket
+        if datum is not None and not datum.current(doc, monotonic()):
+            self._height_grid_datum_ticket = None
         self._chinese_edit_tasks.invalidate(doc)
         self._chinese_edit_exports.invalidate(doc)
         self._model_suggestions.invalidate(doc)
@@ -506,6 +512,68 @@ class Commands:
             self._changed()
         return {"document_id": doc.id, "revision": doc.revision, "scope": "design_height_edit",
                 "preview": preview, "plan_hash": digest, **data}
+
+    def preview_height_grid_design_datum(self, grid_id: str, z_datum_mm: int | float, basis: str,
+                                        document_id: str, expected_revision: int) -> dict:
+        """Review a metadata-only design reference declaration; never choose work/machine zero."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if (type(grid_id) is not str or not 1 <= len(grid_id) <= 128
+                or type(basis) is not str or basis not in ("operator_confirmed", "drawing_reviewed")
+                or type(z_datum_mm) not in (int, float)):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确选择网格、提供有限毫米数值并选择设计基准依据。")
+        try:
+            datum = number(z_datum_mm)
+            if datum != z_datum_mm:
+                raise ValueError("设计基准不能在坐标表示中丢失精度。")
+        except (ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", "设计 Z 基准须为可表示的有限毫米数值。") from error
+        grid = self._height_grid(doc, grid_id)
+        preview_id = uuid4().hex
+        report = height_grid_datum.preview(doc, grid, preview_id, datum, basis)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "设计基准预览期间工程已变化。")
+        self._height_grid_datum_ticket = height_grid_datum.Ticket(
+            doc, drawing, expected_revision, grid, preview_id, report["plan_hash"], basis, datum,
+            monotonic() + height_grid_datum.PREVIEW_SECONDS,
+        )
+        return report
+
+    def confirm_height_grid_design_datum(self, grid_id: str, preview_id: str, plan_hash: str, confirmed: bool,
+                                        document_id: str, expected_revision: int) -> dict:
+        """Consume one exact current declaration; false cancels it without editing the drawing."""
+        doc = self._write_guard(document_id, expected_revision)
+        if (type(confirmed) is not bool or not engraving_recipe_pair_preset.valid_draft_id(preview_id)
+                or not engraving_recipe_pair_preset.valid_record_hash(plan_hash)
+                or type(grid_id) is not str or not 1 <= len(grid_id) <= 128):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确确认或取消，并提供同一网格、预览 ID 和摘要。")
+        ticket = self._height_grid_datum_ticket
+        if ticket is None or not ticket.current(doc, monotonic()):
+            if self._height_grid_datum_ticket is ticket:
+                self._height_grid_datum_ticket = None
+            raise WorkbenchError("HEIGHT_GRID_DATUM_PREVIEW_REQUIRED", "设计基准预览不存在或已过期，请重新预览。")
+        if (grid_id, preview_id, plan_hash) != (ticket.grid.id, ticket.preview_id, ticket.plan_hash):
+            raise WorkbenchError("PREVIEW_MISMATCH", "网格或设计基准预览摘要不符。")
+        grid = ticket.grid
+        updated = grid
+        if confirmed and (grid.z_basis != DESIGN_Z or grid.z_datum_mm != ticket.new_datum_mm):
+            updated = replace(grid, z_basis=DESIGN_Z, z_datum_mm=ticket.new_datum_mm)
+        if (self._write_guard(document_id, expected_revision) is not doc or not ticket.current(doc, monotonic())
+                or self._height_grid_datum_ticket is not ticket or self._height_grid(doc, grid_id) is not grid):
+            raise WorkbenchError("PREVIEW_MISMATCH", "确认期间原网格或设计基准预览已变化。")
+        self._height_grid_datum_ticket = None
+        changed = updated is not grid
+        if changed:
+            doc.edit(replace(ticket.drawing, height_grids=tuple(
+                updated if item is grid else item for item in ticket.drawing.height_grids)))
+        result = {"scope": height_grid_datum.SCOPE, "document_id": doc.id, "revision": doc.revision,
+                  "grid_id": grid.id, "preview_id": preview_id, "plan_hash": plan_hash, "basis": ticket.basis,
+                  "confirmed": confirmed, "status": "declared" if changed else "unchanged" if confirmed else "cancelled",
+                  "changed": changed, "height_grid": updated.summary(), "sample_values_changed": False,
+                  "work_zero_changed": False, "motion_generated": False, "writes_files": False}
+        if changed:
+            self._changed()
+        return result
 
     def preview_relief_finishing(self, grid_id: str, spec: dict, document_id: str, expected_revision: int, *,
                                  offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:

@@ -710,6 +710,24 @@ def make_server(workspace: Path) -> MCPServer:
                     strength=strength, mask_path=mask_path, preview=preview, plan_hash=plan_hash)
 
     @server.strict_tool
+    def preview_height_grid_design_datum(
+        grid_id: DraftingId, z_datum_mm: StrictInt | FiniteFloat, basis: Literal["operator_confirmed", "drawing_reviewed"],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """核对已载入网格的设计 Z 基准声明，只看前后值，不改样点或设置工件零点。"""
+        return call("preview_height_grid_design_datum", grid_id=grid_id, z_datum_mm=z_datum_mm, basis=basis,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_height_grid_design_datum(
+        grid_id: DraftingId, preview_id: ProjectRecipeDraftId, plan_hash: ProjectRecipeDigest, confirmed: StrictBool,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """另行确认（仅改工程内存、可撤销）或明确取消同一设计基准预览；不写盘。"""
+        return call("confirm_height_grid_design_datum", grid_id=grid_id, preview_id=preview_id, plan_hash=plan_hash,
+                    confirmed=confirmed, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def preview_relief_finishing(
         grid_id: DraftingId, spec: dict[str, Any], document_id: StrictStr, expected_revision: NonNegativeInt,
         offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
