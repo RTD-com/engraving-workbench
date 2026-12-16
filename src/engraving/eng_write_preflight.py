@@ -9,12 +9,15 @@ from math import isfinite
 import re
 from typing import Any
 
-from . import cam, machining_setup, ordered_job_review, relief_finishing, relief_job, relief_playback, relief_process, toolpath_model
+from . import cam, engraving_recipe, machining_setup, ordered_job_review, pocket_split_convex
+from . import relief_finishing, relief_job, relief_playback, relief_process
+from . import split_convex_recipe_pair_plan, split_convex_recipe_pair_probe, toolpath_model
 from .document import WorkbenchError
 
 SCOPE = "offline_eng_write_preflight"
 TRIAL_SCOPE = "offline_engraving_recipe_pair_eng_requirements"
 ORDERED_REVIEW_SCOPE = "offline_ordered_job_eng_requirements"
+SPLIT_CONVEX_REVIEW_SCOPE = "offline_project_split_convex_recipe_pair_eng_requirements"
 VERSION = 1
 MAX_OPERATIONS = toolpath_model.MAX_OPERATIONS
 MAX_ACTIONS = toolpath_model.MAX_STEPS
@@ -215,6 +218,11 @@ class OrderedReviewOperation(Operation):
     """Only an evidence view of a neutral ordered review, never a saved preflight operation."""
 
 
+@dataclass(frozen=True, slots=True)
+class SplitConvexReviewOperation(Operation):
+    """Evidence of one current v19 recalculation; not an S14 job or a saved CAM source."""
+
+
 def _planar_layers(source):
     return {step.path_ref[0] for step in source.steps if isinstance(step, toolpath_model.Motion)
             and type(step.path_ref) is tuple and len(step.path_ref) == 2 and type(step.path_ref[0]) is int}
@@ -358,13 +366,14 @@ def _reported_requirements(examples, rules):
     return rows
 
 
-def _evaluate(operations, *, temporary=False, ordered_review=False):
+def _evaluate(operations, *, source_type=Operation):
+    temporary = source_type is TrialOperation
     ordered, reports = [], []
     examples = {code: _Examples(0, []) for code, _ in (*_CONDITIONAL, *_CROSS_JOB)}
     tools, frames = {}, {}
     actions = source_bytes = 0
     for op in operations:
-        if isinstance(op, TrialOperation) != temporary or isinstance(op, OrderedReviewOperation) != ordered_review:
+        if type(op) is not source_type:
             raise EngPreflightError("INVALID_ENG_PREFLIGHT_SOURCE", "该来源不能用于此类检查。", op.location)
         actions += len(op.steps)
         if len(op.steps) == 0:
@@ -380,7 +389,7 @@ def _evaluate(operations, *, temporary=False, ordered_review=False):
         stock = json.loads(op.stock_json)
         previous = None
         digest = sha256()
-        local = {code: _Examples(0, []) for code, _ in _CONDITIONAL} if temporary or ordered_review else None
+        local = {code: _Examples(0, []) for code, _ in _CONDITIONAL} if source_type is not Operation else None
 
         def flag(code, where):
             examples[code].add(where)
@@ -469,7 +478,7 @@ def describe_trial_pair(document_id, revision, batch_hash, paths, reports) -> di
     try:
         sources = (_trial_planar(index, typed, report)
                    for index, (typed, report) in enumerate(zip(paths, reports, strict=True)))
-        _, operations, requirements, count = _evaluate(sources, temporary=True)
+        _, operations, requirements, count = _evaluate(sources, source_type=TrialOperation)
     except EngPreflightError as error:
         raise EngPreflightError(error.code, error.reason, error.location, pair_index=True) from error
     for row, source_report in zip(operations, reports, strict=True):
@@ -576,6 +585,23 @@ def _ordered_examples(rows, operations):
                 loc["virtual_safety_plane_z_mm"] = op.safety_z_mm
 
 
+def _transition_details(index, before, after, same):
+    codes = ["ENG_JOB_TRANSITIONS_UNVERIFIED", "ENG_MECHANICAL_SETUP_UNVERIFIED",
+             "ENG_COORDINATE_ENCODING_UNVERIFIED", "ENG_MOTION_SEMANTICS_UNVERIFIED",
+             "ENG_FEED_AND_SPEED_UNVERIFIED"]
+    for field, code in (("stock", "ENG_STOCK_TRANSITION_UNVERIFIED"),
+                        ("tool", "ENG_MULTI_TOOL_MAPPING_UNVERIFIED"),
+                        ("frame", "ENG_MULTIPLE_WORK_FRAMES_UNVERIFIED")):
+        if not same[field]:
+            codes.append(code)
+    return {
+        "transition_index": index, "outgoing_last_original_action": _ordered_location(before, len(before.steps)-1),
+        "incoming_first_original_action": _ordered_location(after, 0),
+        "inter_operation_motion_present": False, "same_mechanical_setup_verified": False,
+        "requirements": [{"code": code, "reason": _ORDERED_CONDITIONS[code]} for code in codes],
+    }
+
+
 def _ordered_transitions(neutral, operations):
     transitions = []
     for index, (before, after) in enumerate(zip(operations, operations[1:])):
@@ -588,20 +614,7 @@ def _ordered_transitions(neutral, operations):
                     "same_declared_context": same, "cross_source": cross, "status": "unresolved"}
         if any(source.get(key) != value for key, value in expected.items()):
             raise EngPreflightError("INVALID_ENG_PREFLIGHT_SOURCE", "原相邻来源顺序或转接证据不匹配。", before.location)
-        codes = ["ENG_JOB_TRANSITIONS_UNVERIFIED", "ENG_MECHANICAL_SETUP_UNVERIFIED",
-                 "ENG_COORDINATE_ENCODING_UNVERIFIED", "ENG_MOTION_SEMANTICS_UNVERIFIED",
-                 "ENG_FEED_AND_SPEED_UNVERIFIED"]
-        for field, code in (("stock", "ENG_STOCK_TRANSITION_UNVERIFIED"),
-                            ("tool", "ENG_MULTI_TOOL_MAPPING_UNVERIFIED"),
-                            ("frame", "ENG_MULTIPLE_WORK_FRAMES_UNVERIFIED")):
-            if not same[field]:
-                codes.append(code)
-        transitions.append(expected | {
-            "transition_index": index, "outgoing_last_original_action": _ordered_location(before, len(before.steps)-1),
-            "incoming_first_original_action": _ordered_location(after, 0),
-            "inter_operation_motion_present": False, "same_mechanical_setup_verified": False,
-            "requirements": [{"code": code, "reason": _ORDERED_CONDITIONS[code]} for code in codes],
-        })
+        transitions.append(expected | _transition_details(index, before, after, same))
     return transitions
 
 
@@ -621,7 +634,7 @@ def describe_ordered_job(document_id, revision, review_hash, snapshot) -> dict:
             raise WorkbenchError("INVALID_ENG_PREFLIGHT_SOURCE", "原三道顺序复核的完整身份或来源范围不匹配。")
         offered = (_ordered_planar(i, path, row)
                    for i, (path, row) in enumerate(zip(snapshot.operations, neutral["operations"], strict=True)))
-        operations, reports, requirements, count = _evaluate(offered, ordered_review=True)
+        operations, reports, requirements, count = _evaluate(offered, source_type=OrderedReviewOperation)
         transitions = _ordered_transitions(neutral, operations)
         if count != neutral["step_count"]:
             raise WorkbenchError("INVALID_ENG_PREFLIGHT_SOURCE", "整组原动作计数不匹配。")
@@ -660,4 +673,112 @@ def describe_ordered_job(document_id, revision, review_hash, snapshot) -> dict:
     result["diagnostic_hash"] = cam.canonical_digest(result)
     if len(_json(result).encode("utf-8")) > MAX_REPORT_BYTES:
         raise WorkbenchError("ENG_PREFLIGHT_LIMIT", "整组缺项诊断超出摘要上限。")
+    return result
+
+
+def _split_convex_planar(index, path, lane):
+    location = Location(path.operation_id, index)
+    try:
+        kind, scope = lane["kind"], lane["scope"]
+        expected_scope = ("offline_engraving_recipe_toolpath" if kind == "on_line" else pocket_split_convex.SCOPE)
+        tool, frame, stock = (lane[key] for key in ("tool", "frame", "stock"))
+        if (type(path) is not toolpath_model.PathOperation or path.source.kind != toolpath_model.OFFLINE_RECIPE_SOURCE
+                or path.source.record_id != path.operation_id or lane["operation_id"] != path.operation_id
+                or lane["operation_index"] != index or lane["step_count"] != len(path.steps)
+                or scope != expected_scope or lane["source"] != path.source.as_dict()
+                or tool != path.tool.as_dict() or frame != path.frame.as_dict()
+                or lane["machine_parameters"] != {"feed_mm_min": None, "spindle_rpm": None}
+                or type(stock["thickness_mm"]) not in (int, float) or not 0 < stock["thickness_mm"] < float("inf")
+                or any(type(item) is not toolpath_model.Motion for item in path.steps)):
+            raise ValueError("原工序身份、刀具、坐标、毛坯或完整动作不符。")
+        return SplitConvexReviewOperation(path.operation_id, index, kind, scope, lane["model_hash"],
+                                          _json(tool), _json(frame), _json(stock), _json(lane["source"]),
+                                          lane["parameters"]["safety_z_mm"], path.steps, layers=len(_planar_layers(path)))
+    except (AttributeError, KeyError, TypeError, OverflowError, ValueError) as error:
+        raise EngPreflightError("INVALID_ENG_PREFLIGHT_SOURCE", str(error), location) from error
+
+
+def _split_convex_s24_geometry(op, lane, report):
+    cuts = [item for item in op.steps if item.motion == "cut"]
+    lines = sum(item.arc is None for item in cuts)
+    half = sum(item.arc is not None and abs(item.arc.sweep) == 180.0 for item in cuts)
+    facts = _ordered_motion_facts(op, report["action_counts"])
+    if op.kind == engraving_recipe.SPLIT_CONVEX_PAIR_KIND:
+        for key in ("first_cut_or_drill", "last_cut_or_drill"):
+            original = facts[key]
+            original["scan_witness"] = split_convex_recipe_pair_probe.scan_witness(lane, original["path_ref"])
+    return facts, {
+        "line_cut_positions": lines, "true_xy_half_turn_cuts": half, "other_true_xy_arc_cuts": len(cuts)-lines-half,
+        "non_cut_actions_not_comparable": len(op.steps)-len(cuts),
+    }
+
+
+def describe_split_convex_recipe_pair(document_id, revision, review_hash, frozen, checked) -> dict:
+    """Range-labelled evidence and unmet requirements, without granting writer eligibility."""
+    try:
+        (paths, batch), current, _ = frozen
+        expected = {"scope": split_convex_recipe_pair_plan.REVIEW_SCOPE, "schema_version": 1, "units": "mm",
+                    "document_id": document_id, "revision": revision, "review_hash": review_hash, "status": "recalculated",
+                    "inter_operation_motions_generated": False, "machine_ready": False, "active_cam_operation": False,
+                    "supports_export": False, "writes_files": False}
+        lanes = current["operations"]
+        if (any(current.get(key) != value for key, value in expected.items())
+                or checked != current | {"page": checked["page"]}
+                or current["current_batch_hash"] != batch["batch_hash"] or lanes != batch["operations"]
+                or len(paths) != 2 or len(lanes) != 2 or len({path.operation_id for path in paths}) != 2
+                or {lane["kind"] for lane in lanes} != {"on_line", engraving_recipe.SPLIT_CONVEX_PAIR_KIND}):
+            raise WorkbenchError("INVALID_ENG_PREFLIGHT_SOURCE", "必须保留当前斜凸双道两道独立的完整复算身份。")
+        offered = (_split_convex_planar(i, path, lane) for i, (path, lane) in enumerate(zip(paths, lanes, strict=True)))
+        operations, reports, requirements, count = _evaluate(offered, source_type=SplitConvexReviewOperation)
+        if count != current["step_count"]:
+            raise WorkbenchError("INVALID_ENG_PREFLIGHT_SOURCE", "斜凸双道原动作计数不一致。")
+        before, after = operations
+        same = {key: lanes[0][key] == lanes[1][key] for key in ("stock", "tool", "frame")}
+        if same != current["same_declared_context"]:
+            raise WorkbenchError("INVALID_ENG_PREFLIGHT_SOURCE", "两道工件系、刀具或毛坯的原声明不一致。")
+        transition = {
+            "from_operation_index": 0, "from_operation_id": before.operation_id,
+            "to_operation_index": 1, "to_operation_id": after.operation_id,
+            "same_declared_context": same, "status": "unresolved",
+        } | _transition_details(0, before, after, same)
+        _ordered_examples(requirements, operations)
+        for row in requirements:
+            if row["code"] == "ENG_JOB_TRANSITIONS_UNVERIFIED":
+                row.update(reason=_ORDERED_TRANSITION[1], affected_count=1,
+                           locations=[transition["outgoing_last_original_action"]])
+        for op, report, lane in zip(operations, reports, lanes, strict=True):
+            facts, s24 = _split_convex_s24_geometry(op, lane, report)
+            report.update(
+                declared_geometry_parameters=lane["parameters"], observational_machine_parameters=lane["machine_parameters"],
+                source_model_sha256=lane["s14_model_hash"], design_preview_available=True, eligible_eng_source=False,
+                source_blocker={"code": "ENG_PROJECT_SPLIT_CONVEX_REVIEW_NOT_ELIGIBLE",
+                                "reason": "已核斜凸双道记录只用于离线复算，不是可写的已存加工工序。"},
+                observed_motion=facts, s24_plan_geometry=s24,
+            )
+            if op.kind == engraving_recipe.SPLIT_CONVEX_PAIR_KIND:
+                report.update(source_edges=lane["source_edges"], outer_geometry_hash=lane["outer_geometry_hash"],
+                              scan_witness_hash=lane["split_convex_pair_witness_hash"])
+            _ordered_examples(report["action_requirements"], operations)
+    except EngPreflightError as error:
+        raise EngPreflightError(error.code, error.reason, error.location, pair_index=True) from error
+    except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError) as error:
+        raise WorkbenchError("INVALID_ENG_PREFLIGHT_SOURCE", "未能完整核对斜凸双道原动作或来源。") from error
+    result = {
+        "scope": SPLIT_CONVEX_REVIEW_SCOPE, "schema_version": VERSION, "units": "mm", "document_id": document_id,
+        "revision": revision, "review_scope": current["scope"], "review_hash": review_hash, "status": "blocked",
+        "source": {key: current[key] for key in ("plan_id", "name", "record_hash", "current_batch_hash", "replay_evidence_hash")},
+        "operations": reports, "operation_count": len(operations), "action_count": count,
+        "requirements": requirements, "transitions": [transition],
+        "reference_comparison": {
+            "tool": "compare_eng_reference_to_split_convex_recipe_pair", "status": "not_performed",
+            "evidence_scope": "explicit_cut_position_and_supported_true_xy_arc_only",
+            "can_verify_target_format": False, "can_verify_motion_classification": False,
+        },
+        "can_write_eng": False, "supports_export": False, "writes_files": False, "physical_verified": False,
+        "machine_ready": False, "active_cam_operation": False, "executable_model": False,
+        "inter_operation_motions_generated": False, "target_event_semantics_verified": False,
+    }
+    result["diagnostic_hash"] = cam.canonical_digest(result)
+    if len(_json(result).encode("utf-8")) > MAX_REPORT_BYTES:
+        raise WorkbenchError("ENG_PREFLIGHT_LIMIT", "斜凸双道缺项诊断超出摘要上限。")
     return result

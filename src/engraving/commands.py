@@ -142,7 +142,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_project_convex_line_contour_plan", "confirm_project_convex_line_contour_plan",
     "read_project_convex_line_contour_plan", "remove_project_convex_line_contour_plan",
     "inspect_ordered_offline_job", "read_ordered_offline_job_steps",
-    "inspect_ordered_offline_job_eng_requirements",
+    "inspect_ordered_offline_job_eng_requirements", "inspect_project_split_convex_recipe_pair_eng_requirements",
 } | TRACE_TOOLS
 
 
@@ -6303,6 +6303,27 @@ class Commands:
         result = eng_write_preflight.describe_ordered_job(document_id, expected_revision, review_hash, frozen)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "三道证据诊断期间原工程已变化，不返回旧报告。")
+        return result
+
+    def inspect_project_split_convex_recipe_pair_eng_requirements(
+        self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, review_hash: str,
+    ) -> dict:
+        """Locate actual v19 evidence and export prerequisites without accessing a reference or writer."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if not engraving_recipe_pair_preset.valid_record_hash(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须使用当前 S21 斜凸双道已核方案的复算摘要。")
+        try:
+            frozen = self._project_split_convex_recipe_pair_plan_snapshot(
+                plan_id, name, record_hash, document_id, expected_revision,
+            )
+            # This verifies both whole models, not only the selected page.
+            checked = self._page_project_split_convex_recipe_pair_plan(frozen, 0, 0, 1, review_hash)
+        except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError, RecursionError) as error:
+            raise WorkbenchError("INVALID_ENG_PREFLIGHT_SOURCE", "斜凸双道的原动作或完整复算证据不符。") from error
+        result = eng_write_preflight.describe_split_convex_recipe_pair(document_id, expected_revision, review_hash,
+                                                                      frozen, checked)
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
         return result
 
     def _eng_write_preflight(self, operation_ids: list[str], document_id: str,

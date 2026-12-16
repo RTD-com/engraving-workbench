@@ -2950,6 +2950,18 @@ def make_server(workspace: Path) -> MCPServer:
                     document_id=document_id, expected_revision=expected_revision, review_hash=review_hash)
 
     @server.strict_tool
+    def inspect_project_split_convex_recipe_pair_eng_requirements(
+        plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        review_hash: ProjectRecipeDigest,
+    ) -> dict[str, Any]:
+        """只列当前已核斜凸双道的原动作证据与 ENG 缺项；不读取参考、写出文件或授权设备。"""
+        return call("inspect_project_split_convex_recipe_pair_eng_requirements", plan_id=plan_id, name=name,
+                    record_hash=record_hash, document_id=document_id, expected_revision=expected_revision,
+                    review_hash=review_hash)
+
+    @server.strict_tool
     def inspect_eng_write_preflight(operation_ids: list[StrictStr], document_id: StrictStr,
                                     expected_revision: NonNegativeInt) -> dict[str, Any]:
         """只读列出已存当前工序尚缺的 ENG 写出证据，保持工程顺序。该入口不能写出文件。"""
