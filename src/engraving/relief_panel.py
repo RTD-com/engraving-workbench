@@ -355,12 +355,14 @@ def open_relief_batch(window) -> None:
         summary.setText(f"第 {index + 1}/{len(rows)} 层 · Z = {layer['level_z_mm']!r} mm · {paths}"
                         f" · {len(layer['junctions'])} 个分岔 · 共面三角形 {layer['coplanar_triangle_count']} 个。")
 
+    def options():
+        values = [float(part.strip()) for part in heights.text().replace("，", ",").split(",")]
+        return {key: float(field.text()) for key, field in fields.items()} | {"levels_z_mm": values}
+
     def compute():
         clear()
         try:
-            values = [float(part.strip()) for part in heights.text().replace("，", ",").split(",")]
-            scale = {key: float(field.text()) for key, field in fields.items()}
-            result = window.commands.relief_level_batch(source, **scale, levels_z_mm=values)
+            result = window.commands.relief_level_batch(source, **options())
         except (ValueError, WorkbenchError) as exc:
             summary.setText(str(exc) if isinstance(exc, WorkbenchError) else "请输入有效的数字和逗号。")
             return
@@ -368,12 +370,29 @@ def open_relief_batch(window) -> None:
         selector.addItems([f"Z = {layer['level_z_mm']!r} mm" for layer in rows])
         selector.setEnabled(True)
 
+    def save_dxf():
+        try:
+            params = options()
+            target, _ = QFileDialog.getSaveFileName(dialog, "导出到新的分层 DXF", str(window.workspace),
+                                                    "DXF (*.dxf)", options=QFileDialog.Option.DontConfirmOverwrite)
+            if not target:
+                return
+            result = window.commands.relief_export_batch_dxf(source, target, **params)
+        except (ValueError, WorkbenchError) as exc:
+            summary.setText(str(exc) if isinstance(exc, WorkbenchError) else "请输入有效的数字和逗号。")
+            return
+        lines = [f"Z = {row['level_z_mm']!r} mm → {row['layer'] or '无等高线'}" for row in result["levels"]]
+        summary.setText("已导出二维 R12 DXF；请以毫米导入。\n" + "\n".join(lines))
+
     selector.currentIndexChanged.connect(show)
     for field in (*fields.values(), heights):
         field.textChanged.connect(clear)
     button = QPushButton("计算多高度")
     button.clicked.connect(compute)
     layout.addWidget(button)
+    export = QPushButton("导出分层二维 DXF")
+    export.clicked.connect(save_dxf)
+    layout.addWidget(export)
     close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
     close.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
     close.rejected.connect(dialog.reject)
