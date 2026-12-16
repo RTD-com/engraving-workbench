@@ -38,6 +38,7 @@ from .jdp_rounded_evidence import MAX_PATH_CHARS as REFERENCE_MAX_PATH_CHARS
 from .line_depth_profile import MAX_DEPTH_ANCHORS, MAX_DEPTH_SAMPLES, MAX_GEOMETRY_MM
 from .segments import EPSILON
 from .local_ipc import request_tool
+from .rectangle_contour_plan import NAME_LIMIT as RECTANGLE_PLAN_NAME_LIMIT
 from .recipe_pair_probe import MAX_POINTS_PER_LANE as MAX_RECIPE_PAIR_PROBE_POINTS
 from .relief_playback import MAX_EXPLICIT_POINTS as MAX_RELIEF_EXPLICIT_POINTS
 from .mixed_v_groove_width import MAX_V_ANGLE_DEG, MIN_EFFECTIVE_DIAMETER_MM, MIN_V_ANGLE_DEG
@@ -3284,6 +3285,44 @@ def make_server(workspace: Path) -> MCPServer:
     ) -> dict[str, Any]:
         """确认只移除匹配的斜边凸闭环内存声明，可撤销；不改原图或文件。"""
         return call("remove_project_convex_line_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
+
+    @server.strict_tool
+    def inspect_project_rectangle_contour_plan(document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """读取具名四线矩形声明和来源状态，不计算或写出。"""
+        return call("inspect_project_rectangle_contour_plan", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_project_rectangle_contour_plan(
+        name: Annotated[StrictStr, Field(min_length=1, max_length=RECTANGLE_PLAN_NAME_LIMIT)],
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=4, max_length=4)],
+        spec: SplitCapsuleContourSpec, setup: dict[str, Any], intent: Literal["profile", "through_cut"],
+        model_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt, confirmed: StrictBool,
+    ) -> dict[str, Any]:
+        """审阅 S17 完整试算后另行确认，只保存原四线、工件配置与来源摘要，不自动写盘或覆盖。"""
+        return call("confirm_project_rectangle_contour_plan", name=name, edges=[edge.model_dump() for edge in edges],
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
+                    model_hash=model_hash, document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
+
+    @server.strict_tool
+    def read_project_rectangle_contour_plan(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=RECTANGLE_PLAN_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        review_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """从真实原四线和工件配置整体复算，只读给当前轮廓动作和来源。"""
+        return call("read_project_rectangle_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    review_hash=review_hash)
+
+    @server.strict_tool
+    def remove_project_rectangle_contour_plan(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=RECTANGLE_PLAN_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt, confirmed: StrictBool,
+    ) -> dict[str, Any]:
+        """明确移除匹配的内存矩形工艺声明，能撤销；不删除原图或文件。"""
+        return call("remove_project_rectangle_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
                     document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
 
     @server.strict_tool

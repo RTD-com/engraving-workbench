@@ -198,6 +198,8 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 [S17：三至十六条原生直线的斜边凸闭环](docs/s17-design-toolpath.md#三至十六条原生直线的斜边凸闭环)可从「加工 → 斜边凸闭环刀路预览…」或 Commands／MCP 明确原 ID、顺序和方向，不拼接图形即计算内移交角或外侧真圆弧。按层查原边及真弧双来源，不保存工序或输出。
 
+[S21：四线轴向矩形具名离线声明](docs/s21-project-rectangle-contour-plan.md)可经 Commands／MCP 在实际 S17 预览后另行确认。仅保存原四线和工件声明，普通保存重开仍由同一算法完整复算，不处理未选圆孔或输出设备文件。
+
 [S21：斜边凸闭环具名离线方案](docs/s21-project-convex-line-contour-plan.md)可从 S17 完整试算窗口或 Commands／MCP 另行确认，只留原 LINE 顺序、方向、依赖摘要与声明。正常保存才写 v18；重开用「加工 → 查看斜边凸闭环离线方案…」先读声明，再明确复算并分层查真弧／内角。不存动作，不进普通工序或设备输出。
 
 [S18：独立原 LINE 的斜边凹外域无岛清料](docs/s18-cutout-islands.md#独立原-line-的斜边凹外域无岛)经 Commands／登记 MCP 用明确的原线顺序、方向及 S13 工件参数试算，保留原线身份与有限扫描段。无桌面保存或设备输出。

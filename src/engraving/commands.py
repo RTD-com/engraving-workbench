@@ -34,7 +34,7 @@ from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_spl
 from . import chinese_edit_engraving_pair
 from . import relief_rough_ball_playback
 from . import recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_plan, split_convex_recipe_pair_probe
-from . import pocket_split_slanted, split_convex_round_island_probe
+from . import pocket_split_slanted, rectangle_contour_plan, split_convex_round_island_probe
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -157,6 +157,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "preview_convex_line_contour_toolpath", "preview_convex_line_region_toolpath", "preview_convex_line_round_island_toolpath",
     "inspect_convex_line_round_island_preview_points", "preview_slanted_line_region_toolpath",
     "preview_rectangle_contour_toolpath",
+    "inspect_project_rectangle_contour_plan", "confirm_project_rectangle_contour_plan",
+    "read_project_rectangle_contour_plan", "remove_project_rectangle_contour_plan",
     "inspect_project_capsule_contour_plan", "confirm_project_capsule_contour_plan",
     "read_project_capsule_contour_plan", "remove_project_capsule_contour_plan",
     "inspect_project_capsule_contour_plan_points",
@@ -5116,6 +5118,26 @@ class Commands:
         result = self._convex_line_plan_metadata(doc, None)
         self._changed()
         return result | {"changed": True}
+
+    def inspect_project_rectangle_contour_plan(self, document_id: str, expected_revision: int) -> dict:
+        return rectangle_contour_plan.inspect(self, document_id, expected_revision)
+
+    def confirm_project_rectangle_contour_plan(
+            self, name: str, edges: list[dict], spec: dict, setup: dict, intent: str, model_hash: str,
+            document_id: str, expected_revision: int, *, confirmed: bool) -> dict:
+        return rectangle_contour_plan.confirm(self, name, edges, spec, setup, intent, model_hash,
+                                               document_id, expected_revision, confirmed)
+
+    def read_project_rectangle_contour_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, review_hash: str | None = None) -> dict:
+        return rectangle_contour_plan.recalculate(self, plan_id, name, record_hash, document_id, expected_revision,
+                                                   offset, limit, review_hash)
+
+    def remove_project_rectangle_contour_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            confirmed: bool) -> dict:
+        return rectangle_contour_plan.remove(self, plan_id, name, record_hash, document_id, expected_revision, confirmed)
 
     @staticmethod
     def _guard_design_toolpath_page(offset, limit, model_hash):

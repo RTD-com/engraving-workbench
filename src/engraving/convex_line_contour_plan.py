@@ -103,7 +103,7 @@ def entry(plan):
     return row
 
 
-def source_issues(drawing, plan):
+def source_issues(drawing, plan, *, code_prefix="CONVEX_LINE_PLAN_SOURCE_"):
     refs = {key for key, _, _ in plan.sources}
     entities, duplicates = {}, set()
     for item in drawing.entities:
@@ -129,5 +129,5 @@ def source_issues(drawing, plan):
             status = ("LAYER_MISSING" if layer is None else "HIDDEN" if not layer.visible else
                       "LOCKED" if layer.locked else None)
         if status is not None:
-            issues.append({"entity_id": key, "edge_index": index, "code": f"CONVEX_LINE_PLAN_SOURCE_{status}"})
+            issues.append({"entity_id": key, "edge_index": index, "code": f"{code_prefix}{status}"})
     return issues
