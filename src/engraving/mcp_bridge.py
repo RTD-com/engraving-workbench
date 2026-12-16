@@ -507,6 +507,10 @@ class SlantedLineRegionSpec(ConvexLineRegionSpec):
     mode: Literal["slanted_pocket"]
 
 
+class MultispanLineRegionSpec(ConvexLineRegionSpec):
+    mode: Literal["multispan_line_pocket"]
+
+
 class ConvexLineRoundIslandSpec(ConvexLineRegionSpec):
     mode: Literal["split_convex_line_round_island_pocket"]
 
@@ -3148,6 +3152,19 @@ def make_server(workspace: Path) -> MCPServer:
     ) -> dict[str, Any]:
         """按原 LINE 明确顺序计算严格凸斜边无岛区域的离线扫描线，不拼 CAD、不保存、不输出。"""
         return call("preview_convex_line_region_toolpath", edges=[edge.model_dump() for edge in edges],
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset,
+                    limit=limit, model_hash=model_hash)
+
+    @server.strict_tool
+    def preview_multispan_line_region_toolpath(
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=4, max_length=16)],
+        spec: MultispanLineRegionSpec, setup: dict[str, Any], document_id: StrictStr,
+        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """由一个明确凹原线外环只读生成同排多个独立切段，保留原边；不猜岛、不写出。"""
+        return call("preview_multispan_line_region_toolpath", edges=[edge.model_dump() for edge in edges],
                     spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup,
                     document_id=document_id, expected_revision=expected_revision, offset=offset,
                     limit=limit, model_hash=model_hash)
