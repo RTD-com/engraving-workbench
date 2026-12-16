@@ -11,6 +11,12 @@
 
 MCP 提供 `cam_inspect`、`cam_preview`、`cam_commit`、`cam_list`、`cam_get` 和 `cam_reorder`。先用 `get_document` 取得工程和版本，再传入明确的实体 ID。预览返回 `plan_hash`。保存使用同一参数、工程和版本，以及唯一的 `request_id`。重试同一个有效请求只保存一次。修改或重开工程后先重新读取状态。
 
+### 从外部图纸开始，不依赖鼠标选区
+
+1. 用 `get_document` 读当前工程和版本，然后 `import_dxf`。R12 无单位时明确传 `source_unit: "mm"`；要保留图层状态传 `preserve_layer_state: true`。
+2. 用导入**后的** `document_id` 与 `expected_revision` 调 `list_entities`，可传 `layer` 筛选（不区分大小写）。结果给出图纸顺序的 `id`、`type`、`layer`，独立于当前画布选区；读取隐藏和锁定层也不会解除限制。默认 50 条、最多 100 条。从 `offset: 0` 开始，并保持相同版本与筛选，用 `next_offset` 接续；为 `null` 即读完。版本或工程已变会返回 `STALE_DOCUMENT`，重新读工程并从第一页开始。用 `get_entity` 看单项参数，用 `measure_bounds` 核对毫米尺寸。
+3. 改图后用最新修订执行 `cam_inspect`、`cam_preview`。确认结果再用预览的哈希调用 `cam_commit`；引用几何改动后，旧工序不会自动更新。用新文件名 `save_project_as`，再 `open_project`，用新的文档 ID 查询保存的工序。普通 `export_dxf` 可按层导出原几何，不含离线工序。另存和导出不会覆盖同名文件。
+
 工件坐标转换使路径退化时，预览返回 `DEGENERATE_GEOMETRY`。其他错误也返回稳定代码，例如 `OPEN_CONTOUR`、`DUPLICATE_EDGE`、`SELF_INTERSECTION`、`AMBIGUOUS_NESTING`、`OFFSET_COLLAPSE`、`OUT_OF_BOUNDS` 和 `STALE_DOCUMENT`。未经补偿的整周圆弧沿用图纸的起点进行进退刀预览。
 
 ## 无界面入口
