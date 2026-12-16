@@ -7,4 +7,6 @@
 3. 重开后用 `inspect_project_rectangle_contour_plan(document_id, expected_revision)` 查看 `empty`、`ready_to_recalculate` 或 `stale`；不自动计算。通过确切 `plan_id`、名称、`record_hash` 及当前版本调用 `read_project_rectangle_contour_plan`，从原四线和保存好的工件设置完整复算，再按本次 `review_hash` 分页。原线变更／缺失、变角色、隐藏或锁定、数值边界失败或摘要错误时不返回动作页。不推断邻近圆孔或其它加工。
 4. 只有显式调用 `remove_project_rectangle_contour_plan(plan_id,name,record_hash,document_id,expected_revision,confirmed=true)` 才移除匹配的已存声明；也可移除已过期配置，不改原图、不自动落盘。若确需新的配置，先明确移除，再从原图重新试算并存入。
 
+重算后的当前 `review_hash` 也可另行用于 [S22 明确工件 XY 样点](s22-planar-playback.md#已核-v21-四线矩形的明确样点)，不改变声明或原路径。
+
 含声明的工程保存为 v21；只写按序的稳定原 ID、逐边几何摘要与角色及规范化的配置，不存动作、原图替身、缓存或设备信息。无该声明不提升工程版本；其它历史方案与工序字段保持其独立语义。离线试算不等于连续去料、设备安全、实机验证或允许 ENG/NC 输出。见[测试台账](jdpaint-test-ledger.md)。

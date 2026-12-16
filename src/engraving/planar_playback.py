@@ -268,7 +268,12 @@ def probe_recipe(source: Source, points):
 
 def probe_capsule_cuts(source: Source, points):
     """Only genuine cutting actions contribute to the separately bound capsule review."""
-    return _probe_points(source, points, source_kind="computed_offline_preview", evaluated_motions=("cut",))
+    return prepare_preview_cut_probe(source, points).evaluate()
+
+
+def prepare_preview_cut_probe(source: Source, points):
+    """Validate the complete native preview before the caller binds its cut-only samples."""
+    return _prepare_points(source, points, source_kind="computed_offline_preview", evaluated_motions=("cut",))
 
 
 def _probe_points(source: Source, points, *, source_kind, evaluated_motions):

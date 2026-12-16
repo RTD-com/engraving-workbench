@@ -158,7 +158,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_convex_line_round_island_preview_points", "preview_slanted_line_region_toolpath",
     "preview_rectangle_contour_toolpath",
     "inspect_project_rectangle_contour_plan", "confirm_project_rectangle_contour_plan",
-    "read_project_rectangle_contour_plan", "remove_project_rectangle_contour_plan",
+    "read_project_rectangle_contour_plan", "inspect_project_rectangle_contour_plan_points",
+    "remove_project_rectangle_contour_plan",
     "inspect_project_capsule_contour_plan", "confirm_project_capsule_contour_plan",
     "read_project_capsule_contour_plan", "remove_project_capsule_contour_plan",
     "inspect_project_capsule_contour_plan_points",
@@ -5133,6 +5134,13 @@ class Commands:
             offset: int = 0, limit: int = 50, review_hash: str | None = None) -> dict:
         return rectangle_contour_plan.recalculate(self, plan_id, name, record_hash, document_id, expected_revision,
                                                    offset, limit, review_hash)
+
+    def inspect_project_rectangle_contour_plan_points(
+            self, plan_id: str, name: str, record_hash: str, review_hash: str, points_work_xy_mm: list[list[float]],
+            document_id: str, expected_revision: int) -> dict:
+        """Read-only nominal cut points of the exact, freshly recomputed v21 declaration."""
+        return rectangle_contour_plan.inspect_points(self, plan_id, name, record_hash, review_hash, points_work_xy_mm,
+                                                      document_id, expected_revision)
 
     def remove_project_rectangle_contour_plan(
             self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,

@@ -1,16 +1,20 @@
 """Declaration-only archive for an explicitly confirmed S17 four-LINE axis-aligned rectangle."""
 
 from dataclasses import replace
+from hashlib import sha256
 import json
 from re import fullmatch
 from uuid import uuid4
 
-from . import cam, convex_line_contour_plan, rectangle_contour_toolpath, toolpath_preview
+from . import cam, convex_line_contour_plan, planar_playback, rectangle_contour_toolpath, toolpath_model, toolpath_preview
 from .document import SavedRectangleContourPlan, WorkbenchError
 from .geometry import Line
 
 SCOPE = "offline_project_rectangle_contour_plan"
 REVIEW_SCOPE = "offline_project_rectangle_contour_plan_review"
+PROBE_SCOPE = "offline_project_rectangle_contour_point_probe"
+MAX_PROBE_POINTS = 16
+_MAX_PROBE_BYTES = 256 * 1024
 VERSION = 1
 NAME_LIMIT = convex_line_contour_plan.NAME_LIMIT
 _RECIPE_FIELDS = {"edges", "spec", "setup", "intent"}
@@ -172,9 +176,8 @@ def confirm(commands, name, edges, spec, setup, intent, model_hash, document_id,
     return response
 
 
-def recalculate(commands, plan_id, name, record_hash, document_id, expected_revision, offset, limit, review_hash):
-    doc, drawing = _base(commands, document_id, expected_revision)
-    commands._guard_design_toolpath_page(offset, limit, review_hash)
+def _recalculated_snapshot(commands, doc, drawing, plan_id, name, record_hash, revision):
+    document_id = doc.id
     plan = _exact_plan(drawing, plan_id, name, record_hash)
     row = entry(plan)
     if issues := source_issues(drawing, plan):
@@ -182,12 +185,20 @@ def recalculate(commands, plan_id, name, record_hash, document_id, expected_revi
         raise WorkbenchError("STALE_PROJECT_RECTANGLE_PLAN_SOURCE",
                              f"原 LINE {issue['entity_id']!r} 不再符合声明：{issue['code']}。")
     snapshot = commands._rectangle_contour_toolpath_snapshot(
-        **row["recipe"], document_id=document_id, expected_revision=expected_revision,
+        **row["recipe"], document_id=document_id, expected_revision=revision,
     )
-    engine_hash = snapshot[1]["model_hash"]
     identity = {"scope": REVIEW_SCOPE, "record_schema_version": VERSION, "document_id": document_id,
-                "revision": expected_revision, "plan_id": plan_id, "name": name, "record_hash": record_hash,
-                "current_model_hash": engine_hash}
+                "revision": revision, "plan_id": plan_id, "name": name, "record_hash": record_hash,
+                "current_model_hash": snapshot[1]["model_hash"]}
+    _current(commands, doc, drawing, revision)
+    return snapshot, identity, row["recipe"]
+
+
+def recalculate(commands, plan_id, name, record_hash, document_id, expected_revision, offset, limit, review_hash):
+    doc, drawing = _base(commands, document_id, expected_revision)
+    commands._guard_design_toolpath_page(offset, limit, review_hash)
+    snapshot, identity, _ = _recalculated_snapshot(commands, doc, drawing, plan_id, name, record_hash, expected_revision)
+    engine_hash = identity["current_model_hash"]
     digest = cam.canonical_digest(identity)
     if review_hash is not None and digest != review_hash:
         raise WorkbenchError("PREVIEW_MISMATCH", "续页须用当前工程、记录与全量复算共同绑定的摘要。")
@@ -198,6 +209,84 @@ def recalculate(commands, plan_id, name, record_hash, document_id, expected_revi
         "toolpath_generated": True, "active_cam_operation": False, "supports_export": False,
         "machine_ready": False, "writes_files": False,
     }
+
+
+def _cut_sources(operation, edges, reported, outside):
+    # A path anchor is not the original cut source: each rail binds one
+    # native LINE and each true outside corner binds both neighboring LINEs.
+    labels = []
+    per_layer = 10 if outside else 6
+    if not operation.steps or len(operation.steps) % per_layer:
+        raise WorkbenchError("PREVIEW_MISMATCH", "四线矩形动作层不完整，未返回样点。")
+    for index, step in enumerate(operation.steps):
+        layer, slot = divmod(index, per_layer)
+        motion = "approach" if slot == 0 else "retract" if slot == per_layer - 1 else "cut"
+        arc = motion == "cut" and outside and slot % 2 == 0
+        if (not isinstance(step, toolpath_model.Motion) or step.motion != motion
+                or step.path_ref != (layer, 0) or step.path_closed is not True
+                or step.entity_id != edges[0]["entity_id"]
+                or (step.arc is not None) != arc or (arc and abs(step.arc.sweep) != 90.)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "四线矩形动作编号、层或线弧来源不符，未返回样点。")
+        if motion == "cut":
+            edge = (slot - 1) // 2 if outside else slot - 1
+            indices = [edge, (edge + 1) % 4] if arc else [edge]
+            labels.append({"action_index": index, "source_kind": "rounded_corner" if arc else "parallel_edge",
+                           "edge_indices": indices, "entity_ids": [edges[i]["entity_id"] for i in indices],
+                           "reversals": [edges[i]["reverse"] for i in indices]})
+    if labels != reported:
+        raise WorkbenchError("PREVIEW_MISMATCH", "实际 S17 切段与原边或方向不符，未返回样点。")
+    return labels
+
+
+def inspect_points(commands, plan_id, name, record_hash, review_hash, points_work_xy_mm, document_id, expected_revision):
+    doc, drawing = _base(commands, document_id, expected_revision)
+    if not convex_line_contour_plan.valid_hash(review_hash):
+        raise WorkbenchError("INVALID_ARGUMENT", "须提供当前矩形声明完整复算的复核摘要。")
+    points = planar_playback.probe_coordinates(points_work_xy_mm, max_count=MAX_PROBE_POINTS, exact=True)
+    snapshot, identity, recipe = _recalculated_snapshot(
+        commands, doc, drawing, plan_id, name, record_hash, expected_revision,
+    )
+    operation, report, bindings = snapshot
+    if review_hash != cam.canonical_digest(identity):
+        raise WorkbenchError("PREVIEW_MISMATCH", "须使用当前工程、具名记录和完整 S17 复算的复核摘要。")
+    edges, spec, setup = (recipe[key] for key in ("edges", "spec", "setup"))
+    ids = [edge["entity_id"] for edge in edges]
+    expected = {"scope": rectangle_contour_toolpath.SCOPE, "verification": rectangle_contour_toolpath.VERIFICATION,
+                "document_id": document_id, "revision": expected_revision, "units": "mm", "source_edges": edges,
+                "entity_ids": ids, "parameters": spec, "stock": setup["stock"], "tool": setup["tool"],
+                "frame": setup["frame"], "intent": recipe["intent"], "operation_id": operation.operation_id,
+                "source": operation.source.as_dict(), "step_count": len(operation.steps)}
+    if (any(report.get(key) != value for key, value in expected.items())
+            or list(operation.source.entity_ids) != ids or operation.tool.as_dict() != setup["tool"]
+            or operation.frame.as_dict() != setup["frame"]
+            or dict(operation.source.parameter_sources) != setup["sources"]):
+        raise WorkbenchError("PREVIEW_MISMATCH", "样点来源不是当前四原线声明和配置。")
+    stock = setup["stock"]
+    source = planar_playback.Source(document_id, expected_revision, identity["current_model_hash"], operation,
+                                    stock["stock_id"], tuple(stock["bounds_work_mm"]), stock["thickness_mm"],
+                                    spec["safety_z_mm"])
+    # Full-path validation (including the final non-cut action and whole
+    # cutter disk) precedes evaluation; no path or point prefix is published.
+    prepared = planar_playback.prepare_preview_cut_probe(source, points)
+    actual_hash = sha256(toolpath_model.Toolpath((operation,)).to_json().encode("utf-8")).hexdigest()
+    if actual_hash != source.model_hash:
+        raise WorkbenchError("PREVIEW_MISMATCH", "实际 S14 动作与本次复算摘要不符，未返回样点。")
+    labels = _cut_sources(operation, edges, bindings, spec["compensation"] == "outside")
+    frames = prepared.evaluate()
+    output = {key: value for key, value in identity.items() if key not in ("scope", "current_model_hash")} | {
+        "scope": PROBE_SCOPE, "schema_version": 1, "units": "mm", "source_review_hash": review_hash,
+        "source_model_hash": actual_hash, "source_preview_scope": report["scope"], "operation_id": operation.operation_id,
+        "source_edges": edges, "cut_sources": labels, "stock": source.stock(), "tool": expected["tool"],
+        "frame": expected["frame"], "safety_z_mm": source.safety_z_mm, "point_count": len(points),
+        "model": "conservative_nominal_flat_end_cut_point_samples", "evaluated_motion": "cut_only",
+        "coverage_verified": False, "physical_verified": False, "machine_ready": False,
+        "active_cam_operation": False, "supports_export": False, "writes_files": False, **frames,
+    }
+    result = output | {"probe_hash": cam.canonical_digest(output)}
+    if len(_json(result).encode("utf-8")) > _MAX_PROBE_BYTES:
+        raise WorkbenchError("RELIEF_PLAYBACK_LIMIT", "矩形样点报告超限，请减少明确样点。")
+    _current(commands, doc, drawing, expected_revision)
+    return result
 
 
 def remove(commands, plan_id, name, record_hash, document_id, expected_revision, confirmed):

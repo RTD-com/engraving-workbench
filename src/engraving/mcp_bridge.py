@@ -38,6 +38,7 @@ from .jdp_rounded_evidence import MAX_PATH_CHARS as REFERENCE_MAX_PATH_CHARS
 from .line_depth_profile import MAX_DEPTH_ANCHORS, MAX_DEPTH_SAMPLES, MAX_GEOMETRY_MM
 from .segments import EPSILON
 from .local_ipc import request_tool
+from .rectangle_contour_plan import MAX_PROBE_POINTS as MAX_RECTANGLE_PLAN_PROBE_POINTS
 from .rectangle_contour_plan import NAME_LIMIT as RECTANGLE_PLAN_NAME_LIMIT
 from .recipe_pair_probe import MAX_POINTS_PER_LANE as MAX_RECIPE_PAIR_PROBE_POINTS
 from .relief_playback import MAX_EXPLICIT_POINTS as MAX_RELIEF_EXPLICIT_POINTS
@@ -3315,6 +3316,18 @@ def make_server(workspace: Path) -> MCPServer:
         return call("read_project_rectangle_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
                     document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
                     review_hash=review_hash)
+
+    @server.strict_tool
+    def inspect_project_rectangle_contour_plan_points(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=RECTANGLE_PLAN_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, review_hash: ProjectRecipeDigest,
+        points_work_xy_mm: Annotated[list[ExactWorkXY], Field(min_length=1, max_length=MAX_RECTANGLE_PLAN_PROBE_POINTS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """用当前已核四线矩形的完整复算复核明确工件 XY 样点；只计实际切段，不改图、不输出。"""
+        return call("inspect_project_rectangle_contour_plan_points", plan_id=plan_id, name=name, record_hash=record_hash,
+                    review_hash=review_hash, points_work_xy_mm=points_work_xy_mm,
+                    document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
     def remove_project_rectangle_contour_plan(
