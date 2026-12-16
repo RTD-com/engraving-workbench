@@ -232,6 +232,11 @@ def rectangular_single_stage_layout(snapshot):
     return _source_layer_layout(snapshot, relief_finishing.SCOPE, "矩形单刀阶段")
 
 
+def rectangular_process_layer_layout(snapshot):
+    """Recheck the one-tool rectangular process across all its declared stages."""
+    return _source_layer_layout(snapshot, relief_finishing.SCOPE, "同刀矩形工序")
+
+
 def _source_layer_layout(snapshot, expected_scope, label):
     source = snapshot.source
     if source.scope != expected_scope or not source.steps:

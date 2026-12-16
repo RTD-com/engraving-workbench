@@ -37,6 +37,7 @@ from .line_depth_profile import MAX_DEPTH_ANCHORS, MAX_DEPTH_SAMPLES, MAX_GEOMET
 from .segments import EPSILON
 from .local_ipc import request_tool
 from .recipe_pair_probe import MAX_POINTS_PER_LANE as MAX_RECIPE_PAIR_PROBE_POINTS
+from .relief_playback import MAX_EXPLICIT_POINTS as MAX_RELIEF_EXPLICIT_POINTS
 from .mixed_v_groove_width import MAX_V_ANGLE_DEG, MIN_EFFECTIVE_DIAMETER_MM, MIN_V_ANGLE_DEG
 from .mixed_v_groove_width_batch import MAX_WIDTH_BATCH_CASES
 from .mixed_v_groove_width_check import MAX_WIDTH_CHECKS, MAX_WIDTH_TOLERANCE_MM, MIN_WIDTH_TOLERANCE_MM
@@ -75,6 +76,11 @@ type DraftingXY = Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)
 type ExactWorkXY = Annotated[list[StrictInt | FiniteFloat], Field(min_length=2, max_length=2)]
 type WorkCellBounds = Annotated[list[StrictInt | FiniteFloat], Field(min_length=4, max_length=4)]
 type PolylineVertexInput = Annotated[list[FiniteFloat], Field(min_length=2, max_length=3)]
+
+
+class ReliefExplicitPointsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    points_work_mm: Annotated[list[ExactWorkXY], Field(min_length=1, max_length=MAX_RELIEF_EXPLICIT_POINTS)]
 
 
 class CapsuleContourEdgeInput(BaseModel):
@@ -929,6 +935,28 @@ def make_server(workspace: Path) -> MCPServer:
         """只读计算有效保存浮雕工序的名义圆刀采样点逐层播放，不模拟实物或运行设备。"""
         return call("inspect_relief_playback", operation_id=operation_id, spec=spec, document_id=document_id,
                     expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_relief_playback_explicit_points(
+        operation_id: StrictStr, spec: ReliefExplicitPointsInput, source_plan_hash: ProjectRecipeDigest,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按当前已存同刀矩形浮雕摘要与明确工件 XY 给出名义逐层样点，非设备仿真。"""
+        return call("inspect_relief_playback_explicit_points", operation_id=operation_id, spec=spec.model_dump(),
+                    source_plan_hash=source_plan_hash, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_relief_playback_explicit_points_frame(
+        operation_id: StrictStr, spec: ReliefExplicitPointsInput, source_plan_hash: ProjectRecipeDigest,
+        frame_index: NonNegativeInt, playback_hash: ProjectRecipeDigest, document_id: StrictStr,
+        expected_revision: NonNegativeInt,
+        offset: Annotated[StrictInt, Field(ge=0, le=MAX_RELIEF_EXPLICIT_POINTS)] = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """读明确工件 XY 的同一当前矩形名义样点帧及真实 S20/S19 动作来源。"""
+        return call("read_relief_playback_explicit_points_frame", operation_id=operation_id, spec=spec.model_dump(),
+                    source_plan_hash=source_plan_hash, frame_index=frame_index, playback_hash=playback_hash,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit)
 
     @server.strict_tool
     def inspect_relief_playback_l_boundary(

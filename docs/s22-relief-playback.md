@@ -28,6 +28,16 @@
 - 检查全部阶段的连续性、动作归属及坐标，要求全圆盘留在声明矩形内；切削与下刀不能穿过料底，横移和层边界保持声明的虚拟安全 Z。遇到违反条件的动作，报出工序、阶段、层、动作和工件坐标；哪怕只读第 0 帧也不会返回不完整结果。
 - 单次最多 4096 个采样点、64 个加工层，以及 600,000 次内部候选点检查。超限报错，不输出半截；可明确使用更粗的步距重新预览。读取不更新工程或写盘，不导出设备文件，也不验证 Windows 原版、实际去料或机床能否加工。见[顺序测试台账](jdpaint-test-ledger.md)。
 
+## 普通已存矩形浮雕的明确工件 XY 样点
+
+想核对某个设计峰顶、边线或其它已知位置，而不等间距猜点时，用独立 Commands／登记 MCP `inspect_relief_playback_explicit_points`。只接当前启用、来源仍有效的 **v10 同刀矩形工序类型**（也可处于含更新记录的工程内），不接 L、闭保留框、两把不同刀、临时预览或外部路径。原间距采样、桌面和其它工序入口不变。
+
+1. 先调用 `cam_read_relief_process` 完整复算这道已存工序。在当前同一工程和修订下，用其 `plan_hash` 作为 `source_plan_hash`，与 `operation_id`、`document_id`、`expected_revision` 一起提交。 `spec` 只允许 `{"points_work_mm": [[X,Y],…]}`：**1–64 个不同、有限、准确可表示的工件毫米坐标**，保持输入顺序。只评估声明的闭毛坯矩形，边界可查，越出一浮点也拒绝；不改坐标系、不用图纸坐标冒充、不自动布点。
+2. 整体验证原网格、工件框、同一平底刀、S19 实际切线、S20 声明和真实分层、原存档摘要、层序与末段安全回撤。帧 0 是原料顶；启用的粗、精各真实层按原顺序**累计同一份名义历史**，精相不重置粗相已触达的点；只启用一相时从原料顶开始。垂直进刀从料顶及以下、定向有限切段的连续变 Z 可给出名义证据，横移及抬刀不能触达或降低样点。超限、过期或晚期错误时连首帧也不返回。
+3. 用上述相同输入加 `frame_index` 与当前 `playback_hash` 调 `read_relief_playback_explicit_points_frame`，可按 `offset`、`limit`（每页至多 100 项）查看。样点的 `first_contact_action_index` 和 `last_lowering_action_index` 查本页去重的 `cited_actions`：真实 S20 阶段、层、动作、工件起终 XYZ 及对应 `source_s19_action_index`，索引均从 0 起。旧间距摘要或另一工序/坐标/次序不得混读。整次仍有 64 层与 600,000 次点和动作检查上限。
+
+这只是明确点的保守名义扫掠；未触点和未请求的空间不是连续未切、实际去料、完整覆盖或设备安全结论。没有新增桌面计算、写盘、保存／更新工序或控制器输出。
+
 ## 已存 L 形浮雕的明确样点
 
 1. 调用 `inspect_relief_playback_l_boundary(operation_id, spec, document_id, expected_revision)`，明确选择当前已存、启用且依赖匹配的 L 形工序。仍只填写 `spec.sample_spacing_mm: [X, Y]`，不重填或推断缺角、原点、刀具和料顶。回复使用独立的 `scope: "offline_saved_relief_l_boundary_point_playback"`，并回显原 `corner_cutout_work_mm`、边界及已存来源摘要。调用 `read_relief_playback_l_boundary_frame(operation_id, spec, frame_index, playback_hash, document_id, expected_revision, offset=0, limit=50)` 查看所选帧；新版、旧工程、不同工序和矩形摘要不能混用。

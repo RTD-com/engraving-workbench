@@ -13,11 +13,15 @@ from .document import WorkbenchError
 from .relief_job import KEEP_OUT_SAVED_SCOPE, L_SAVED_SCOPE, SAVED_SCOPE, SavedReliefSnapshot
 
 SCOPE = "offline_saved_relief_point_playback"
+EXPLICIT_SCOPE = "offline_saved_relief_explicit_point_playback"
+EXPLICIT_DOMAIN = "closed_outer_rectangle"
+EXPLICIT_STOCK_BASIS = "cumulative_same_tool_from_stock_top"
 L_SCOPE = "offline_saved_relief_l_boundary_point_playback"
 L_DOMAIN = "outer_rectangle_minus_closed_corner"
 KEEP_OUT_SCOPE = "offline_saved_relief_rectangular_keepout_point_playback"
 KEEP_OUT_DOMAIN = "outer_rectangle_minus_closed_keepout"
 MAX_KEEP_OUT_POINTS = 64
+MAX_EXPLICIT_POINTS = 64
 SCHEMA = 1
 MAX_POINTS = 4096
 MAX_POINT_TESTS = 600_000
@@ -220,6 +224,43 @@ class KeepoutPlaybackSnapshot:
 
     def summary(self):
         return self.identity() | {"frames": [frame.report() for frame in self.frames],
+                                  "candidate_checks": self.candidate_checks}
+
+    def page(self, frame_index, offset, limit):
+        return self.identity() | _explicit_page(self.source, self.frames[frame_index], self.points_work_mm,
+                                                self.source_action_indices, offset, limit)
+
+
+@dataclass(frozen=True, slots=True)
+class ExplicitPlaybackSnapshot:
+    playback_hash: str
+    source: SavedReliefSnapshot
+    points_work_mm: tuple[tuple[float, float], ...]
+    frames: tuple[Frame, ...]
+    source_action_indices: tuple[int | None, ...]
+    sample_state_sha256: str
+    candidate_checks: int
+
+    def identity(self):
+        original = self.source.preview.source
+        params = original.parameters
+        return {"schema_version": SCHEMA, "scope": EXPLICIT_SCOPE, "units": "mm",
+                "document_id": original.document_id, "revision": original.revision,
+                "operation_id": self.source.operation_id, "grid_id": original.grid_id, "boundary_id": original.boundary_id,
+                "source_scope": self.source.scope, "source_plan_hash": self.source.plan_hash,
+                "preview_plan_hash": self.source.preview.plan_hash, "source_s19_plan_hash": original.plan_hash,
+                "playback_hash": self.playback_hash, "sample_state_sha256": self.sample_state_sha256,
+                "work_frame": params["frame"], "tool": params["tool"], "stock_thickness_mm": params["stock_thickness_mm"],
+                "safety_z_mm": params["safety_z_mm"], "stock_basis": EXPLICIT_STOCK_BASIS,
+                "sampling": {"domain": EXPLICIT_DOMAIN, "bounds_work_mm": params["bounds_work_mm"],
+                             "points_work_mm": [list(point) for point in self.points_work_mm],
+                             "point_count": len(self.points_work_mm)},
+                "model": "conservative_nominal_flat_end_point_samples", "frame_count": len(self.frames),
+                "coverage_verified": False, "physical_verified": False, "machine_ready": False, "writes_files": False}
+
+    def summary(self):
+        return self.identity() | {"stages": [stage.report() for stage in self.source.preview.stages],
+                                  "frames": [frame.report() for frame in self.frames],
                                   "candidate_checks": self.candidate_checks}
 
     def page(self, frame_index, offset, limit):
@@ -703,6 +744,35 @@ def _explicit_source_indices(layers, layout):
         _, _, lead = layout[group.layer.first_step_index]
         result.extend(None if index < lead else index - lead for index in range(len(group.motions)))
     return tuple(result)
+
+
+def build_explicit(saved: SavedReliefSnapshot, points: tuple[tuple[float, float], ...]) -> ExplicitPlaybackSnapshot:
+    """Evaluate literal positions in one current v10 same-tool rectangular process."""
+    if (type(saved) is not SavedReliefSnapshot or saved.scope != SAVED_SCOPE
+            or saved.preview.source.scope != relief_finishing.SCOPE or not 1 <= len(points) <= MAX_EXPLICIT_POINTS):
+        raise WorkbenchError("PREVIEW_MISMATCH", "明确样点只接收当前原矩形的已存同刀浮雕工序。")
+    _, work, radius, bottom, safe = _stock(saved)
+    positions = explicit_point_domain(points, work)
+    layers = _validate(saved, work, radius, bottom, safe)
+    # Unlike independent v17 cutter phases, this is one stock history.
+    # Keep all enabled stages together, and prove the actual S19 mapping
+    # (including inserted virtual transfers) for every S20 layer first.
+    layout = relief_process.rectangular_process_layer_layout(saved.preview)
+    if saved.preview.plan_hash != relief_process.plan_identity(saved.preview.source, saved.preview.stages, saved.steps):
+        raise WorkbenchError("PREVIEW_MISMATCH", "同刀矩形实际分层与其冻结摘要不匹配。")
+    checks = _explicit_work(layers, len(positions))
+    if checks > MAX_POINT_TESTS:
+        raise WorkbenchError("RELIEF_PLAYBACK_LIMIT", "明确样点与真实切段的工作量超限，请减少样点。")
+    evaluated = [(i, x, y) for i, (x, y) in enumerate(positions)]
+    frames = _explicit_frames(layers, [PointState()] * len(positions), evaluated, radius, Frame)
+    references = _explicit_source_indices(layers, layout)
+    checksum = _masked_state_digest(frames)
+    digest = cam.canonical_digest({"schema": SCHEMA, "scope": EXPLICIT_SCOPE, "domain": EXPLICIT_DOMAIN,
+                                   "stock_basis": EXPLICIT_STOCK_BASIS, "source_plan_hash": saved.plan_hash,
+                                   "preview_plan_hash": saved.preview.plan_hash, "points_work_mm": points,
+                                   "frames": [frame.report() for frame in frames], "source_s19_indices": references,
+                                   "sample_state_sha256": checksum})
+    return ExplicitPlaybackSnapshot(digest, saved, points, frames, references, checksum, checks)
 
 
 def build_keepout(saved: SavedReliefSnapshot, points: tuple[tuple[float, float], ...]) -> KeepoutPlaybackSnapshot:
