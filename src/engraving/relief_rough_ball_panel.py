@@ -5,7 +5,9 @@ import json
 from uuid import uuid4
 
 from PySide6.QtCore import QSignalBlocker
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QComboBox, QHBoxLayout, QPlainTextEdit, QPushButton, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+)
 from shiboken6 import isValid
 
 from . import relief_job, relief_rough_ball
@@ -13,6 +15,7 @@ from .cam_operation_panel import operation_status_text
 from .document import RoughBallReliefOperation, WorkbenchError
 from .relief_finishing_panel import _text
 from .relief_process_panel import ProcessReview, _button, _ownership
+from .relief_rough_ball_eng_panel import failure_text, report_text
 from .relief_rough_ball_probe_panel import RoughBallProbePanel
 from .relief_two_tool_panel import _close_buttons, _declare, _setup_controls, _window_guard
 
@@ -359,28 +362,62 @@ def open_saved_rough_ball_relief(window, row, guard):
     tabs.addTab(review, "独立动作对照")
     tabs.addTab(probes, "同点独立名义复核")
     tabs.setTabEnabled(1, False)
+    diagnostic = QWidget(objectName=f"{_PREFIX}EngView")
+    diagnostic_layout = QVBoxLayout(diagnostic)
+    diagnostic_layout.addWidget(_text(f"{_PREFIX}EngScope", "ENG 导出缺项 · 写出始终阻断 · 只读原两相证据"))
+    eng_text = QPlainTextEdit(objectName=f"{_PREFIX}EngReport", readOnly=True)
+    diagnostic_layout.addWidget(eng_text, 1)
+    eng_back = QPushButton("返回独立动作对照", objectName=f"{_PREFIX}EngBack")
+    eng_back.setAutoDefault(False)
+    eng_back.setDefault(False)
+    diagnostic_layout.addWidget(eng_back)
+    eng_tab = tabs.addTab(diagnostic, "ENG 导出缺项（只读）")
+    tabs.setTabEnabled(eng_tab, False)
     layout.addWidget(tabs, 1)
     layout.addWidget(error)
     buttons = _close_buttons(dialog, layout)
     load = _button(buttons, f"{_PREFIX}LoadSaved", "读取已存两相")
     recalc = _button(buttons, f"{_PREFIX}Refresh", "仅重算并查看两相候选")
     apply = _button(buttons, f"{_PREFIX}ApplyRefresh", "确认更新原复核配方")
+    diagnose = _button(buttons, f"{_PREFIX}EngInspect", "查看 ENG 导出缺项…")
+    diagnose.setDefault(False)
     apply.setToolTip("按已核两相重新绑定原网格，仅更新工程内存。")
     can_load = row["enabled"] and not row["stale"]
     can_recalc = (row["enabled"] and row["stale"] and row["dependency_status"] == "current"
                   and "MISSING_OPERATION_GRID" not in row["stale_reasons"])
-    generation, running, pending = 0, False, None
+    generation, eng_epoch, running, pending = 0, 0, False, None
+
+    def eng_source():
+        saved = review.saved
+        if (can_load and type(saved) is relief_job.SavedRoughBallReliefSnapshot
+                and saved.scope == relief_job.ROUGH_BALL_SAVED_SCOPE and saved.operation_id == operation_id
+                and review.group is saved.preview):
+            return saved
+        return None
 
     def sync():
         available = not running and current()
         load.setEnabled(available and can_load)
         recalc.setEnabled(available and can_recalc)
         apply.setEnabled(available and pending is not None and review.saved is pending)
+        diagnose.setVisible(tabs.currentWidget() is review and can_load)
+        diagnose.setEnabled(available and tabs.currentWidget() is review and eng_source() is not None)
+        eng_back.setEnabled(not running and tabs.currentWidget() is diagnostic)
+
+    def retire_diagnostic():
+        nonlocal eng_epoch
+        eng_epoch += 1
+        eng_text.clear()
+        with QSignalBlocker(tabs):
+            if tabs.currentWidget() is diagnostic:
+                tabs.setCurrentWidget(review)
+            tabs.setTabEnabled(eng_tab, False)
 
     def clear():
         nonlocal generation, pending
         generation += 1
         pending = None
+        retire_diagnostic()
         review.clear()
         probes.bind(None)
         tabs.setTabEnabled(1, False)
@@ -480,17 +517,67 @@ def open_saved_rough_ball_relief(window, row, guard):
             window.status.setText("已在工程内存中更新原配方，可撤销；请另行保存工程文件。"
                                   if result["changed"] else "原配方无变化，不需要更新。")
 
+    def inspect_eng():
+        nonlocal running
+        saved = eng_source()
+        if running or not diagnose.isEnabled() or not active() or saved is None or tabs.currentWidget() is not review:
+            return
+        retire_diagnostic()
+        original, mark = generation, eng_epoch
+
+        def owns(view, when):
+            return (isValid(eng_text) and original == generation and when == eng_epoch and active()
+                    and eng_source() is saved and tabs.currentWidget() is view)
+
+        running = True
+        sync()
+        error.clear()
+        try:
+            result = commands._rough_ball_eng_requirements(operation_id, saved.plan_hash, saved.preview.plan_hash,
+                                                           **guard, reviewed=saved)
+            if not owns(review, mark):
+                return
+            text = report_text(result, saved)
+            if not owns(review, mark):
+                return
+            tabs.setTabEnabled(eng_tab, True)
+            tabs.setCurrentWidget(diagnostic)
+            if owns(diagnostic, mark+1):
+                eng_text.setPlainText(text)
+        except (WorkbenchError, AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError) as fault:
+            if owns(review, mark) or owns(diagnostic, mark+1):
+                clear()
+                error.setText(failure_text(fault) if isinstance(fault, WorkbenchError) else
+                              "未显示任何写出缺项 [PREVIEW_MISMATCH]：当前原两相诊断不完整。")
+        finally:
+            running = False
+            if isValid(load):
+                sync()
+
     def tab_changed(index):
+        nonlocal eng_epoch
         probes.retire()
         if index != 0:
             review.deselect()
+        if index == eng_tab:
+            eng_epoch += 1
+        else:
+            retire_diagnostic()
+        sync()
+
+    def back_from_eng():
+        if not running and active() and tabs.currentWidget() is diagnostic:
+            tabs.setCurrentWidget(review)
 
     _ownership(window, dialog, clear, review.table, status, error, load, recalc, apply, tabs,
-               *review.owned_widgets(), *probes.controls())
+               *review.owned_widgets(), *probes.controls(), diagnose, diagnostic, eng_text, eng_back)
     tabs.currentChanged.connect(tab_changed)
+    review.phase.currentIndexChanged.connect(retire_diagnostic)
     load.clicked.connect(lambda: load_view(False))
     recalc.clicked.connect(lambda: load_view(True))
     apply.clicked.connect(confirm)
+    diagnose.clicked.connect(inspect_eng)
+    eng_back.clicked.connect(back_from_eng)
     review.table.page_rejected.connect(reject_page)
     sync()
     dialog.open()

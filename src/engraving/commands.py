@@ -6921,6 +6921,12 @@ class Commands:
         document_id: str, expected_revision: int,
     ) -> dict:
         """Report why this confirmed independent v20 review is not a controller program."""
+        return self._rough_ball_eng_requirements(operation_id, source_plan_hash, preview_plan_hash,
+                                                 document_id, expected_revision)
+
+    def _rough_ball_eng_requirements(self, operation_id, source_plan_hash, preview_plan_hash,
+                                     document_id, expected_revision, *, reviewed=None):
+        """An in-process saved window may reuse its exact already calculated group."""
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         self._require_relief_hash(source_plan_hash)
@@ -6936,7 +6942,8 @@ class Commands:
                                                                      expected_type=RoughBallReliefOperation)
             if info["stale"]:
                 raise WorkbenchError("STALE_OPERATION", "v20 平底粗与球刀精已过期，不能核对写出缺项。")
-            saved = self._read_saved_rough_ball_relief(operation_id, document_id, expected_revision)
+            saved = (reviewed if reviewed is not None else
+                     self._read_saved_rough_ball_relief(operation_id, document_id, expected_revision))
             if (type(saved) is not relief_job.SavedRoughBallReliefSnapshot
                     or saved.scope != relief_job.ROUGH_BALL_SAVED_SCOPE or saved.operation_id != operation.id
                     or type(saved.preview) is not relief_rough_ball.RoughBallReview
