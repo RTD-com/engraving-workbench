@@ -241,6 +241,10 @@ class ExplicitPlaybackSnapshot:
     sample_state_sha256: str
     candidate_checks: int
 
+    @property
+    def bounds(self):
+        return tuple(self.source.preview.source.parameters["bounds_work_mm"])
+
     def identity(self):
         original = self.source.preview.source
         params = original.parameters

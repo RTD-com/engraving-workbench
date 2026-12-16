@@ -7,7 +7,7 @@ from uuid import uuid4
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QScrollArea, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
@@ -694,6 +694,7 @@ def _open_saved_process(window, row, guard, *, operation_type):
     commands = window.commands
     l_boundary = operation_type is LReliefOperation
     keepout = operation_type is KeepoutReliefOperation
+    explicit = operation_type is ReliefOperation
     expected_kind = relief_job.KEEP_OUT_KIND if keepout else relief_job.L_KIND if l_boundary else KIND
     if row["kind"] != expected_kind or commands.guard() != guard:
         return
@@ -748,8 +749,8 @@ def _open_saved_process(window, row, guard, *, operation_type):
         return tabs is None or tabs.currentIndex() == 0
 
     review = ProcessReview(lambda: is_active() and process_tab_active())
-    if keepout:
-        from .relief_keepout_probe_panel import KeepoutProbePanel
+    if keepout or explicit:
+        from .relief_keepout_probe_panel import ExplicitReliefProbePanel, KeepoutProbePanel
 
         tabs = QTabWidget(objectName="reliefProcessSavedTabs")
         tabs.addTab(review, "粗精分层")
@@ -757,8 +758,16 @@ def _open_saved_process(window, row, guard, *, operation_type):
         def points_active(saved):
             return is_active() and tabs.currentIndex() == 1 and review.snapshot is saved
 
-        probes = KeepoutProbePanel(commands, guard, points_active, tabs)
-        tabs.addTab(probes, "工件 XY 样点")
+        panel = KeepoutProbePanel if keepout else ExplicitReliefProbePanel
+        probes = panel(commands, guard, points_active, tabs)
+        point_page = probes
+        if explicit:
+            # Keep the manual input, frame controls and action details
+            # reachable even when the saved dialog is shorter than the plot.
+            point_page = QScrollArea(tabs, objectName="reliefExplicitPlaybackScroll")
+            point_page.setWidgetResizable(True)
+            point_page.setWidget(probes)
+        tabs.addTab(point_page, "工件 XY 样点")
         tabs.setTabEnabled(1, False)
         layout.addWidget(tabs, 1)
     else:
@@ -861,7 +870,7 @@ def _open_saved_process(window, row, guard, *, operation_type):
                 return
             if review.snapshot is not snapshot:
                 return
-            if keepout and not refreshing:
+            if probes is not None and not refreshing:
                 bind_probes(snapshot)
             if refreshing and updated != old:
                 pending = snapshot, digest
@@ -935,15 +944,19 @@ def _open_saved_process(window, row, guard, *, operation_type):
         probes.retire()
         sync_read_buttons()
 
-    def retire_bad_page():
+    def retire_bad_page(message=None):
         cancel_refresh()
         bind_probes(None)
+        if message is not None:
+            error.setText(message)
 
     _ownership(window, dialog, clear, review, error, status, load, recalc, apply,
                *((tabs, *probes.controls()) if probes is not None else ()))
     if tabs is not None:
         tabs.currentChanged.connect(tab_changed)
         review.keepout_invalidated.connect(retire_bad_page)
+        if explicit:
+            review.page_rejected.connect(retire_bad_page)
     else:
         review.keepout_invalidated.connect(cancel_refresh)
     load.clicked.connect(lambda checked=False: load_view(False))

@@ -14,7 +14,10 @@ from .document import WorkbenchError
 from .planar_playback import SAVED_CELL_SCOPE
 from .relief_finishing_panel import _FormVisibility, _View, _strict_mm, _text
 from .relief_job import KIND, L_KIND, PLANAR
-from .relief_playback import KeepoutPlaybackSnapshot, LPlaybackSnapshot, PlaybackError, PlaybackFrames, PlaybackLocation, PointState
+from .relief_playback import (
+    ExplicitPlaybackSnapshot, KeepoutPlaybackSnapshot, LPlaybackSnapshot, PlaybackError, PlaybackFrames,
+    PlaybackLocation, PointState,
+)
 from .relief_process import ProcessStep
 from .toolpath_model import Motion
 
@@ -31,6 +34,7 @@ _LEGEND = "工件 XY 等比：灰点未到达，橙点仅接触，绿点已降�
 _CUTOUT_COLOR = "#e9edf0"
 _KEEPOUT_COLOR = "#e8e0ee"
 _CUTOUT_CLICK = -2
+_EXPLICIT_FRAMES = (ExplicitPlaybackSnapshot, KeepoutPlaybackSnapshot)
 
 
 def _location_text(location):
@@ -81,7 +85,7 @@ class PlaybackPlot(QWidget):
 
     def __init__(self, name="reliefPlaybackPlot"):
         super().__init__(objectName=name)
-        self.snapshot: PlaybackFrames | KeepoutPlaybackSnapshot | None = None
+        self.snapshot: PlaybackFrames | ExplicitPlaybackSnapshot | KeepoutPlaybackSnapshot | None = None
         self.frame_index: int | None = None
         self.selected_index: int | None = None
         self.setAccessibleName("名义工件 XY 等比样点状态")
@@ -109,7 +113,7 @@ class PlaybackPlot(QWidget):
         return _View(frame, scale, left, top)
 
     def _dot_radius(self, view):
-        if isinstance(self.snapshot, KeepoutPlaybackSnapshot):
+        if isinstance(self.snapshot, _EXPLICIT_FRAMES):
             return 3.5  # Explicit points have no lattice step; their coordinates can also be picked from the list.
         spacing = min((float(b - a) for axis in (self.snapshot.x_axis, self.snapshot.y_axis)
                        for a, b in zip(axis, axis[1:])), default=float("inf"))
@@ -117,7 +121,7 @@ class PlaybackPlot(QWidget):
 
     def _projected(self, view):
         snapshot = self.snapshot
-        if isinstance(snapshot, KeepoutPlaybackSnapshot):
+        if isinstance(snapshot, _EXPLICIT_FRAMES):
             return (view.to_pixels(x, y) for x, y in snapshot.points_work_mm)
         x = tuple(float(value) for value in snapshot.x_axis)
         return (view.to_pixels(xx, float(yy)) for yy in snapshot.y_axis for xx in x)
@@ -206,7 +210,7 @@ class PlaybackReview(QWidget):
     def __init__(self, active, name="reliefPlayback", *, explicit_points=False):
         super().__init__(objectName=f"{name}Review")
         self._active = active
-        self.snapshot: PlaybackFrames | KeepoutPlaybackSnapshot | None = None
+        self.snapshot: PlaybackFrames | ExplicitPlaybackSnapshot | KeepoutPlaybackSnapshot | None = None
         self.frame_index: int | None = None
         self.point_index: int | None = None
         self.action_index: int | None = None
@@ -286,17 +290,18 @@ class PlaybackReview(QWidget):
     def show_snapshot(self, snapshot):
         self.clear()
         self.snapshot = snapshot
-        if isinstance(snapshot, (LPlaybackSnapshot, KeepoutPlaybackSnapshot)):
-            keepout = isinstance(snapshot, KeepoutPlaybackSnapshot)
-            self.legend.setText(_LEGEND + (" 淡紫闭框内含边界不评估，不绘制样点。" if keepout
-                                           else " 虚线内的闭缺角不评估，不绘制样点。"))
+        if isinstance(snapshot, (LPlaybackSnapshot, *_EXPLICIT_FRAMES)):
+            if isinstance(snapshot, KeepoutPlaybackSnapshot):
+                self.legend.setText(_LEGEND + " 淡紫闭框内含边界不评估，不绘制样点。")
+            elif isinstance(snapshot, LPlaybackSnapshot):
+                self.legend.setText(_LEGEND + " 虚线内的闭缺角不评估，不绘制样点。")
             source = snapshot.source
             native = source.preview.source
             self.summary.setToolTip(f"工序 {source.operation_id} · 修订 {native.revision} · 网格 {native.grid_id}\n"
                                     f"边界 {native.boundary_id}\n"
                                     f"S19 来源摘要 {native.plan_hash}\nS20 分层摘要 {source.preview.plan_hash}\n"
                                     f"已存来源摘要 {source.plan_hash}\n播放摘要 {snapshot.playback_hash}")
-            if keepout and self.points is not None:
+            if isinstance(snapshot, _EXPLICIT_FRAMES) and self.points is not None:
                 with QSignalBlocker(self.points):
                     for index, (x, y) in enumerate(snapshot.points_work_mm):
                         suffix = " · 排除" if not isinstance(snapshot.frames[0].points[index], PointState) else ""
@@ -411,7 +416,7 @@ class PlaybackReview(QWidget):
             self.detail.setText("未采样背景：没有此处的名义高度或对应动作。")
             return
         point = frame.points[index]
-        if keepout:
+        if isinstance(self.snapshot, _EXPLICIT_FRAMES):
             x, y = self.snapshot.points_work_mm[index]
         else:
             x, y = point.report(index, self.snapshot.x_axis, self.snapshot.y_axis)["xy_mm"]
@@ -444,7 +449,7 @@ class PlaybackReview(QWidget):
                 or index > frame.last_action_index):
             return
         if (details := _action_text(source, index, source.steps[index])) is not None:
-            if isinstance(self.snapshot, KeepoutPlaybackSnapshot):
+            if isinstance(self.snapshot, _EXPLICIT_FRAMES):
                 original = self.snapshot.source_action_indices[index]
                 if original is None:
                     return

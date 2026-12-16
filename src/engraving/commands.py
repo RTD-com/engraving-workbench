@@ -1254,8 +1254,11 @@ class Commands:
                                expected_revision: int) -> dict:
         return self._relief_playback_snapshot(operation_id, spec, document_id, expected_revision).summary()
 
-    def _relief_playback_explicit_points_snapshot(self, operation_id, spec, source_plan_hash, document_id,
-                                                 expected_revision) -> relief_playback.ExplicitPlaybackSnapshot:
+    def _relief_playback_explicit_points_snapshot(
+            self, operation_id, spec, source_plan_hash, document_id, expected_revision, *,
+            reviewed: relief_job.SavedReliefSnapshot | None = None,
+    ) -> relief_playback.ExplicitPlaybackSnapshot:
+        """Share current-source validation with the desktop's already reviewed v10 snapshot."""
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         self._require_relief_hash(source_plan_hash)
@@ -1268,7 +1271,8 @@ class Commands:
             raise WorkbenchError("STALE_OPERATION", "原矩形浮雕工序已过期；请按原声明重算并明确确认。")
         setup, stages = relief_process.parameters(info["parameters"])
         relief_playback.explicit_point_domain(points, setup["bounds_work_mm"])
-        saved = self._read_saved_relief_snapshot(operation_id, document_id, expected_revision)
+        saved = reviewed if reviewed is not None else self._read_saved_relief_snapshot(
+            operation_id, document_id, expected_revision)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "复算同刀矩形浮雕期间原工程已变化。")
         if (type(saved) is not relief_job.SavedReliefSnapshot or saved.scope != relief_job.SAVED_SCOPE
@@ -1286,7 +1290,8 @@ class Commands:
                                                                       source.boundary_id, setup, source.steps)):
             raise WorkbenchError("PREVIEW_MISMATCH", "样点原 S19 网格、工件系、同刀阶段或完整来源动作不符。")
         result = relief_playback.build_explicit(saved, points)
-        if result.source is not saved or result.points_work_mm != points:
+        if (type(result) is not relief_playback.ExplicitPlaybackSnapshot or result.source is not saved
+                or result.points_work_mm != points):
             raise WorkbenchError("PREVIEW_MISMATCH", "冻结明确样点不属于当前原工序或手填工件坐标。")
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "计算明确工件样点期间原工程已变化。")
