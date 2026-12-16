@@ -49,6 +49,12 @@ def _fits(center, planes, radius):
     return True
 
 
+def require_original_disk(center, planes, radius):
+    """The entire original closed disk must be inside the original open rim."""
+    if not _fits(center, planes, radius):
+        raise WorkbenchError("POCKET_ISLAND_OUTSIDE", "整个原圆岛须严格位于原斜凸外边内，不可相切或越界。")
+
+
 def _cut_intervals(y, left, right, center, protected_radius):
     cx, cy = center
     chord_sq = protected_radius**2 - (y-cy)**2
@@ -115,8 +121,7 @@ def preview(entities, ordered, island, parameters):
     protected = circle_radius + radius
     # Preserve a positive corridor around the *whole* island, not merely
     # on the discrete scan rows. Test actual source contact separately.
-    if not _fits(center, planes[0], circle_radius):
-        raise WorkbenchError("POCKET_ISLAND_OUTSIDE", "整个原圆岛须严格位于原斜凸外边内，不可相切或越界。")
+    require_original_disk(center, planes[0], circle_radius)
     if not all(_fits(c, support, circle_radius + 2*inset) for c in centers for support in planes):
         raise WorkbenchError("POCKET_CLEARANCE", "圆岛到外边的净距须严格大于刀径及两侧保守余量。")
 

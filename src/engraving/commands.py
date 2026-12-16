@@ -5408,7 +5408,8 @@ class Commands:
         drawing = doc.drawing
         if type(assignments) is not list:
             raise WorkbenchError("INVALID_ARGUMENT", "两道配方须明确给出当前图纸的角色列表。")
-        self._check_engraving_recipe_pair_requests(operations, prepare=True, allow_mixed=True, allow_split_convex=True)
+        self._check_engraving_recipe_pair_requests(operations, prepare=True, allow_mixed=True,
+                                                     allow_split_convex=True, allow_round_island=True)
         # Retain one detached JSON copy through both existing read-only reviews.
         declaration = json.loads(self._engraving_recipe_pair_handoff_json(
             {"assignments": assignments, "operations": operations},
@@ -5433,11 +5434,13 @@ class Commands:
             try:
                 if kind == "on_line":
                     review = self.inspect_engraving_recipe(**context, recipe=recipe)
-                elif kind == engraving_recipe.SPLIT_CONVEX_PAIR_KIND:
+                elif kind in (engraving_recipe.SPLIT_CONVEX_PAIR_KIND, pocket_split_convex_round_island.MODE):
                     review, _, _ = engraving_recipe.review_split_convex_region(
-                        doc, assignments, intent["draft_hash"], request["edges"], recipe,
+                        doc, assignments, intent["draft_hash"], request["edges"], recipe, island_id=request.get("island_id"),
                     )
                     updated["region_hash"] = review["region_hash"]
+                    if kind == pocket_split_convex_round_island.MODE:
+                        row["island_id"] = review["island_id"]
                 else:
                     pocket_id, island_ids = self._engraving_recipe_pair_region_ids(request)
                     region = self.inspect_engraving_region(
@@ -5482,7 +5485,8 @@ class Commands:
                 raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "两道工序不能共用源对象，不返回交接。")
             status = "ready_for_preview"
             handoff = context | {"operations": prepared}
-            self._check_engraving_recipe_pair_requests(prepared, allow_mixed=True, allow_split_convex=True)
+            self._check_engraving_recipe_pair_requests(prepared, allow_mixed=True, allow_split_convex=True,
+                                                       allow_round_island=True)
             handoff_json = self._engraving_recipe_pair_handoff_json(handoff)
         else:
             status = "blocked" if any(row["status"] == "blocked" for row in rows) else "incomplete"
@@ -6388,8 +6392,12 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         self._guard_engraving_recipe_pair_page(operation_index, offset, limit, batch_hash)
+        # Only this temporary public route may opt into the circle variant.
+        round_request = type(operations) is list and any(
+            type(row) is dict and row.get("kind") == pocket_split_convex_round_island.MODE for row in operations
+        )
         snapshot = self._engraving_recipe_pair_snapshot(assignments, draft_hash, operations, document_id,
-                                                       expected_revision)
+                                                       expected_revision, **({"allow_round_island": True} if round_request else {}))
         page = self._page_engraving_recipe_pair(snapshot, operation_index, offset, limit, batch_hash)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "两道分页期间工程已变化，不返回部分结果。")
@@ -6509,15 +6517,81 @@ class Commands:
         bound["split_convex_pair_witness_hash"] = engraving_recipe.split_convex_witness_hash(bound)
         return operation, bound, len(model.to_json().encode("utf-8"))
 
-    def _engraving_recipe_pair_snapshot(self, assignments, draft_hash, operations, document_id, expected_revision):
+    def _round_island_pair_lane(self, doc, assignments, draft_hash, request, document_id, expected_revision):
+        algorithm = pocket_split_convex_round_island
+        edges, island_id = request["edges"], request["island_id"]
+        review, spec, setup = engraving_recipe.review_split_convex_region(
+            doc, assignments, draft_hash, edges, request["recipe"], region_hash=request["region_hash"], island_id=island_id,
+        )
+        if request["recipe_hash"] != review["recipe_hash"]:
+            raise WorkbenchError("STALE_ENGRAVING_RECIPE", "圆岛清料的当前声明已变，须重新准备。")
+        if review["missing_fields"]:
+            raise WorkbenchError("ENGRAVING_RECIPE_INCOMPLETE", "圆岛清料缺少明确设置：" + "、".join(review["missing_fields"]))
+        parameters, declared = algorithm.normalize(spec, setup)
+        operation, report = self._convex_line_round_island_toolpath_snapshot(
+            edges, island_id, spec, setup, document_id, expected_revision,
+        )
+        ids = review["entity_ids"]
+        if type(operation) is not toolpath_model.PathOperation:
+            raise WorkbenchError("PREVIEW_MISMATCH", "圆岛清料须使用完整单道原 S14 实际动作。")
+        entities = self._cam_entities(doc, ids)
+        roles = dict(doc.drawing.contour_roles)
+        circle = entities[-1].geometry
+        raw_island = {"entity_id": island_id, "type": "CIRCLE", "radius_mm": circle.radius,
+                      "drawing_center_mm": list(circle.center),
+                      "work_center_mm": [c - o for c, o in zip(circle.center, declared["frame"]["origin_drawing_xy_mm"],
+                                                              strict=True)]}
+        source = toolpath_model.OFFLINE_RECIPE_SOURCE
+        intent = "clear_split_convex_round_island_region"
+        model = toolpath_model.Toolpath((operation,))
+        wire = model.as_dict()
+        toolpath_model.parse_toolpath(wire)
+        s14_hash = cam.canonical_digest(wire)
+        try:
+            scan_hash = algorithm.witness_digest(edges, report)
+        except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as error:
+            raise WorkbenchError("PREVIEW_MISMATCH", "圆岛区域缺少完整逐段扫描见证。") from error
+        binding = algorithm.source_binding(edges, [roles.get(key) for key in ids], island_id, scan_hash)
+        request_id = self._design_toolpath_request_id(doc, cam.geometry_fingerprint(entities), parameters, declared,
+                                                      intent, source, binding)
+        expected = {"scope": algorithm.SCOPE, "document_id": document_id, "revision": expected_revision,
+                    "intent": intent, "operation_id": f"preview:{request_id}", "entity_ids": ids,
+                    "source_edges": edges, "island_ids": [island_id], "island": raw_island, "boundary_path_anchor_id": ids[0],
+                    **{key: review[key] for key in ("outer_geometry_hash", "outer_winding", "island_geometry_hash")},
+                    **{key: declared[key] for key in ("frame", "stock", "tool")}, "parameters": parameters,
+                    "source": operation.source.as_dict(), "step_count": len(operation.steps), "model_hash": s14_hash,
+                    "scan_witness_hash": scan_hash, "verification": algorithm.VERIFICATION,
+                    "residual_material_possible": True, "unresolved_process_parameters": ["feed", "spindle"]}
+        if (any(report.get(key) != value for key, value in expected.items())
+                or any(report.get(key) is not False for key in ("coverage_verified", "machine_ready", "writes_files",
+                                                              "toolpath_exportable", "supports_save", "supports_export"))
+                or operation.operation_id != expected["operation_id"]
+                or operation.source.kind != source or operation.source.entity_ids != tuple(ids)
+                or dict(operation.source.parameter_sources) != declared["sources"]
+                or operation.tool.as_dict() != declared["tool"] or operation.frame.as_dict() != declared["frame"]):
+            raise WorkbenchError("PREVIEW_MISMATCH", "原 LINE、原圆、工件设置或完整扫描动作不匹配。")
+        try:
+            algorithm.verify_packaged(operation, report, ids, parameters["safety_z_mm"])
+        except (KeyError, TypeError, ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_TOOLPATH", "完整圆岛切段与逐层实际动作不符。") from error
+        context = {key: review[key] for key in ("draft_hash", "region_hash", "recipe_hash", "machine_parameters")}
+        bound = report | context | {"s14_model_hash": s14_hash,
+                                    "model_hash": cam.canonical_digest(context | {"s14_model_hash": s14_hash})}
+        bound["round_island_pair_witness_hash"] = engraving_recipe.round_island_pair_witness_hash(bound)
+        return operation, bound, len(model.to_json().encode("utf-8"))
+
+    def _engraving_recipe_pair_snapshot(self, assignments, draft_hash, operations, document_id, expected_revision, *,
+                                        allow_round_island=False):
         """Calculate two typed paths once; no geometry, context or movement is shared across them."""
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
-        self._check_engraving_recipe_pair_requests(operations, allow_mixed=True, allow_split_convex=True)
+        self._check_engraving_recipe_pair_requests(operations, allow_mixed=True, allow_split_convex=True,
+                                                   allow_round_island=allow_round_island)
         snapshots, reports = [], []
         used_ids = set()
         split_kind = engraving_recipe.SPLIT_CONVEX_PAIR_KIND
-        verify_both = any(row["kind"] in (pocket_mixed_islands.MODE, split_kind) for row in operations)
+        round_kind = pocket_split_convex_round_island.MODE
+        verify_both = any(row["kind"] in (pocket_mixed_islands.MODE, split_kind, round_kind) for row in operations)
         if verify_both:
             detached = json.loads(self._engraving_recipe_pair_handoff_json({
                 "assignments": assignments, "operations": operations, "draft_hash": draft_hash,
@@ -6533,6 +6607,10 @@ class Commands:
                     operation, report = self._engraving_recipe_toolpath_snapshot(assignments, draft_hash, *tail)
                 elif kind == split_kind:
                     operation, report, size = self._split_convex_pair_lane(
+                        doc, assignments, draft_hash, request, document_id, expected_revision,
+                    )
+                elif kind == round_kind:
+                    operation, report, size = self._round_island_pair_lane(
                         doc, assignments, draft_hash, request, document_id, expected_revision,
                     )
                 else:
@@ -6570,7 +6648,7 @@ class Commands:
                         )
                 if verify_both:
                     context = {"document_id": document_id, "expected_revision": expected_revision, "draft_hash": draft_hash}
-                    if kind == split_kind:
+                    if kind in (split_kind, round_kind):
                         total_bytes += size
                     elif kind == pocket_mixed_islands.MODE:
                         ids = [request["pocket_id"], *request["island_ids"]]
@@ -6625,6 +6703,7 @@ class Commands:
     @staticmethod
     def _engraving_recipe_pair_batch_digest(identity, reports):
         models = []
+        round_bound = any(row["kind"] == pocket_split_convex_round_island.MODE for row in reports)
         for row in reports:
             lane = {"kind": row["kind"], "model_hash": row["model_hash"]}
             if row["kind"] == pocket_mixed_islands.MODE:
@@ -6639,6 +6718,20 @@ class Commands:
                 if row.get("split_convex_pair_witness_hash") != digest:
                     raise WorkbenchError("PREVIEW_MISMATCH", "无岛斜凸区域的原线或扫描见证已失效。")
                 lane["split_convex_pair_witness_hash"] = digest
+            elif row["kind"] == pocket_split_convex_round_island.MODE:
+                digest = engraving_recipe.round_island_pair_witness_hash(row)
+                if row.get("round_island_pair_witness_hash") != digest:
+                    raise WorkbenchError("PREVIEW_MISMATCH", "圆岛区域原件及实际扫描见证已失效。")
+                lane["round_island_pair_witness_hash"] = digest
+            if round_bound:
+                # These are the two independent *displayed* declarations and
+                # their exact sources. A valid path digest must not authorize
+                # replacing either lane's tool/stock/frame or observations.
+                keys = ("operation_index", "operation_id", "entity_ids", "source", "scope", "intent", "tool", "stock",
+                        "frame", "parameters", "recipe_hash", "machine_parameters", "s14_model_hash")
+                if not all(key in row for key in keys):
+                    raise WorkbenchError("PREVIEW_MISMATCH", "两道临时复核缺少独立来源或工件设置。")
+                lane["context_hash"] = cam.canonical_digest({key: row[key] for key in keys})
             models.append(lane)
         return cam.canonical_digest(identity | {"models": models})
 
@@ -6648,7 +6741,8 @@ class Commands:
         snapshots, summary = snapshot
         if batch_hash is not None and batch_hash != summary["batch_hash"]:
             raise WorkbenchError("PREVIEW_MISMATCH", "整组复核的工序、顺序或配方已变化，请重新读首屏。")
-        split = any(row["kind"] == engraving_recipe.SPLIT_CONVEX_PAIR_KIND for row in summary["operations"])
+        split = any(row["kind"] in (engraving_recipe.SPLIT_CONVEX_PAIR_KIND, pocket_split_convex_round_island.MODE)
+                    for row in summary["operations"])
         if split or any(row["kind"] == pocket_mixed_islands.MODE for row in summary["operations"]):
             identity = {key: summary[key] for key in ("scope", "schema_version", "document_id", "revision", "draft_hash")}
             if cls._engraving_recipe_pair_batch_digest(identity, summary["operations"]) != summary["batch_hash"]:

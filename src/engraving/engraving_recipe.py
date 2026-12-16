@@ -1,15 +1,16 @@
 """Explicit trial configuration for the existing offline engraving previews."""
 
+from fractions import Fraction as F
 import json
 from math import isfinite
 
 from . import (
     cam, convex_line_contour_toolpath, engraving_intent, engraving_region, machining_setup, pocket,
     pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_rectangular_island, pocket_split_convex,
-    pocket_u_island, toolpath_model,
+    pocket_split_convex_round_island, pocket_u_island, toolpath_model,
 )
 from .document import WorkbenchError
-from .geometry import number, point, positive_radius
+from .geometry import Circle, number, point, positive_radius
 
 MAX_PAIR_HANDOFF_BYTES = 256 * 1024
 SPLIT_CONVEX_PAIR_KIND = "split_convex_line_pocket"
@@ -99,7 +100,7 @@ def _millimeters(value):
     return n
 
 
-def _trial_fields(recipe, *, region=False, split_convex=False):
+def _trial_fields(recipe, *, region=False, split_convex=False, round_island=False):
     if region:
         fields = _mapping(recipe, _REGION_FIELDS, "recipe")
         source_keys = _REGION_SOURCE_KEYS
@@ -125,7 +126,10 @@ def _trial_fields(recipe, *, region=False, split_convex=False):
         return {key: take(obj, key, validator, parent=name+".") for key, validator in schema.items()}
 
     if region:
-        modes = (SPLIT_CONVEX_PAIR_KIND,) if split_convex else engraving_region.S18_CANDIDATE_MODES
+        if round_island:
+            modes = (pocket_split_convex_round_island.MODE,)
+        else:
+            modes = (SPLIT_CONVEX_PAIR_KIND,) if split_convex else engraving_region.S18_CANDIDATE_MODES
         milling = {"mode": take(fields, "mode", _choice(*modes)),
                    "units": take(fields, "units", _choice("mm")),
                    "stepover_mm": take(fields, "stepover_mm", _millimeters)}
@@ -222,34 +226,52 @@ def review_region(doc, assignments, draft_hash, pocket_id, island_ids, region_ha
     return report, spec, setup
 
 
-def review_split_convex_region(doc, assignments, draft_hash, edges, recipe, *, region_hash=None):
+def review_split_convex_region(doc, assignments, draft_hash, edges, recipe, *, region_hash=None, island_id=None):
     """Bind one complete native split-line rim to the same explicit role handoff."""
     intent = engraving_intent.snapshot(doc, assignments, draft_hash)
     ordered = convex_line_contour_toolpath.order(edges)
     ids = [key for key, _ in ordered]
     by_id = {row["entity_id"]: row for row in intent["rows"]}
-    if any(row["role"] == "island" for row in by_id.values()) or (
-            {key for key, row in by_id.items() if row["role"] == "pocket"} != set(ids)):
-        raise WorkbenchError("ENGRAVING_RECIPE_TARGET", "无岛清料须把每一条原边明确标为 pocket，不可有其它口袋边或保留岛。")
-    for key in ids:
+    round_island = island_id is not None
+    if ({key for key, row in by_id.items() if row["role"] == "island"} != ({island_id} if round_island else set())
+            or {key for key, row in by_id.items() if row["role"] == "pocket"} != set(ids)):
+        message = ("圆岛清料须且仅须明确标注全部原边为 pocket，并指定唯一原生 CIRCLE 为 island。" if round_island else
+                   "无岛清料须把每一条原边明确标为 pocket，不可有其它口袋边或保留岛。")
+        raise WorkbenchError("ENGRAVING_RECIPE_TARGET", message)
+    if round_island and any(row["endpoint_intent"] != "keep" for row in by_id.values() if row["role"] == "on_line"):
+        raise WorkbenchError("ENGRAVING_RECIPE_TARGET", "圆岛组合的沿线来源也须保留原端点，不启用拟闭合。")
+    all_ids = [*ids, island_id] if round_island else ids
+    for key in all_ids:
         role = by_id[key]
+        allowed = (None, "region") if key == island_id else (None, "outline", "region")
         if (role["endpoint_intent"] != "keep" or not role["layer_visible"] or role["layer_locked"]
-                or role["stored_contour_role"] not in (None, "outline", "region")):
-            raise WorkbenchError("ENGRAVING_RECIPE_TARGET", f"原 LINE {key} 的端点意图、可见性、锁定或已存角色不允许清料。")
-    wanted = set(ids)
+                or role["stored_contour_role"] not in allowed):
+            raise WorkbenchError("ENGRAVING_RECIPE_TARGET", f"原对象 {key} 的端点意图、可见性、锁定或已存角色不允许清料。")
+    wanted = set(all_ids)
     entities = {entity.id: entity for entity in doc.drawing.entities if entity.id in wanted}
     sources = [entities[key] for key in ids]
     # Each LINE is open by itself. Only the native chain in the supplied
     # orientation must close, exactly, with no proposed closure accepted.
-    _, _, winding = convex_line_contour_toolpath._outline(sources, ordered)
+    vertices, _, winding = convex_line_contour_toolpath._outline(sources, ordered)
     binding = {"scope": "offline_split_convex_pair_region", "document_id": intent["document_id"],
                "revision": intent["revision"], "draft_hash": draft_hash, "source_edges": edges,
-               "outer_geometry_hash": cam.geometry_fingerprint(sources), "entity_ids": ids,
+               "outer_geometry_hash": cam.geometry_fingerprint(sources), "entity_ids": all_ids,
                "outer_winding": "clockwise" if winding < 0 else "counterclockwise"}
+    algorithm = pocket_split_convex_round_island
+    if round_island:
+        island = entities[island_id]
+        if type(island.geometry) is not Circle:
+            raise WorkbenchError("POCKET_ISLAND_TYPE", "唯一明确保留岛必须为原生 CIRCLE。")
+        algorithm.require_original_disk(tuple(map(F, island.geometry.center)), pocket_split_convex._planes(vertices, winding),
+                                        F(island.geometry.radius))
+        binding |= {"scope": "offline_split_convex_round_island_pair_region", "island_id": island_id,
+                    "island_geometry_hash": cam.geometry_fingerprint([island])}
     current = cam.canonical_digest(binding)
     if region_hash is not None and region_hash != current:
-        raise WorkbenchError("STALE_ENGRAVING_REGION", "原 LINE、顺序、方向或图纸摘要改变，须重新准备。")
-    fields, observations, missing = _trial_fields(recipe, region=True, split_convex=True)
+        message = ("原 LINE、原圆、顺序、方向或图纸摘要改变，须重新准备。" if round_island else
+                   "原 LINE、顺序、方向或图纸摘要改变，须重新准备。")
+        raise WorkbenchError("STALE_ENGRAVING_REGION", message)
+    fields, observations, missing = _trial_fields(recipe, region=True, split_convex=True, round_island=round_island)
     if fields["tool"]["diameter_mm"] is not None and fields["stepover_mm"] is not None:
         if fields["stepover_mm"] > fields["tool"]["diameter_mm"]:
             raise WorkbenchError("INVALID_STEPOVER", "区域扫描步距不得超过明确刀径。")
@@ -259,7 +281,7 @@ def review_split_convex_region(doc, assignments, draft_hash, edges, recipe, *, r
     if missing:
         return report, None, None
     spec, setup = _machining_declarations(fields)
-    return report, spec | {"mode": pocket_split_convex.MODE}, setup
+    return report, spec | {"mode": algorithm.MODE if round_island else pocket_split_convex.MODE}, setup
 
 
 def verify_split_convex_witness(operation, report):
@@ -311,6 +333,23 @@ def split_convex_witness_hash(report):
     if any(key not in report for key in keys):
         raise WorkbenchError("PREVIEW_MISMATCH", "无岛斜凸区域缺少当前整组见证。")
     return cam.canonical_digest({"scope": "offline_split_convex_pair_scan_witness", **{k: report[k] for k in keys}})
+
+
+def round_island_pair_witness_hash(report):
+    """Bind indexed original-rim and circle witnesses to the typed lane's exact scope."""
+    algorithm = pocket_split_convex_round_island
+    try:
+        scan = algorithm.witness_digest(report["source_edges"], report)
+        identity = {key: report[key] for key in ("draft_hash", "region_hash", "recipe_hash", "machine_parameters",
+                                                "s14_model_hash", "entity_ids", "island_ids", "scope", "operation_id")}
+        model = cam.canonical_digest({key: identity[key] for key in ("draft_hash", "region_hash", "recipe_hash",
+                                                                    "machine_parameters", "s14_model_hash")})
+        if (identity["scope"] == algorithm.SCOPE and report["scan_witness_hash"] == scan
+                and report["model_hash"] == model):
+            return cam.canonical_digest(identity | {"scan_witness_hash": scan, "model_hash": model})
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        pass
+    raise WorkbenchError("PREVIEW_MISMATCH", "圆岛区域的原 LINE、原圆、配方或完整扫描见证已变化。")
 
 
 def require_u_island_snapshot(context, recipe, recipe_hash, operation, report):
@@ -392,7 +431,8 @@ def require_mixed_island_snapshot(context, recipe, recipe_hash, operation, repor
     return bytes_used
 
 
-def check_pair_requests(operations, *, prepare=False, allow_mixed=False, allow_split_convex=False):
+def check_pair_requests(operations, *, prepare=False, allow_mixed=False, allow_split_convex=False,
+                        allow_round_island=False):
     rectangle, two_rectangles = pocket_rectangular_island.MODE, pocket_rectangular_island.PAIR_MODE
     fields = {"kind", "recipe"}
     selection = {"pocket_id"}
@@ -408,11 +448,16 @@ def check_pair_requests(operations, *, prepare=False, allow_mixed=False, allow_s
         schemas[pocket_mixed_islands.MODE] = two_islands
     if allow_split_convex:
         schemas[SPLIT_CONVEX_PAIR_KIND] = fields | {"edges"} | (set() if prepare else {"region_hash"})
+    round_kind = pocket_split_convex_round_island.MODE
+    if allow_round_island:
+        schemas[round_kind] = fields | {"edges", "island_id"} | (set() if prepare else {"region_hash"})
     requirement = "须按顺序明确声明一道沿线与一道受支持的清料（单矩形岛、双矩形岛、单正交 L／U 岛或正交 L 外框与一至两个矩形岛）。"
     if allow_mixed:
         requirement += "临时交接与试算也接受原矩形外框内一矩形与一正交 L 岛。"
     if allow_split_convex:
         requirement += "临时交接与试算也接受明确顺序与方向的斜凸原线无岛外域。"
+    if allow_round_island:
+        requirement += "临时交接与试算也接受按序原 LINE 斜凸外域与一个明确原圆岛。"
     if type(operations) is not list or len(operations) != 2:
         raise WorkbenchError("INVALID_ARGUMENT", requirement)
     kinds = set()
@@ -424,12 +469,16 @@ def check_pair_requests(operations, *, prepare=False, allow_mixed=False, allow_s
             raise WorkbenchError("INVALID_ARGUMENT", requirement + "不能缺项、重复或加其他字段。")
         if type(request["recipe"]) is not dict or not prepare and request["recipe"].get("mode") != kind:
             raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "配方须明确使用该道工序的同一模式。")
-        if kind == SPLIT_CONVEX_PAIR_KIND:
-            convex_line_contour_toolpath.order(request["edges"])
+        if kind in (SPLIT_CONVEX_PAIR_KIND, round_kind):
+            edges = convex_line_contour_toolpath.order(request["edges"])
+            if kind == round_kind:
+                island = request["island_id"]
+                if type(island) is not str or not 1 <= len(island) <= 128 or island in {key for key, _ in edges}:
+                    raise WorkbenchError("INVALID_ARGUMENT", "须明确提供一个不同于所有原外边的原 CIRCLE 岛 ID。")
             if not prepare and any(type(request[key]) is not str or len(request[key]) != 64
                                    or any(c not in "0123456789abcdef" for c in request[key])
                                    for key in ("region_hash", "recipe_hash")):
-                raise WorkbenchError("INVALID_ARGUMENT", "须提供经准备的原 LINE 无岛区域与配方完整摘要。")
+                raise WorkbenchError("INVALID_ARGUMENT", "须提供经准备的原 LINE 区域与配方完整摘要。")
         elif kind in (two_rectangles, pocket_l_perimeter.PAIR_MODE, pocket_mixed_islands.MODE):
             islands = request["island_ids"]
             if type(islands) is not list or len(islands) != 2:

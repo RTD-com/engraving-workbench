@@ -161,10 +161,16 @@ class EngravingTrialPairSplitConvexInput(BaseModel):
     recipe_hash: ProjectRecipeDigest
 
 
+class EngravingTrialPairRoundIslandInput(EngravingTrialPairSplitConvexInput):
+    kind: Literal["split_convex_line_round_island_pocket"]
+    island_id: DraftingId
+
+
 type EngravingTrialPairOperationInput = Annotated[
     EngravingPairOnLineInput | EngravingPairRectangleInput | EngravingPairTwoRectanglesInput | EngravingPairOrthogonalLInput
     | EngravingPairOrthogonalUInput | EngravingPairOrthogonalLPerimeterInput
-    | EngravingPairOrthogonalLPerimeterTwoRectanglesInput | EngravingTrialPairMixedIslandsInput | EngravingTrialPairSplitConvexInput,
+    | EngravingPairOrthogonalLPerimeterTwoRectanglesInput | EngravingTrialPairMixedIslandsInput | EngravingTrialPairSplitConvexInput
+    | EngravingTrialPairRoundIslandInput,
     Field(discriminator="kind"),
 ]
 
@@ -245,8 +251,14 @@ class EngravingPairSplitConvexDraft(BaseModel):
     recipe: dict[str, Any]
 
 
+class EngravingPairRoundIslandDraft(EngravingPairSplitConvexDraft):
+    kind: Literal["split_convex_line_round_island_pocket"]
+    island_id: DraftingId
+
+
 type EngravingPairDraftInput = Annotated[
-    EngravingPairOnLineDraft | EngravingPairSingleIslandDraft | EngravingPairTwoRectanglesDraft | EngravingPairSplitConvexDraft,
+    EngravingPairOnLineDraft | EngravingPairSingleIslandDraft | EngravingPairTwoRectanglesDraft | EngravingPairSplitConvexDraft
+    | EngravingPairRoundIslandDraft,
     Field(discriminator="kind"),
 ]
 
@@ -2365,7 +2377,7 @@ def make_server(workspace: Path) -> MCPServer:
         operations: Annotated[list[EngravingPairDraftInput], Field(min_length=2, max_length=2)],
         document_id: StrictStr, expected_revision: NonNegativeInt,
     ) -> dict[str, Any]:
-        """准备可粘贴的两道配方交接 JSON：须明确角色、对象、顺序及配方，不试算、保存或导出。"""
+        """准备两道离线配方交接：须明确角色、对象、顺序及配方。原线斜凸单圆岛仅供 Commands／MCP 临时试算，不保存或导出。"""
         return call("prepare_engraving_recipe_pair",
                     assignments=[row.model_dump(exclude_unset=True) for row in assignments],
                     operations=[row.model_dump(exclude_unset=True) for row in operations],
@@ -2574,7 +2586,7 @@ def make_server(workspace: Path) -> MCPServer:
         operation_index: Annotated[StrictInt, Field(ge=0, le=1)] = 0, offset: NonNegativeInt = 0,
         limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50, batch_hash: StrictStr | None = None,
     ) -> dict[str, Any]:
-        """同图并列一道沿线及一道受支持离线区域配方（包括矩形与 L 岛混合保留）；没有跨工序动作、保存或导出。"""
+        """同图并列一道沿线及一道受支持离线区域配方，包括原线斜凸与单原圆岛；没有跨工序动作、保存或导出。"""
         return call("preview_engraving_recipe_pair",
                     assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
                     operations=[row.model_dump(exclude_unset=True) for row in operations],
