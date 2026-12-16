@@ -3,7 +3,7 @@
 from dataclasses import dataclass, replace
 from fractions import Fraction as F
 import json
-from math import isfinite, isqrt
+from math import ceil, floor, isfinite, isqrt
 
 from . import relief_finishing as base
 from .cam import canonical_digest
@@ -13,9 +13,20 @@ from .height_grid import HeightGrid
 SCOPE = "offline_relief_ball_end_finishing_preview"
 BASIS = "conservative_ball_surface_gap_upper_bound"
 _CERTIFICATE = "continuous_grid_subtiles_ball_tip_roof_v1"
+_AFFINE_CERTIFICATE = "continuous_native_affine_ball_tip_roof_v1"
 _SUBDIVISIONS = 4
-_MAX_SUBTILES = 30_000  # At most four exact interpolation evaluations per subtile.
+_STANDARD_SUBTILE_BUDGET = 30_000  # At most four exact interpolation evaluations per subtile.
+_MAX_SUBTILES = _STANDARD_SUBTILE_BUDGET
+_MAX_AFFINE_SAMPLES = 16_384
 _ROOT_DENOMINATOR = 1 << 50
+
+
+class _SubtileWorkLimit(WorkbenchError):
+    """Only the legacy roof subdivision budget, not general path/geometry limits."""
+
+
+class _AffineUnproven(Exception):
+    """The native box cannot use the affine fallback; keep the original refusal."""
 
 
 def _sqrt_upper(value: F) -> F:
@@ -70,7 +81,7 @@ class _BallSurface:
         iy = s._interior_indices(low_y, high_y, s.y, s.dy)
         self.subtiles += (len(ix)+1) * (len(iy)+1) * _SUBDIVISIONS**2
         if self.subtiles > _MAX_SUBTILES:
-            raise WorkbenchError("TOOLPATH_LIMIT", "连续球刀包络超出子矩形核对预算，请缩小加工域。")
+            raise _SubtileWorkLimit("TOOLPATH_LIMIT", "连续球刀包络超出子矩形核对预算，请缩小加工域。")
         xs = self._axis(low_x, high_x, s.x, s.dx, ix)
         ys = self._axis(low_y, high_y, s.y, s.dy, iy)
         xd = [(a, b, _apart(a, b, x0, x1)**2) for a, b in zip(xs, xs[1:])]
@@ -99,6 +110,71 @@ class _BallSurface:
         return _Roof(minimum, maximum, tip)
 
 
+def _ratio(value):
+    return {"numerator": str(value.numerator), "denominator": str(value.denominator)}
+
+
+@dataclass(frozen=True, slots=True)
+class _AffineEvidence:
+    indices: tuple[int, int, int, int]
+    native_bounds: tuple[F, F, F, F]
+    anchor: tuple[F, F, F]
+    gradients: tuple[F, F]
+
+    def height(self, x, y):
+        ax, ay, z = self.anchor
+        gx, gy = self.gradients
+        return z+gx*(x-ax)+gy*(y-ay)
+
+    def report(self):
+        ix, iy, last_x, last_y = self.indices
+        return {"trigger": "ordinary_legacy_subtile_work_limit",
+                "native_node_bounds_inclusive": list(self.indices),
+                "node_count": (last_x-ix+1)*(last_y-iy+1),
+                "plane_anchor_drawing_x_y_and_work_z_exact": list(map(_ratio, self.anchor)),
+                "work_z_gradients_by_drawing_x_y_exact": list(map(_ratio, self.gradients))}
+
+
+def _certify_native_affine(surface, domain):
+    lo_x, lo_y, hi_x, hi_y = domain
+    # A clipped interpolation cell uses its four *native* corners. Include
+    # all such nodes, even when the requested rectangle cuts through a cell.
+    ix = floor((lo_x-surface.x)/surface.dx)
+    iy = floor((lo_y-surface.y)/surface.dy)
+    last_x = ceil((hi_x-surface.x)/surface.dx)
+    last_y = ceil((hi_y-surface.y)/surface.dy)
+    count = (last_x-ix+1)*(last_y-iy+1)
+    if (not (0 <= ix < last_x < surface.grid.nx and 0 <= iy < last_y < surface.grid.ny)
+            or count > _MAX_AFFINE_SAMPLES):
+        raise _AffineUnproven
+    value = surface._samples(ix, iy)
+    delta_x = surface._samples(ix+1, iy)-value
+    delta_y = surface._samples(ix, iy+1)-value
+    for j in range(iy, last_y+1):
+        row_origin = value+delta_y*(j-iy)
+        for i in range(ix, last_x+1):
+            if surface._samples(i, j) != row_origin+delta_x*(i-ix):
+                raise _AffineUnproven
+    x0, y0 = surface.x+ix*surface.dx, surface.y+iy*surface.dy
+    x1, y1 = surface.x+last_x*surface.dx, surface.y+last_y*surface.dy
+    return _AffineEvidence((ix, iy, last_x, last_y), (x0, y0, x1, y1), (x0, y0, value),
+                           (delta_x/surface.dx, delta_y/surface.dy))
+
+
+def _affine_roof(centres, evidence, bottom, radius, lift_upper):
+    x0, y0, x1, y1 = centres
+    lo_x, lo_y, hi_x, hi_y = x0-radius, y0-radius, x1+radius, y1+radius
+    a, b, c, d = evidence.native_bounds
+    if not (a <= lo_x < hi_x <= c and b <= lo_y < hi_y <= d):
+        raise WorkbenchError("RELIEF_FINISHING_BOUNDS", "球刀整段扫掠超出已核原生仿射网格范围。")
+    values = tuple(evidence.height(x, y) for x in (lo_x, hi_x) for y in (lo_y, hi_y))
+    lo, hi = min(values), max(values)
+    if lo < bottom or hi > 0:
+        raise WorkbenchError("RELIEF_FINISHING_Z_RANGE", "球刀扫掠包络内的原高程超出了声明的料顶或料底。")
+    centre_height = max(evidence.height(x, y) for x in (x0, x1) for y in (y0, y1))
+    return _Roof(lo, hi, max(bottom, centre_height+lift_upper))
+
+
 def _swept_box(left, right, yy, r, domain):
     centre = (left[0], yy[0], right[1], yy[1])
     x0, y0, x1, y1 = centre
@@ -113,6 +189,7 @@ class BallPreview:
     path: base.ReliefSnapshot
     tip_floors: tuple[float | None, ...]
     subtile_count: int
+    affine_evidence: _AffineEvidence | None = None
 
     @property
     def steps(self):
@@ -138,6 +215,9 @@ class BallPreview:
             coverage_verified=False, physical_verified=False, machine_ready=False,
             supports_save=False, supports_export=False, can_write_eng=False, writes_files=False,
         )
+        if self.affine_evidence is not None:
+            result["certificate"] = _AFFINE_CERTIFICATE
+            result["affine_evidence"] = self.affine_evidence.report()
         for result_step in result["steps"]:
             result_step["nominal_ball_gap_upper_mm"] = result_step.pop("residual_upper_mm")
             result_step["ball_tip_floor_mm"] = self.tip_floors[result_step["index"]]
@@ -145,17 +225,21 @@ class BallPreview:
 
 
 
-def _identity(document_id, revision, grid, boundary, params, steps, floors, subtiles):
-    return canonical_digest({
-        "certificate": _CERTIFICATE, "subtiles": subtiles, "tip_floors": floors,
-        "base": base.plan_identity(document_id, revision, grid, SCOPE, boundary, params, steps),
-    })
+def _identity(document_id, revision, grid, boundary, params, steps, floors, subtiles, affine=None):
+    inputs = {"certificate": _CERTIFICATE, "subtiles": subtiles, "tip_floors": floors,
+              "base": base.plan_identity(document_id, revision, grid, SCOPE, boundary, params, steps)}
+    if affine is not None:
+        inputs.update(certificate=_AFFINE_CERTIFICATE, affine_evidence=affine.report())
+    return canonical_digest(inputs)
 
 
 def require_current(snapshot, grid, spec, document_id, revision):
     """Check a view's actual frozen sources and steps without solving again."""
     params = base.parameters(spec, _tool_kind="ball_end")
-    if not isinstance(snapshot, BallPreview) or not isinstance(snapshot.path, base.ReliefSnapshot):
+    if (not isinstance(snapshot, BallPreview) or not isinstance(snapshot.path, base.ReliefSnapshot)
+            or snapshot.affine_evidence is not None):
+        # The existing desktop and S20 readers must not consume a new
+        # standalone-only proof or reinterpret any saved declaration.
         raise WorkbenchError("PREVIEW_MISMATCH", "球刀结果不是本次专用快照。")
     path = snapshot.path
     boundary = "ball-" + base.boundary_identity(params)
@@ -171,6 +255,26 @@ def require_current(snapshot, grid, spec, document_id, revision):
 
 
 def build(grid: HeightGrid, spec: dict, document_id: str, revision: int) -> BallPreview:
+    """Legacy-identity solver for shared S20 and desktop behavior."""
+    return _build(grid, spec, document_id, revision)
+
+
+def build_standalone(grid: HeightGrid, spec: dict, document_id: str, revision: int) -> BallPreview:
+    """Only extend a workload that exceeded the ordinary legacy subtile budget."""
+    try:
+        return build(grid, spec, document_id, revision)
+    except _SubtileWorkLimit as limit:
+        # A deliberately lowered legacy cap remains a hard cap for the old
+        # small workload; it must not activate the optimization.
+        if _MAX_SUBTILES < _STANDARD_SUBTILE_BUDGET:
+            raise
+        try:
+            return _build(grid, spec, document_id, revision, use_affine=True)
+        except _AffineUnproven:
+            raise limit from None
+
+
+def _build(grid, spec, document_id, revision, *, use_affine=False):
     params = base.parameters(spec, _tool_kind="ball_end")
     frame = params["frame"]
     ox, oy = frame["origin_drawing_xy_mm"]
@@ -184,7 +288,8 @@ def build(grid: HeightGrid, spec: dict, document_id: str, revision: int) -> Ball
     bottom = -thickness
     setup = _BallSurface(grid, F(frame["design_height_at_stock_top_mm"]), thickness, radius)
     shape = setup.surface
-    for bounds in (exact, shown, tuple(v+shift for v, shift in zip(returned, shifts, strict=True))):
+    drawing_boxes = (exact, shown, tuple(v+shift for v, shift in zip(returned, shifts, strict=True)))
+    for bounds in drawing_boxes:
         a, b, c, d = bounds
         if any(abs(v) > base._LIMIT_MM for v in bounds) or not base._positive_bounds(bounds):
             raise WorkbenchError("RELIEF_FINISHING_PRECISION", "球刀加工域在图纸或回映坐标中不可表示。")
@@ -203,6 +308,16 @@ def build(grid: HeightGrid, spec: dict, document_id: str, revision: int) -> Ball
     base._projected_spacing(xx, dx, label="球刀")
     base._projected_spacing(yy, dy, label="球刀")
 
+    affine = None
+    if use_affine:
+        native_box = (min(box[0] for box in drawing_boxes), min(box[1] for box in drawing_boxes),
+                      max(box[2] for box in drawing_boxes), max(box[3] for box in drawing_boxes))
+        affine = _certify_native_affine(shape, native_box)
+        gx, gy = affine.gradients
+        # For a plane, maximize g·p - (R - sqrt(R²-|p|²)) over the
+        # closed radius-R disk: R*(sqrt(1+|g|²)-1). Round the root out.
+        lift_upper = radius*(_sqrt_upper(1+gx*gx+gy*gy)-1)
+
     safe = params["safety_z_mm"]
     steps, floors, cursor = [], [], None
     for row_index, (y, band) in enumerate(zip(ys, yy, strict=True)):
@@ -212,7 +327,7 @@ def build(grid: HeightGrid, spec: dict, document_id: str, revision: int) -> Ball
             _swept_box(x_left[0], x_right[0], band[0], radius, returned)
             draw = _swept_box(x_left[1], x_right[1], band[1], radius, exact)
             _swept_box(x_left[1], x_right[1], band[1], radius, shown)
-            roofs.append(setup.roof(draw))
+            roofs.append(setup.roof(draw) if affine is None else _affine_roof(draw, affine, bottom, radius, lift_upper))
         start = len(steps)
         # Reuse the exact existing construction of common adjacent vertices
         # and virtual connections. The provisional flat residual is replaced.
@@ -235,10 +350,10 @@ def build(grid: HeightGrid, spec: dict, document_id: str, revision: int) -> Ball
     _validate_steps(steps, floors, bottom, safe)
     cuts = [step for step in steps if step.motion == "cut"]
     boundary = "ball-" + base.boundary_identity(params)
-    digest = _identity(document_id, revision, grid, boundary, params, steps, floors, setup.subtiles)
+    digest = _identity(document_id, revision, grid, boundary, params, steps, floors, setup.subtiles, affine)
     path = base.ReliefSnapshot(document_id, revision, grid.id, boundary, json.dumps(params, allow_nan=False),
                                digest, tuple(steps), len(cuts), max(step.residual_upper_mm for step in cuts), SCOPE)
-    return BallPreview(path, tuple(floors), setup.subtiles)
+    return BallPreview(path, tuple(floors), setup.subtiles, affine)
 
 
 def _validate_steps(steps, floors, bottom, safe):

@@ -647,17 +647,21 @@ class Commands:
             if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
                 raise WorkbenchError("STALE_DOCUMENT", "球刀精加工试算期间原工程或网格已变化。")
 
-        page = self._page_relief_finishing(self._relief_finishing_ball_snapshot, grid_id, spec,
-                                           document_id, expected_revision, offset, limit, plan_hash)
+        def solve(grid_id, spec, document_id, expected_revision):
+            return self._relief_finishing_ball_snapshot(grid_id, spec, document_id, expected_revision,
+                                                        _standalone=True)
+
+        page = self._page_relief_finishing(solve, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash)
         require_current()
         return page
 
-    def _relief_finishing_ball_snapshot(self, grid_id, spec, document_id, expected_revision):
-        """The single verified preview, for both the public tool and the desktop form."""
+    def _relief_finishing_ball_snapshot(self, grid_id, spec, document_id, expected_revision, *, _standalone=False):
+        """Share the verified solver; only the standalone tool can recover an ordinary subtile-limit case."""
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         grid = self._height_grid(doc, grid_id)
-        snapshot = relief_ball_finishing.build(grid, spec, document_id, expected_revision)
+        solve = relief_ball_finishing.build_standalone if _standalone else relief_ball_finishing.build
+        snapshot = solve(grid, spec, document_id, expected_revision)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "球刀精加工试算期间原工程或网格已变化。")
         return snapshot
