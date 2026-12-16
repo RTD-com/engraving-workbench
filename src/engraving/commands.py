@@ -16,7 +16,7 @@ from uuid import uuid4
 from ezdxf.lldxf.validator import is_valid_layer_name
 
 from .document import (
-    CONTOUR_ROLES, MAX_PROJECT_METADATA_ROWS, CamOperation, Document, Drawing, DrawingGroup, Entity, KeepoutReliefOperation, LReliefOperation, Layer, ReliefOperation, SavedMixedRecipePairPlan, SavedSplitConvexRecipePairPlan, TwoToolReliefOperation, WorkbenchError,
+    CONTOUR_ROLES, MAX_PROJECT_METADATA_ROWS, CamOperation, Document, Drawing, DrawingGroup, Entity, KeepoutReliefOperation, LReliefOperation, Layer, ReliefOperation, RoughBallReliefOperation, SavedMixedRecipePairPlan, SavedSplitConvexRecipePairPlan, TwoToolReliefOperation, WorkbenchError,
 )
 from .geometry import (
     Arc, Circle, Geometry, Line, Polyline, Vertex, bounds_of, combined_bounds, geometry_dict, geometry_from_dict,
@@ -88,6 +88,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "cam_refresh_relief_process_rectangular_keepout_preview", "cam_refresh_relief_process_rectangular_keepout_commit",
     "cam_commit_relief_process_two_tools", "cam_read_relief_process_two_tools",
     "cam_refresh_relief_process_two_tools_preview", "cam_refresh_relief_process_two_tools_commit",
+    "cam_commit_relief_process_rough_ball_finish", "cam_read_relief_process_rough_ball_finish",
+    "cam_refresh_relief_process_rough_ball_finish_preview", "cam_refresh_relief_process_rough_ball_finish_commit",
     "inspect_eng_write_preflight", "read_eng_write_preflight_steps", "inspect_engraving_recipe_pair_eng_requirements",
     "inspect_relief_playback", "read_relief_playback_frame", "inspect_planar_playback", "read_planar_playback_frame",
     "inspect_relief_playback_explicit_points", "read_relief_playback_explicit_points_frame",
@@ -957,8 +959,21 @@ class Commands:
         return self._confirm_two_tool_relief_recipe(grid_id, spec, document_id, expected_revision, plan_hash,
                                                     request_id)
 
+    def cam_commit_relief_process_rough_ball_finish(
+            self, grid_id: str, spec: dict, document_id: str, expected_revision: int, plan_hash: str,
+            request_id: str) -> dict:
+        """Confirm one complete S20 flat rough / ball finish declaration in project memory."""
+        return self._confirm_rough_ball_relief_recipe(grid_id, spec, document_id, expected_revision,
+                                                      plan_hash, request_id)
+
+    def _confirm_rough_ball_relief_recipe(self, grid_id, spec, document_id, expected_revision, plan_hash,
+                                          request_id, *, still_current=None):
+        return self._confirm_two_tool_relief_recipe(grid_id, spec, document_id, expected_revision, plan_hash,
+                                                    request_id, still_current=still_current,
+                                                    expected_type=RoughBallReliefOperation)
+
     def _confirm_two_tool_relief_recipe(self, grid_id, spec, document_id, expected_revision, plan_hash,
-                                        request_id, *, still_current=None):
+                                        request_id, *, still_current=None, expected_type=TwoToolReliefOperation):
         doc = self._check(document_id)
         if (type(request_id) is not str or not 1 <= len(request_id) <= 128 or not request_id.strip()
                 or type(expected_revision) is not int or expected_revision < 0):
@@ -968,12 +983,20 @@ class Commands:
             relief_job.require_grid_id(grid_id)
         except ValueError as error:
             raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
-        settings = relief_job.two_tool_settings_json(spec)
+        if expected_type is RoughBallReliefOperation:
+            encode, dependency, solve = (relief_job.rough_ball_settings_json, relief_job.rough_ball_dependency_hash,
+                                         self._solve_bound_rough_ball_relief)
+        elif expected_type is TwoToolReliefOperation:
+            encode, dependency, solve = (relief_job.two_tool_settings_json, relief_job.two_tool_dependency_hash,
+                                         self._solve_bound_two_tool_relief)
+        else:
+            raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "这不是已声明的双相离线复核类型。")
+        settings = encode(spec)
         normalized = json.loads(settings)
-        config = relief_job.two_tool_dependency_hash(grid_id, normalized)
+        config = dependency(grid_id, normalized)
         for row in doc.drawing.cam_operations:
             if row.request_id == request_id:
-                if type(row) is not TwoToolReliefOperation or row.plan_hash != plan_hash or row.request_hash != config:
+                if type(row) is not expected_type or row.plan_hash != plan_hash or row.request_hash != config:
                     raise WorkbenchError("REQUEST_CONFLICT", "请求 ID 已绑定其他预览。")
                 return {"operation_id": row.id, "revision": doc.revision, "replayed": True}
         self._write_guard(document_id, expected_revision)
@@ -981,10 +1004,10 @@ class Commands:
         if len(drawing.cam_operations) >= MAX_SAVED_CAM_OPERATIONS:
             raise WorkbenchError("TOO_COMPLEX", "单工程最多保存 100 个预览工序。")
         grid = self._height_grid(doc, grid_id)
-        candidate = self._solve_bound_two_tool_relief(doc, grid, normalized, expected_revision)
+        candidate = solve(doc, grid, normalized, expected_revision)
         if candidate.plan_hash != plan_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "双刀复核组已变化，请从当前完整预览单独确认。")
-        operation = TwoToolReliefOperation(uuid4().hex, request_id, plan_hash, relief_job.source_hash(grid),
+        operation = expected_type(uuid4().hex, request_id, plan_hash, relief_job.source_hash(grid),
                                           grid_id, settings, config, config)
         if ((still_current is not None and not still_current())
                 or self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing):
@@ -999,6 +1022,14 @@ class Commands:
         relief_two_tools.require_native_binding(snapshot, grid, spec, doc.id, expected_revision)
         if self._write_guard(doc.id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "双刀复核期间原工程已变化。")
+        return snapshot
+
+    def _solve_bound_rough_ball_relief(self, doc, grid, spec, expected_revision):
+        drawing = doc.drawing
+        snapshot = self._relief_rough_ball_snapshot(grid.id, spec, doc.id, expected_revision)
+        relief_rough_ball.require_current(snapshot, grid, spec, doc.id, expected_revision)
+        if self._write_guard(doc.id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "平底粗与球刀精复核期间原工程已变化。")
         return snapshot
 
     def _confirm_keepout_relief_recipe(self, grid_id, spec, keepout_work_mm, document_id, expected_revision,
@@ -1129,6 +1160,10 @@ class Commands:
             expected = relief_job.keepout_dependency_hash(operation.grid_id, parameters, operation.keepout_work_mm)
             current = operation.dependency_hash == operation.request_hash == expected
             bounds = {"keepout_work_mm": list(operation.keepout_work_mm)}
+        elif isinstance(operation, RoughBallReliefOperation):
+            expected = relief_job.rough_ball_dependency_hash(operation.grid_id, parameters)
+            current = operation.dependency_hash == operation.request_hash == expected
+            bounds = {"review_only": True, "machine_ready": False}
         elif isinstance(operation, TwoToolReliefOperation):
             expected = relief_job.two_tool_dependency_hash(operation.grid_id, parameters)
             current = operation.dependency_hash == operation.request_hash == expected
@@ -1198,6 +1233,29 @@ class Commands:
             raise WorkbenchError("STALE_DOCUMENT", "已存双刀复核分页期间原工程已变化。")
         return page
 
+    def _read_saved_rough_ball_relief(self, operation_id, document_id, expected_revision):
+        doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=RoughBallReliefOperation)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "平底粗与球刀精复核项已过期；重算完整两相并明确确认后才能读取。")
+        result = self._solve_bound_rough_ball_relief(doc, grid, info["parameters"], expected_revision)
+        digest = relief_job.saved_plan_identity(operation, result.plan_hash, relief_job.ROUGH_BALL_SAVED_SCOPE)
+        return relief_job.SavedRoughBallReliefSnapshot(result, operation.id, digest)
+
+    def cam_read_relief_process_rough_ball_finish(
+            self, operation_id: str, phase: str, document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._check_two_tool_page(phase, offset, limit, plan_hash)
+        saved = self._read_saved_rough_ball_relief(operation_id, document_id, expected_revision)
+        if plan_hash is not None and plan_hash != saved.plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "已存平底粗与球刀精项目或完整组已变化，请重新读首屏。")
+        page = saved.page(phase, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "已存平底粗与球刀精复核分页期间原工程已变化。")
+        return page
+
     @staticmethod
     def _two_tool_offset(snapshot, phase, offset):
         if offset > len(snapshot.phases[relief_two_tools.PHASES.index(phase)].snapshot.steps):
@@ -1227,7 +1285,7 @@ class Commands:
     def _read_saved_relief_snapshot(self, operation_id: str, document_id: str,
                                    expected_revision: int, *, expected_type=ReliefOperation) -> relief_job.SavedReliefSnapshot:
         """Desktop and MCP share the exact saved-ID guard and page digest."""
-        if expected_type is TwoToolReliefOperation:
+        if expected_type in (TwoToolReliefOperation, RoughBallReliefOperation):
             raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "双刀离线复核不是单个浮雕路径。")
         doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
                                                                 expected_type=expected_type)
@@ -1248,7 +1306,7 @@ class Commands:
         return relief_job.SavedReliefSnapshot(snapshot, operation.id, digest, scope)
 
     def _refresh_saved_relief(self, operation_id, spec, document_id, expected_revision, *, expected_type=ReliefOperation):
-        if expected_type is TwoToolReliefOperation:
+        if expected_type in (TwoToolReliefOperation, RoughBallReliefOperation):
             raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "双刀离线复核须独立重算两道。")
         doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
                                                                 expected_type=expected_type)
@@ -1377,6 +1435,50 @@ class Commands:
                 or self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing):
             raise WorkbenchError("STALE_DOCUMENT", "双刀重算确认期间工程或窗口已变化。")
         return self._apply_relief_refresh(doc, operation, updated, digest, refresh_hash)
+
+    def _refresh_saved_rough_ball_relief(self, operation_id, document_id, expected_revision):
+        doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=RoughBallReliefOperation)
+        if info["dependency_status"] != "current":
+            raise WorkbenchError("OPERATION_DEPENDENCIES_CHANGED", "只按原平底粗与球刀精声明重算，不采纳已变声明。")
+        snapshot = self._solve_bound_rough_ball_relief(doc, grid, info["parameters"], expected_revision)
+        updated = replace(operation, source_hash=relief_job.source_hash(grid))
+        digest = relief_job.refresh_identity(operation, updated, doc.id, expected_revision, snapshot.plan_hash,
+                                             relief_job.ROUGH_BALL_REFRESH_SCOPE)
+        return operation, updated, info, relief_job.SavedRoughBallReliefSnapshot(
+            snapshot, operation.id, digest, relief_job.ROUGH_BALL_REFRESH_SCOPE)
+
+    def cam_refresh_relief_process_rough_ball_finish_preview(
+            self, operation_id: str, phase: str, document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, refresh_hash: str | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._check_two_tool_page(phase, offset, limit, refresh_hash)
+        operation, updated, info, saved = self._refresh_saved_rough_ball_relief(operation_id, document_id,
+                                                                              expected_revision)
+        if refresh_hash is not None and refresh_hash != saved.plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原项目、网格或候选组已变化，请重新核对完整两相。")
+        page = saved.page(phase, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "平底粗与球刀精重算分页期间原工程已变化。")
+        return {**info, "document_id": doc.id, "revision": doc.revision, "refresh_hash": saved.plan_hash,
+                "would_change": updated != operation, "preview": page}
+
+    def cam_refresh_relief_process_rough_ball_finish_commit(
+            self, operation_id: str, *, document_id: str, expected_revision: int, refresh_hash: str) -> dict:
+        return self._confirm_rough_ball_relief_refresh(operation_id, document_id, expected_revision, refresh_hash)
+
+    def _confirm_rough_ball_relief_refresh(self, operation_id, document_id, expected_revision, refresh_hash, *,
+                                          still_current=None):
+        self._require_relief_hash(refresh_hash)
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        operation, updated, _, saved = self._refresh_saved_rough_ball_relief(operation_id, document_id,
+                                                                            expected_revision)
+        if ((still_current is not None and not still_current())
+                or self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing):
+            raise WorkbenchError("STALE_DOCUMENT", "平底粗与球刀精确认期间原工程或窗口已变化。")
+        return self._apply_relief_refresh(doc, operation, updated, saved.plan_hash, refresh_hash)
 
     def _apply_relief_refresh(self, doc, operation, updated, digest, refresh_hash):
         if digest != refresh_hash:
@@ -6738,7 +6840,7 @@ class Commands:
                         raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "已存 L 形浮雕仅供专用离线复核，不用于 ENG 核对。")
                     elif isinstance(op, KeepoutReliefOperation):
                         raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "已存矩形保留框仅供专用离线复核，不用于 ENG 核对。")
-                    elif isinstance(op, TwoToolReliefOperation):
+                    elif isinstance(op, (TwoToolReliefOperation, RoughBallReliefOperation)):
                         raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "双刀条目仅供离线复核，不是设备路径来源。")
                     elif isinstance(op, ReliefOperation):
                         saved = self._read_saved_relief_snapshot(op.id, document_id, expected_revision)
@@ -6779,7 +6881,7 @@ class Commands:
                         *, workspace: Path) -> eng_reference_compare.Snapshot:
         doc = self._write_guard(document_id, expected_revision)
         configuration = eng_reference_compare.parameters(spec)
-        if any(isinstance(row, TwoToolReliefOperation) and row.id in configuration.operation_ids
+        if any(isinstance(row, (TwoToolReliefOperation, RoughBallReliefOperation)) and row.id in configuration.operation_ids
                for row in doc.drawing.cam_operations):
             raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "双刀离线复核项不是原设备对照的路径来源。")
         reference = eng_reference_compare.read_reference(workspace, path)

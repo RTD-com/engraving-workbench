@@ -5,19 +5,22 @@ from hashlib import sha256
 import json
 import re
 
-from . import cam, relief_finishing, relief_keepout, relief_process, relief_two_tools
-from .document import KeepoutReliefOperation, LReliefOperation, PROJECT_UNITS, TwoToolReliefOperation
+from . import cam, relief_finishing, relief_keepout, relief_process, relief_rough_ball, relief_two_tools
+from .document import KeepoutReliefOperation, LReliefOperation, PROJECT_UNITS, RoughBallReliefOperation, TwoToolReliefOperation
 from .height_grid import HeightGrid
 
 KIND = "relief_process"
 L_KIND = "relief_process_l_boundary"
 KEEP_OUT_KIND = "relief_process_rectangular_keepout"
 TWO_TOOL_KIND = "relief_process_two_tools"
+ROUGH_BALL_KIND = "relief_process_rough_ball_finish"
 PLANAR = "planar"
 SAVED_SCOPE = "offline_saved_relief_process_preview"
 L_SAVED_SCOPE = "offline_saved_relief_l_boundary_process_preview"
 KEEP_OUT_SAVED_SCOPE = "offline_saved_relief_rectangular_keepout_process_preview"
 TWO_TOOL_SAVED_SCOPE = "offline_saved_relief_two_tool_review"
+ROUGH_BALL_SAVED_SCOPE = "offline_saved_relief_flat_rough_ball_finish_review"
+ROUGH_BALL_REFRESH_SCOPE = "offline_saved_relief_flat_rough_ball_finish_refresh_review"
 REFRESH_SCOPE = "offline_saved_relief_refresh"
 L_REFRESH_SCOPE = "offline_saved_relief_l_boundary_refresh"
 KEEP_OUT_REFRESH_SCOPE = "offline_saved_relief_rectangular_keepout_refresh"
@@ -55,6 +58,20 @@ class SavedTwoToolReliefSnapshot:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class SavedRoughBallReliefSnapshot:
+    preview: relief_rough_ball.RoughBallReview
+    operation_id: str
+    plan_hash: str
+    scope: str = ROUGH_BALL_SAVED_SCOPE
+
+    def page(self, phase, offset, limit):
+        page = self.preview.page(phase, offset, limit)
+        self.preview.require_page(page, phase, offset, limit)
+        return page | {"scope": self.scope, "operation_id": self.operation_id, "review_only": True,
+                       "preview_plan_hash": self.preview.plan_hash, "plan_hash": self.plan_hash}
+
+
 def two_tool_refresh_page(preview, operation_id, refresh_hash, phase, offset, limit):
     return preview.page(phase, offset, limit) | {
         "scope": TWO_TOOL_REFRESH_SCOPE, "operation_id": operation_id, "review_only": True,
@@ -86,6 +103,16 @@ def two_tool_settings_json(spec) -> str:
     return json.dumps(normalized_two_tool_settings(spec), sort_keys=True, allow_nan=False)
 
 
+def normalized_rough_ball_settings(spec) -> dict:
+    stock, material, phases = relief_rough_ball.parameters(spec)
+    return {"stock_id": stock, "material_id": material,
+            "phases": [{"setup": setup, "stage": stage.report()} for setup, stage in phases]}
+
+
+def rough_ball_settings_json(spec) -> str:
+    return json.dumps(normalized_rough_ball_settings(spec), sort_keys=True, allow_nan=False)
+
+
 def normalize_l_corner(settings, corner) -> tuple[float, float, float, float]:
     return tuple(relief_finishing.corner_parameters(settings["setup"], corner))
 
@@ -95,6 +122,8 @@ def normalize_keepout(settings, bounds) -> tuple[float, float, float, float]:
 
 
 def kind_of(operation):
+    if isinstance(operation, RoughBallReliefOperation):
+        return ROUGH_BALL_KIND
     if isinstance(operation, TwoToolReliefOperation):
         return TWO_TOOL_KIND
     if isinstance(operation, KeepoutReliefOperation):
@@ -128,6 +157,10 @@ def keepout_dependency_hash(grid_id: str, settings: dict, bounds: tuple[float, f
 
 def two_tool_dependency_hash(grid_id: str, settings: dict) -> str:
     return cam.canonical_digest({"schema": 1, "kind": TWO_TOOL_KIND, "grid_id": grid_id, "parameters": settings})
+
+
+def rough_ball_dependency_hash(grid_id: str, settings: dict) -> str:
+    return cam.canonical_digest({"schema": 1, "kind": ROUGH_BALL_KIND, "grid_id": grid_id, "parameters": settings})
 
 
 def saved_plan_identity(operation, preview_plan_hash: str, scope: str) -> str:

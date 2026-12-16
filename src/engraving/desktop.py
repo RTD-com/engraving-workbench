@@ -60,6 +60,7 @@ from .relief_finishing_panel import MENU_TITLE as RELIEF_FINISHING_TITLE, open_r
 from .relief_job import KEEP_OUT_KIND as KEEP_OUT_RELIEF_OPERATION_KIND
 from .relief_job import KIND as RELIEF_OPERATION_KIND
 from .relief_job import L_KIND as L_RELIEF_OPERATION_KIND
+from .relief_job import ROUGH_BALL_KIND as ROUGH_BALL_RELIEF_OPERATION_KIND
 from .relief_job import TWO_TOOL_KIND as TWO_TOOL_RELIEF_OPERATION_KIND
 from .relief_panel import open_relief_batch, open_relief_crop, open_relief_preview
 from .relief_playback_panel import (MENU_TITLE as RELIEF_PLAYBACK_TITLE, PLANAR_MENU_TITLE as PLANAR_PLAYBACK_TITLE,
@@ -1484,7 +1485,8 @@ class WorkbenchWindow(QMainWindow):
         choices = {f"{i}. {row['operation_id'][:8]} · {operation_status_text(row)}"
                    + (f" · {operation_mode_text(row)}" if row["kind"] in (L_RELIEF_OPERATION_KIND,
                                                                          KEEP_OUT_RELIEF_OPERATION_KIND,
-                                                                         TWO_TOOL_RELIEF_OPERATION_KIND) else ""):
+                                                                         TWO_TOOL_RELIEF_OPERATION_KIND,
+                                                                         ROUGH_BALL_RELIEF_OPERATION_KIND) else ""):
                    row["operation_id"] for i, row in enumerate(entries, 1)}
         chosen, accepted = QInputDialog.getItem(self, "保存的加工工序", "选择工序", list(choices), editable=False)
         if not accepted or chosen not in choices or serial != self._command_serial or self.commands.guard() != guard:
@@ -1503,6 +1505,9 @@ class WorkbenchWindow(QMainWindow):
         if row["kind"] == KEEP_OUT_RELIEF_OPERATION_KIND:
             if self.commands.document is doc and self._context_stamp() == chooser_context:
                 open_saved_keepout_relief_process(self, row, guard)
+            return
+        if row["kind"] == ROUGH_BALL_RELIEF_OPERATION_KIND:
+            self.status.setText("此项仅存平底粗与球刀精离线声明；当前可通过专用 MCP 核对两相。")
             return
         if row["kind"] == TWO_TOOL_RELIEF_OPERATION_KIND:
             if self.commands.document is doc and self._context_stamp() == chooser_context:

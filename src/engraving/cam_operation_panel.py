@@ -4,13 +4,15 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialogButtonBox, QLabel, QListWidget, QListWidgetItem
 
 from .document import WorkbenchError
-from .relief_job import KEEP_OUT_KIND, KIND, L_KIND, TWO_TOOL_KIND
+from .relief_job import KEEP_OUT_KIND, KIND, L_KIND, ROUGH_BALL_KIND, TWO_TOOL_KIND
 
 MENU_TITLE = "启用或停用工序…"
 DIALOG_TITLE = "启用或停用工序"
 
 
 def operation_mode_text(row):
+    if row["kind"] == ROUGH_BALL_KIND:
+        return "平底粗与球刀精离线复核"
     if row["kind"] == TWO_TOOL_KIND:
         return "浮雕双刀离线复核"
     if row["kind"] == L_KIND:

@@ -20,7 +20,7 @@ from ezdxf.lldxf.const import DXFError, POLYLINE_CLOSED, POLYLINE_GENERATE_LINET
 from .document import (
     MAX_PROJECT_METADATA_ROWS, PROJECT_UNITS, CamOperation, Drawing, DrawingGroup, DrawingSource,
     Entity, KeepoutReliefOperation, LReliefOperation, Layer, ReliefOperation, SavedMixedRecipePairPlan,
-    TwoToolReliefOperation, WorkbenchError, validate_project_metadata,
+    RoughBallReliefOperation, TwoToolReliefOperation, WorkbenchError, validate_project_metadata,
 )
 from . import capsule_contour_plan, convex_line_contour_plan, engraving_recipe_pair_preset, mixed_recipe_pair_plan, split_convex_recipe_pair_plan
 from .height_grid import read_grid_rows
@@ -595,7 +595,7 @@ def read_project(path: Path) -> Drawing:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
-        if type(version) is not int or not 1 <= version <= 19 or data["units"] != PROJECT_UNITS:
+        if type(version) is not int or not 1 <= version <= 20 or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
         if version < 3 and "cam_operations" in data:
             raise ValueError("保存的加工工序需要工程格式 v3。")
@@ -619,13 +619,13 @@ def read_project(path: Path) -> Drawing:
             has_draft = version == 11 or version >= 12 and "recipe_pair_draft" in data
             fields = (_RECIPE_PAIR_DRAFT_FIELDS if has_draft else _ROLE_FIELDS if version >= 7
                       else _HEIGHT_FIELDS if version == 6 else _METADATA_FIELDS)
-            if version in (13, 15) or version in (14, 16, 17, 18, 19) and "recipe_pair_plan" in data:
+            if version in (13, 15) or version in (14, 16, 17, 18, 19, 20) and "recipe_pair_plan" in data:
                 fields = fields | {"recipe_pair_plan"}
-            if version == 14 or (version in (15, 16, 17, 18, 19) and "capsule_contour_plan" in data):
+            if version == 14 or (version in (15, 16, 17, 18, 19, 20) and "capsule_contour_plan" in data):
                 fields = fields | {"capsule_contour_plan"}
-            if version == 18 or (version == 19 and "convex_line_contour_plan" in data):
+            if version == 18 or (version >= 19 and "convex_line_contour_plan" in data):
                 fields = fields | {"convex_line_contour_plan"}
-            if version == 19:
+            if version == 19 or (version == 20 and "split_convex_recipe_pair_plan" in data):
                 fields = fields | {"split_convex_recipe_pair_plan"}
             _require_fields(data, fields)
             if type(data["layers"]) is not list or type(data["entities"]) is not list:
@@ -692,10 +692,14 @@ def read_project(path: Path) -> Drawing:
                 enabled = row["enabled"] if version >= 9 else True
                 dependency = row["dependency_hash"] if version >= 9 else None
                 _validate_cam_state(enabled, dependency)
-                if kind in (relief_job.KIND, relief_job.L_KIND, relief_job.KEEP_OUT_KIND, relief_job.TWO_TOOL_KIND):
+                if kind in (relief_job.KIND, relief_job.L_KIND, relief_job.KEEP_OUT_KIND, relief_job.TWO_TOOL_KIND,
+                            relief_job.ROUGH_BALL_KIND):
                     is_l = kind == relief_job.L_KIND
                     is_keepout = kind == relief_job.KEEP_OUT_KIND
                     is_two_tool = kind == relief_job.TWO_TOOL_KIND
+                    is_rough_ball = kind == relief_job.ROUGH_BALL_KIND
+                    if is_rough_ball and (version < 20 or not request.strip()):
+                        raise ValueError("平底粗与球刀精离线复核需要工程格式 v20 和有效创建请求。")
                     if is_l and version < 12:
                         raise ValueError("L 形浮雕工序需要工程格式 v12。")
                     if is_keepout and (version < 16 or not request.strip()):
@@ -709,7 +713,8 @@ def read_project(path: Path) -> Drawing:
                     if not _cam_hash(dependency) or not _cam_hash(row["request_hash"]):
                         raise ValueError("浮雕工序须含有效配置和创建请求摘要。")
                     try:
-                        normalize_settings = relief_job.two_tool_settings_json if is_two_tool else relief_job.settings_json
+                        normalize_settings = (relief_job.rough_ball_settings_json if is_rough_ball else
+                                              relief_job.two_tool_settings_json if is_two_tool else relief_job.settings_json)
                         settings_json = normalize_settings(row["parameters"])
                         if is_l:
                             corner = relief_job.normalize_l_corner(row["parameters"], row["corner_cutout_work_mm"])
@@ -725,6 +730,8 @@ def read_project(path: Path) -> Drawing:
                         operations.append(LReliefOperation(*args, corner_cutout_work_mm=corner))
                     elif is_keepout:
                         operations.append(KeepoutReliefOperation(*args, keepout_work_mm=keepout))
+                    elif is_rough_ball:
+                        operations.append(RoughBallReliefOperation(*args))
                     elif is_two_tool:
                         operations.append(TwoToolReliefOperation(*args))
                     else:
@@ -776,6 +783,8 @@ def read_project(path: Path) -> Drawing:
             raise ValueError("工程格式 v16 须有至少一道矩形保留框浮雕工序。")
         if version == 17 and not any(isinstance(row, TwoToolReliefOperation) for row in operations):
             raise ValueError("工程格式 v17 须有至少一项双刀离线复核。")
+        if version == 20 and not any(isinstance(row, RoughBallReliefOperation) for row in operations):
+            raise ValueError("工程格式 v20 须有至少一项平底粗与球刀精离线复核。")
         if "recipe_pair_draft" in data:
             try:
                 draft = engraving_recipe_pair_preset.read_project_draft(data["recipe_pair_draft"])
@@ -783,16 +792,16 @@ def read_project(path: Path) -> Drawing:
                 raise ValueError(str(error)) from error
         plan = capsule = convex = split_pair = None
         try:
-            if version == 15 or (version in (16, 17, 18, 19) and type(data.get("recipe_pair_plan")) is dict
+            if version == 15 or (version in (16, 17, 18, 19, 20) and type(data.get("recipe_pair_plan")) is dict
                                  and "variant" in data["recipe_pair_plan"]):
                 plan = mixed_recipe_pair_plan.read(data["recipe_pair_plan"])
             elif "recipe_pair_plan" in data:
                 plan = engraving_recipe_pair_preset.read_project_plan(data["recipe_pair_plan"])
-            if version == 14 or (version in (15, 16, 17, 18, 19) and "capsule_contour_plan" in data):
+            if version == 14 or (version in (15, 16, 17, 18, 19, 20) and "capsule_contour_plan" in data):
                 capsule = capsule_contour_plan.read(data["capsule_contour_plan"])
             if "convex_line_contour_plan" in data:
                 convex = convex_line_contour_plan.read(data["convex_line_contour_plan"])
-            if version == 19:
+            if version == 19 or (version == 20 and "split_convex_recipe_pair_plan" in data):
                 split_pair = split_convex_recipe_pair_plan.read(data["split_convex_recipe_pair_plan"])
         except WorkbenchError as error:
             raise ValueError(str(error)) from error
@@ -979,11 +988,13 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
     has_l_relief = any(isinstance(row, LReliefOperation) for row in drawing.cam_operations)
     has_keepout_relief = any(isinstance(row, KeepoutReliefOperation) for row in drawing.cam_operations)
     has_two_tool_relief = any(isinstance(row, TwoToolReliefOperation) for row in drawing.cam_operations)
+    has_rough_ball_relief = any(isinstance(row, RoughBallReliefOperation) for row in drawing.cam_operations)
     has_cam_state = any(not operation.enabled or operation.dependency_hash is not None for operation in drawing.cam_operations)
     metadata = (split_pair is not None or convex is not None or capsule is not None or plan is not None or draft is not None
                 or has_relief or has_cam_state or has_setup or has_roles or has_grids
                 or has_beziers or bool(drawing.groups or drawing.sources))
-    version = (19 if split_pair is not None else 18 if convex is not None else 17 if has_two_tool_relief else 16 if has_keepout_relief
+    version = (20 if has_rough_ball_relief else 19 if split_pair is not None else 18 if convex is not None
+               else 17 if has_two_tool_relief else 16 if has_keepout_relief
                else 15 if mixed else 14 if capsule is not None else 13 if plan is not None
                else 12 if has_l_relief else 11 if draft is not None else 10 if has_relief
                else 9 if has_cam_state else 8 if has_setup
@@ -1026,13 +1037,15 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
             if isinstance(operation, ReliefOperation):
                 try:
                     relief_job.require_grid_id(operation.grid_id)
-                    if isinstance(operation, TwoToolReliefOperation) and (
+                    if isinstance(operation, (TwoToolReliefOperation, RoughBallReliefOperation)) and (
                             type(operation.request_id) is not str or not operation.request_id.strip()):
                         raise ValueError("双刀离线复核须含有效创建请求。")
                     if not all(_cam_hash(value) for value in (operation.dependency_hash, operation.request_hash,
                                                               operation.plan_hash, operation.source_hash)):
                         raise ValueError("浮雕工序摘要无效。")
-                    normalize_settings = (relief_job.normalized_two_tool_settings
+                    normalize_settings = (relief_job.normalized_rough_ball_settings
+                                          if isinstance(operation, RoughBallReliefOperation)
+                                          else relief_job.normalized_two_tool_settings
                                           if isinstance(operation, TwoToolReliefOperation) else relief_job.normalized_settings)
                     row.update(grid_id=operation.grid_id, request_hash=operation.request_hash,
                                parameters=normalize_settings(parameters))

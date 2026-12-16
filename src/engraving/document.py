@@ -93,6 +93,11 @@ class TwoToolReliefOperation(ReliefOperation):
     """One confirmed pair of independent offline declarations, never a runnable path."""
 
 
+@dataclass(frozen=True, slots=True)
+class RoughBallReliefOperation(ReliefOperation):
+    """Independent flat rough and ball finish declarations, not a path or v17."""
+
+
 type SavedCamOperation = CamOperation | ReliefOperation
 
 
