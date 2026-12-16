@@ -32,7 +32,7 @@ from . import chinese_drawing_rectangle_profile, chinese_drawing_task, drawing_b
 from . import height_grid_datum, relief_ball_finishing, relief_rough_ball
 from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, pocket_split_convex_round_island
 from . import chinese_edit_engraving_pair
-from . import relief_rough_ball_playback
+from . import relief_rough_ball_allowance, relief_rough_ball_playback
 from . import recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_plan, split_convex_recipe_pair_probe
 from . import pocket_multispan, pocket_split_slanted, rectangle_contour_plan, split_convex_round_island_probe
 from .precision import (
@@ -104,6 +104,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_relief_playback_rectangular_keepout", "read_relief_playback_rectangular_keepout_frame",
     "inspect_relief_playback_two_tools", "read_relief_playback_two_tools_frame",
     "inspect_relief_playback_rough_ball_finish", "read_relief_playback_rough_ball_finish_frame",
+    "inspect_relief_rough_ball_finish_allowance",
     "inspect_planar_playback_cells", "inspect_planar_playback_cell_union",
     "preview_drawing_batch", "confirm_drawing_batch", "read_drawing_batch_result",
     "preview_chinese_drawing_task", "confirm_chinese_drawing_task", "read_chinese_drawing_result",
@@ -1823,6 +1824,31 @@ class Commands:
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "两相样点构建期间工程已变化。")
         return snapshot
+
+    def inspect_relief_rough_ball_finish_allowance(
+            self, operation_id: str, source_plan_hash: str, action_indices: list[int],
+            max_nominal_vertical_allowance_mm: float, document_id: str, expected_revision: int) -> dict:
+        """Review only selected real ball cuts against conservative nominal rough sweep certificates."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._require_relief_hash(source_plan_hash)
+        indices, cap = relief_rough_ball_allowance.arguments(action_indices, max_nominal_vertical_allowance_mm)
+        _, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=RoughBallReliefOperation)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "平底粗与球刀精复核项已过期；只接受当前已存两相。")
+        saved = self._read_saved_rough_ball_relief(operation_id, document_id, expected_revision)
+        if (type(saved) is not relief_job.SavedRoughBallReliefSnapshot
+                or saved.operation_id != operation.id or saved.scope != relief_job.ROUGH_BALL_SAVED_SCOPE
+                or saved.plan_hash != source_plan_hash or type(saved.preview) is not relief_rough_ball.RoughBallReview
+                or saved.plan_hash != relief_job.saved_plan_identity(operation, saved.preview.plan_hash,
+                                                                     relief_job.ROUGH_BALL_SAVED_SCOPE)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "名义余量须绑定当前 v20 已存且已复算的完整两相。")
+        relief_rough_ball.require_current(saved.preview, grid, info["parameters"], document_id, expected_revision)
+        result = relief_rough_ball_allowance.build(saved, indices, cap)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "名义余量证据构建期间原工程已变化，不返回旧报告。")
+        return result
 
     def inspect_relief_playback_rough_ball_finish(self, operation_id: str, spec: dict, source_plan_hash: str,
                                                   document_id: str, expected_revision: int) -> dict:

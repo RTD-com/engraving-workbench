@@ -42,6 +42,7 @@ from .rectangle_contour_plan import MAX_PROBE_POINTS as MAX_RECTANGLE_PLAN_PROBE
 from .rectangle_contour_plan import NAME_LIMIT as RECTANGLE_PLAN_NAME_LIMIT
 from .recipe_pair_probe import MAX_POINTS_PER_LANE as MAX_RECIPE_PAIR_PROBE_POINTS
 from .relief_playback import MAX_EXPLICIT_POINTS as MAX_RELIEF_EXPLICIT_POINTS
+from .relief_rough_ball_allowance import MAX_ACTIONS as MAX_RELIEF_ALLOWANCE_ACTIONS
 from .mixed_v_groove_width import MAX_V_ANGLE_DEG, MIN_EFFECTIVE_DIAMETER_MM, MIN_V_ANGLE_DEG
 from .mixed_v_groove_width_batch import MAX_WIDTH_BATCH_CASES
 from .mixed_v_groove_width_check import MAX_WIDTH_CHECKS, MAX_WIDTH_TOLERANCE_MM, MIN_WIDTH_TOLERANCE_MM
@@ -1167,6 +1168,19 @@ def make_server(workspace: Path) -> MCPServer:
         return call("read_relief_playback_two_tools_frame", operation_id=operation_id, spec=spec, phase=phase,
                     frame_index=frame_index, playback_hash=playback_hash, document_id=document_id,
                     expected_revision=expected_revision, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def inspect_relief_rough_ball_finish_allowance(
+        operation_id: StrictStr, source_plan_hash: StrictStr,
+        action_indices: Annotated[list[NonNegativeInt], Field(min_length=1, max_length=MAX_RELIEF_ALLOWANCE_ACTIONS)],
+        max_nominal_vertical_allowance_mm: StrictInt | FiniteFloat,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """仅核当前 v20 所选球刀切段的完整局部名义余量界；不改工序或放行设备。"""
+        return call("inspect_relief_rough_ball_finish_allowance", operation_id=operation_id,
+                    source_plan_hash=source_plan_hash, action_indices=action_indices,
+                    max_nominal_vertical_allowance_mm=max_nominal_vertical_allowance_mm,
+                    document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
     def inspect_relief_playback_rough_ball_finish(
