@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from . import mixed_recipe_pair_plan, split_convex_recipe_pair_plan
+from . import cam, eng_write_preflight, mixed_recipe_pair_plan, split_convex_recipe_pair_plan
 from .document import WorkbenchError
 from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES as MAX_INPUT_BYTES, SPLIT_CONVEX_PAIR_KIND, load_pair_json
 from .engraving_recipe_pair_builder import PairRecipeBuilder
@@ -113,6 +113,12 @@ def _project_draft_report_text(report):
     return "\n".join(lines)
 
 
+def _eng_location_text(location):
+    # Match displayed S21 action numbering; machine/MCP indices stay zero-based.
+    return (f"道内动作 {location['action_index']+1}，原对象 {_json(location['entity_id'])}，"
+            f"工件 XYZ ({_coords(location['start_mm'])}) → ({_coords(location['end_mm'])}) mm")
+
+
 def _eng_report_text(report, pair):
     """Present shared terminology and real locations, without deciding any requirement."""
     lines = [
@@ -139,9 +145,7 @@ def _eng_report_text(report, pair):
             count, locations = row["affected_count"], row["locations"]
             lines.append(f"  [{row['code']}] {row['reason']} 涉及 {count} 个动作，列出 {len(locations)} 处。")
             for loc in locations:
-                # Match the existing desktop page's one-based display, not the MCP index.
-                lines.append(f"    道内动作 {loc['action_index']+1}，原对象 {_json(loc['entity_id'])}，"
-                             f"工件 XYZ ({_coords(loc['start_mm'])}) → ({_coords(loc['end_mm'])}) mm")
+                lines.append(f"    {_eng_location_text(loc)}")
         lines.append("")
 
     lines.append("通用文件格式及控制器缺项（适用于两道）")
@@ -153,6 +157,111 @@ def _eng_report_text(report, pair):
         if row["code"] not in common_codes and row["code"] not in action_codes:
             operations = "、".join(f"第 {loc['operation_index']+1} 道" for loc in row["locations"])
             lines.append(f"  [{row['code']}] {row['reason']} {operations}".rstrip())
+    return "\n".join(lines)
+
+
+def _split_eng_report_text(report, frozen_summary):
+    """Show facts, gaps and the independent S24 scope without inferring readiness."""
+    original = report["source"]
+    if (report["scope"] != eng_write_preflight.SPLIT_CONVEX_REVIEW_SCOPE or report["status"] != "blocked"
+            or report["review_scope"] != frozen_summary["scope"] or report["review_hash"] != frozen_summary["review_hash"]
+            or any(report[key] != frozen_summary[key] for key in ("document_id", "revision"))
+            or any(original[key] != frozen_summary[key] for key in (
+                "plan_id", "name", "record_hash", "current_batch_hash", "replay_evidence_hash"))
+            or report["operation_count"] != 2 or len(report["operations"]) != 2
+            or report["action_count"] != frozen_summary["step_count"] or len(report["transitions"]) != 1
+            or any(report.get(key) is not False for key in (
+                "can_write_eng", "supports_export", "writes_files", "physical_verified", "machine_ready",
+                "active_cam_operation", "executable_model", "inter_operation_motions_generated",
+                "target_event_semantics_verified"))
+            or report["reference_comparison"]["status"] != "not_performed"
+            or any(report["reference_comparison"].get(key) is not False for key in (
+                "can_verify_target_format", "can_verify_motion_classification"))
+            or cam.canonical_digest({key: value for key, value in report.items() if key != "diagnostic_hash"})
+                != report["diagnostic_hash"]):
+        raise WorkbenchError("PREVIEW_MISMATCH", "写出缺项不对应本次完整双道复算。")
+
+    lines = [
+        f"方案：{_json(original['name'])} · ID {original['plan_id']}",
+        f"原记录摘要：{original['record_hash']}",
+        f"本次复算摘要：{report['review_hash']}",
+        f"写出缺项诊断摘要：{report['diagnostic_hash']}",
+        "", "已有：本道独立离线复算（不是历史刀路、活动工序或机床顺序）",
+    ]
+    common = set()
+    s24 = []
+    for lane, current in zip(report["operations"], frozen_summary["operations"], strict=True):
+        if (any(lane[key] != current[key] for key in (
+                    "operation_index", "operation_id", "kind", "step_count", "source", "frame", "tool", "stock"))
+                or lane["source_hash"] != current["model_hash"] or lane["source_model_sha256"] != current["s14_model_hash"]
+                or lane["design_preview_available"] is not True or lane["eligible_eng_source"] is not False):
+            raise WorkbenchError("PREVIEW_MISMATCH", "缺项中的本道并非本次复算的原工序。")
+        index = lane["operation_index"] + 1
+        frame, tool, stock = (lane[key] for key in ("frame", "tool", "stock"))
+        facts, kind = lane["observed_motion"], _NAMES[lane["kind"]]
+        arcs = facts["arc_direction_counts"]
+        blocker = lane["source_blocker"]
+        geometry = lane["s24_plan_geometry"]
+        lines.extend((
+            f"第 {index} 道 · {kind} · 原工序 {lane['operation_id']} · {lane['step_count']} 个动作。",
+            f"  本道声明：工件系 {_json(frame['frame_id'])}，图纸 XY 原点 ({_coords(frame['origin_drawing_xy_mm'])}) mm；"
+            f"刀具 {_json(tool['tool_id'])} Ø{tool['diameter_mm']} mm；"
+            f"毛坯 {_json(stock['stock_id'])}，厚 {stock['thickness_mm']} mm。",
+            f"  直线切段 {geometry['line_cut_positions']}；真 XY 弧：顺时针 {arcs['clockwise']}，"
+            f"逆时针 {arcs['counterclockwise']}；虚拟横移 {facts['virtual_connection_count']}。"
+            f"本道虚拟安全 Z {lane['safety_z_mm']} mm；进给与主轴没有目标工艺证据。",
+            f"  来源不可用于写出 [{blocker['code']}]：{blocker['reason']}",
+        ))
+        for label, key in (("首个实际切段", "first_cut_or_drill"), ("末个实际切段", "last_cut_or_drill")):
+            loc = facts[key]
+            lines.append(f"  {label}：{_eng_location_text(loc)}")
+            if witness := loc.get("scan_witness"):
+                def edges(edge_key):
+                    return "、".join(f"原边 {edge['edge_index']+1} {_json(edge['entity_id'])}"
+                                    f"（{'反向' if edge['reverse'] else '沿原方向'}）" for edge in witness[edge_key])
+                lines.append(f"    层 {witness['layer_index']+1} · 扫描行 {witness['scan_row']+1} · "
+                             f"起点限制原边：{edges('start_edges')}；末点限制原边：{edges('end_edges')}。")
+        for item in lane["action_requirements"]:
+            locations = item["locations"]
+            lines.append(f"  [{item['code']}] {item['reason']} 涉及 {item['affected_count']} 个动作，列出 {len(locations)} 处。")
+            for loc in locations:
+                detail = _eng_location_text(loc)
+                if "arc" in loc:
+                    arc = loc["arc"]
+                    detail += f"；带符号真弧 {arc['sweep_deg']:+}° · 圆心 ({_coords(arc['center_mm'])}) mm"
+                elif "virtual_safety_plane_z_mm" in loc:
+                    detail += f"；仅虚拟安全 Z {loc['virtual_safety_plane_z_mm']} mm"
+                lines.append(f"    {detail}")
+        common.update(lane["common_unverified_codes"])
+        lines.append("")
+        s24.append(f"  第 {index} 道：直线切段位置 {geometry['line_cut_positions']}，真半周弧 "
+                   f"{geometry['true_xy_half_turn_cuts']}，其它真弧 {geometry['other_true_xy_arc_cuts']}，"
+                   f"非切段 {geometry['non_cut_actions_not_comparable']} 不可比。")
+
+    lines.append("仍缺：目标文件、工艺及控制器证据")
+    for item in report["requirements"]:
+        if item["code"] in common:
+            lines.append(f"  [{item['code']}] {item['reason']}")
+    lines.extend(("", "道间转接尚未证明（不是新增连接）"))
+    transition, = report["transitions"]
+    if (transition["status"] != "unresolved" or transition["inter_operation_motion_present"] is not False
+            or transition["same_mechanical_setup_verified"] is not False
+            or (transition["from_operation_index"], transition["to_operation_index"]) != (0, 1)
+            or (transition["from_operation_id"], transition["to_operation_id"])
+                != tuple(lane["operation_id"] for lane in report["operations"])):
+        raise WorkbenchError("PREVIEW_MISMATCH", "缺项中的道间范围不对应原两道。")
+    for label, key in (("第 1 道原末动作", "outgoing_last_original_action"),
+                       ("第 2 道原首动作", "incoming_first_original_action")):
+        loc = transition[key]
+        lines.append(f"  {label} · 仅本道工件系 {_json(loc['frame_id'])}：{_eng_location_text(loc)}")
+    same = transition["same_declared_context"]
+    lines.append("  声明比较：" + "；".join(f"{label}{'相同' if same[key] else '不同'}"
+                                          for key, label in (("stock", "毛坯"), ("tool", "刀具"), ("frame", "工件坐标"))) + "。")
+    for item in transition["requirements"]:
+        lines.append(f"  [{item['code']}] {item['reason']}")
+    lines.extend(("", "S24 可另做的只读对照（本次未执行，未读参考）", *s24,
+                  "  可去「加工 → 斜凸双道方案 · 对照 ENG 参考…」另行明确指定参考和各道映射。"
+                  "几何匹配不是格式、运动类别或控制器验收。"))
     return "\n".join(lines)
 
 
@@ -524,8 +633,30 @@ class _SavedPairPlan(QWidget):
             self.probe = MixedRecipePairProbePanel(self._c, self._probe_current)
             self.result_tabs.addTab(self.probe, "两道样点")
             self.result_tabs.currentChanged.connect(self._probe_tab_changed)
-        self.result_view.layout().addWidget(self.back, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.eng_view = self.eng_inspect = None
+        if split:
+            nav = QHBoxLayout()
+            self.eng_inspect = _button("EngInspect", "查看 ENG 写出缺项…", prefix=prefix)
+            nav.addWidget(self.back)
+            nav.addWidget(self.eng_inspect)
+            nav.addStretch(1)
+            self.result_view.layout().addLayout(nav)
+        else:
+            self.result_view.layout().addWidget(self.back, alignment=Qt.AlignmentFlag.AlignLeft)
         self.stack.addWidget(self.result_view)
+        if split:
+            self.eng_view = QWidget()
+            diagnostic = QVBoxLayout(self.eng_view)
+            self.eng_status = _text(prefix + "EngStatus", "写出阻断：此页只定位缺项，不能生成 ENG、启动设备或授予权限。")
+            self.eng_report = QPlainTextEdit(objectName=prefix + "EngReport", readOnly=True)
+            self.eng_report.setAccessibleName("斜凸双道实际证据、待补缺项和 S24 只读边界")
+            self.eng_back = _button("EngBack", "返回分层动作（关闭缺项说明）", prefix=prefix)
+            diagnostic.addWidget(self.eng_status)
+            diagnostic.addWidget(self.eng_report, 1)
+            diagnostic.addWidget(self.eng_back, alignment=Qt.AlignmentFlag.AlignLeft)
+            self.stack.addWidget(self.eng_view)
+            self.eng_inspect.clicked.connect(self._diagnose_eng)
+            self.eng_back.clicked.connect(self._leave_eng)
         self.name.textChanged.connect(self._field_changed)
         self.inspect.clicked.connect(self.read_slot)
         self.recalculate.clicked.connect(self.recalculate_pair)
@@ -603,6 +734,9 @@ class _SavedPairPlan(QWidget):
             widget.setEnabled(active and pending)
         if self.probe is not None:
             self.probe.sync()
+        if self.eng_inspect is not None:
+            self.eng_inspect.setEnabled(not self.busy and self.result.snapshot is not None and self._can_browse())
+            self.eng_back.setEnabled(not self.busy and self._active() and self.stack.currentWidget() is self.eng_view)
 
     def clear(self):
         if not isValid(self):
@@ -626,6 +760,8 @@ class _SavedPairPlan(QWidget):
 
     def _clear_page(self):
         self.result.clear()
+        if self.eng_view is not None:
+            self.eng_report.clear()
         if self.probe is not None:
             self.probe.clear_binding()
             with QSignalBlocker(self.result_tabs):
@@ -762,6 +898,47 @@ class _SavedPairPlan(QWidget):
                 if current():
                     self.clear()
                     self.status.setText(f"未更改已核方案 [{error.code}]：{error}。请重新读取。")
+
+    def _leave_eng(self):
+        if self.busy or not self._active() or self.stack.currentWidget() is not self.eng_view:
+            return
+        self.epoch += 1
+        self.eng_report.clear()
+        self.stack.setCurrentWidget(self.result_view)
+        self.sync()
+
+    def _diagnose_eng(self):
+        if self.busy or not self._can_browse() or not self.eng_inspect.isEnabled():
+            return
+        frozen, seen, ticket = self.result.snapshot, self.seen, self.epoch
+        if frozen is None or seen is None:
+            return
+        summary, record = frozen[1], seen["plan"]
+
+        def current(view):
+            return (self._live(ticket) and self.seen is seen and self.result.snapshot is frozen
+                    and self.stack.currentWidget() is view)
+
+        self.eng_report.clear()
+        with self._working():
+            try:
+                result = self._c.inspect_project_split_convex_recipe_pair_eng_requirements(
+                    record["id"], record["name"], record["record_hash"], **self._guard, review_hash=summary["review_hash"],
+                )
+                if not current(self.result_view):
+                    return
+                text = _split_eng_report_text(result, summary)
+                if not current(self.result_view):
+                    return
+                self.stack.setCurrentWidget(self.eng_view)
+                if current(self.eng_view):
+                    self.eng_report.setPlainText(text)
+            except (WorkbenchError, AttributeError, KeyError, TypeError, ValueError, IndexError, OverflowError) as issue:
+                if current(self.result_view) or current(self.eng_view):
+                    self._clear_page()
+                    problem = (f"[{issue.code}]：{issue}" if isinstance(issue, WorkbenchError)
+                               else "[PREVIEW_MISMATCH]：没有完整的本次原两道证据")
+                    self.status.setText(f"未显示任何写出缺项：{problem}。请重新复算。")
 
     def recalculate_pair(self):
         if self.busy or not self._active() or not self.recalculate.isEnabled():
