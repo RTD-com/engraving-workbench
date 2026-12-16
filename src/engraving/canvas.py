@@ -124,6 +124,7 @@ class Canvas(QGraphicsView):
         self._snap_marker = None
         self._accept_pick = None
         self._preview = ()
+        self._preview_references = ()
         self._cam_paths = ()
         self._cam_travel = ()
         self._marked = ()
@@ -175,8 +176,9 @@ class Canvas(QGraphicsView):
         self._set_snap_marker(None)
         self.viewport().unsetCursor()
 
-    def set_preview(self, geometries=(), *, fit=False):
+    def set_preview(self, geometries=(), *, fit=False, references=()):
         self._preview = tuple(drawing_path(geometry) for geometry in geometries)
+        self._preview_references = tuple(drawing_path(geometry) for geometry in references)
         if fit and self._preview:
             bounds = self._preview[0].boundingRect()
             for path in self._preview[1:]:
@@ -190,6 +192,7 @@ class Canvas(QGraphicsView):
     def clear_command_preview(self):
         """Clear transient CAD overlays, not the frame, trace or selected items."""
         self._preview = ()
+        self._preview_references = ()
         self._marked = ()
         self.set_selection_candidate_marks()
         self.clear_orthogonal_channel_mark()
@@ -452,9 +455,15 @@ class Canvas(QGraphicsView):
                 for path in paths:
                     painter.drawPath(path)
             painter.restore()
-        if self._preview or self._frame or self._marked:
+        if self._preview or self._preview_references or self._frame or self._marked:
             painter.save()
             painter.setBrush(Qt.BrushStyle.NoBrush)
+            if self._preview_references:
+                pen = QPen(QColor("#ac5b14"), 2.2, Qt.PenStyle.DotLine)
+                pen.setCosmetic(True)
+                painter.setPen(pen)
+                for path in self._preview_references:
+                    painter.drawPath(path)
             pen = QPen(QColor("#0e8075"), 1.8, Qt.PenStyle.DashLine)
             pen.setCosmetic(True)
             painter.setPen(pen)

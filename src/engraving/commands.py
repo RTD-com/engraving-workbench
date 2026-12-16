@@ -3993,6 +3993,18 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         self._guard_design_toolpath_page(offset, limit, model_hash)
+        snapshot = self._convex_line_round_island_toolpath_snapshot(
+            edges, island_id, spec, setup, document_id, expected_revision,
+        )
+        page = self._page_convex_line_region_toolpath(snapshot, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "圆岛区域试算或分页期间原工程已变化，不返回部分切段。")
+        return page
+
+    def _convex_line_round_island_toolpath_snapshot(self, edges, island_id, spec, setup,
+                                                  document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
         ordered = convex_line_contour_toolpath.order(edges)
         ids = [key for key, _ in ordered]
         if type(island_id) is not str or not 1 <= len(island_id) <= 128 or island_id in ids:
@@ -4013,7 +4025,7 @@ class Commands:
         preview, evidence = algorithm.preview(entities[:-1], ordered, entities[-1], parameters)
         source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
         scope = algorithm.SCOPE
-        witness_hash = cam.canonical_digest({"scope": scope, "edges": source_edges, **evidence})
+        witness_hash = algorithm.witness_digest(source_edges, evidence)
         operation, report = self._package_design_toolpath(
             doc, all_ids, entities, parameters, declared, "clear_split_convex_round_island_region",
             toolpath_model.OFFLINE_RECIPE_SOURCE, preview,
@@ -4021,14 +4033,13 @@ class Commands:
                      "island_id": island_id, "scan_witness_hash": witness_hash},
         )
         algorithm.verify_packaged(operation, evidence, all_ids, parameters["safety_z_mm"])
-        page = self._page_design_toolpath(operation, report | evidence | {
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "圆岛区域试算期间原工程已变化，不返回部分切段。")
+        return operation, report | evidence | {
             "scope": scope, "source_edges": source_edges, "boundary_path_anchor_id": ids[0], "island_ids": [island_id],
             "scan_witness_hash": witness_hash, "supports_save": False, "supports_export": False,
             "unresolved_process_parameters": ["feed", "spindle"],
-        }, offset, limit, model_hash)
-        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
-            raise WorkbenchError("STALE_DOCUMENT", "圆岛区域试算或分页期间原工程已变化，不返回部分切段。")
-        return page
+        }
 
     def _convex_line_region_toolpath_snapshot(self, edges, spec, setup, document_id, expected_revision):
         doc = self._write_guard(document_id, expected_revision)

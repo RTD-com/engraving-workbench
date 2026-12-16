@@ -13,6 +13,18 @@ MODE = "split_convex_line_round_island_pocket"
 SCOPE = "offline_split_convex_line_round_island_toolpath"
 VERIFICATION = "exact_split_convex_halfplanes_and_finite_round_island_clearance"
 _PRECISION = "SPLIT_CONVEX_ROUND_ISLAND_PRECISION"
+_WITNESS_FIELDS = (
+    "verification", "scanline_axis", "cutter_clearance_proof", "corridor_proof",
+    "outer_geometry_hash", "outer_winding", "island_geometry_hash", "island",
+    "inward_margin_mm", "xy_encoding_error_limit_mm", "row_count", "span_count_per_layer",
+    "depths_mm", "scan_spans", "both_sides_of_original_island_scan_rows",
+    "coverage_verified", "residual_material_possible", "machine_ready", "toolpath_exportable", "writes_files",
+)
+
+
+def witness_digest(edges, report):
+    """Bind the same geometry evidence whether reading its core or its packaged report."""
+    return cam.canonical_digest({"scope": SCOPE, "edges": edges, **{key: report[key] for key in _WITNESS_FIELDS}})
 
 
 def normalize(spec, setup):

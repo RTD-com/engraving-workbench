@@ -1,6 +1,7 @@
 """Original-edge S17 profiles, S18 region review and separate S21 archives."""
 
 from copy import deepcopy
+from hashlib import sha256
 from html import escape
 from itertools import groupby
 
@@ -13,12 +14,12 @@ from shiboken6 import isValid
 
 from . import (
     cam, capsule_contour_plan, capsule_contour_toolpath, convex_line_contour_plan, convex_line_contour_toolpath,
-    pocket, pocket_split_convex, rectangle_contour_toolpath, toolpath_model,
+    pocket, pocket_split_convex, pocket_split_convex_round_island, rectangle_contour_toolpath, toolpath_model,
 )
 from .capsule_contour_probe_panel import CapsuleContourProbePanel
 from .document import WorkbenchError
 from .engraving_region_panel import _chosen, _id_text, _picker
-from .geometry import Arc, Line
+from .geometry import Arc, Circle, Line
 from .machining_setup_panel import SOURCE_LABELS
 from .relief_finishing_panel import _FormVisibility, _strict_mm, _text
 
@@ -34,10 +35,13 @@ CONVEX_LINE_SAVED_MENU_TITLE = "查看斜边凸闭环离线方案…"
 CONVEX_LINE_SAVED_DIALOG_TITLE = "斜边凸闭环离线方案（工程记录）"
 CONVEX_LINE_REGION_MENU_TITLE = "斜边凸外域清料预览（无岛）…"
 CONVEX_LINE_REGION_DIALOG_TITLE = "斜边凸外域清料（无岛，只读）"
+CONVEX_LINE_ROUND_ISLAND_REGION_MENU_TITLE = "斜边凸外域清料预览（一个圆形保留区）…"
+CONVEX_LINE_ROUND_ISLAND_REGION_DIALOG_TITLE = "斜边凸外域清料（一个圆形保留区，只读）"
 _REGION_PAGE_SIZE = 64
 _PREFIX = "capsuleContour"
 _MOTIONS = {"approach": "垂直进入", "cut": "刀心切段", "retract": "垂直退出",
             "connect": "虚拟安全面空移（非切削）"}
+_FRAGMENTS = {"whole": "整段", "left_of_island": "圆岛左侧切段", "right_of_island": "圆岛右侧切段"}
 
 
 def _named(cls, key, *args, prefix=_PREFIX):
@@ -60,9 +64,9 @@ def _combo(key, hint, entries=(), *, prefix=_PREFIX):
 
 
 class _Setup:
-    def __init__(self, form, *, prefix, region=False):
+    def __init__(self, form, *, prefix, region_mode=None):
         self.fields = {}
-        self.region = region
+        self.region_mode = region_mode
 
         def row(title, entries):
             layout = QHBoxLayout()
@@ -78,7 +82,7 @@ class _Setup:
         row("毛坯边界（工件 mm）", (("Left", "左"), ("Bottom", "下"), ("Right", "右"), ("Top", "上")))
         row("工件原点（图纸 mm）", (("OriginX", "X"), ("OriginY", "Y")))
         row("毛坯与刀具（mm）", (("Thickness", "料厚"), ("Diameter", "平底刀直径")))
-        if region:
+        if region_mode is not None:
             row("平行扫描（mm）", (("Stepover", "行间最大步距"),))
         row("分层（mm）", (("Depth", "总深"), ("Stepdown", "每层上限"), ("SafeZ", "虚拟安全 Z")))
         self.sources = _combo("Sources", "请选择全部所填参数的来源",
@@ -107,11 +111,11 @@ class _Setup:
         box = [mm(k) for k in ("Left", "Bottom", "Right", "Top")]
         origin = [mm(k) for k in ("OriginX", "OriginY")]
         diameter = mm("Diameter")
-        spec = {"mode": pocket_split_convex.MODE if self.region else "closed_profile",
-                "compensation": "none" if self.region else compensation, "work_origin_mm": origin,
+        spec = {"mode": self.region_mode or "closed_profile",
+                "compensation": "none" if self.region_mode else compensation, "work_origin_mm": origin,
                 "stock_bounds_mm": box, "tool_diameter_mm": diameter, "depth_mm": mm("Depth"),
                 "max_stepdown_mm": mm("Stepdown"), "safety_z_mm": mm("SafeZ")}
-        if self.region:
+        if self.region_mode is not None:
             spec["stepover_mm"] = mm("Stepover")
         setup = {"units": "mm", "stock": {"stock_id": text("StockId"), "bounds_work_mm": box,
                                         "thickness_mm": mm("Thickness")},
@@ -145,6 +149,13 @@ def _source_text(source):
         direction = "反向" if reverse else "原向"
         return f"第 {index + 1} 件 · {_id_text(key)} · {direction}"
 
+    if "fragment" in source:
+        def endpoint(which):
+            return "；".join(f"原圆形保留区 · {_id_text(e['entity_id'])}" if e["kind"] == "island"
+                            else item(e["edge_index"], e["entity_id"], e["reverse"]) for e in source[which])
+
+        return (f"扫描第 {source['scan_row'] + 1} 行 · {_FRAGMENTS[source['fragment']]}"
+                f"\n起点限制：{endpoint('start_limits')}\n终点限制：{endpoint('end_limits')}")
     if "start_edge_indices" in source:
         original = source["source_edges"]
 
@@ -332,7 +343,7 @@ class _ContourReview(QWidget):
     def source(self, row):
         return next((s for s in self.page["cut_sources"] if s["action_index"] == row["index"]), None)
 
-    def render_page(self, rendered, *, overlay=None):
+    def render_page(self, rendered, *, overlay=None, references=()):
         self.status.clear()
         self.page = rendered
         with QSignalBlocker(self.rows):
@@ -348,7 +359,8 @@ class _ContourReview(QWidget):
                 self.rows.resizeRowsToContents()
         origin = rendered["frame"]["origin_drawing_xy_mm"]
         rows = rendered["steps"] if overlay is None else overlay
-        self.window._set_form_preview(self.dialog, [_drawable(row, origin) for row in rows if row["motion"] == "cut"])
+        self.window._set_form_preview(self.dialog, [_drawable(row, origin) for row in rows if row["motion"] == "cut"],
+                                      references=references)
 
     def locate(self, index, *_):
         if not self.active() or self.page is None:
@@ -417,6 +429,70 @@ def _check_region_layout(operation, report):
     return tuple(plan)
 
 
+def _check_round_island_layout(operation, report):
+    """Review the actual packaged actions and their original ends, without recomputing CAM."""
+    algorithm = pocket_split_convex_round_island
+    ids, edges = report["entity_ids"], report["source_edges"]
+    rows, spans, depths = report["row_count"], report["scan_spans"], report["depths_mm"]
+    reject = WorkbenchError("PREVIEW_MISMATCH", "圆岛扫描、原件证据或动作与冻结模型不符。")
+    if (report["verification"] != algorithm.VERIFICATION or report["boundary_path_anchor_id"] != ids[0]
+            or report["island_ids"] != ids[-1:] or report["island"]["entity_id"] != ids[-1]
+            or type(rows) is not int or not 1 <= rows <= pocket.MAX_SCAN_ROWS
+            or type(spans) is not list or report["span_count_per_layer"] != len(spans)
+            or not rows < len(spans) <= 2 * rows or not depths
+            or depths[-1] != -report["parameters"]["depth_mm"]
+            or not all(a > b for a, b in zip([0., *depths], depths))
+            or report["residual_material_possible"] is not True
+            or any(report.get(key) is not False for key in ("coverage_verified", "machine_ready", "toolpath_exportable",
+                                                           "writes_files", "supports_save", "supports_export"))
+            or report["scan_witness_hash"] != algorithm.witness_digest(edges, report)
+            or report["model_hash"] != sha256(toolpath_model.Toolpath((operation,)).to_json().encode("utf-8")).hexdigest()):
+        raise reject
+    split_rows = []
+    span_index = 0
+    for number, (row, group) in enumerate(groupby(spans, key=lambda span: span["scan_row"])):
+        if type(row) is not int or row != number:
+            raise reject
+        parts = tuple(group)
+        expected = ("left_of_island", "right_of_island") if row % 2 == 0 else ("right_of_island", "left_of_island")
+        fragments = tuple(span["fragment"] for span in parts)
+        if fragments not in (("whole",), expected):
+            raise reject
+        if len(parts) == 2:
+            split_rows.append(row)
+        for part, span in enumerate(parts):
+            if span["path_index"] != span_index:
+                raise reject
+            for j, key in enumerate(("start_limits", "end_limits")):
+                limits = span[key]
+                if len(parts) == 2 and part != j:
+                    if limits != [{"kind": "island", "entity_id": ids[-1]}]:
+                        raise reject
+                    continue
+                indices = []
+                for limit in limits:
+                    i = limit.get("edge_index")
+                    if (type(i) is not int or not 0 <= i < len(edges) or
+                            limit != {"kind": "outer_edge", "edge_index": i, **edges[i]}):
+                        raise reject
+                    indices.append(i)
+                if not 1 <= len(indices) <= 2 or indices != sorted(set(indices)):
+                    raise reject
+            span_index += 1
+    witnessed = report["both_sides_of_original_island_scan_rows"]
+    if number + 1 != rows or not witnessed or witnessed != sorted(set(witnessed)) or not set(witnessed) <= set(split_rows):
+        raise reject
+    algorithm.verify_packaged(operation, report, ids, report["parameters"]["safety_z_mm"])
+    offset = 0
+    plan = []
+    for layer, actions in groupby(operation.steps, key=lambda step: step.path_ref[0]):
+        part = tuple(actions)
+        stop = offset + len(part)
+        plan.append((offset, stop, depths[layer], tuple(step.as_dict() for step in part if step.motion == "cut")))
+        offset = stop
+    return tuple(plan)
+
+
 class _RegionReview(_ContourReview):
     """Use the shared source form, action table and evidence pane, with real bounded layer pages."""
 
@@ -424,20 +500,30 @@ class _RegionReview(_ContourReview):
         super().clear()
         if isValid(self):
             self.plan = self.region_report = None
+            self.references = ()
             with QSignalBlocker(self.part):
                 self.part.clear()
                 self.part.addItem("先选实际深度层", None)
             self.part.setEnabled(False)
 
-    def install(self, snapshot, operation, report, digest, *, saved=False):
-        plan = _check_region_layout(operation, report)
+    def install(self, snapshot, operation, report, digest, *, original_circle=None):
+        plan = (_check_region_layout(operation, report) if original_circle is None
+                else _check_round_island_layout(operation, report))
         self.clear()
         self.plan, self.region_report = plan, deepcopy(report)
         self.snapshot, self.digest = snapshot, digest
-        self.summary.setText(
-            f"无岛区域清料 · {report['row_count']} 行 × {len(plan)} 层 · 共 {report['step_count']} 个动作。"
-            f"\n画布只画所选层实际扫描切段；表格分页。进给、转速未声明。\n模型摘要：{digest}"
-        )
+        if original_circle is None:
+            summary = (f"无岛区域清料 · {report['row_count']} 行 × {len(plan)} 层 · 共 {report['step_count']} 个动作。"
+                       "\n画布只画所选层实际扫描切段；表格分页。进给、转速未声明。")
+        else:
+            circle = report["island"]
+            self.references = (original_circle,)
+            summary = (f"原圆形保留区 {_id_text(circle['entity_id'])} · 工件圆心 {tuple(circle['work_center_mm'])} mm"
+                       f" · 半径 {circle['radius_mm']} mm。"
+                       f"\n{report['row_count']} 行／每层 {report['span_count_per_layer']} 条切段 × {len(plan)} 层"
+                       f" · {len(report['both_sides_of_original_island_scan_rows'])} 行核到原圆两侧。"
+                       "\n进给、转速未声明。")
+        self.summary.setText(f"{summary}\n模型摘要：{digest}")
         self.summary.setToolTip(digest)
         with QSignalBlocker(self.layer):
             for i, (_, _, z, _) in enumerate(plan):
@@ -489,11 +575,13 @@ class _RegionReview(_ContourReview):
                 self.invalidate()
                 self.status.setText(f"{error.code}：{error}")
             return
-        self.render_page(page, overlay=cuts)
+        self.render_page(page, overlay=cuts, references=self.references)
 
     def source(self, row):
         if row["motion"] != "cut":
             return None
+        if self.references:
+            return self.region_report["scan_spans"][row["path_ref"][1]]
         return self.region_report["scan_rows"][row["path_ref"][1]] | {"source_edges": self.region_report["source_edges"]}
 
 
@@ -663,14 +751,23 @@ def open_convex_line_region_preview(window):
     return _open_split_contour_preview(window, kind="region")
 
 
+def open_convex_line_round_island_region_preview(window):
+    return _open_split_contour_preview(window, kind="round_island")
+
+
 def _open_split_contour_preview(window, *, kind):
-    convex, rectangle, region = kind == "convex", kind == "rectangle", kind == "region"
+    convex, rectangle, round_island = kind == "convex", kind == "rectangle", kind == "round_island"
+    region = kind in ("region", "round_island")
+    region_mode = (pocket_split_convex_round_island.MODE if round_island
+                   else pocket_split_convex.MODE if region else None)
     variable_lines = convex or region
     prefix, scope, title = {
         "capsule": (_PREFIX, capsule_contour_toolpath.SCOPE, DIALOG_TITLE),
         "rectangle": ("rectangleContour", rectangle_contour_toolpath.SCOPE, RECTANGLE_DIALOG_TITLE),
         "convex": ("convexLineContour", convex_line_contour_toolpath.SCOPE, CONVEX_LINE_DIALOG_TITLE),
         "region": ("convexLineRegion", pocket_split_convex.SCOPE, CONVEX_LINE_REGION_DIALOG_TITLE),
+        "round_island": ("convexLineRoundIslandRegion", pocket_split_convex_round_island.SCOPE,
+                         CONVEX_LINE_ROUND_ISLAND_REGION_DIALOG_TITLE),
     }[kind]
     widgets = window._command_form(title)
     if widgets is None:
@@ -686,6 +783,9 @@ def _open_split_contour_preview(window, *, kind):
     heading = "按闭环顺序逐一指定四个原件及方向。第 1 件的定向起端对应预览起点；不从选区取值，不拼接原图。"
     if rectangle:
         heading += "仅接受四条原生轴向直线围成的矩形。"
+    elif round_island:
+        heading = ("S18 区域清料，不是沿边轮廓。明确选择一个原生 CIRCLE 保留区，并按闭环顺序逐件指定 "
+                   "3–16 条原 LINE 和各自方向。只核严格凸斜边外框，不从选区取值、不拼图。")
     elif region:
         heading = ("S18 区域清料，不是沿边轮廓。按闭环顺序逐件指定 3–16 条原 LINE 和方向。"
                    "只核严格凸斜边无岛外框；若有保留岛，不可用本入口。不从选区取值，不拼图。")
@@ -693,7 +793,7 @@ def _open_split_contour_preview(window, *, kind):
         heading = ("明确选择 3–16 条原生直线，按行填写闭环顺序及逐条方向；第一行决定起点。"
                    "只接受至少一条斜边的严格凸环，不从选区取值、不补缝或拼接原图。")
     if inventory["next_offset"] is not None:
-        kind_text = "直线和圆弧" if kind == "capsule" else "直线"
+        kind_text = "直线和圆" if round_island else "直线和圆弧" if kind == "capsule" else "直线"
         heading += f"列表只取当前图纸前 100 件中的{kind_text}，可贴完整 ID。"
     layout.addWidget(_text(prefix + "Scope", heading))
     panes = _named(QSplitter, "Panes", prefix=prefix)
@@ -705,6 +805,12 @@ def _open_split_contour_preview(window, *, kind):
     scroller.setWidgetResizable(True)
     panes.addWidget(scroller)
     picks, reversals, source_rows = [], [], []
+    island = None
+    if round_island:
+        island = _picker("Island", [e for e in inventory["entities"] if e["type"] == "CIRCLE"], prefix=prefix)
+        island.setAccessibleName("明确选择一个原生 CIRCLE 保留区")
+        form.addRow("一个圆形保留区", island)
+        form.labelForField(island).setBuddy(island)
     count = None
     if variable_lines:
         count = _combo("EdgeCount", "请选择原线数量",
@@ -733,7 +839,7 @@ def _open_split_contour_preview(window, *, kind):
         for title, control in zip(("补偿方式", "工艺意图"), options, strict=True):
             form.addRow(title, control)
             form.labelForField(control).setBuddy(control)
-    fields = _Setup(form, prefix=prefix, region=region)
+    fields = _Setup(form, prefix=prefix, region_mode=region_mode)
 
     def bound_form():
         return isValid(dialog) and isValid(window) and window._form_is_current(dialog) and commands.guard() == guard
@@ -748,17 +854,20 @@ def _open_split_contour_preview(window, *, kind):
             "rectangle": commands._page_rectangle_contour_toolpath,
             "convex": commands._page_convex_line_contour_toolpath,
             "region": commands._page_convex_line_region_toolpath,
+            "round_island": commands._page_convex_line_region_toolpath,
             "capsule": commands._page_capsule_contour_toolpath,
         }[kind]
         return method(*args)
 
     viewer = _RegionReview if region else _ContourReview
-    review = viewer(window, dialog, active, page_reader, status, prefix=prefix, kind=kind)
+    review = viewer(window, dialog, active, page_reader, status, prefix=prefix, kind="region" if region else kind)
     panes.addWidget(review)
     panes.setSizes([535, 440])
     layout.addWidget(status)
     limits = ("虚拟安全面空移不算切削，不保证完整去料或设备安全；只读，不保存或输出。" if region else
               "仅核工件边界内的刀心，不验证完整刀具占料、夹持、进给或设备；预览不改图或导出。")
+    if round_island:
+        limits = "选层后：橙色点线标出原圆（非刀路）；绿色虚线是本层的实际切段。" + limits
     layout.addWidget(_text(prefix + "Limits", limits))
     change = None
     if not rectangle and not region:
@@ -804,6 +913,8 @@ def _open_split_contour_preview(window, *, kind):
             prepare.setEnabled(False)
             if change is not None:
                 stage.setEnabled(False)
+        if round_island and isValid(status):
+            status.setText("工程、版本或选区已变化，请关闭并重开此命令。")
 
     def n_sources():
         return (count.currentData() or 0) if variable_lines else 4
@@ -814,10 +925,12 @@ def _open_split_contour_preview(window, *, kind):
         current = bound_form()
         n = n_sources()
         ids = [_chosen(pick) for pick in picks[:n]]
+        island_id = _chosen(island) if island is not None else None
         distinct = len(set(ids)) == n
         required = (*reversals[:n], *options)
         archive_busy = change is not None and (change.busy or change.pending is not None)
         prepare.setEnabled(current and not busy and not archive_busy and n > 0 and distinct and all(ids)
+                           and (not round_island or bool(island_id) and island_id not in ids)
                            and fields.ready() and all(item.currentData() is not None for item in required))
         if change is not None:
             if convex:
@@ -827,6 +940,8 @@ def _open_split_contour_preview(window, *, kind):
             change.sync()
         if len([x for x in ids if x]) != len({x for x in ids if x}) and current:
             status.setText("原 LINE ID 须各不相同。" if variable_lines else "四件原实体 ID 须各不相同。")
+        elif round_island and island_id and island_id in ids and current:
+            status.setText("圆形保留区须有独立的原生 CIRCLE ID，不得使用原外边 ID。")
 
     def changed(*_):
         clear()
@@ -884,7 +999,8 @@ def _open_split_contour_preview(window, *, kind):
         n = n_sources()
         edges = [{"entity_id": _chosen(pick), "reverse": direction.currentData()}
                  for pick, direction in zip(picks[:n], reversals[:n], strict=True)]
-        chosen_intent = "clear_split_convex_region" if region else intent.currentData()
+        chosen_intent = ("clear_split_convex_round_island_region" if round_island
+                         else "clear_split_convex_region" if region else intent.currentData())
         busy = True
         sync()
         try:
@@ -893,26 +1009,49 @@ def _open_split_contour_preview(window, *, kind):
                 "rectangle": commands._rectangle_contour_toolpath_snapshot,
                 "convex": commands._convex_line_contour_toolpath_snapshot,
                 "region": commands._convex_line_region_toolpath_snapshot,
+                "round_island": commands._convex_line_round_island_toolpath_snapshot,
                 "capsule": commands._capsule_contour_toolpath_snapshot,
             }[kind]
-            intent_kw = {} if region else {"intent": chosen_intent}
-            new = compute(edges=edges, spec=spec, setup=setup, **intent_kw, **guard)
+            extra = ({"island_id": _chosen(island)} if round_island
+                     else {} if region else {"intent": chosen_intent})
+            new = compute(edges=edges, spec=spec, setup=setup, **extra, **guard)
             if generation != stamp or not active():
                 return
             op, report = new[:2]
+            if round_island:
+                parameters = cam.parameters(spec | {"mode": pocket_split_convex.MODE}) | {"mode": region_mode}
+            else:
+                parameters = cam.parameters(spec)
+            ids = [edge["entity_id"] for edge in edges]
             expected = {"scope": scope, "document_id": guard["document_id"],
                         "revision": guard["expected_revision"], "source_edges": edges, "intent": chosen_intent,
                         "stock": setup["stock"], "tool": setup["tool"], "frame": setup["frame"],
-                        "parameters": cam.parameters(spec), "step_count": len(op.steps),
-                        "entity_ids": [edge["entity_id"] for edge in edges], "source": op.source.as_dict()}
+                        "parameters": parameters, "step_count": len(op.steps),
+                        "entity_ids": ids + ([extra["island_id"]] if round_island else []), "source": op.source.as_dict()}
             if any(report.get(key) != value for key, value in expected.items()):
                 raise WorkbenchError("PREVIEW_MISMATCH", "返回的闭环预览不属于本次明确原件、声明或工程。")
-            review.install(new, op, report, report["model_hash"])
+            if round_island:
+                original = commands.get_entity(guard["document_id"], extra["island_id"])
+                if generation != stamp or not active():
+                    return
+                circle = report["island"]
+                if ((original["type"], circle["type"], circle["entity_id"]) != ("CIRCLE", "CIRCLE", original["id"])
+                        or circle["drawing_center_mm"] != original["center"] or circle["radius_mm"] != original["radius"]):
+                    raise WorkbenchError("PREVIEW_MISMATCH", "圆岛证据不是这次明确选择的原 CIRCLE。")
+                review.install(new, op, report, report["model_hash"],
+                               original_circle=Circle(tuple(original["center"]), original["radius"]))
+            else:
+                review.install(new, op, report, report["model_hash"])
             if change is not None:
                 trial = {"edges": edges, "spec": spec, "setup": setup, "intent": chosen_intent, "model_hash": report["model_hash"]}
         except (WorkbenchError, ValueError) as error:
             if generation == stamp and active():
                 status.setText(f"{error.code}：{error}" if isinstance(error, WorkbenchError) else str(error))
+        except (KeyError, TypeError, IndexError, AttributeError):
+            if not round_island:
+                raise
+            if generation == stamp and active():
+                status.setText("PREVIEW_MISMATCH：圆岛预览缺少完整模型或原件证据。")
         finally:
             busy = False
             sync()
@@ -920,7 +1059,7 @@ def _open_split_contour_preview(window, *, kind):
     if variable_lines:
         review.invalidate = changed
     _watch(window, dialog, retire, changed)
-    for pick in picks:
+    for pick in (*picks, *([island] if island is not None else [])):
         pick.editTextChanged.connect(changed)
         pick.currentIndexChanged.connect(changed)
     for choice in (*reversals, *options):
