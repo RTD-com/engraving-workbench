@@ -12,6 +12,7 @@ from PySide6.QtCore import QCoreApplication
 
 from .local_ipc import request_tool
 from .precision import AlignMode, SnapKind
+from .relief import MAX_BATCH_LEVELS
 
 type Position = list[StrictFloat]
 type TracePixelPoint = Annotated[Position, Field(min_length=2, max_length=2)]
@@ -178,6 +179,14 @@ def make_server(workspace: Path) -> MCPServer:
         """将无分岔的非空等高线投影到 XY，导出新 R12 DXF，不改工程。"""
         return call("relief_export_level_dxf", path=path, output_path=output_path, width_mm=width_mm,
                     height_mm=height_mm, z_min_mm=z_min_mm, z_max_mm=z_max_mm, level_z_mm=level_z_mm)
+
+    @server.strict_tool
+    def relief_level_batch(path: str, width_mm: StrictFloat, height_mm: StrictFloat,
+                           z_min_mm: StrictFloat, z_max_mm: StrictFloat,
+                           levels_z_mm: Annotated[list[StrictFloat], Field(min_length=1, max_length=MAX_BATCH_LEVELS)]) -> dict[str, Any]:
+        """按输入顺序预览多高度等高路径和分岔，保留空层，不写工程。"""
+        return call("relief_level_batch", path=path, width_mm=width_mm, height_mm=height_mm,
+                    z_min_mm=z_min_mm, z_max_mm=z_max_mm, levels_z_mm=levels_z_mm)
 
     @server.tool(structured_output=True)
     def get_selection(document_id: str) -> dict[str, Any]:
