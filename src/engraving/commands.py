@@ -16,7 +16,7 @@ from uuid import uuid4
 from ezdxf.lldxf.validator import is_valid_layer_name
 
 from .document import (
-    CONTOUR_ROLES, MAX_PROJECT_METADATA_ROWS, CamOperation, Document, Drawing, DrawingGroup, Entity, KeepoutReliefOperation, LReliefOperation, Layer, ReliefOperation, SavedMixedRecipePairPlan, TwoToolReliefOperation, WorkbenchError,
+    CONTOUR_ROLES, MAX_PROJECT_METADATA_ROWS, CamOperation, Document, Drawing, DrawingGroup, Entity, KeepoutReliefOperation, LReliefOperation, Layer, ReliefOperation, SavedMixedRecipePairPlan, SavedSplitConvexRecipePairPlan, TwoToolReliefOperation, WorkbenchError,
 )
 from .geometry import (
     Arc, Circle, Geometry, Line, Polyline, Vertex, bounds_of, combined_bounds, geometry_dict, geometry_from_dict,
@@ -28,7 +28,7 @@ from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
-from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_probe
+from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_plan, split_convex_recipe_pair_probe
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -122,6 +122,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "read_project_recipe_pair_plan", "remove_project_recipe_pair_plan",
     "inspect_project_mixed_recipe_pair_plan", "confirm_project_mixed_recipe_pair_plan",
     "read_project_mixed_recipe_pair_plan", "remove_project_mixed_recipe_pair_plan", "inspect_project_mixed_recipe_pair_plan_points",
+    "inspect_project_split_convex_recipe_pair_plan", "confirm_project_split_convex_recipe_pair_plan",
+    "read_project_split_convex_recipe_pair_plan", "remove_project_split_convex_recipe_pair_plan",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
@@ -5557,6 +5559,201 @@ class Commands:
             raise WorkbenchError("STALE_DOCUMENT", "移除混合已核方案期间原图已变化。")
         doc.edit(replace(drawing, recipe_pair_plan=None))
         result = self._project_mixed_pair_metadata(doc) | {"changed": True}
+        self._changed()
+        return result
+
+    @staticmethod
+    def _split_convex_pair_plan_metadata(doc, row=None, *, issues=(), count=0):
+        return {"scope": split_convex_recipe_pair_plan.SCOPE, "schema_version": 1, "document_id": doc.id,
+                "revision": doc.revision, "plan": row,
+                "status": "empty" if row is None else "stale" if count else "ready_to_recalculate",
+                "source_issues": list(issues), "source_issue_count": count, "toolpath_generated": False,
+                "machine_ready": False, "writes_files": False, "active_cam_operation": False, "supports_export": False}
+
+    def _split_convex_pair_plan_current(self, doc, drawing, document_id, revision):
+        if self._write_guard(document_id, revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "核对斜凸双道方案期间原工程已变化，不返回部分结果。")
+
+    @staticmethod
+    def _require_split_convex_pair_plan(drawing, plan_id, record_hash, *, name=None):
+        archive = engraving_recipe_pair_preset
+        if not archive.valid_draft_id(plan_id) or not archive.valid_record_hash(record_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供斜凸双道方案的原 ID 和原记录摘要。")
+        plan = drawing.split_convex_recipe_pair_plan
+        if (type(plan) is not SavedSplitConvexRecipePairPlan or (plan.id, plan.record_hash) != (plan_id, record_hash)
+                or name is not None and plan.name != name):
+            raise WorkbenchError("STALE_PROJECT_SPLIT_CONVEX_RECIPE_PLAN", "斜凸双道方案的原 ID、名称或记录摘要不符。")
+        return plan
+
+    def inspect_project_split_convex_recipe_pair_plan(self, document_id: str, expected_revision: int) -> dict:
+        """Read source status, without reconstructing either lane or activating an operation."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        plan = drawing.split_convex_recipe_pair_plan
+        if plan is None:
+            return self._split_convex_pair_plan_metadata(doc)
+        row = split_convex_recipe_pair_plan.entry(plan)
+        issues, count = split_convex_recipe_pair_plan.source_issues(doc, row)
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return self._split_convex_pair_plan_metadata(doc, row, issues=issues, count=count)
+
+    def _verify_split_convex_pair_plan_trial(self, handoff, *, batch_hash=None):
+        try:
+            snapshot = self._engraving_recipe_pair_snapshot(**handoff)
+            # The temporary whole-pair model/digest verifier checks both
+            # complete typed paths, not just the first page.
+            self._page_engraving_recipe_pair(snapshot, 0, 0, 1, batch_hash)
+            return snapshot, split_convex_recipe_pair_plan.verify_replay_evidence(snapshot, handoff)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, RecursionError) as error:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原双道或扫描证据不完整，不返回部分动作或存入方案。") from error
+
+    def confirm_project_split_convex_recipe_pair_plan(
+        self, name: str, handoff: dict, batch_hash: str, document_id: str, expected_revision: int, *,
+        confirmed: bool, expected_plan_id: str | None = None, expected_record_hash: str | None = None,
+    ) -> dict:
+        """Explicitly retain one genuine current split-rim pair in an undoable separate slot."""
+        return self._confirm_project_split_convex_recipe_pair_plan(
+            name, handoff, batch_hash, document_id, expected_revision, confirmed=confirmed,
+            expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash,
+        )
+
+    def _confirm_project_split_convex_recipe_pair_plan(
+        self, name, handoff, batch_hash, document_id, expected_revision, *, confirmed,
+        expected_plan_id=None, expected_record_hash=None, view_current=None,
+    ):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        archive = engraving_recipe_pair_preset
+        if confirmed is not True:
+            raise WorkbenchError("PROJECT_RECIPE_PLAN_CONFIRMATION_REQUIRED", "斜凸双道方案须对真实当前试算另行明确确认。")
+        archive.project_plan_name(name)
+        if not archive.valid_record_hash(batch_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供之前对照的真实完整双道试算摘要。")
+        if expected_plan_id is None and expected_record_hash is None:
+            if drawing.split_convex_recipe_pair_plan is not None:
+                raise WorkbenchError("PROJECT_RECIPE_PLAN_EXISTS", "专用斜凸双道方案已存在；替换须同原 ID 和记录摘要。")
+            old = None
+        else:
+            old = self._require_split_convex_pair_plan(drawing, expected_plan_id, expected_record_hash)
+        if type(handoff) is not dict or handoff.keys() != {"assignments", "draft_hash", "operations",
+                                                            "document_id", "expected_revision"}:
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确原五字段临时交接。")
+        current = json.loads(self._engraving_recipe_pair_handoff_json(handoff))
+        if current["document_id"] != document_id or type(current["expected_revision"]) is not int or (
+                current["expected_revision"] != expected_revision):
+            raise WorkbenchError("STALE_DOCUMENT", "原斜凸双道交接不属于此工程或修订。")
+        split_convex_recipe_pair_plan.check_pair(current["operations"])
+        sources = archive.source_geometry(doc, current["assignments"], current["draft_hash"])
+        _, evidence = self._verify_split_convex_pair_plan_trial(current, batch_hash=batch_hash)
+        candidate = split_convex_recipe_pair_plan.build(
+            old.id if old else uuid4().hex, name, current, sources, dict(drawing.contour_roles), evidence,
+        )
+        row = split_convex_recipe_pair_plan.entry(candidate)
+        issues, count = split_convex_recipe_pair_plan.source_issues(doc, row)
+        if count:
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE",
+                                 f"斜凸双道方案的原对象 {issues[0]['entity_id']!r} 不可用 [{issues[0]['code']}]。")
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_CONFIRMATION", "原斜凸双道确认窗口已失效，未存入方案。")
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        changed = candidate != old
+        if changed:
+            doc.edit(replace(drawing, split_convex_recipe_pair_plan=candidate))
+        result = self._split_convex_pair_plan_metadata(doc, row) | {"changed": changed}
+        if changed:
+            self._changed()
+        return result
+
+    def read_project_split_convex_recipe_pair_plan(
+        self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+        operation_index=0, offset=0, limit=50, review_hash: str | None = None,
+    ) -> dict:
+        """Read only after both independently recalculated lanes match recorded evidence."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_engraving_recipe_pair_page(operation_index, offset, limit, review_hash)
+        frozen = self._project_split_convex_recipe_pair_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        result = self._page_project_split_convex_recipe_pair_plan(frozen, operation_index, offset, limit, review_hash)
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return result
+
+    def _project_split_convex_recipe_pair_plan_snapshot(self, plan_id, name, record_hash, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        engraving_recipe_pair_preset.project_plan_name(name)
+        plan = self._require_split_convex_pair_plan(drawing, plan_id, record_hash, name=name)
+        row = split_convex_recipe_pair_plan.entry(plan)
+        issues, count = split_convex_recipe_pair_plan.source_issues(doc, row)
+        if count:
+            problem = issues[0]
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE",
+                                 f"斜凸双道方案原对象 {problem['entity_id']!r} 已失效 [{problem['code']}]。")
+        preparation = self.prepare_engraving_recipe_pair(row["assignments"], row["operations"], document_id, expected_revision)
+        handoff = preparation["handoff"]
+        if handoff is None:
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE", "原两道声明不能完整重绑，不返回任何一页。")
+        if (handoff.get("document_id") != document_id or handoff.get("expected_revision") != expected_revision
+                or handoff.get("assignments") != row["assignments"]
+                or split_convex_recipe_pair_plan.declarations(handoff["operations"]) != row["operations"]):
+            raise WorkbenchError("PREVIEW_MISMATCH", "重绑必须保留已核原角色、原 LINE、方向、两道顺序与配置。")
+        snapshot, digest = self._verify_split_convex_pair_plan_trial(handoff)
+        if digest != row["replay_evidence_hash"]:
+            raise WorkbenchError("PROJECT_SPLIT_CONVEX_RECIPE_EVIDENCE_CHANGED",
+                                 "按原声明复算的真实两道证据已不同，须明确重新核对及确认，未返回动作。")
+        summary = snapshot[1]
+        identity = {"scope": split_convex_recipe_pair_plan.REVIEW_SCOPE, "schema_version": 1,
+                    "document_id": document_id, "revision": expected_revision,
+                    "plan_id": plan_id, "name": name, "record_hash": record_hash,
+                    "current_batch_hash": summary["batch_hash"], "replay_evidence_hash": digest}
+        result = identity | {"review_hash": cam.canonical_digest(identity), "status": "recalculated", "units": "mm",
+                             "toolpath_generated": True, "operations": summary["operations"],
+                             "step_count": summary["step_count"], "same_declared_context": summary["same_declared_context"],
+                             "inter_operation_motions_generated": False, "machine_ready": False, "writes_files": False,
+                             "active_cam_operation": False, "supports_export": False}
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return snapshot, result, handoff
+
+    @classmethod
+    def _page_project_split_convex_recipe_pair_plan(cls, frozen, operation_index, offset, limit, review_hash):
+        cls._guard_engraving_recipe_pair_page(operation_index, offset, limit, review_hash)
+        snapshot, result, handoff = frozen
+        identity = {key: result[key] for key in ("scope", "schema_version", "document_id", "revision", "plan_id", "name",
+                                                 "record_hash", "current_batch_hash", "replay_evidence_hash")}
+        if (result.get("scope") != split_convex_recipe_pair_plan.REVIEW_SCOPE
+                or result.get("review_hash") != cam.canonical_digest(identity)
+                or (review_hash is not None and review_hash != result["review_hash"])
+                or result["current_batch_hash"] != snapshot[1]["batch_hash"]
+                or any(result[key] != snapshot[1][key] for key in (
+                    "document_id", "revision", "operations", "step_count", "same_declared_context"))
+                or any(result.get(key) is not False for key in (
+                    "inter_operation_motions_generated", "machine_ready", "writes_files", "active_cam_operation", "supports_export"))
+                or result["replay_evidence_hash"] != split_convex_recipe_pair_plan.verify_replay_evidence(snapshot, handoff)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "旧页、方案或完整两道复算证据不符，请重新读首屏。")
+        page = cls._page_engraving_recipe_pair(snapshot, operation_index, offset, limit, result["current_batch_hash"])
+        return deepcopy(result | {"page": page["page"]})
+
+    def remove_project_split_convex_recipe_pair_plan(
+        self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *, confirmed: bool,
+    ) -> dict:
+        """Remove only the exact confirmed slot, including its stale declaration; ordinary Save remains separate."""
+        return self._remove_project_split_convex_recipe_pair_plan(
+            plan_id, name, record_hash, document_id, expected_revision, confirmed=confirmed,
+        )
+
+    def _remove_project_split_convex_recipe_pair_plan(
+        self, plan_id, name, record_hash, document_id, expected_revision, *, confirmed, view_current=None,
+    ):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if confirmed is not True:
+            raise WorkbenchError("PROJECT_RECIPE_PLAN_CONFIRMATION_REQUIRED", "须明确确认仅移除原斜凸双道方案。")
+        engraving_recipe_pair_preset.project_plan_name(name)
+        self._require_split_convex_pair_plan(drawing, plan_id, record_hash, name=name)
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_CONFIRMATION", "原斜凸双道确认窗口已失效，未移除方案。")
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        doc.edit(replace(drawing, split_convex_recipe_pair_plan=None))
+        result = self._split_convex_pair_plan_metadata(doc) | {"changed": True}
         self._changed()
         return result
 

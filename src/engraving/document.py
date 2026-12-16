@@ -128,6 +128,16 @@ class SavedMixedRecipePairPlan:
 
 
 @dataclass(frozen=True, slots=True)
+class SavedSplitConvexRecipePairPlan:
+    """Confirmed split-LINE clearing and trace, separate from both old paired plan variants."""
+
+    id: str
+    name: str
+    declaration_json: str
+    record_hash: str
+
+
+@dataclass(frozen=True, slots=True)
 class SavedCapsuleContourPlan:
     """One verified offline four-source recipe, never cached motion or active CAM."""
 
@@ -198,6 +208,7 @@ class Drawing:
     recipe_pair_plan: SavedRecipePairPlan | SavedMixedRecipePairPlan | None = None
     capsule_contour_plan: SavedCapsuleContourPlan | None = None
     convex_line_contour_plan: SavedConvexLineContourPlan | None = None
+    split_convex_recipe_pair_plan: SavedSplitConvexRecipePairPlan | None = None
 
     def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
                            to_project_mm: AffineXY = IDENTITY_XY) -> "Drawing":
@@ -245,6 +256,9 @@ def validate_project_metadata(drawing: Drawing) -> None:
         raise ValueError("工程四件长圆离线方案记录无效。")
     if drawing.convex_line_contour_plan is not None and type(drawing.convex_line_contour_plan) is not SavedConvexLineContourPlan:
         raise ValueError("工程斜边凸闭环离线方案记录无效。")
+    if (drawing.split_convex_recipe_pair_plan is not None
+            and type(drawing.split_convex_recipe_pair_plan) is not SavedSplitConvexRecipePairPlan):
+        raise ValueError("工程沿线与斜凸原 LINE 已核方案记录无效。")
     if (type(drawing.groups) is not tuple or type(drawing.sources) is not tuple
             or max(len(drawing.groups), len(drawing.sources)) > MAX_PROJECT_METADATA_ROWS):
         raise ValueError("分组或来源列表无效或超出数量限制。")
@@ -326,6 +340,7 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
             or edited.recipe_pair_plan is not previous.recipe_pair_plan
             or edited.capsule_contour_plan is not previous.capsule_contour_plan
             or edited.convex_line_contour_plan is not previous.convex_line_contour_plan
+            or edited.split_convex_recipe_pair_plan is not previous.split_convex_recipe_pair_plan
             or ((edited.height_grids or edited.contour_roles) and edited.entities is not previous.entities)):
         validate_project_metadata(edited)
     return edited

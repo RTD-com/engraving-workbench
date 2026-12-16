@@ -185,6 +185,10 @@ class EngravingMixedPlanHandoffInput(EngravingPairHandoffInput):
     operations: Annotated[list[EngravingMixedPlanOperationInput], Field(min_length=2, max_length=2)]
 
 
+class EngravingSplitConvexPlanHandoffInput(EngravingPairHandoffInput):
+    operations: Annotated[list[EngravingSplitConvexProbeOperationInput], Field(min_length=2, max_length=2)]
+
+
 class MixedPlanProbeFrameInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     frame_id: DraftingId
@@ -2317,6 +2321,44 @@ def make_server(workspace: Path) -> MCPServer:
         """按明确混合方案身份移除内存记录，不删原图、旧草稿、工序或文件。"""
         return call("remove_project_mixed_recipe_pair_plan", plan_id=plan_id, name=name, record_hash=record_hash,
                     document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_project_split_convex_recipe_pair_plan(document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """查看独立的沿线与斜凸原 LINE 已核方案及来源状态，不生成刀路。"""
+        return call("inspect_project_split_convex_recipe_pair_plan", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_project_split_convex_recipe_pair_plan(
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        handoff: EngravingSplitConvexPlanHandoffInput, batch_hash: ProjectRecipeDigest, document_id: StrictStr,
+        expected_revision: NonNegativeInt, confirmed: StrictBool, expected_plan_id: ProjectRecipeDraftId | None = None,
+        expected_record_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """明确确认真实当前斜凸双道试算，只将原声明和摘要存入工程内存。"""
+        return call("confirm_project_split_convex_recipe_pair_plan", name=name, handoff=handoff.model_dump(exclude_unset=True),
+                    batch_hash=batch_hash, document_id=document_id, expected_revision=expected_revision,
+                    confirmed=confirmed, expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash)
+
+    @server.strict_tool
+    def read_project_split_convex_recipe_pair_plan(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        operation_index: Annotated[StrictInt, Field(ge=0, le=1)] = 0, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50, review_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """完整复算两道原离线模型，并核对跨重开的证据摘要后才返回指定页。"""
+        return call("read_project_split_convex_recipe_pair_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, operation_index=operation_index,
+                    offset=offset, limit=limit, review_hash=review_hash)
+
+    @server.strict_tool
+    def remove_project_split_convex_recipe_pair_plan(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt, confirmed: StrictBool,
+    ) -> dict[str, Any]:
+        """按明确原身份及确认仅移除专用已核方案，不删图、旧槽或磁盘工程。"""
+        return call("remove_project_split_convex_recipe_pair_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
 
     @server.strict_tool
     def preview_engraving_recipe_pair(
