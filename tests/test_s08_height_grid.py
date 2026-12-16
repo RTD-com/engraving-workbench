@@ -29,10 +29,11 @@ ELEVATIONS = pack("<6f", *VALUES)
 COLORS = bytes([197, 19, 26, 90, 171, 33, 120, 14, 55, 6, 8, 132, 61, 73, 71, 19, 62, 92])
 
 
-def grid_payload(nx=2, ny=3, *, origin=(9.25, -14.5), pitch=(.375, 1.75)):
+def grid_payload(nx=2, ny=3, *, origin=(9.25, -14.5), pitch=(.375, 1.75),
+                 elevations=ELEVATIONS, colors=COLORS):
     count = nx * ny
     return (bytes(20) + pack("<ffIIffI", *pitch, nx, ny, *origin, count)
-            + ELEVATIONS + pack("<I", 5001) + COLORS)
+            + elevations + pack("<I", 5001) + colors)
 
 
 def bundled():

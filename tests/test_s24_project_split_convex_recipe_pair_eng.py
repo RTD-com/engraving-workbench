@@ -75,8 +75,9 @@ class SavedSplitPairEngCompareTests(unittest.TestCase):
         trace = inventory[-1].id
         if far:
             rail = rail[1:] + rail[:1]
-        self.c.set_contour_roles([{"entity_id": trace, "role": "on_line"},
-                                  {"entity_id": rail[-1]["entity_id"], "role": "region"}], **self.c.guard())
+        self.tool("set_contour_roles", {"assignments": [{"entity_id": trace, "role": "on_line"},
+                                                       {"entity_id": rail[-1]["entity_id"], "role": "region"}],
+                                        **self.c.guard()})
 
         def settings(kind, name, origin, bounds, diameter, depth):
             source_keys = ("mode", "stock", "tool", "frame", "depth_mm", "max_stepdown_mm", "safety_z_mm",
