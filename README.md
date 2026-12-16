@@ -81,6 +81,8 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 ## 离线二维加工预览
 
+MCP `cam_audit` 可分页核对闭环和线上刀路的直线、圆弧和预览动作。
+
 闭环起点参考可填工件坐标 X,Y，按距离选补偿后的既有节点。MCP 和 CLI 使用 `start_near_mm`，留空时省略此参数。
 
 闭合轮廓可沿用原走向，或在补偿后指定顺时针、逆时针。MCP 和 CLI 使用 `direction` 字段，默认沿用原走向。

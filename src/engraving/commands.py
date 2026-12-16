@@ -18,7 +18,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, constructions, contours, drawing_curves, regions, storage
+from . import arc_constructions, cam, cam_audit, constructions, contours, drawing_curves, regions, storage
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -41,7 +41,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "offset_contours", "boolean_contours", "list_layers", "create_layer", "update_layer", "delete_layer",
     "set_entity_style", "measure_geometry", "create_text_outlines", "create_arc_text_outlines", "array_polar", "distribute_entities",
-    "check_layout_frame", "cam_inspect", "cam_preview", "cam_commit", "cam_get", "cam_list", "cam_reorder", "cam_delete",
+    "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_commit", "cam_get", "cam_list", "cam_reorder", "cam_delete",
     "cam_refresh_preview", "cam_refresh_commit",
 } | TRACE_TOOLS
 
@@ -675,6 +675,18 @@ class Commands:
                                           "source_hash": source_hash, "result": result})
         return {"document_id": doc.id, "revision": doc.revision, "entity_ids": list(entity_ids),
                 "plan_hash": plan_hash, **result}
+
+    def cam_audit(self, entity_ids: list[str], spec: dict, document_id: str, expected_revision: int,
+                  plan_hash: str, level_index: int, path_index: int, *, offset: int = 0, limit: int = 32) -> dict:
+        self._write_guard(document_id, expected_revision)
+        cam_audit.validate_options(plan_hash, level_index, path_index, offset, limit)
+        params = cam.parameters(spec)
+        if params["mode"] not in ("on_line", "closed_profile"):
+            raise WorkbenchError("AUDIT_UNSUPPORTED", "逐段核查仅支持固定深度的线上走线和闭环轮廓。")
+        result = self.cam_preview(entity_ids, params, document_id, expected_revision)
+        if result["plan_hash"] != plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "预览对象或参数已变化，请重新获取预览哈希。")
+        return cam_audit.audit_page(result, level_index, path_index, offset, limit)
 
     def cam_commit(self, entity_ids: list[str], spec: dict, document_id: str, expected_revision: int,
                    plan_hash: str, request_id: str) -> dict:
