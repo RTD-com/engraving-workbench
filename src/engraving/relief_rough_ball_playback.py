@@ -250,29 +250,47 @@ def _phase(source, frames, checks):
     return _Phase(source, frames, checks, digest)
 
 
-def build(saved, points):
-    """Consume only the current v20 native bound source. No alternate path is planned."""
+@dataclass(frozen=True, slots=True)
+class _CheckedSources:
+    bounds: tuple[float, ...]
+    radii: tuple[F, F]
+    models: tuple[relief_process.ProcessSnapshot, relief_process.ProcessSnapshot]
+    layers: tuple[tuple, tuple]
+
+
+def validate_source_actions(saved):
+    """Validate both original independent v20 action inventories; no point model is run."""
     if (type(saved) is not relief_job.SavedRoughBallReliefSnapshot or saved.scope != relief_job.ROUGH_BALL_SAVED_SCOPE
-            or type(saved.preview) is not relief_rough_ball.RoughBallReview
-            or len(saved.preview.operands) != 2 or not 1 <= len(points) <= MAX_POINTS):
-        raise WorkbenchError("PREVIEW_MISMATCH", "仅复核完整当前 v20 已存两相与明确工件 XY。")
+            or type(saved.preview) is not relief_rough_ball.RoughBallReview or len(saved.preview.operands) != 2):
+        raise WorkbenchError("PREVIEW_MISMATCH", "仅复核完整当前 v20 已存两相。")
     rough, finish = saved.preview.operands
+    if (type(rough) is not relief_rough_ball.RoughPhase or type(finish) is not relief_rough_ball.FinishPhase):
+        raise WorkbenchError("PREVIEW_MISMATCH", "必须有原平底粗相与球刀精相，不能互换或代替。")
     if (rough.count + finish.count > relief_process.MAX_STEPS
             or len(rough.stage.layers) + len(finish.stage.layers) > relief_process.MAX_LAYERS):
         raise WorkbenchError("RELIEF_PLAYBACK_LIMIT", "两相合计动作或层数超限。")
     rough_operand = _Operand(saved.operation_id, rough.process)
     bounds, work, radius, bottom, safe = relief_playback._stock(rough_operand)
-    evaluated = relief_playback.explicit_point_domain(points, bounds)
     rough_layers = relief_playback._validate(rough_operand, work, radius, bottom, safe)
-    # Use the existing route validator for both operands: full finite XY
-    # footprints, layer/motion continuity, safe planes and stock bounds.
-    # This validation-only view wraps original ball lines; it is never saved
-    # or paged as a flat path. Sampling the ball uses its separate geometry.
+    # A validation-only view of the actual ball-tip lines checks the same
+    # finite XY footprints, bounds and safe planes, never a flat material model.
     data, stage = finish.source.parameters, finish.stage.stage
     checked = relief_process.ProcessSnapshot(finish.source, finish.phase_hash, (finish.stage,), tuple(
         relief_process.ProcessStep(line, stage, 0) for line in finish.ball.steps))
     ball_radius, ball_safe = F(data["tool"]["diameter_mm"])/2, F(data["safety_z_mm"])
     ball_layers = relief_playback._validate(_Operand(saved.operation_id, checked), work, ball_radius, bottom, ball_safe)
+    return _CheckedSources(bounds, (radius, ball_radius), (rough.process, checked), (rough_layers, ball_layers))
+
+
+def build(saved, points):
+    """Consume only the current v20 native bound source. No alternate path is planned."""
+    if not 1 <= len(points) <= MAX_POINTS:
+        raise WorkbenchError("PREVIEW_MISMATCH", "仅复核明确工件 XY 样点。")
+    checked = validate_source_actions(saved)
+    rough, finish = saved.preview.operands
+    radius, ball_radius = checked.radii
+    rough_layers, ball_layers = checked.layers
+    evaluated = relief_playback.explicit_point_domain(points, checked.bounds)
     rough_checks = relief_playback._explicit_work(rough_layers, len(points))
     ball_checks = relief_playback._explicit_work(ball_layers, len(points))
     if rough_checks + ball_checks > MAX_CHECKS:

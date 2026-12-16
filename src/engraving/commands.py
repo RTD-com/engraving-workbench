@@ -157,6 +157,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "read_project_convex_line_contour_plan", "remove_project_convex_line_contour_plan",
     "inspect_ordered_offline_job", "read_ordered_offline_job_steps",
     "inspect_ordered_offline_job_eng_requirements", "inspect_project_split_convex_recipe_pair_eng_requirements",
+    "inspect_relief_process_rough_ball_finish_eng_requirements",
 } | TRACE_TOOLS
 
 
@@ -6913,6 +6914,46 @@ class Commands:
         result = eng_write_preflight.describe_split_convex_recipe_pair(document_id, expected_revision, review_hash,
                                                                       frozen, checked)
         self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return result
+
+    def inspect_relief_process_rough_ball_finish_eng_requirements(
+        self, operation_id: str, source_plan_hash: str, preview_plan_hash: str,
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Report why this confirmed independent v20 review is not a controller program."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._require_relief_hash(source_plan_hash)
+        self._require_relief_hash(preview_plan_hash)
+        if not eng_write_preflight.valid_id(operation_id):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供一个当前已存 v20 工序 ID。")
+        found = [i for i, row in enumerate(drawing.cam_operations) if row.id == operation_id]
+        if len(found) > 1:
+            raise WorkbenchError("INVALID_ENG_PREFLIGHT_SOURCE", "工程记录身份重复，不能绑定唯一 v20 来源。")
+        loc = eng_write_preflight.Location(operation_id, found[0] if found else None)
+        try:
+            _, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                     expected_type=RoughBallReliefOperation)
+            if info["stale"]:
+                raise WorkbenchError("STALE_OPERATION", "v20 平底粗与球刀精已过期，不能核对写出缺项。")
+            saved = self._read_saved_rough_ball_relief(operation_id, document_id, expected_revision)
+            if (type(saved) is not relief_job.SavedRoughBallReliefSnapshot
+                    or saved.scope != relief_job.ROUGH_BALL_SAVED_SCOPE or saved.operation_id != operation.id
+                    or type(saved.preview) is not relief_rough_ball.RoughBallReview
+                    or saved.plan_hash != source_plan_hash or saved.preview.plan_hash != preview_plan_hash
+                    or saved.plan_hash != relief_job.saved_plan_identity(operation, preview_plan_hash, saved.scope)):
+                raise WorkbenchError("PREVIEW_MISMATCH", "须提供同一当前已存 v20 的组摘要和实际复算摘要；不接受试算或刷新候选。")
+            result = eng_write_preflight.describe_saved_rough_ball(document_id, expected_revision, loc.operation_index,
+                                                                  saved, grid, info["parameters"])
+        except eng_write_preflight.EngPreflightError:
+            raise
+        except WorkbenchError as error:
+            raise eng_write_preflight.EngPreflightError(error.code, str(error), loc) from error
+        except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError, RecursionError) as error:
+            raise eng_write_preflight.EngPreflightError("INVALID_ENG_PREFLIGHT_SOURCE",
+                                                       "未能完整读取原 v20 来源。", loc) from error
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "v20 缺项核对期间原工程已变化，不返回部分报告。")
         return result
 
     def _eng_write_preflight(self, operation_ids: list[str], document_id: str,

@@ -3169,6 +3169,16 @@ def make_server(workspace: Path) -> MCPServer:
                     review_hash=review_hash)
 
     @server.strict_tool
+    def inspect_relief_process_rough_ball_finish_eng_requirements(
+        operation_id: DraftingId, source_plan_hash: ProjectRecipeDigest, preview_plan_hash: ProjectRecipeDigest,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只读列出已存 v20 的平底粗、球刀精及相间缺证；不写文件、提供动作页或授予设备权限。"""
+        return call("inspect_relief_process_rough_ball_finish_eng_requirements", operation_id=operation_id,
+                    source_plan_hash=source_plan_hash, preview_plan_hash=preview_plan_hash,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def inspect_eng_write_preflight(operation_ids: list[StrictStr], document_id: StrictStr,
                                     expected_revision: NonNegativeInt) -> dict[str, Any]:
         """只读列出已存当前工序尚缺的 ENG 写出证据，保持工程顺序。该入口不能写出文件。"""

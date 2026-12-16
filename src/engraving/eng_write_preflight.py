@@ -10,7 +10,7 @@ import re
 from typing import Any
 
 from . import cam, engraving_recipe, machining_setup, ordered_job_review, pocket_split_convex
-from . import relief_finishing, relief_job, relief_playback, relief_process
+from . import relief_finishing, relief_job, relief_playback, relief_process, relief_rough_ball, relief_rough_ball_playback
 from . import split_convex_recipe_pair_plan, split_convex_recipe_pair_probe, toolpath_model
 from .document import WorkbenchError
 
@@ -18,6 +18,7 @@ SCOPE = "offline_eng_write_preflight"
 TRIAL_SCOPE = "offline_engraving_recipe_pair_eng_requirements"
 ORDERED_REVIEW_SCOPE = "offline_ordered_job_eng_requirements"
 SPLIT_CONVEX_REVIEW_SCOPE = "offline_project_split_convex_recipe_pair_eng_requirements"
+ROUGH_BALL_REVIEW_SCOPE = "offline_saved_relief_flat_rough_ball_finish_eng_requirements"
 VERSION = 1
 MAX_OPERATIONS = toolpath_model.MAX_OPERATIONS
 MAX_ACTIONS = toolpath_model.MAX_STEPS
@@ -76,9 +77,11 @@ class Location:
 class EngPreflightError(WorkbenchError):
     """A whole-selection rejection; no successful prefix can be read."""
 
-    def __init__(self, code: str, reason: str, location: Location, *, pair_index=False, ordered_index=False):
+    def __init__(self, code: str, reason: str, location: Location, *, pair_index=False, ordered_index=False, phase=None):
         parts = [f"工序 {location.operation_id}"]
-        if location.operation_index is not None:
+        if phase is not None:
+            parts.append(f"独立相 {phase}")
+        elif location.operation_index is not None:
             label = "整组复核索引" if ordered_index else "配方复核索引" if pair_index else "工程索引"
             parts.append(f"{label} {location.operation_index}")
         if location.action_index is not None:
@@ -781,4 +784,146 @@ def describe_split_convex_recipe_pair(document_id, revision, review_hash, frozen
     result["diagnostic_hash"] = cam.canonical_digest(result)
     if len(_json(result).encode("utf-8")) > MAX_REPORT_BYTES:
         raise WorkbenchError("ENG_PREFLIGHT_LIMIT", "斜凸双道缺项诊断超出摘要上限。")
+    return result
+
+
+@dataclass(frozen=True, slots=True)
+class _RoughBallPhaseOperation(Operation):
+    """Private evidence adapter only; cannot populate a general S23 Snapshot."""
+
+    operand: relief_rough_ball.RoughPhase | relief_rough_ball.FinishPhase | None = None
+
+    def line(self, index, item):
+        return self.operand.rows(index, 1)[0]  # The exact original S20 wire row, including S19 provenance.
+
+
+def _rough_ball_phase(index, oid, model, original, stock):
+    phase = relief_rough_ball.PHASES[index]
+    setup, stage = original.source.parameters, original.stage
+    provenance = {"phase": phase, "grid_id": original.source.grid_id, "boundary_id": original.source.boundary_id,
+                  "stage": stage.report(), "source_scope": original.source.scope,
+                  "source_s19_plan_hash": original.source.plan_hash}
+    return _RoughBallPhaseOperation(oid, index, relief_job.ROUGH_BALL_KIND, relief_job.ROUGH_BALL_SAVED_SCOPE,
+                                   original.phase_hash, _json(setup["tool"]), _json(setup["frame"]), _json(stock),
+                                   _json(provenance), setup["safety_z_mm"], model.steps, original.source.grid_id,
+                                   original.source.boundary_id, len(stage.layers), original)
+
+
+def _phase_position(op, index):
+    phase = relief_rough_ball.PHASES[op.operation_index]
+    context = {"phase": phase, "phase_index": op.operation_index, "operation_id": op.operation_id,
+               "frame_id": json.loads(op.frame_json)["frame_id"], "units": "mm"}
+    if index is None:
+        return context | {"action_index": None}
+    step = op.steps[index]
+    line = step.line
+    result = context | {"action_index": index, "stage_id": step.stage.stage_id, "layer_index": step.layer_index,
+                        "motion": line.motion, "row_index": line.row_index, "span_index": line.span_index,
+                        "start_mm": list(line.start_mm), "end_mm": list(line.end_mm),
+                        "source_s19_action_index": op.operand.source_indices[index] if phase == "rough" else index}
+    if line.motion == "connect":
+        result["virtual_safety_plane_z_mm"] = op.safety_z_mm
+    return result
+
+
+def _phase_examples(requirements, operations):
+    for item in requirements:
+        item["locations"] = [_phase_position(operations[loc["operation_index"]], loc["action_index"])
+                             for loc in item["locations"]]
+
+
+def _rough_ball_facts(op, counts):
+    cuts = [(i, min(step.line.start_mm[2], step.line.end_mm[2]))
+            for i, step in enumerate(op.steps) if step.line.motion == "cut"]
+    first, last = cuts[0], cuts[-1]
+    return {"first_cut": _phase_position(op, first[0]), "last_cut": _phase_position(op, last[0]),
+            "first_cut_min_z_mm": first[1], "last_cut_min_z_mm": last[1],
+            "minimum_cut_z_mm": min(z for _, z in cuts), "variable_z_cut_count": counts["variable_z_cut_count"],
+            "virtual_connection_count": counts["action_counts"].get("connect", 0),
+            "explicit_tool_change_count": 0}
+
+
+_TOOL_CHANGE = ("ENG_INTER_PHASE_TOOL_CHANGE_UNVERIFIED",
+                "平底刀和球刀之间没有经目标控制器验证的换刀、补偿或进退／暂停序列。")
+_ROUGH_STOCK_STATE = ("ENG_INTER_PHASE_STOCK_STATE_UNVERIFIED",
+                      "精相独立从名义原料顶计算；没有验证粗相实际去料后的毛坯状态或精相进入条件。")
+
+
+def describe_saved_rough_ball(document_id, revision, operation_index, saved, grid, spec) -> dict:
+    """Describe two original phase inventories, never a writable source or point sample."""
+    loc = Location(saved.operation_id, operation_index)
+    try:
+        preview = saved.preview
+        checked = relief_rough_ball_playback.validate_source_actions(saved)
+        relief_rough_ball.require_current(preview, grid, spec, document_id, revision)
+        rough, finish = preview.operands
+        setup = rough.source.parameters
+        stock = {"stock_id": preview.stock_id, "material_id": preview.material_id,
+                 "bounds_work_mm": setup["bounds_work_mm"], "thickness_mm": setup["stock_thickness_mm"]}
+        phases, reports, requirements, count = _evaluate(
+            (_rough_ball_phase(i, saved.operation_id, model, operand, stock)
+             for i, (model, operand) in enumerate(zip(checked.models, preview.operands, strict=True))),
+            source_type=_RoughBallPhaseOperation,
+        )
+        if count != rough.count + finish.count:
+            raise WorkbenchError("INVALID_ENG_PREFLIGHT_SOURCE", "粗精原动作总数与完整复算不一致。")
+        before, after = phases
+        _phase_examples(requirements, phases)
+        for phase, report in zip(phases, reports, strict=True):
+            i = report.pop("operation_index")
+            _phase_examples(report["action_requirements"], phases)
+            report.update(phase=relief_rough_ball.PHASES[i], phase_index=i, design_preview_available=True,
+                          eligible_eng_source=False,
+                          source_blocker={"code": "ENG_SAVED_ROUGH_BALL_REVIEW_NOT_ELIGIBLE",
+                                          "reason": "已存混刀条目只是两相独立离线复核，不是可写活动工序。"},
+                          observational_machine_parameters={"feed_mm_min": None, "spindle_rpm": None},
+                          observed_motion=_rough_ball_facts(phase, report))
+        outgoing = _phase_position(before, len(before.steps)-1)
+        incoming = _phase_position(after, 0)
+        transition_codes = ("ENG_JOB_TRANSITIONS_UNVERIFIED", "ENG_MECHANICAL_SETUP_UNVERIFIED",
+                            "ENG_TOOL_TABLE_UNVERIFIED", "ENG_MULTI_TOOL_MAPPING_UNVERIFIED",
+                            "ENG_COORDINATE_ENCODING_UNVERIFIED", "ENG_MOTION_SEMANTICS_UNVERIFIED",
+                            "ENG_FEED_AND_SPEED_UNVERIFIED", "ENG_TARGET_COMPATIBILITY_UNVERIFIED")
+        transition_rows = [(code, _ORDERED_CONDITIONS[code]) for code in transition_codes] + [_TOOL_CHANGE, _ROUGH_STOCK_STATE]
+        transition = {
+            "status": "unresolved", "transition_index": 0, "from_phase": "rough", "to_phase": "finish",
+            "same_declared_context": {"stock": before.stock_json == after.stock_json, "frame": before.frame_json == after.frame_json,
+                                      "tool": before.tool_json == after.tool_json},
+            "outgoing_last_original_action": outgoing, "incoming_first_original_action": incoming,
+            "inter_phase_motion_present": False, "tool_change_planned": False, "same_mechanical_setup_verified": False,
+            "stock_transition_verified": False,
+            "requirements": [{"code": code, "reason": reason} for code, reason in transition_rows],
+        }
+        for row in requirements:
+            if row["code"] == "ENG_JOB_TRANSITIONS_UNVERIFIED":
+                row.update(reason=_ORDERED_TRANSITION[1], affected_count=1, locations=[outgoing])
+        requirements.extend({"code": code, "reason": reason, "affected_count": 1, "locations": [outgoing]}
+                            for code, reason in (_TOOL_CHANGE, _ROUGH_STOCK_STATE))
+    except relief_playback.PlaybackError as error:
+        where = error.location
+        phase = next((label for label, p in zip(relief_rough_ball.PHASES, saved.preview.operands, strict=True)
+                      if p.stage.stage.stage_id == where.stage_id), None)
+        raise EngPreflightError("INVALID_ENG_PREFLIGHT_SOURCE", error.reason, Location(
+            saved.operation_id, operation_index, where.action_index, where.stage_id, where.layer_index,
+            start_mm=where.start_mm, end_mm=where.end_mm), phase=phase) from error
+    except EngPreflightError as error:
+        phase = relief_rough_ball.PHASES[error.location.operation_index]
+        raise EngPreflightError(error.code, error.reason, error.location, phase=phase) from error
+    except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError, RecursionError) as error:
+        raise EngPreflightError("INVALID_ENG_PREFLIGHT_SOURCE", "未能完整核对 v20 原相、阶段或动作。", loc) from error
+
+    result = {
+        "scope": ROUGH_BALL_REVIEW_SCOPE, "schema_version": VERSION, "units": "mm", "document_id": document_id,
+        "revision": revision, "operation_id": saved.operation_id, "operation_index": operation_index,
+        "source_scope": saved.scope, "source_plan_hash": saved.plan_hash, "preview_plan_hash": preview.plan_hash,
+        "phase_order": list(relief_rough_ball.PHASES), "phase_count": len(reports), "phases": reports,
+        "action_count": count, "requirements": requirements, "transitions": [transition], "status": "blocked",
+        "inter_phase_connection": None, "tool_change_planned": False, "stock_transition_verified": False,
+        "physical_verified": False, "coverage_verified": False, "target_event_semantics_verified": False,
+        "active_cam_operation": False, "executable_model": False, "machine_ready": False,
+        "supports_export": False, "can_write_eng": False, "writes_files": False,
+    }
+    result["diagnostic_hash"] = cam.canonical_digest(result)
+    if len(_json(result).encode("utf-8")) > MAX_REPORT_BYTES:
+        raise WorkbenchError("ENG_PREFLIGHT_LIMIT", "平底粗与球刀精缺项诊断超出摘要上限。")
     return result
