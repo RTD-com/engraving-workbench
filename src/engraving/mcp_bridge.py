@@ -17,6 +17,7 @@ from .convex_line_contour_plan import NAME_LIMIT as CONVEX_LINE_PLAN_NAME_LIMIT
 from .capsule_contour_probe import MAX_POINTS as MAX_CAPSULE_CONTOUR_PROBE_POINTS
 from .chinese_edit_task import MAX_CLAUSES, TASK_MAX_CHARS
 from .chinese_edit_dxf import MAX_ENTITY_IDS as MAX_CHINESE_DXF_IDS, MAX_FILENAME_CHARS
+from .drawing_batch import MAX_ITEMS as MAX_DRAWING_BATCH
 from .eng_reference import ENG_MAX_BLOCKS, ENG_MAX_MOTION_OFFSET, ENG_PAGE
 from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES
 from .engraving_recipe_pair_preset import PROJECT_DRAFT_NAME_LIMIT
@@ -298,6 +299,29 @@ class TransactionAssignInput(BaseModel):
 
 
 type TransactionStepInput = Annotated[TransactionMoveInput | TransactionAssignInput, Field(discriminator="operation")]
+
+
+type DrawingBatchLayer = Annotated[StrictStr, Field(min_length=1, max_length=MAX_LAYER_CHARS)]
+type DrawingBatchRadius = Annotated[StrictFloat, Field(gt=0, le=MAX_TRANSACTION_XY_MM, allow_inf_nan=False)]
+
+
+class DrawingBatchLineInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["line"]
+    layer: DrawingBatchLayer
+    start_mm: TransactionXY
+    end_mm: TransactionXY
+
+
+class DrawingBatchCircleInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["circle"]
+    layer: DrawingBatchLayer
+    center_mm: TransactionXY
+    radius_mm: DrawingBatchRadius
+
+
+type DrawingBatchInput = Annotated[DrawingBatchLineInput | DrawingBatchCircleInput, Field(discriminator="kind")]
 
 
 type ChineseEditText = Annotated[StrictStr, Field(min_length=1, max_length=TASK_MAX_CHARS)]
@@ -1565,6 +1589,29 @@ def make_server(workspace: Path) -> MCPServer:
         return call("confirm_edit_transaction", preview_id=preview_id, plan_hash=plan_hash, document_id=document_id,
                     expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch,
                     confirmed=confirmed)
+
+    @server.strict_tool
+    def preview_drawing_batch(items: Annotated[list[DrawingBatchInput], Field(min_length=1, max_length=MAX_DRAWING_BATCH)],
+                              document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读展示即将加入现有图层的原生直线或圆；不写图、不存盘。"""
+        return call("preview_drawing_batch", items=[item.model_dump() for item in items],
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_drawing_batch(preview_id: ChineseEditId, plan_hash: ChineseEditHash, document_id: StrictStr,
+                              expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+                              confirmed: StrictBool) -> dict[str, Any]:
+        """人工审阅后另行确认整批绘制，一次改图、可一次撤销，不改变选区或写文件。"""
+        return call("confirm_drawing_batch", preview_id=preview_id, plan_hash=plan_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch,
+                    confirmed=confirmed)
+
+    @server.strict_tool
+    def read_drawing_batch_result(result_id: ChineseEditId, result_hash: ChineseEditHash, document_id: StrictStr,
+                                  expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt) -> dict[str, Any]:
+        """从当前图纸复核本次批绘制的真实原生对象，不重跑编辑。"""
+        return call("read_drawing_batch_result", result_id=result_id, result_hash=result_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
 
     @server.strict_tool
     def resolve_chinese_edit_task(task: ChineseEditText, document_id: StrictStr,

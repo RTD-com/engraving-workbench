@@ -28,7 +28,7 @@ from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import DESIGN_Z, HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
-from . import jdp_relief_selection
+from . import drawing_batch, jdp_relief_selection
 from . import height_grid_datum, relief_ball_finishing, relief_rough_ball
 from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, pocket_split_convex_round_island
 from . import chinese_edit_engraving_pair
@@ -104,6 +104,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_relief_playback_two_tools", "read_relief_playback_two_tools_frame",
     "inspect_relief_playback_rough_ball_finish", "read_relief_playback_rough_ball_finish_frame",
     "inspect_planar_playback_cells", "inspect_planar_playback_cell_union",
+    "preview_drawing_batch", "confirm_drawing_batch", "read_drawing_batch_result",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
@@ -175,6 +176,7 @@ class Commands:
         self._intersection_segments = ()
         self._height_grid_datum_ticket: height_grid_datum.Ticket | None = None
         self._jdp_relief_selection = jdp_relief_selection.Workflow()
+        self._drawing_batch = drawing_batch.Workflow()
         self._edit_transaction_ticket: edit_transaction.Ticket | None = None
         self._edit_transaction_confirming: edit_transaction.Ticket | None = None
         self._edit_transaction_generation = 0
@@ -193,6 +195,7 @@ class Commands:
         if datum is not None and not datum.current(doc, monotonic()):
             self._height_grid_datum_ticket = None
         self._jdp_relief_selection.invalidate(doc)
+        self._drawing_batch.invalidate(doc)
         self._chinese_edit_tasks.invalidate(doc)
         self._chinese_edit_exports.invalidate(doc)
         self._model_suggestions.invalidate(doc)
@@ -2430,6 +2433,22 @@ class Commands:
         if response["changed"]:
             self._changed()
         return response
+
+    def preview_drawing_batch(self, items: list[dict], document_id: str, expected_revision: int) -> dict:
+        """Review new native LINE/CIRCLE geometry together without changing the drawing."""
+        return self._drawing_batch.preview(self, items, document_id, expected_revision)
+
+    def confirm_drawing_batch(self, preview_id: str, plan_hash: str, document_id: str, expected_revision: int,
+                              expected_selection_epoch: int, confirmed: bool) -> dict:
+        """Accept only the current reviewed batch in one undoable memory edit."""
+        return self._drawing_batch.confirm(self, preview_id, plan_hash, document_id, expected_revision,
+                                           expected_selection_epoch, confirmed)
+
+    def read_drawing_batch_result(self, result_id: str, result_hash: str, document_id: str, expected_revision: int,
+                                  expected_selection_epoch: int) -> dict:
+        """Read back the matching actual objects from only the current confirmed result."""
+        return self._drawing_batch.read(self, result_id, result_hash, document_id, expected_revision,
+                                        expected_selection_epoch)
 
     def resolve_chinese_edit_task(self, task: str, document_id: str, expected_revision: int) -> dict:
         return self._chinese_edit_tasks.resolve(self, task, document_id, expected_revision)
