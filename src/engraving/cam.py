@@ -4,16 +4,16 @@ from decimal import Decimal, ROUND_CEILING
 from hashlib import sha256
 import json
 from itertools import combinations
-from math import hypot, inf
+from math import dist, hypot, inf
 
 from . import pocket
 from .document import Entity, WorkbenchError
 from .geometry import (
-    Arc, Circle, Polyline, arc_span, bounds_of, geometry_dict, geometry_type, number, point, translate,
+    Arc, Circle, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point, translate,
     validate_extents,
 )
 from .regions import (
-    _bounds, _overlapping_pairs, _ring, offset_contour,
+    _bounds, _overlapping_pairs, _ring, _signed_area, offset_contour,
 )
 from .segments import EPSILON, Segment, intersections, is_closed, point_on_segment, same_support, segments_of
 
@@ -52,7 +52,7 @@ def parameters(spec: dict) -> dict:
     if not isinstance(spec, dict):
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数必须是对象。")
     required = {"mode", "tool_diameter_mm", "depth_mm", "max_stepdown_mm", "safety_z_mm", "stock_bounds_mm"}
-    if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm"}:
+    if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm", "direction"}:
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数缺失或包含未知字段。")
     mode = spec["mode"]
     if mode not in ("on_line", "closed_profile", "pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket", "drill_points"):
@@ -83,6 +83,39 @@ def parameters(spec: dict) -> dict:
         result["stepover_mm"] = stepover
     elif "stepover_mm" in spec:
         raise WorkbenchError("INVALID_STEPOVER", "只有口袋模式接受步距。")
+    if "direction" in spec:
+        direction = spec["direction"]
+        if mode != "closed_profile" or direction not in ("preserve", "clockwise", "counterclockwise"):
+            raise WorkbenchError("INVALID_DIRECTION", "只有闭环轮廓支持沿用原走向、顺时针或逆时针。")
+        # Do not change legacy settings JSON or preview hashes for the default.
+        if direction != "preserve":
+            result["direction"] = direction
+    return result
+
+
+def _orient_closed_profile(geometry, direction: str):
+    """Assign traversal after offset, retaining the calculated first point."""
+    clockwise = direction == "clockwise"
+    edges = segments_of(geometry)
+    if isinstance(geometry, Polyline):
+        if (_signed_area(edges) < 0) == clockwise:
+            return geometry
+        vertices = geometry.vertices
+        order = (0, *range(len(vertices) - 1, 0, -1))
+        return Polyline(tuple(Vertex(*vertices[i].xy, -vertices[i - 1].bulge
+                                     if vertices[i - 1].bulge else 0.0) for i in order), closed=True)
+
+    # A Circle (or a full Arc) has no stored direction. Represent it by two
+    # analytic semicircles sharing the old eastmost start, not a chord fan.
+    bulge = -1.0 if clockwise else 1.0
+    result = Polyline(tuple(Vertex(*edge.start, bulge) for edge in edges), closed=True)
+    encoded = segments_of(result)
+    if len(encoded) != 2 or any(
+        new.arc is None or dist(new.arc.center, old.arc.center) > EPSILON
+        or abs(new.arc.radius - old.arc.radius) > EPSILON
+        for new, old in zip(encoded, edges)
+    ):
+        raise WorkbenchError("DIRECTION_PRECISION", "当前坐标精度不足，无法按原半径给整圆指定走向。")
     return result
 
 
@@ -293,6 +326,9 @@ def _contour_paths(entities, spec):
                 _ring(geom)
             except (ValueError, WorkbenchError) as exc:
                 raise WorkbenchError("OFFSET_COLLAPSE", f"对象 {entity.id} 无法生成单一补偿轮廓。{exc}") from exc
+        if "direction" in spec:
+            geom = _orient_closed_profile(geom, spec["direction"])
+            edges = _require_edges(entity.id, geom)
         bb = _cutter_bounds(entity.id, geom, spec["stock_bounds_mm"])
         coords.append((row, geom, side, bb, edges))
     if mode == "closed_profile":
