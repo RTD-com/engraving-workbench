@@ -2357,6 +2357,19 @@ def make_server(workspace: Path) -> MCPServer:
                     offset=offset, limit=limit, review_hash=review_hash)
 
     @server.strict_tool
+    def inspect_project_split_convex_recipe_pair_plan_points(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, review_hash: ProjectRecipeDigest,
+        lanes: Annotated[list[MixedPlanProbeLaneInput], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按当前已存 v19 方案的完整复算审核两道各自工件 XY 样点；只计本道真实切段。"""
+        return call("inspect_project_split_convex_recipe_pair_plan_points", plan_id=plan_id, name=name,
+                    record_hash=record_hash, review_hash=review_hash,
+                    lanes=[lane.model_dump(exclude_unset=True) for lane in lanes],
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def remove_project_split_convex_recipe_pair_plan(
         plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
         record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt, confirmed: StrictBool,

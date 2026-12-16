@@ -127,6 +127,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "read_project_mixed_recipe_pair_plan", "remove_project_mixed_recipe_pair_plan", "inspect_project_mixed_recipe_pair_plan_points",
     "inspect_project_split_convex_recipe_pair_plan", "confirm_project_split_convex_recipe_pair_plan",
     "read_project_split_convex_recipe_pair_plan", "remove_project_split_convex_recipe_pair_plan",
+    "inspect_project_split_convex_recipe_pair_plan_points",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
@@ -5811,6 +5812,40 @@ class Commands:
                              "active_cam_operation": False, "supports_export": False}
         self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
         return snapshot, result, handoff
+
+    def inspect_project_split_convex_recipe_pair_plan_points(
+        self, plan_id: str, name: str, record_hash: str, review_hash: str, lanes: list[dict],
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Check only explicitly selected points in the two original frames of one current v19 replay."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if not engraving_recipe_pair_preset.valid_record_hash(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供当前 v19 斜凸双道已核方案的完整复算摘要。")
+        queries = recipe_pair_probe.requests(lanes)
+        try:
+            frozen = self._project_split_convex_recipe_pair_plan_snapshot(
+                plan_id, name, record_hash, document_id, expected_revision,
+            )
+            self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+            # This is a whole-pair verifier even when its page is one action
+            # of lane zero. The existing S22 reader then uses the same
+            # immutable, independently bound lane models without a new solve.
+            checked = self._page_project_split_convex_recipe_pair_plan(frozen, 0, 0, 1, review_hash)
+            if any(checked.get(key) != value for key, value in {
+                "plan_id": plan_id, "name": name, "record_hash": record_hash, "review_hash": review_hash,
+                "document_id": document_id, "revision": expected_revision,
+            }.items()):
+                raise WorkbenchError("PREVIEW_MISMATCH", "样点不属于明确指定的当前 v19 已存方案。")
+            snapshot, _, handoff = frozen
+            trial = self._probe_engraving_split_convex_recipe_pair_snapshot(
+                snapshot, queries, handoff, checked["current_batch_hash"],
+            )
+            result = split_convex_recipe_pair_probe.bind_saved_report(trial, checked)
+        except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError, RecursionError) as error:
+            raise WorkbenchError("PREVIEW_MISMATCH", "已存 v19 两道样点的完整复算或原动作证据不符。") from error
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return result
 
     @classmethod
     def _page_project_split_convex_recipe_pair_plan(cls, frozen, operation_index, offset, limit, review_hash):

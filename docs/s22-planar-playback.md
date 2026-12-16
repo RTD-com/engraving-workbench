@@ -39,6 +39,14 @@ Commands／登记 MCP 的 `inspect_engraving_split_convex_recipe_pair_points` �
 3. 两道通过后，明确选择本道和实际层结束帧或原料顶。表中查看名义 Z、首触及末降；选择样点显示原动作和真有向弧，清料切线另列该层扫描行和两端限制原边 ID、方向。虚拟转移或进退不是切削，不表示连续覆盖、实际去料或设备就绪。
 4. 改任一点（包括改回）清除两道样点结果；离开样点页退两框输入。原配方、工程、选区变化、隐藏／关闭或发现完整刀路／见证失效时会清除旧试算与点页，须重新核对。两道未完整通过时不显示任何样点。不会改变原选区、编辑项目、存档或写出。
 
+## 已核 v19 斜凸双道的逐道明确样点
+
+Commands／登记 MCP 的 `inspect_project_split_convex_recipe_pair_plan_points` 只接[工程内已经确认的 v19 沿线与斜凸原 LINE 无岛清料方案](s21-project-recipe-pair-plan.md#沿线与斜凸原-line-无岛清料的独立已核方案)。普通保存、重开之后，先用 `read_project_split_convex_recipe_pair_plan` 完整复算，取得当前 `review_hash` 和两道 `operations`。不要重新拼临时交接，也不能把临时整组、旧工程、v13/v15 或 S23 的摘要当成这次复算。
+
+1. 提交同一工程、当前修订、明确 `plan_id`、`name`、`record_hash` 与 `review_hash`。按当前记录原道序填写恰好两项 `lanes`，逐项照录该道实际 `operation_index`、`operation_id`、`model_hash`、有序 `entity_ids`、完整 `frame`，并手填 1–16 个不同、可表示、位于本道毛坯内的工件毫米 `points_work_xy_mm`。同一对数字在不同工件系里不会互算触达。
+2. 先核全部原角色、原对象、复算动作（含最后一道和最后动作）、原线端证及当前已存复算摘要；然后复用临时双道的同一 S22 有限线和真有向弧判定，仍只计实际定深切段，不计垂直进退或虚拟横移。迟到的工程变动、错原件、旧摘要、料外或超限一律不返回任何一道。各道最多 64 层，两道合计最多 60 万次点／切段检查，报告上限 256 KiB。
+3. 返回每道料顶初始帧和本道真实层结束帧，名义 Z、首触及末降动作可在 `cut_actions` 或同一 `review_hash` 的 S21 动作页追溯。清料动作保留原扫描行及两端原 LINE ID／方向，不把首边锚点当作整个边界。相同当前几何和采样点的名义结果与临时双道相同；`scope`、`source_review_hash`、原方案身份／复算证据及 `probe_hash` 独立。未触样点不是整个空间未切的证明。没有新桌面入口、工程/文件修改、输出权限、跨道连接或实机结论。
+
 ## 已核混合双岛方案的逐道明确样点
 
 [工程 v15 混合双岛已核方案](s21-project-recipe-pair-plan.md#矩形与正交-l-混合双岛的已核方案)可通过 Commands／登记 MCP 的 `inspect_project_mixed_recipe_pair_plan_points` 检查两道各自在工件坐标下的名义逐层样点。它不是普通工序，也不接原单矩形岛方案、未确认的混合配方、工程草稿、可移植预设或任何外部路径。桌面与 Commands／MCP 复用同一已核模型、名义判定和报告；不会另起一条刀路。

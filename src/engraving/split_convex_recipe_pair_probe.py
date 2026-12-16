@@ -2,11 +2,13 @@
 
 import json
 
-from . import cam, engraving_recipe, planar_playback, pocket_split_convex, relief_playback, toolpath_model
+from . import cam, engraving_recipe, planar_playback, pocket_split_convex, relief_playback, split_convex_recipe_pair_plan
+from . import toolpath_model
 from .document import WorkbenchError
 from .recipe_pair_probe import LANE_IDENTITY_FIELDS, MAX_REPORT_BYTES, witness_actions
 
 SCOPE = "offline_split_convex_recipe_pair_point_probe"
+SAVED_SCOPE = "offline_project_split_convex_recipe_pair_point_probe"
 
 
 def _mismatch(message):
@@ -100,6 +102,32 @@ def inspect(frozen, lanes, operations, *, document_id, revision, draft_hash, bat
               "lanes": outputs, "evaluated_motion": "cut_only", "model": "conservative_nominal_flat_end_cut_points_separate_lanes",
               **dict.fromkeys(("coverage_verified", "physical_verified", "machine_ready", "active_cam_operation",
                                "inter_operation_motions_generated", "supports_save", "supports_export", "writes_files"), False)}
+    return _seal(result)
+
+
+def bind_saved_report(trial, review):
+    """Keep the same samples, but bind them to the original verified v19 replay."""
+    if (review.get("scope") != split_convex_recipe_pair_plan.REVIEW_SCOPE or review.get("status") != "recalculated"
+            or trial.get("scope") != SCOPE or trial.get("source_batch_hash") != review["current_batch_hash"]
+            or trial.get("evaluated_motion") != "cut_only"
+            or any(trial.get(k) != review.get(k) for k in ("document_id", "revision"))
+            or any(trial.get(k) is not False for k in ("coverage_verified", "physical_verified", "machine_ready",
+                                                      "active_cam_operation", "inter_operation_motions_generated",
+                                                      "supports_save", "supports_export", "writes_files"))
+            or len(trial["lanes"]) != 2 or len(review["operations"]) != 2
+            or any(lane.get(k) != operation.get(k) for lane, operation in zip(trial["lanes"], review["operations"], strict=True)
+                   for k in ("kind", *LANE_IDENTITY_FIELDS))):
+        raise _mismatch("逐道样点不属于当前 v19 已存方案的两道完整复算。")
+    result = {key: value for key, value in trial.items() if key != "probe_hash"}
+    if trial.get("probe_hash") != cam.canonical_digest(result):
+        raise _mismatch("逐道样点在绑定已存方案前已改变。")
+    result |= {"scope": SAVED_SCOPE, "source_review_scope": review["scope"], "source_review_hash": review["review_hash"],
+               "plan_id": review["plan_id"], "name": review["name"], "record_hash": review["record_hash"],
+               "source_replay_evidence_hash": review["replay_evidence_hash"], "can_write_eng": False}
+    return _seal(result)
+
+
+def _seal(result):
     result["probe_hash"] = cam.canonical_digest(result)
     if len(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")) > MAX_REPORT_BYTES:
         raise WorkbenchError("RELIEF_PLAYBACK_LIMIT", "两道样点报告体积超限；请减少明确样点，不返回部分。")
