@@ -336,7 +336,7 @@ MCP 的 `cam_inspect` 可只读预检矩形口袋的选区，先返回外框，�
 - MCP `inspect_jdp_layer_blockers` 可[按确切图层分页定位阻塞对象](docs/jdp-preflight.md#指定图层阻塞定位081)，返回原层序号、父记录字节范围及首个问题；不读未知几何、不导入或生成刀路。
 - 已确认的开放类型 3 三次 Bézier 可[原样导入和保存](docs/s06-jdp-curve-record.md)，保留原节点、控制柄和方向，不折线化。MCP `inspect_jdp_curve_record` 另可核对原始点及标记。未知、闭合或混合子段仍不部分导入；这项不输出 Bézier DXF 或刀路。
 - 含分组、浮雕及已有路径的 JDP 可走[单独的「仅导入二维设计」入口](docs/s07-jdp-design-sections.md)。已支持的二维图元和组进工程；浮雕采样和已有路径另行只读查看，不会成为加工工序。
-- 「文件 → JDP 5.21：追加浮雕网格…」或 `import_jdp_height_grid` 可把一个浮雕存入当前工程。原点、间距、原始高度和颜色字节保存重开不变；来源 Z 基准未确认时不猜，已有刀路不导入。[高度网格用法](docs/s08-height-grid.md)。导入后有了确知的设计基准，可[从「文件 → 声明浮雕网格设计 Z 基准…」或 MCP 先预览再确认补声明](docs/s08-height-grid.md#追加后另行声明设计-z-基准)，不用重导或改采样；工件料顶高度仍须另填。
+- 「文件 → JDP 5.21：追加浮雕网格…」或 `import_jdp_height_grid` 可把一个浮雕存入当前工程。原点、间距、原始高度和颜色字节保存重开不变；来源 Z 基准未确认时不猜，已有刀路不导入。[高度网格用法](docs/s08-height-grid.md)。 多浮雕 JDP 可用专用 Commands／MCP [先核来源、显式选件再确认追加](docs/s08-height-grid.md#先核原-jdp-文件再明确选件追加)，同字节换件也不能沿用预览。导入后有了确知的设计基准，可[从「文件 → 声明浮雕网格设计 Z 基准…」或 MCP 先预览再确认补声明](docs/s08-height-grid.md#追加后另行声明设计-z-基准)，不用重导或改采样；工件料顶高度仍须另填。
 - 「加工」菜单可[从灰度 PNG 建浮雕、按掩膜编辑并旋转查看线框与截面](docs/s09-height-design.md)。修改先预览再确认，可撤销；视图不改图纸，不生成刀路。 小数边界可按设计坐标输入；不扩大真实越界的容差。
 - MCP `compare_jdp_dxf_primitive` 可[核对 JDP 与 R12 DXF 的一条直线或一个圆](docs/jdp-dxf-primitive-compare.md)，按明确毫米公差检查端点或圆周偏差，不写图纸和刀路。
 - MCP `compare_jdp_dxf_arc` 可[对照 JDP 与 R12 DXF 的独立圆弧](docs/jdp-dxf-arc-compare.md)，区分跨零短弧与共端点的长弧，报告保守毫米上界，不改图纸。

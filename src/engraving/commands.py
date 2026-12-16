@@ -28,6 +28,7 @@ from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import DESIGN_Z, HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
+from . import jdp_relief_selection
 from . import height_grid_datum, relief_ball_finishing, relief_rough_ball
 from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, pocket_split_convex_round_island
 from . import chinese_edit_engraving_pair
@@ -56,6 +57,7 @@ FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_re
                "inspect_jdp_reference_path", "inspect_eng_reference", "inspect_eng_block_motion", "import_jdp_height_grid", "import_gray_height_grid"}
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
+    "inspect_jdp_relief_sources", "preview_jdp_height_grid_import", "confirm_jdp_height_grid_import",
     "compare_eng_reference", "read_eng_comparison_rows",
     "compare_eng_reference_to_ordered_job", "read_ordered_job_eng_comparison_rows",
     "compare_eng_reference_to_split_convex_recipe_pair", "read_split_convex_recipe_pair_eng_comparison_rows",
@@ -172,6 +174,7 @@ class Commands:
         self._intersection_drawing = None
         self._intersection_segments = ()
         self._height_grid_datum_ticket: height_grid_datum.Ticket | None = None
+        self._jdp_relief_selection = jdp_relief_selection.Workflow()
         self._edit_transaction_ticket: edit_transaction.Ticket | None = None
         self._edit_transaction_confirming: edit_transaction.Ticket | None = None
         self._edit_transaction_generation = 0
@@ -189,6 +192,7 @@ class Commands:
         datum = self._height_grid_datum_ticket
         if datum is not None and not datum.current(doc, monotonic()):
             self._height_grid_datum_ticket = None
+        self._jdp_relief_selection.invalidate(doc)
         self._chinese_edit_tasks.invalidate(doc)
         self._chinese_edit_exports.invalidate(doc)
         self._model_suggestions.invalidate(doc)
@@ -460,6 +464,20 @@ class Commands:
         doc.edit(replace(doc.drawing, height_grids=(*grids, grid)))
         self._changed()
         return {**self.get_document(), "height_grid": grid.summary()}
+
+    def inspect_jdp_relief_sources(self, path: str, document_id: str, expected_revision: int, *,
+                                   workspace: Path) -> dict:
+        return self._jdp_relief_selection.inspect(self, workspace, path, document_id, expected_revision)
+
+    def preview_jdp_height_grid_import(self, path: str, source_hash: str, index: int, name: str,
+                                       document_id: str, expected_revision: int, *, workspace: Path) -> dict:
+        return self._jdp_relief_selection.preview(self, workspace, path, source_hash, index, name,
+                                                  document_id, expected_revision)
+
+    def confirm_jdp_height_grid_import(self, preview_id: str, plan_hash: str, confirmed: bool,
+                                       document_id: str, expected_revision: int, *, workspace: Path) -> dict:
+        return self._jdp_relief_selection.confirm(self, workspace, preview_id, plan_hash, confirmed,
+                                                  document_id, expected_revision)
 
     def list_height_grids(self, document_id: str) -> dict:
         doc = self._check(document_id)

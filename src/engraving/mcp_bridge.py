@@ -678,6 +678,30 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, name=name, z_datum_mm=z_datum_mm)
 
     @server.strict_tool
+    def inspect_jdp_relief_sources(path: StrictStr, document_id: StrictStr,
+                                   expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读核对工作区内稳定 JDP 浮雕来源目录与原序；不选网格或导入。"""
+        return call("inspect_jdp_relief_sources", path=path, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def preview_jdp_height_grid_import(
+        path: StrictStr, source_hash: ProjectRecipeDigest, index: JdpIndex,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=HEIGHT_GRID_NAME_LIMIT)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """从当前已核 JDP 来源明确选原序号和名称，查看冻结原样点；此步不追加。"""
+        return call("preview_jdp_height_grid_import", path=path, source_hash=source_hash, index=index, name=name,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_jdp_height_grid_import(preview_id: ProjectRecipeDraftId, plan_hash: ProjectRecipeDigest,
+                                       confirmed: StrictBool, document_id: StrictStr,
+                                       expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """明确确认时只追加原选网格到当前内存工程；false 撤销预览，均不写文件或声明基准。"""
+        return call("confirm_jdp_height_grid_import", preview_id=preview_id, plan_hash=plan_hash, confirmed=confirmed,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def list_height_grids(document_id: StrictStr) -> dict[str, Any]:
         """列出当前工作台工程内的高度网格与基准；不运行加工。"""
         return call("list_height_grids", document_id=document_id)
