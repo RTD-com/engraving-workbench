@@ -338,39 +338,24 @@ class MixedRecipePairProbePanel(_PairPointProbePanel):
         return original, summary, identity
 
 
-class SplitConvexRecipePairProbePanel(_PairPointProbePanel):
-    """Only the temporary explicitly checked split-rim batch, never a project plan."""
+class _SplitConvexPairProbePanel(_PairPointProbePanel):
+    """Common result verification/rendering; subclasses bind genuinely different sources."""
 
-    _prefix = "engravingRecipePairSplitConvexProbe"
     _names = {"on_line": "有向沿线", SPLIT_CONVEX_PAIR_KIND: "斜凸原 LINE 无岛清料"}
-    _empty_prompt = "请先完整试算当前斜凸原 LINE 两道配方。"
+    _offline_flags = dict.fromkeys(("coverage_verified", "physical_verified", "machine_ready", "active_cam_operation",
+                                   "inter_operation_motions_generated", "supports_save", "supports_export", "writes_files"),
+                                  False)
 
     def __init__(self, commands, active, binding, reject):
         self._binding, self._reject = binding, reject
         super().__init__(commands, active)
 
-    def _heading(self, summary):
-        return f"仅临时两道样点 · 试算摘要：{summary['batch_hash']}"
-
-    def _evaluate(self, frozen, queries):
-        handoff, digest = self._binding()
-        return self._commands._probe_engraving_split_convex_recipe_pair_snapshot(frozen, queries, handoff, digest)
-
-    def _result_identity(self, frozen):
-        _, digest = self._binding()
-        # Recheck the whole frozen path before revealing either lane,
-        # including mutations occurring after the probe service returned.
-        self._commands._page_engraving_recipe_pair(frozen, 0, 0, 1, digest)
-        original, summary = frozen
-        identity = {k: summary[k] for k in ("document_id", "revision", "draft_hash")}
-        identity |= {"scope": split_convex_recipe_pair_probe.SCOPE, "source_batch_hash": digest,
-                     **dict.fromkeys(("coverage_verified", "physical_verified", "machine_ready", "active_cam_operation",
-                                      "inter_operation_motions_generated", "supports_save", "supports_export", "writes_files"), False)}
-        return original, summary, identity
+    def _paths(self, frozen):
+        return frozen[0]
 
     def _require_bound_result(self, result, frozen, queries):
         super()._require_bound_result(result, frozen, queries)
-        for displayed, actual in zip(result["lanes"], frozen[0], strict=True):
+        for displayed, actual in zip(result["lanes"], self._paths(frozen), strict=True):
             intervals = [(None, None)]
             for _, moves in groupby(enumerate(actual.steps), key=lambda row: row[1].path_ref[0]):
                 indices = [index for index, _ in moves]
@@ -411,3 +396,71 @@ class SplitConvexRecipePairProbePanel(_PairPointProbePanel):
     def _source_failure(self, error, message):
         if error.code not in ("INVALID_ARGUMENT", "PLANAR_PROBE_OUTSIDE_STOCK", "RELIEF_PLAYBACK_LIMIT"):
             self._reject(message)
+
+
+class SplitConvexRecipePairProbePanel(_SplitConvexPairProbePanel):
+    """Only the temporary explicitly checked split-rim batch, never a project plan."""
+
+    _prefix = "engravingRecipePairSplitConvexProbe"
+    _empty_prompt = "请先完整试算当前斜凸原 LINE 两道配方。"
+
+    def _heading(self, summary):
+        return f"仅临时两道样点 · 试算摘要：{summary['batch_hash']}"
+
+    def _evaluate(self, frozen, queries):
+        handoff, digest = self._binding()
+        return self._commands._probe_engraving_split_convex_recipe_pair_snapshot(frozen, queries, handoff, digest)
+
+    def _result_identity(self, frozen):
+        _, digest = self._binding()
+        # Recheck the whole frozen path before revealing either lane,
+        # including mutations occurring after the probe service returned.
+        self._commands._page_engraving_recipe_pair(frozen, 0, 0, 1, digest)
+        original, summary = frozen
+        identity = {k: summary[k] for k in ("document_id", "revision", "draft_hash")}
+        identity |= {"scope": split_convex_recipe_pair_probe.SCOPE, "source_batch_hash": digest,
+                     **self._offline_flags}
+        return original, summary, identity
+
+
+class SavedSplitConvexRecipePairProbePanel(_SplitConvexPairProbePanel):
+    """Verified and saved v19 only; a temporary batch cannot supply this report."""
+
+    _prefix = "engravingRecipePairSplitConvexPlanProbe"
+    _empty_prompt = "请先读取并完整复算当前斜凸双道已核方案。"
+
+    def _paths(self, frozen):
+        return frozen[0][0]
+
+    def _heading(self, summary):
+        return (f"已存 v19 方案「{summary['name']}」 · 记录 {summary['plan_id']}\n"
+                f"当前复算摘要：{summary['review_hash']}")
+
+    def _evaluate(self, frozen, queries):
+        return self._commands._probe_project_split_convex_recipe_pair_snapshot(frozen, queries, **self._binding(frozen))
+
+    def _result_identity(self, frozen):
+        identity = self._binding(frozen)
+        # Revalidate both models immediately before showing either lane.
+        checked = self._commands._require_project_split_convex_recipe_pair_point_source(frozen, **identity)
+        _, summary, handoff = frozen
+        bound = {key: checked[key] for key in ("document_id", "revision", "name", "plan_id", "record_hash")}
+        bound |= {"scope": split_convex_recipe_pair_probe.SAVED_SCOPE, "source_review_scope": checked["scope"],
+                  "draft_hash": handoff["draft_hash"], "source_review_hash": checked["review_hash"],
+                  "source_batch_hash": checked["current_batch_hash"],
+                  "source_replay_evidence_hash": checked["replay_evidence_hash"], "can_write_eng": False,
+                  **self._offline_flags}
+        return self._paths(frozen), summary, bound
+
+
+    def _require_bound_result(self, result, frozen, queries):
+        super()._require_bound_result(result, frozen, queries)
+        for report, lane in zip(result["lanes"], frozen[1]["operations"], strict=True):
+            bound = {key: lane[key] for key in ("source", "tool", "recipe_hash", "s14_model_hash")}
+            bound["safety_z_mm"] = lane["parameters"]["safety_z_mm"]
+            bound["stock"] = {key: lane["stock"][key] for key in ("stock_id", "bounds_work_mm", "thickness_mm")}
+            if lane["kind"] == SPLIT_CONVEX_PAIR_KIND:
+                bound |= {key: lane[key] for key in ("region_hash", "source_edges", "outer_geometry_hash",
+                                                    "split_convex_pair_witness_hash")}
+            if any(report.get(key) != value for key, value in bound.items()):
+                raise WorkbenchError("PREVIEW_MISMATCH", "样点的原声明、刀具或扫描来源不属于该道，不显示任何结果。")

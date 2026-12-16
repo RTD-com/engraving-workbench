@@ -5899,22 +5899,55 @@ class Commands:
                 plan_id, name, record_hash, document_id, expected_revision,
             )
             self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
-            # This is a whole-pair verifier even when its page is one action
-            # of lane zero. The existing S22 reader then uses the same
-            # immutable, independently bound lane models without a new solve.
-            checked = self._page_project_split_convex_recipe_pair_plan(frozen, 0, 0, 1, review_hash)
-            if any(checked.get(key) != value for key, value in {
-                "plan_id": plan_id, "name": name, "record_hash": record_hash, "review_hash": review_hash,
-                "document_id": document_id, "revision": expected_revision,
-            }.items()):
-                raise WorkbenchError("PREVIEW_MISMATCH", "样点不属于明确指定的当前 v19 已存方案。")
-            snapshot, _, handoff = frozen
-            trial = self._probe_engraving_split_convex_recipe_pair_snapshot(
-                snapshot, queries, handoff, checked["current_batch_hash"],
+            result = self._probe_project_split_convex_recipe_pair_snapshot(
+                frozen, queries, plan_id=plan_id, name=name, record_hash=record_hash, review_hash=review_hash,
+                document_id=document_id, expected_revision=expected_revision,
             )
-            result = split_convex_recipe_pair_probe.bind_saved_report(trial, checked)
         except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError, RecursionError) as error:
             raise WorkbenchError("PREVIEW_MISMATCH", "已存 v19 两道样点的完整复算或原动作证据不符。") from error
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return result
+
+    def _require_project_split_convex_recipe_pair_point_source(
+        self, frozen, *, plan_id, name, record_hash, review_hash, document_id, expected_revision,
+    ):
+        """Authenticate the complete current archived replay without solving either lane again."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        engraving_recipe_pair_preset.project_plan_name(name)
+        if not engraving_recipe_pair_preset.valid_record_hash(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供当前 v19 斜凸双道已核方案的完整复算摘要。")
+        plan = self._require_split_convex_pair_plan(drawing, plan_id, record_hash, name=name)
+        row = split_convex_recipe_pair_plan.entry(plan)
+        issues, count = split_convex_recipe_pair_plan.source_issues(doc, row)
+        if count:
+            problem = issues[0]
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE",
+                                 f"斜凸双道方案原对象 {problem['entity_id']!r} 已失效 [{problem['code']}]。")
+        # Even the one-action page verifies both complete typed paths.
+        checked = self._page_project_split_convex_recipe_pair_plan(frozen, 0, 0, 1, review_hash)
+        if any(checked.get(key) != value for key, value in {
+            "plan_id": plan_id, "name": name, "record_hash": record_hash, "review_hash": review_hash,
+            "document_id": document_id, "revision": expected_revision, "replay_evidence_hash": row["replay_evidence_hash"],
+        }.items()):
+            raise WorkbenchError("PREVIEW_MISMATCH", "样点不属于明确指定的当前 v19 已存方案。")
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return checked
+
+    def _probe_project_split_convex_recipe_pair_snapshot(
+        self, frozen, queries, *, plan_id, name, record_hash, review_hash, document_id, expected_revision,
+    ):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        checked = self._require_project_split_convex_recipe_pair_point_source(
+            frozen, plan_id=plan_id, name=name, record_hash=record_hash, review_hash=review_hash,
+            document_id=document_id, expected_revision=expected_revision,
+        )
+        snapshot, _, handoff = frozen
+        points = self._probe_engraving_split_convex_recipe_pair_snapshot(
+            snapshot, queries, handoff, checked["current_batch_hash"],
+        )
+        result = split_convex_recipe_pair_probe.bind_saved_report(points, checked)
         self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
         return result
 

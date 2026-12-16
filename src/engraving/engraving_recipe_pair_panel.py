@@ -14,7 +14,9 @@ from . import cam, eng_write_preflight, mixed_recipe_pair_plan, split_convex_rec
 from .document import WorkbenchError
 from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES as MAX_INPUT_BYTES, SPLIT_CONVEX_PAIR_KIND, load_pair_json
 from .engraving_recipe_pair_builder import PairRecipeBuilder
-from .mixed_recipe_pair_probe_panel import MixedRecipePairProbePanel, SplitConvexRecipePairProbePanel
+from .mixed_recipe_pair_probe_panel import (
+    MixedRecipePairProbePanel, SavedSplitConvexRecipePairProbePanel, SplitConvexRecipePairProbePanel,
+)
 from .engraving_recipe_pair_preset import (
     PROJECT_DRAFT_NAME_LIMIT, PROJECT_PLAN_SCOPE, check_project_plan_trial, project_draft_name, project_plan_name,
     valid_record_hash,
@@ -620,18 +622,28 @@ class _SavedPairPlan(QWidget):
         review_options = {"pair_paths": lambda frozen: frozen[0][0]} if split else {}
         self.result = _PairReview(self._can_browse, page, prefix=prefix, digest_key="review_hash",
                                   digest_label="本次复算摘要", **review_options)
-        self.result_tabs = self.probe = None
-        self.result_view = self.result
+        self.result_tabs = self.probe = self.probe_view = None
+        self.result_view = self.actions_view = self.result
         self.back = _button("Back", "返回工程方案记录（清除本次动作）", prefix=prefix)
-        if mixed:
+        if mixed or split:
             self.result_view = QWidget()
             results = QVBoxLayout(self.result_view)
             results.setContentsMargins(0, 0, 0, 0)
             self.result_tabs = QTabWidget(objectName=prefix + "ResultTabs")
             results.addWidget(self.result_tabs, 1)
-            self.result_tabs.addTab(self.result, "分层动作")
-            self.probe = MixedRecipePairProbePanel(self._c, self._probe_current)
-            self.result_tabs.addTab(self.probe, "两道样点")
+            if split:
+                self.actions_view = QScrollArea(objectName=prefix + "ActionsScroll", widgetResizable=True)
+                self.actions_view.setWidget(self.result)
+            self.result_tabs.addTab(self.actions_view, "分层动作")
+            if split:
+                self.probe = SavedSplitConvexRecipePairProbePanel(
+                    self._c, self._probe_current, self._split_probe_binding, self._split_probe_failed,
+                )
+                self.probe_view = QScrollArea(objectName=prefix + "ProbeScroll", widgetResizable=True)
+                self.probe_view.setWidget(self.probe)
+            else:
+                self.probe_view = self.probe = MixedRecipePairProbePanel(self._c, self._probe_current)
+            self.result_tabs.addTab(self.probe_view, "两道样点")
             self.result_tabs.currentChanged.connect(self._probe_tab_changed)
         self.eng_view = self.eng_inspect = None
         if split:
@@ -774,16 +786,28 @@ class _SavedPairPlan(QWidget):
 
     def _can_browse(self):
         return (self._active() and self.stack.currentWidget() is self.result_view
-                and (self.result_tabs is None or self.result_tabs.currentWidget() is self.result))
+                and (self.result_tabs is None or self.result_tabs.currentWidget() is self.actions_view))
 
     def _probe_current(self, frozen):
         return (self._active() and self.result.snapshot is frozen and self.stack.currentWidget() is self.result_view
-                and self.result_tabs.currentWidget() is self.probe)
+                and self.result_tabs.currentWidget() is self.probe_view)
+
+    def _split_probe_binding(self, frozen):
+        if not self._probe_current(frozen) or self.seen is None or self.seen["plan"] is None:
+            raise WorkbenchError("PREVIEW_MISMATCH", "当前样点不再绑定斜凸双道已核方案。")
+        row = self.seen["plan"]
+        return {"plan_id": row["id"], "name": row["name"], "record_hash": row["record_hash"],
+                "review_hash": frozen[1]["review_hash"], **self._guard}
+
+    def _split_probe_failed(self, message):
+        self._clear_page()
+        self.status.setText(f"原两道复算已清除：{message} 请重新读取和复算。")
+        self.sync()
 
     def _probe_tab_changed(self, *_):
-        if self.result_tabs.currentWidget() is not self.probe:
+        if self.result_tabs.currentWidget() is not self.probe_view:
             self.probe.leave()
-        self.probe.sync()
+        self.sync()
 
     def _live(self, ticket):
         return isValid(self) and self._active() and self.epoch == ticket
