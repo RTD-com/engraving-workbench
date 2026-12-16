@@ -3268,6 +3268,28 @@ def make_server(workspace: Path) -> MCPServer:
                     review_hash=review_hash, comparison_hash=comparison_hash, offset=offset, limit=limit)
 
     @server.strict_tool
+    def compare_eng_reference_to_relief_process_rough_ball_finish(
+        path: StrictStr, spec: dict[str, Any], operation_id: DraftingId, source_plan_hash: ProjectRecipeDigest,
+        preview_plan_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """明示已存 v20 粗、精区间各比参考 XYZ；不校准、不验证刀型和相间动作，不写文件。"""
+        return call("compare_eng_reference_to_relief_process_rough_ball_finish", path=path, spec=spec,
+                    operation_id=operation_id, source_plan_hash=source_plan_hash, preview_plan_hash=preview_plan_hash,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_rough_ball_relief_eng_comparison_rows(
+        path: StrictStr, spec: dict[str, Any], operation_id: DraftingId, source_plan_hash: ProjectRecipeDigest,
+        preview_plan_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        comparison_hash: ProjectRecipeDigest, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """再验同一已存混刀组、明确映射和参考文件后按原序读页；不补动作、不写文件。"""
+        return call("read_rough_ball_relief_eng_comparison_rows", path=path, spec=spec, operation_id=operation_id,
+                    source_plan_hash=source_plan_hash, preview_plan_hash=preview_plan_hash, document_id=document_id,
+                    expected_revision=expected_revision, comparison_hash=comparison_hash, offset=offset, limit=limit)
+
+    @server.strict_tool
     def get_machining_setup(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """读逐工序的毛坯、刀具、工件坐标与声明来源；历史记录未声明时返回 unknown。"""
         return call("get_machining_setup", operation_id=operation_id, document_id=document_id,

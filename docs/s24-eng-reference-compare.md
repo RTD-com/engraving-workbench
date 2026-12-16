@@ -63,3 +63,14 @@
 2. 输入或手动选择工作区内的普通参考 ENG。两个固定映射页分别填写不同的参考块（按文件原序）、记录和计划动作的零基区间，明确选择各自工件坐标、填 XYZ 毫米平移及本工序毫米／角度容差，并勾选同手性且同向。没有默认值；即使为零也请手填。另点「计算斜凸双道只读对照」才打开参考并核对完整的两道与所选块。
 3. 按页或按映射查看结果；选行见参考记录原字节偏移、真实起末工件 XYZ 和有向真弧。清料切段另显示实际层、扫描行、起末端限制原边索引／ID／方向，索引为零基。虚拟横移、进退保留坐标但不作为匹配；数值和原边见证不验证真实加工、换刀或道间动作。
 4. 翻页／定位使用一次对照的冻结结果，不重读参考正文或重新计算。更换参考、同字节替换、改映射、改图／选区（包括改回）、切命令、最小化、隐藏或关闭均清除旧报告；工程或选区变化须重开命令，隐藏或切换来源须重新绑定。迟返不会恢复旧页。本页不改工程、参考和选区，不写任何输出；旧工序对照和三道入口不变。
+
+
+## v20 平底粗与球刀精的独立参考 XYZ 对照
+
+对当前启用、完整复算的 [S21 v20 平底粗与球刀精](s21-saved-relief.md#保存平底粗与球刀精的独立复核声明)，由专用 Commands／MCP 执行，不把它改成通用活动工序、S14 工序组或 S23 可写来源。
+
+1. 用 `cam_read_relief_process_rough_ball_finish` 核当前复算。调用 `compare_eng_reference_to_relief_process_rough_ball_finish(path, spec, operation_id, source_plan_hash, preview_plan_hash, document_id, expected_revision)`，`source_plan_hash` 取已存页的 `plan_hash`，`preview_plan_hash` 取页的同名字段。两相共用原工序 ID 和声明的工件系，报告保留各自原相和刀具。参考是当前工作区里明示的已有字面普通文件。
+2. `spec` 只有 `units:"mm"` 和 `pairs`。按 `phase:"rough"`、`phase:"finish"` 各给一个不同的参考块，块按参考原序，不拆用。每对明确 `operation_id`（同一真实工序）、`work_frame_id`（来自原工件声明）、零基 `block_index`／`record_start`／`action_start`、正整数 `record_count`／`action_count`、`alignment:"aligned_xyz_translation"`、三元素 `reference_to_work_mm` 及 `position_tolerance_mm`（0–1，含端点）。每相的平移和位置容差分别明示；即使值为零也须填写。不收角度容差（两相的实际动作是直线），不拟合或自动找偏移。
+3. 每相按原序逐条对比真实切段起末 XYZ 的精确表示差，保留变 Z、重复坐标及单边多出的行，不补运动、不重新同步。参考真弧不是直线切段的几何匹配；进刀、退刀、虚拟安全横移虽有原 XYZ，双方同时有行时仍标不可比。行保留参考原字节偏移、实际工程工序、相、阶段、层、扫描行与跨度及原 S19 动作号（没有原动作号时是空）。刀表只显示已解码数值和原声明，不证明平底或球头几何、刀具身份、换刀。符合边界比较条件时也仅比起末位置，不判断跨块连续性或粗相后的毛坯状态。
+4. 用 `read_rough_ball_relief_eng_comparison_rows` 提交同一参数，再给 `comparison_hash`、`offset`、`limit`。相序、当前工程／原复算、逐相映射、容差和参考文件身份（包括同字节替换）绑定摘要。每次先核两相完整模型，再打开参考且完整解码所有选定块；后一相／后块的错误即使只请求首行也不返回部分结果。沿用 16 MiB 文件、64,000 条已选块解码、8,192 对照行、16 MiB 明细及 100 行页上限。
+5. 报告范围 `offline_saved_relief_flat_rough_ball_finish_eng_reference_comparison`，匹配不证明参考动作是切削，不证实整文件、目标控制器格式、换刀、相间运动或材料去除；`can_write_eng:false`。不导入参考作为刀路，不写工程或文件，不接仿真／设备。通用 S24 及 S23 的旧资格范围、S15 解码不变；本段只有 Commands／MCP，未做原版、Windows 原生或实物验收。

@@ -59,6 +59,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
     "compare_eng_reference", "read_eng_comparison_rows",
     "compare_eng_reference_to_ordered_job", "read_ordered_job_eng_comparison_rows",
     "compare_eng_reference_to_split_convex_recipe_pair", "read_split_convex_recipe_pair_eng_comparison_rows",
+    "compare_eng_reference_to_relief_process_rough_ball_finish", "read_rough_ball_relief_eng_comparison_rows",
     "preview_chinese_edit_dxf", "confirm_chinese_edit_dxf", "read_chinese_edit_dxf",
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
     "verify_extended_trace_offline_audit", "compare_jdp_dxf_extended_open_chain",
@@ -7161,6 +7162,64 @@ class Commands:
         )
         if comparison.comparison_hash != comparison_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "参考文件、已核双道复算或明确映射已变化，请重新读取摘要。")
+        return comparison.page(offset, limit)
+
+    def _rough_ball_relief_eng_comparison(
+        self, path, spec, operation_id, source_plan_hash, preview_plan_hash, document_id, expected_revision, *, workspace,
+    ) -> eng_reference_compare.Snapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._require_relief_hash(source_plan_hash)
+        self._require_relief_hash(preview_plan_hash)
+        if not eng_write_preflight.valid_id(operation_id):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供当前已存混刀工序 ID。")
+        mapping = eng_reference_compare.rough_ball_parameters(spec)
+        found = [i for i, item in enumerate(drawing.cam_operations) if item.id == operation_id]
+        if len(found) > 1:
+            raise WorkbenchError("INVALID_ENG_COMPARE_SOURCE", "工程工序身份重复，不能绑定已存混刀组。")
+        _, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=RoughBallReliefOperation)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "平底粗与球刀精复核项已过期，不能对照参考。")
+        saved = self._read_saved_rough_ball_relief(operation_id, document_id, expected_revision)
+        source = eng_reference_compare.bind_rough_ball_source(
+            saved, operation, found[0], grid, info["parameters"], mapping, document_id, expected_revision,
+            source_plan_hash, preview_plan_hash,
+        )
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "原工程已变化，不打开参考文件。")
+        reference = eng_reference_compare.read_reference(workspace, path)
+        result = eng_reference_compare.build_rough_ball(reference, source, mapping)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "混刀参考对照期间原工程已变化，不返回部分报告。")
+        return result
+
+    def compare_eng_reference_to_relief_process_rough_ball_finish(
+        self, path: Path | str, spec: dict, operation_id: str, source_plan_hash: str, preview_plan_hash: str,
+        document_id: str, expected_revision: int, *, workspace: Path,
+    ) -> dict:
+        """Read-only selected reference records vs two current native-v20 action intervals."""
+        return self._rough_ball_relief_eng_comparison(
+            path, spec, operation_id, source_plan_hash, preview_plan_hash, document_id, expected_revision,
+            workspace=workspace,
+        ).summary()
+
+    def read_rough_ball_relief_eng_comparison_rows(
+        self, path: Path | str, spec: dict, operation_id: str, source_plan_hash: str, preview_plan_hash: str,
+        document_id: str, expected_revision: int, comparison_hash: str, *, workspace: Path,
+        offset: int = 0, limit: int = 50,
+    ) -> dict:
+        """Read original rows only after revalidating the native two phases, mapping and reference."""
+        if (not eng_reference_compare.hash_value(comparison_hash)
+                or type(offset) is not int or not 0 <= offset <= eng_reference_compare.MAX_ROWS
+                or type(limit) is not int or not 1 <= limit <= eng_reference_compare.MAX_PAGE):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供混刀参考对照摘要、合法行偏移和每页 1 至 100 行。")
+        comparison = self._rough_ball_relief_eng_comparison(
+            path, spec, operation_id, source_plan_hash, preview_plan_hash, document_id, expected_revision,
+            workspace=workspace,
+        )
+        if comparison.comparison_hash != comparison_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "参考文件、两相原动作或明确映射已变化，请重新读取摘要。")
         return comparison.page(offset, limit)
 
     def cam_check_setup(self, *, document_id: str, expected_revision: int) -> dict:

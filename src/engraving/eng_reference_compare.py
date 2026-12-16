@@ -13,12 +13,14 @@ import re
 import stat
 
 from . import cam, eng_motion, eng_reference, eng_write_preflight, engraving_recipe, ordered_job_review
+from . import relief_job, relief_playback, relief_process, relief_rough_ball, relief_rough_ball_playback
 from . import split_convex_recipe_pair_plan, split_convex_recipe_pair_probe, toolpath_model
 from .document import WorkbenchError
 
 SCOPE = "offline_eng_reference_comparison"
 ORDERED_SCOPE = "offline_ordered_job_eng_reference_comparison"
 SPLIT_CONVEX_SCOPE = "offline_project_split_convex_recipe_pair_eng_reference_comparison"
+ROUGH_BALL_SCOPE = "offline_saved_relief_flat_rough_ball_finish_eng_reference_comparison"
 VERSION = 1
 ALIGNMENT = "aligned_xyz_translation"
 MAX_FILE_BYTES = 16 * 1024 * 1024
@@ -53,6 +55,11 @@ class Pair:
 
     def report(self):
         return asdict(self) | {"reference_to_work_mm": list(self.reference_to_work_mm)}
+
+
+@dataclass(frozen=True, slots=True)
+class RoughBallPair(Pair):
+    phase: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,13 +105,15 @@ def _tolerances(item):
             _number(item["angle_tolerance_deg"], 0., 5.))
 
 
-def _parse_pairs(items, *, independent_count=0):
-    group = "三道" if independent_count == 3 else "两道斜凸"
+def _parse_pairs(items, *, independent_count=0, phase_order=()):
+    group = "粗精两相" if phase_order else ("三道" if independent_count == 3 else "两道斜凸")
     if type(items) is not list or (len(items) != independent_count if independent_count else not 1 <= len(items) <= MAX_PAIRS):
         raise ValueError(f"须分别为{group}原工序明确给出一个区间。" if independent_count else
                          f"须明确列出 1 至 {MAX_PAIRS} 对区间。")
     fields = set(Pair.__dataclass_fields__)
-    if independent_count:
+    if phase_order:
+        fields.update(("phase", "position_tolerance_mm"))
+    elif independent_count:
         fields.update(("position_tolerance_mm", "angle_tolerance_deg"))
     pairs, tolerances, count = [], [], 0
     last_ref = None
@@ -130,9 +139,16 @@ def _parse_pairs(items, *, independent_count=0):
             if independent_count:
                 if last_ref is not None and block == last_ref[0]:
                     raise ValueError(f"本{group}对照须各选一个独立参考块，不拆用同一个块。")
-                tolerances.append(_tolerances(item))
+                if phase_order:
+                    if item["phase"] != phase_order[index]:
+                        raise ValueError("请按原序分别绑定 rough 粗相、finish 精相。")
+                    # Only original straight v20 cuts can be compared.
+                    tolerances.append((_number(item["position_tolerance_mm"], 0., 1.), 0.))
+                else:
+                    tolerances.append(_tolerances(item))
             last_ref = block, start + n
-            pairs.append(Pair(block, start, n, item["operation_id"], at, m, item["work_frame_id"], ALIGNMENT, shift))
+            values = (block, start, n, item["operation_id"], at, m, item["work_frame_id"], ALIGNMENT, shift)
+            pairs.append(RoughBallPair(*values, phase_order[index]) if phase_order else Pair(*values))
             count += max(n, m)
         except (ValueError, OverflowError) as error:
             raise ValueError(f"映射 {index}：{error}") from error
@@ -171,6 +187,27 @@ def ordered_parameters(spec):
 
 def split_convex_parameters(spec):
     return _independent_parameters(spec, 2)
+
+
+@dataclass(frozen=True, slots=True)
+class RoughBallSpecification:
+    pairs: tuple[RoughBallPair, ...]
+    tolerances: tuple[tuple[float, float], ...]
+
+    def report(self):
+        return {"units": "mm", "pairs": [
+            pair.report() | {"position_tolerance_mm": distance}
+            for pair, (distance, _) in zip(self.pairs, self.tolerances, strict=True)]}
+
+
+def rough_ball_parameters(spec):
+    try:
+        if type(spec) is not dict or spec.keys() != {"units", "pairs"} or spec["units"] != "mm":
+            raise ValueError("须明示毫米并分别给出粗、精两相映射及各自位置容差。")
+        return RoughBallSpecification(*_parse_pairs(spec["pairs"], independent_count=2,
+                                                    phase_order=relief_rough_ball.PHASES))
+    except (ValueError, OverflowError) as error:
+        raise WorkbenchError("INVALID_ENG_COMPARE_SPEC", str(error)) from error
 
 
 def _changed():
@@ -314,22 +351,26 @@ def read_reference(workspace, path):
         raise WorkbenchError("ENG_REFERENCE_READ_FAILED", "无法只读打开工作区参考文件。") from error
 
 
-def _mapped(pairs, operations, envelope):
-    plans = {item.operation_id: item for item in operations}
+def _mapped(pairs, operations, envelope, *, by_phase=False):
+    def key(row):
+        return (row.operation_id, row.phase) if by_phase else row.operation_id
+
+    plans = {key(item): item for item in operations}
     last_plan = None
     all_blocks = set()
     decoded_records = 0
     result = []
     for index, pair in enumerate(pairs):
-        plan = plans[pair.operation_id]
+        plan = plans[key(pair)]
         frame = json.loads(plan.frame_json)
         if pair.work_frame_id != frame["frame_id"]:
             raise WorkbenchError("ENG_COMPARE_FRAME_MISMATCH",
                                  f"映射 {index} 的工件坐标标识不等于工序 {plan.operation_id} 的声明。")
-        if last_plan is not None and (plan.operation_index, pair.action_start) < last_plan:
+        order = plan.phase_index if by_phase else plan.operation_index
+        if last_plan is not None and (order, pair.action_start) < last_plan:
             raise WorkbenchError("INVALID_ENG_COMPARE_RANGE",
                                  f"映射 {index} 的工序/动作区间必须按工程原序且互不重叠。")
-        last_plan = plan.operation_index, pair.action_start + pair.action_count
+        last_plan = order, pair.action_start + pair.action_count
         if pair.block_index >= len(envelope.blocks):
             raise WorkbenchError("INVALID_ENG_COMPARE_RANGE", f"映射 {index} 的参考块 {pair.block_index} 不存在。")
         block = envelope.blocks[pair.block_index]
@@ -483,9 +524,9 @@ class Snapshot:
                                             "rows": [json.loads(row) for row in self.rows[offset:end]]}
 
 
-def _compare_ranges(reference, operations, ranges, tolerances, *, cut_only=False, annotate=None):
+def _compare_ranges(reference, operations, ranges, tolerances, *, cut_only=False, annotate=None, by_phase=False):
     envelope = eng_reference.parse_eng_envelope(reference.raw)
-    mappings = _mapped(ranges, operations, envelope)
+    mappings = _mapped(ranges, operations, envelope, by_phase=by_phase)
     blocks = _read_selected_blocks(reference.raw, mappings)
     pairs, data, total_counts, size = [], [], Counter(), 0
     digest = sha256()
@@ -744,6 +785,135 @@ def build_split_convex(reference, source, spec):
         "interblock_motion": "not_inferred", "tool_change_verified": False, "inter_operation_transition_verified": False,
         "whole_file_integrity_verified": False, "motion_classification_verified": False,
         "inter_operation_motions_generated": False, "physical_verified": False, "active_cam_operation": False,
+        "can_write_eng": False, "writes_files": False, "machine_ready": False, "supports_export": False,
+    }
+    reference.assert_current()
+    return Snapshot(_json(info), _json(pairs), data, reference.identity)
+
+
+@dataclass(frozen=True, slots=True)
+class _RoughBallLane:
+    operation_id: str
+    operation_index: int
+    phase: str
+    phase_index: int
+    kind: str
+    model: relief_process.ProcessSnapshot
+    operand: relief_rough_ball.RoughPhase | relief_rough_ball.FinishPhase
+
+    @property
+    def steps(self):
+        return self.model.steps
+
+    @property
+    def frame_json(self):
+        return _json(self.operand.source.parameters["frame"])
+
+    @property
+    def tool_json(self):
+        return _json(self.operand.source.parameters["tool"])
+
+    @property
+    def source_hash(self):
+        return self.operand.phase_hash
+
+    def line(self, index, step):
+        line = step.line
+        source = self.operand.source
+        return {
+            "index": index, "phase": self.phase, "phase_index": self.phase_index,
+            "operation_id": self.operation_id, "operation_index": self.operation_index,
+            "type": "line", "motion": line.motion,
+            "start_mm": list(line.start_mm), "end_mm": list(line.end_mm),
+            "stage_id": step.stage.stage_id, "layer_index": step.layer_index,
+            "row_index": line.row_index, "span_index": line.span_index, "grid_id": source.grid_id,
+            "boundary_id": source.boundary_id,
+            "source_s19_action_index": self.operand.source_indices[index] if self.phase == "rough" else index,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RoughBallSource:
+    operations: tuple[_RoughBallLane, ...]
+    metadata_json: str
+
+
+def bind_rough_ball_source(saved, operation, operation_index, grid, parameters, spec, document_id, revision,
+                           source_plan_hash, preview_plan_hash):
+    """Bind both complete native-v20 action inventories before opening the reference."""
+    try:
+        if (type(saved) is not relief_job.SavedRoughBallReliefSnapshot
+                or saved.scope != relief_job.ROUGH_BALL_SAVED_SCOPE or saved.operation_id != operation.id
+                or type(saved.preview) is not relief_rough_ball.RoughBallReview
+                or saved.plan_hash != source_plan_hash or saved.preview.plan_hash != preview_plan_hash
+                or saved.plan_hash != relief_job.saved_plan_identity(operation, preview_plan_hash, saved.scope)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "请使用同一当前已存混刀组与本次完整复算摘要。")
+        preview = saved.preview
+        checked = relief_rough_ball_playback.validate_source_actions(saved)
+        relief_rough_ball.require_current(preview, grid, parameters, document_id, revision)
+        lanes, facts = [], []
+        for i, (phase, original, model, pair) in enumerate(
+                zip(relief_rough_ball.PHASES, preview.operands, checked.models, spec.pairs, strict=True)):
+            setup, source = original.source.parameters, original.source
+            if (pair.operation_id, pair.phase) != (operation.id, phase):
+                raise WorkbenchError("INVALID_ENG_COMPARE_RANGE", f"映射 {i} 须绑定已存工序及其原 {phase} 相。")
+            if pair.work_frame_id != setup["frame"]["frame_id"]:
+                raise WorkbenchError("ENG_COMPARE_FRAME_MISMATCH", f"映射 {i} 的工件坐标标识与原 {phase} 相不符。")
+            if pair.action_start + pair.action_count > original.count:
+                raise WorkbenchError("INVALID_ENG_COMPARE_RANGE", f"映射 {i} 越出原 {phase} 相的动作区间。")
+            lanes.append(_RoughBallLane(operation.id, operation_index, phase, i, relief_job.ROUGH_BALL_KIND,
+                                        model, original))
+            facts.append({
+                "phase": phase, "phase_index": i, "operation_id": operation.id, "operation_index": operation_index,
+                "phase_hash": original.phase_hash, "source_s19_plan_hash": source.plan_hash,
+                "source_s19_scope": source.scope, "step_count": original.count,
+                "grid_id": source.grid_id, "boundary_id": source.boundary_id, "stage": original.stage.report(),
+                "frame": setup["frame"], "tool": setup["tool"], "virtual_safety_plane_z_mm": setup["safety_z_mm"],
+            })
+        setup = preview.operands[0].source.parameters
+        metadata = {
+            "document_id": document_id, "revision": revision, "operation_id": operation.id,
+            "operation_index": operation_index, "source_scope": saved.scope,
+            "source_plan_hash": source_plan_hash, "preview_plan_hash": preview_plan_hash,
+            "phase_order": list(relief_rough_ball.PHASES), "phases": facts,
+            "stock": {"stock_id": preview.stock_id, "material_id": preview.material_id,
+                      "bounds_work_mm": setup["bounds_work_mm"], "thickness_mm": setup["stock_thickness_mm"]},
+        }
+    except relief_playback.PlaybackError as error:
+        # Shared bounds check applies to both XY footprints, not to flat stock removal.
+        message = str(error).replace("完整平底圆盘扫掠", "完整刀具 XY 投影圆盘扫掠")
+        raise WorkbenchError("INVALID_ENG_COMPARE_SOURCE", message) from error
+    except (AttributeError, KeyError, IndexError, OverflowError, RecursionError, TypeError, ValueError) as error:
+        raise WorkbenchError("INVALID_ENG_COMPARE_SOURCE", "未能完整核对已存混刀原相、阶段或动作。") from error
+    return RoughBallSource(tuple(lanes), _json(metadata))
+
+
+def build_rough_ball(reference, source, spec):
+    origin = json.loads(source.metadata_json)
+
+    def tag_phase(row, lane, _ai):
+        # Even a reference-only extra record retains the actual bound phase.
+        row.update(phase=lane.phase, phase_index=lane.phase_index, operation_id=lane.operation_id,
+                   operation_index=lane.operation_index)
+
+    blocks, pairs, data, counts, rows_hash = _compare_ranges(
+        reference, source.operations, spec.pairs, spec.tolerances, cut_only=True, annotate=tag_phase, by_phase=True,
+    )
+    for row, phase, (position, _) in zip(pairs, origin["phases"], spec.tolerances, strict=True):
+        row.update(phase_index=phase["phase_index"], position_tolerance_mm=position,
+                   source_s19_plan_hash=phase["source_s19_plan_hash"])
+        row["tool"]["tool_geometry_verified"] = False
+    digest = cam.canonical_digest({"scope": ROUGH_BALL_SCOPE, "schema": VERSION, "reference_token": reference.token(),
+                                   "source": origin, "spec": spec.report(), "rows_hash": rows_hash, "pairs": pairs})
+    info = origin | {
+        "schema_version": VERSION, "scope": ROUGH_BALL_SCOPE, "units": "mm", "comparison_hash": digest,
+        "reference_sha256": reference.content_hash, "reference_file_size": len(reference.raw),
+        "reference_block_count": blocks, "pair_count": len(pairs), "row_count": len(data), "counts": counts,
+        "scope_of_match": "selected_plan_straight_cut_start_end_xyz_geometry_only",
+        "whole_file_integrity_verified": False, "motion_classification_verified": False,
+        "interblock_motion": "not_inferred", "inter_phase_connection": None, "tool_change_verified": False,
+        "stock_transition_verified": False, "physical_verified": False, "target_format_verified": False,
+        "target_event_semantics_verified": False, "active_cam_operation": False, "executable_model": False,
         "can_write_eng": False, "writes_files": False, "machine_ready": False, "supports_export": False,
     }
     reference.assert_current()
