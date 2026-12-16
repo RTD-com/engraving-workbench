@@ -1,19 +1,20 @@
-"""Current confirmed S30 result to explicit, read-only S18 desktop review."""
+"""Current S30 receipt, independent S18 review and explicit v19 desktop confirmation."""
 
 import json
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
-    QComboBox, QFormLayout, QHBoxLayout, QListWidget, QListWidgetItem, QPlainTextEdit,
+    QComboBox, QFormLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
     QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
-from . import chinese_edit_engraving_pair as link, selection_candidates
+from . import chinese_edit_engraving_pair as link, selection_candidates, split_convex_recipe_pair_plan
 from .convex_line_contour_toolpath import MAX_EDGES
 from .document import WorkbenchError
 from .engraving_recipe import SPLIT_CONVEX_PAIR_KIND
 from .engraving_recipe_pair_panel import PAGE_SIZE, _NAMES, _PairReview, _button, _checked_pair_page
+from .engraving_recipe_pair_preset import project_plan_name
 from .engraving_region_panel import _chosen, _id_text, _picker
 from .offline_recipe_fields import TrialRecipeFields, missing_field_label
 from .relief_finishing_panel import _text
@@ -53,18 +54,19 @@ def _selected_ref(picker):
 
 
 class ChineseEngravingPairPanel(QWidget):
-    def __init__(self, commands, is_active):
+    def __init__(self, commands, is_active, report_stored):
         super().__init__(objectName=PREFIX + "Panel")
-        self._commands, self._is_active = commands, is_active
+        self._commands, self._is_active, self._report_stored = commands, is_active, report_stored
         self._receipt = None
         self._epoch = 0
         self._running = False
-        self._handoff = self._frozen = self._first_page = None
+        self._handoff = self._frozen = self._first_page = self._store_ticket = None
+        self._name_epoch = self._view_epoch = 0
 
         layout = QVBoxLayout(self)
         layout.addWidget(_text(PREFIX + "Scope",
             "本次中文编辑定稿 → 有向沿线 + 斜凸原 LINE 无岛清料。至少选一条实际变化的结果行。"
-            "两道独立声明平底刀、毫米、工件原点与毛坯顶面 Z=0。仅离线复核，不生成道间动作、保存或输出；进给与转速未知。"))
+            "两道独立声明平底刀、毫米、工件原点与毛坯顶面 Z=0。仅离线复核，不生成道间动作，不会自动保存或输出；进给与转速未知。"))
         self.receipt_text = _text(PREFIX + "Receipt")
         layout.addWidget(self.receipt_text)
         self.views = QTabWidget(objectName=PREFIX + "Views")
@@ -125,13 +127,35 @@ class ChineseEngravingPairPanel(QWidget):
         self.review = _PairReview(self._review_current, self._page, prefix=PREFIX,
                                   digest_key="review_hash", digest_label="当前 S30 双道复核摘要")
         self.views.addTab(self.review, "真实动作")
+        self.store_page = QWidget(objectName=PREFIX + "StorePage")
+        store = QVBoxLayout(self.store_page)
+        self.store_context = _text(PREFIX + "StoreContext")
+        store.addWidget(self.store_context)
+        form = QFormLayout()
+        self.store_name = QLineEdit(objectName=PREFIX + "StoreName")
+        self.store_name.setAccessibleName("已核两道离线方案名称")
+        self.store_name.setPlaceholderText("输入新的已核方案名称")
+        form.addRow("方案名称", self.store_name)
+        store.addLayout(form)
+        store_buttons = QHBoxLayout()
+        self.store_confirm = _button("StoreConfirm", "明确确认存入工程内存", prefix=PREFIX)
+        self.store_cancel = _button("StoreCancel", "取消存入", prefix=PREFIX)
+        store_buttons.addWidget(self.store_confirm)
+        store_buttons.addWidget(self.store_cancel)
+        store_buttons.addStretch()
+        store.addLayout(store_buttons)
+        store.addStretch()
+        self._store_tab = self.views.addTab(self.store_page, "存入工程")
+        self.views.setTabEnabled(self._store_tab, False)
+
         self.status = _text(PREFIX + "Status")
         layout.addWidget(self.status)
         actions = QHBoxLayout()
         self.prepare = _button("Prepare", "核对两道配方（不计算）", prefix=PREFIX)
         self.calculate = _button("Calculate", "另行试算完整两道", prefix=PREFIX)
         self.cancel = _button("Cancel", "清除本次复核", prefix=PREFIX)
-        for button in (self.prepare, self.calculate, self.cancel):
+        self.store_stage = _button("StoreStage", "准备存入 v19 工程…", prefix=PREFIX)
+        for button in (self.prepare, self.calculate, self.cancel, self.store_stage):
             actions.addWidget(button)
         actions.addStretch()
         layout.addLayout(actions)
@@ -144,6 +168,11 @@ class ChineseEngravingPairPanel(QWidget):
         self.prepare.clicked.connect(self._prepare)
         self.calculate.clicked.connect(self._calculate)
         self.cancel.clicked.connect(self.invalidate)
+        self.store_stage.clicked.connect(self._stage_store)
+        self.store_name.textChanged.connect(self._store_name_changed)
+        self.store_confirm.clicked.connect(self._confirm_store)
+        self.store_cancel.clicked.connect(self._cancel_store)
+        self.views.currentChanged.connect(self._view_changed)
         self._show_edges()
 
     @staticmethod
@@ -197,8 +226,14 @@ class ChineseEngravingPairPanel(QWidget):
         self.calculate.setEnabled(active and self._handoff is not None)
         self.cancel.setEnabled(active and (self._handoff is not None or self.views.isTabEnabled(1)
                                            or self.views.isTabEnabled(2)))
+        self.store_stage.setEnabled(active and self._frozen is not None and self.review.snapshot is not None
+                                    and self.views.currentWidget() is self.review)
+        staged = self._store_ticket is not None and self.views.currentWidget() is self.store_page
+        self.store_confirm.setEnabled(active and staged and bool(self.store_name.text()))
+        self.store_cancel.setEnabled(staged and self._active())
 
     def _clear_actions(self):
+        self._clear_store()
         self._frozen = self._first_page = None
         self.review.clear()
         self.views.setTabEnabled(2, False)
@@ -386,6 +421,119 @@ class ChineseEngravingPairPanel(QWidget):
             if self._still(mark):
                 self.invalidate()
                 self._error(fault)
+        finally:
+            self._running = False
+            if isValid(self):
+                self._update()
+
+    def _clear_store(self):
+        self._store_ticket = None
+        self._name_epoch += 1
+        with QSignalBlocker(self.store_name):
+            self.store_name.clear()
+        self.store_context.clear()
+        self.views.setTabEnabled(self._store_tab, False)
+
+    def _view_changed(self, *_):
+        self._view_epoch += 1
+        if self.views.currentWidget() is not self.store_page and self._store_ticket is not None:
+            self._clear_store()
+        self._update()
+
+    def _cancel_store(self):
+        if self._store_ticket is not None:
+            self._clear_store()
+            if self._review_current():
+                self.views.setCurrentWidget(self.review)
+                self.status.setText("已取消存入；只保留当前只读试算。")
+            self._update()
+
+    def _store_name_changed(self, *_):
+        self._name_epoch += 1
+        if self._running and self._store_ticket is not None:
+            self._cancel_store()
+        self._update()
+
+    def _stage_store(self):
+        if not self.store_stage.isEnabled() or self._running or not self._review_current():
+            return
+        mark, view_mark, frozen, handoff = self._epoch, self._view_epoch, self._frozen, self._handoff
+        self._running = True
+        self._update()
+        try:
+            guard = frozen.current.guard
+            seen = self._commands.inspect_project_split_convex_recipe_pair_plan(**guard)
+            if not self._still(mark) or self._view_epoch != view_mark or self.views.currentWidget() is not self.review:
+                return
+            if (seen.get("scope") != split_convex_recipe_pair_plan.SCOPE
+                    or (seen.get("document_id"), seen.get("revision")) != (guard["document_id"], guard["expected_revision"])
+                    or seen.get("status") not in {"empty", "stale", "ready_to_recalculate"}
+                    or any(seen.get(k) is not False for k in ("toolpath_generated", "active_cam_operation", "writes_files"))):
+                raise WorkbenchError("PREVIEW_MISMATCH", "已核槽状态不属于本次当前工程。")
+            if seen["plan"] is not None:
+                self.status.setText(f"工程已有斜凸方案 {_id_text(seen['plan']['name'])}，本页不会替换。"
+                                    "请到「加工 → 两道离线配方复核… → 斜凸双道已核方案」处理。")
+                return
+            if seen["status"] != "empty":
+                raise WorkbenchError("PREVIEW_MISMATCH", "专用槽未能核为空。")
+            self._store_ticket = (mark, frozen, handoff)
+            self.store_context.setText(f"当前专用双道复核摘要：{frozen.digest}。\n"
+                                       "只存两道原配方与来源声明，不存动作、不进入加工工序。"
+                                       "这次确认只改工程内存；普通保存才写盘。已有记录一律不覆盖。")
+            self.views.setTabEnabled(self._store_tab, True)
+            self.views.setCurrentWidget(self.store_page)
+            if self._still(mark) and self._store_ticket is not None:
+                self.store_name.setFocus()
+        except WorkbenchError as fault:
+            if self._still(mark):
+                self.invalidate()
+                self._error(fault)
+        finally:
+            self._running = False
+            if isValid(self):
+                self._update()
+
+    def _confirm_store(self):
+        pending = self._store_ticket
+        if pending is None or self._running or not self.store_confirm.isEnabled():
+            return
+        mark, frozen, handoff = pending
+        name, name_epoch = self.store_name.text(), self._name_epoch
+
+        def current():
+            return (self._still(mark) and self._store_ticket is pending and self._handoff is handoff
+                    and self._frozen is frozen and self.review.snapshot is not None
+                    and self.views.currentWidget() is self.store_page
+                    and self._name_epoch == name_epoch and self.store_name.text() == name)
+
+        if not current():
+            return
+        try:
+            project_plan_name(name)
+        except WorkbenchError as fault:
+            self.status.setText(f"名称无效 [{fault.code}]：{fault}")
+            return
+
+        self._running = True
+        self._update()
+        try:
+            result = link.confirm_plan(self._commands, name, **handoff, review_hash=frozen.digest, confirmed=True,
+                                       expected_plan_id=None, expected_record_hash=None, view_current=current)
+            # A real commit invalidates the old S30 receipt. Never rebind it
+            # or revive pages just because this reply arrived successfully.
+            if (isValid(self) and result.get("changed") is True and result.get("confirmation_scope") == link.CONFIRM_SCOPE
+                    and result.get("source_result_id") == handoff["result_id"]
+                    and result.get("confirmed_review_hash") == frozen.digest
+                    and result.get("source_revision") == handoff["expected_revision"]
+                    and result.get("revision") == handoff["expected_revision"]+1
+                    and result.get("document_id") == handoff["document_id"] and result.get("writes_files") is False):
+                if mark == self._epoch:
+                    self.invalidate()
+                self._report_stored(result)
+        except WorkbenchError as fault:
+            if current():
+                self.invalidate()
+                self.status.setText(f"未存入 [{fault.code}]：{fault}")
         finally:
             self._running = False
             if isValid(self):

@@ -242,10 +242,15 @@ def preview(commands, result_id, result_hash, spec, handoff_hash, document_id, e
 
 
 def confirm_plan(commands, name, result_id, result_hash, spec, handoff_hash, review_hash, document_id, expected_revision,
-                 expected_selection_epoch, *, confirmed, expected_plan_id, expected_record_hash):
+                 expected_selection_epoch, *, confirmed, expected_plan_id, expected_record_hash, view_current=None):
+    def require_view():
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_CONFIRMATION", "中文任务的存入确认已失效，未存入方案。")
+
     if confirmed is not True:
         raise WorkbenchError("PROJECT_RECIPE_PLAN_CONFIRMATION_REQUIRED", "须另行明确确认当前 S30 完整双道复核后才入档。")
     project_plan_name(name)
+    require_view()
     if not selection_candidates.valid_hash(review_hash):
         _invalid("须提供本次 S30 两道实际试算的专用复核摘要，不接受底层交接或试算摘要。")
     frozen = snapshot(commands, result_id, result_hash, spec, handoff_hash, document_id, expected_revision,
@@ -255,10 +260,14 @@ def confirm_plan(commands, name, result_id, result_hash, spec, handoff_hash, rev
     # Only this local bridge sees its authentically rebuilt S18 handoff. Reuse
     # the v19 full-typed-path/evidence verifier and archive CAS even with a
     # computed snapshot; neither flattened paths nor a caller's hash suffice.
+    def require_at_edit():
+        require_view()
+        frozen.current.require()
+
     result = commands._confirm_project_split_convex_recipe_pair_plan(
         name, frozen.handoff, frozen.identity["source_pair_hash"], document_id, expected_revision,
         confirmed=confirmed, expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash,
-        offline_snapshot=frozen.pair, receipt_current=frozen.current.require,
+        offline_snapshot=frozen.pair, receipt_current=require_at_edit,
     )
     # The revision in the v19 response is the committed revision. The S30
     # identity is useful to the caller, but is not persisted with the record.

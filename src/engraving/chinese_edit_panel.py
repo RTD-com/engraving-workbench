@@ -161,7 +161,7 @@ class ChineseTaskPanel(QWidget):
         self.tabs = QTabWidget(objectName=_PREFIX + "Tabs")
         self.dxf = ChineseDxfPanel(self)
         self.suggestion = ModelSuggestionPanel(self)
-        self.engraving = ChineseEngravingPairPanel(self.commands, self._engraving_active)
+        self.engraving = ChineseEngravingPairPanel(self.commands, self._engraving_active, self._engraving_stored)
         self.tabs.addTab(self.edit_page, "1. 中文编辑")
         self.tabs.addTab(self.dxf, "2. 另行交接 DXF")
         self.tabs.addTab(self.suggestion, "3. 可选模型建议")
@@ -205,6 +205,18 @@ class ChineseTaskPanel(QWidget):
         return (self.visible() and self.tabs.currentWidget() is self.engraving and self.result_is_current()
                 and self.window._operation_context == self.window._context_stamp()
                 and not self.edit_running and not self.dxf.running)
+
+    def _engraving_stored(self, result):
+        if not self.visible():
+            return
+        doc = self.commands.document
+        plan = doc.drawing.split_convex_recipe_pair_plan
+        row = result["plan"]
+        if ((doc.id, doc.revision) == (result["document_id"], result["revision"])
+                and plan is not None and (plan.id, plan.record_hash) == (row["id"], row["record_hash"])):
+            self.error.clear()
+            self.window.status.setText("已将双道离线方案存入工程内存，未写文件。"
+                                       "请用普通保存；重开后到「加工 → 两道离线配方复核…」查看。")
 
     def _open_engraving(self):
         if self.active() and self.engraving_button.isEnabled() and self.result_is_current():
