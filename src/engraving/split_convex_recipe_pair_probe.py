@@ -17,19 +17,22 @@ def _edge_reference(edge_index, edges):
     return {"edge_index": edge_index, **edges[edge_index]}
 
 
+def scan_witness(report, path_ref):
+    """Describe the original limiting edges from the checked scan-row table."""
+    layer, scan = path_ref
+    edges, row = report["source_edges"], report["scan_rows"][scan]
+    return {
+        "layer_index": layer, "scan_row": scan,
+        "start_edges": [_edge_reference(i, edges) for i in row["start_edge_indices"]],
+        "end_edges": [_edge_reference(i, edges) for i in row["end_edge_indices"]],
+    }
+
+
 def _scan_cut_actions(source, frames, report):
     actions = witness_actions(source.operation, frames, report["entity_ids"])
-    if report["kind"] != engraving_recipe.SPLIT_CONVEX_PAIR_KIND:
-        return actions
-    edges, rows = report["source_edges"], report["scan_rows"]
-    for action in actions:
-        layer, scan = action["path_ref"]
-        witness = rows[scan]  # The complete ordered scan witnesses are already checked.
-        action["scan_witness"] = {
-            "layer_index": layer, "scan_row": scan,
-            "start_edges": [_edge_reference(i, edges) for i in witness["start_edge_indices"]],
-            "end_edges": [_edge_reference(i, edges) for i in witness["end_edge_indices"]],
-        }
+    if report["kind"] == engraving_recipe.SPLIT_CONVEX_PAIR_KIND:
+        for action in actions:
+            action["scan_witness"] = scan_witness(report, action["path_ref"])
     return actions
 
 

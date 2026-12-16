@@ -5863,18 +5863,35 @@ class Commands:
              "document_id": document_id, "expected_revision": expected_revision},
         ))
 
+        snapshot = self._engraving_recipe_pair_snapshot(**arguments)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "两道样点复核期间原图已变化，不返回部分样点。")
+        return self._probe_engraving_split_convex_recipe_pair_snapshot(snapshot, queries, arguments, batch_hash)
+
+    def _probe_engraving_split_convex_recipe_pair_snapshot(self, snapshot, queries, handoff, batch_hash):
+        """Review the same full temporary batch from the desktop or MCP, never a stored plan."""
+        document_id, expected_revision = handoff["document_id"], handoff["expected_revision"]
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        operations = handoff["operations"]
+        self._check_engraving_recipe_pair_requests(operations, allow_split_convex=True)
+        if not any(row["kind"] == engraving_recipe.SPLIT_CONVEX_PAIR_KIND for row in operations):
+            raise WorkbenchError("UNSUPPORTED_PLANAR_PROBE_RECIPE", "此样点入口仅支持真沿线与斜凸原 LINE 无岛清料。")
+        if not engraving_recipe_pair_preset.valid_record_hash(batch_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前实际试算的完整当前两道摘要。")
+
         def current():
             if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
                 raise WorkbenchError("STALE_DOCUMENT", "两道样点复核期间原图已变化，不返回部分样点。")
 
-        snapshot = self._engraving_recipe_pair_snapshot(**arguments)
+        # Rebind actual roles and exact snapshot identity before accepting any
+        # sample; paging checks both complete typed models and the scan digest.
+        engraving_intent.snapshot(doc, handoff["assignments"], handoff["draft_hash"])
         current()
-        # This verifies both typed action sequences and the authentic whole
-        # batch plus scan-witness digest, even when the selected point set is tiny.
         self._page_engraving_recipe_pair(snapshot, 0, 0, 1, batch_hash)
         result = split_convex_recipe_pair_probe.inspect(
-            snapshot, queries, arguments["operations"], document_id=document_id, revision=expected_revision,
-            draft_hash=arguments["draft_hash"], batch_hash=batch_hash,
+            snapshot, queries, operations, document_id=document_id, revision=expected_revision,
+            draft_hash=handoff["draft_hash"], batch_hash=batch_hash,
         )
         current()
         return result

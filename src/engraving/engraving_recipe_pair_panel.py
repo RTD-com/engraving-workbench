@@ -5,7 +5,7 @@ import json
 
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QStackedWidget, QTabWidget,
+    QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QStackedWidget, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
@@ -14,7 +14,7 @@ from . import mixed_recipe_pair_plan
 from .document import WorkbenchError
 from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES as MAX_INPUT_BYTES, SPLIT_CONVEX_PAIR_KIND, load_pair_json
 from .engraving_recipe_pair_builder import PairRecipeBuilder
-from .mixed_recipe_pair_probe_panel import MixedRecipePairProbePanel
+from .mixed_recipe_pair_probe_panel import MixedRecipePairProbePanel, SplitConvexRecipePairProbePanel
 from .engraving_recipe_pair_preset import (
     PROJECT_DRAFT_NAME_LIMIT, PROJECT_PLAN_SCOPE, check_project_plan_trial, project_draft_name, project_plan_name,
     valid_record_hash,
@@ -790,7 +790,7 @@ def open_engraving_recipe_pair(window):
     close = _button("Close", "关闭")
     layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
     generation, tab_epoch, prepared, rebound, running = 0, 0, None, None, False
-    reviewed_trial = None
+    reviewed_trial, split_batch_hash = None, None
 
     def owned():
         return (isValid(window) and isValid(dialog) and window._form_is_current(dialog)
@@ -839,6 +839,9 @@ def open_engraving_recipe_pair(window):
     review = _PairReview(current, review_page)
     check_eng = _button("EngInspect", "查看 ENG 写出缺项…")
     review.layout().addWidget(check_eng, alignment=Qt.AlignmentFlag.AlignLeft)
+    open_samples = _button("SplitConvexSamples", "复核两道样点…")
+    open_samples.hide()
+    review.layout().addWidget(open_samples, alignment=Qt.AlignmentFlag.AlignLeft)
     tabs.addTab(review, "逐道复核")
     eng_view = QWidget()
     eng_layout = QVBoxLayout(eng_view)
@@ -947,6 +950,53 @@ def open_engraving_recipe_pair(window):
     mixed_plan = _SavedPairPlan(commands, guard, plan_active, trial_for_plan, lambda: refresh(), committed_here, mixed=True)
     plan_panes[tabs.addTab(mixed_plan, "混合双岛已核方案")] = mixed_plan
 
+    def split_points_current(frozen):
+        return (current() and not running and not plan_busy() and tabs.currentIndex() == split_points_tab
+                and not split_points_view.isHidden() and tabs.isTabEnabled(split_points_tab)
+                and split_batch_hash is not None and _includes(prepared, SPLIT_CONVEX_PAIR_KIND)
+                and reviewed_trial is not None and reviewed_trial[0] is prepared
+                and review.snapshot is reviewed_trial[1] is frozen)
+
+    def split_points_binding():
+        if reviewed_trial is None or not split_points_current(reviewed_trial[1]):
+            raise WorkbenchError("PREVIEW_MISMATCH", "当前临时两道样点不再绑定原试算。")
+        return reviewed_trial[0], split_batch_hash
+
+    def split_points_failed(message):
+        invalidate()
+        tabs.setCurrentIndex(0)
+        status.setText(f"原两道试算已清除：{message} 请重新核对交接。")
+        refresh()
+
+    split_points = SplitConvexRecipePairProbePanel(commands, split_points_current, split_points_binding, split_points_failed)
+    split_points_view = QScrollArea(objectName=_PREFIX + "SplitConvexSamplesScroll", widgetResizable=True)
+    split_points_view.setWidget(split_points)
+    split_points_tab = tabs.addTab(split_points_view, "斜凸双道样点")
+    tabs.setTabVisible(split_points_tab, False)
+
+    def clear_split_points():
+        nonlocal split_batch_hash
+        split_batch_hash = None
+        open_samples.hide()
+        open_samples.setEnabled(False)
+        split_points.clear_binding()
+        tabs.setTabVisible(split_points_tab, False)
+        tabs.setTabEnabled(split_points_tab, False)
+
+    def enter_split_points():
+        if reviewed_trial is None or not split_points_current(reviewed_trial[1]):
+            return
+        snapshot, digest = reviewed_trial[1], split_batch_hash
+        ticket = generation, tab_epoch
+        try:
+            commands._page_engraving_recipe_pair(snapshot, 0, 0, 1, digest)
+            if ticket == (generation, tab_epoch) and split_points_current(snapshot):
+                split_points.install(snapshot)
+        except (WorkbenchError, KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
+            if ticket == (generation, tab_epoch) and split_points_current(snapshot):
+                message = str(error) if isinstance(error, WorkbenchError) else "两道试算的来源或动作不完整。"
+                split_points_failed(message)
+
     def sync_draft(enabled):
         active = enabled and tabs.currentIndex() == draft_tab
         seen = draft_seen is not None
@@ -992,6 +1042,7 @@ def open_engraving_recipe_pair(window):
             for pane in plan_panes.values():
                 pane.clear()
             clear_eng()
+            clear_split_points()
             builder.invalidate()
             review.clear()
             tabs.setTabEnabled(1, False)
@@ -1025,6 +1076,9 @@ def open_engraving_recipe_pair(window):
             rebind_preset.setEnabled(enabled and bool(preset_input.toPlainText().strip()))
             load_rebound.setEnabled(enabled and rebound is not None)
             check_eng.setEnabled(enabled and prepared is not None and not _temporary_trial(prepared) and review.snapshot is not None)
+            open_samples.setEnabled(enabled and split_batch_hash is not None and reviewed_trial is not None
+                                    and review.snapshot is reviewed_trial[1])
+            split_points.sync()
             sync_draft(enabled and current())
             for pane in plan_panes.values():
                 pane.sync()
@@ -1333,6 +1387,12 @@ def open_engraving_recipe_pair(window):
     def tab_changed(index):
         nonlocal tab_epoch, draft_pending, draft_rebound
         tab_epoch += 1
+        if index == split_points_tab:
+            enter_split_points()
+            if tabs.currentIndex() != index:
+                return
+        else:
+            split_points.clear_binding()
         if index == builder_tab:
             builder.enter()
         else:
@@ -1350,7 +1410,7 @@ def open_engraving_recipe_pair(window):
             pane.sync()
 
     def compute():
-        nonlocal running, prepared, reviewed_trial
+        nonlocal running, prepared, reviewed_trial, split_batch_hash
         if running or plan_busy() or prepared is None or not current():
             return
         settings = prepared
@@ -1361,6 +1421,7 @@ def open_engraving_recipe_pair(window):
         running = True
         refresh()
         clear_eng()
+        clear_split_points()
         review.clear()
         tabs.setTabEnabled(1, False)
         ticket = generation, tab_epoch
@@ -1388,6 +1449,11 @@ def open_engraving_recipe_pair(window):
             if not still_calculating() or review.snapshot is not snapshot:
                 return
             reviewed_trial = (settings, snapshot)
+            if split:
+                split_batch_hash = snapshot[1]["batch_hash"]
+                tabs.setTabEnabled(split_points_tab, True)
+                tabs.setTabVisible(split_points_tab, True)
+                open_samples.show()
             tabs.setTabEnabled(1, True)
             tabs.setCurrentIndex(1)
         except (WorkbenchError, AttributeError, KeyError, TypeError, ValueError, IndexError) as error:
@@ -1467,6 +1533,7 @@ def open_engraving_recipe_pair(window):
     inspect.clicked.connect(inspect_request)
     calculate.clicked.connect(compute)
     check_eng.clicked.connect(diagnose_eng)
+    open_samples.clicked.connect(lambda: tabs.setCurrentIndex(split_points_tab) if open_samples.isEnabled() else None)
     close.clicked.connect(dialog.reject)
     invalidate()
     dialog.open()
