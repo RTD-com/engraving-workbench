@@ -5248,6 +5248,11 @@ class Commands:
                 or any(type(key) is not str or not key for key in entity_ids)):
             raise WorkbenchError("INVALID_ARGUMENT", "请明确给出非空的设计对象 ID 列表。")
         entities = self._cam_entities(doc, entity_ids)
+        roles = dict(doc.drawing.contour_roles)
+        excluded = next((key for key in entity_ids if roles.get(key) == "ignore"), None)
+        if excluded is not None:
+            raise WorkbenchError("ROLE_CONFLICT", f"原对象 {excluded} 已标为“忽略”，不能生成刀路。"
+                                 "请取消选择此对象，或明确清除其忽略角色后重新选取。")
         parameters, declaration = toolpath_preview.normalize_design_setup(spec, setup, intent, source_kind=source_kind)
         preview = cam.preview(entities, parameters)
         machining_setup.check_geometry(declaration, entities)

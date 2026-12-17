@@ -3109,7 +3109,7 @@ def make_server(workspace: Path) -> MCPServer:
         offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
         model_hash: str | None = None,
     ) -> dict[str, Any]:
-        """从明确选中的设计和声明设置生成有序的只读 S14 线弧。续页需要同一 model_hash；不保存工序或生成机床文件。"""
+        """从明确选中的设计和声明设置生成有序的只读 S14 线弧。选入已存忽略对象时整批拒绝。续页需要同一 model_hash；不保存工序或生成机床文件。"""
         return call("preview_design_toolpath", entity_ids=entity_ids,
                     spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
                     document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,

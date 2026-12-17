@@ -16,6 +16,6 @@
 
 - `inspect_contours` 用实体 ID 和 `tolerance_mm` 返回按 ID、段号、毫米坐标定位的问题，并给出有界明细、分类计数和省略数。上限 4096 段；若关系过密而不能完整检查，直接拒绝并提示缩小选区。只处理可表达的直线及圆弧，不强行折线化 Bézier。
 - `preview_contour_repair` 接收 `spec` 和当前工程版本。示例：`{"operation":"join","entity_ids":["id-a","id-b"],"tolerance_mm":0.01,"allow_close":false}`。修剪用 `operation: "trim"`、目标 `entity_id`、`boundary_ids` 和待移除段内的 `point_mm`。偏移用 `operation: "offset"`、`entity_ids`、`distance_mm`、`side` 及可选 `join`/ `keep_original` 或侧向参考点。把同一参数、当前版本与返回的 `confirmation_token` 传给 `confirm_contour_repair`；换工程、改版本、改参数或选区来回切换都不能沿用旧令牌。直接 `join_contours` 和带确认的修整共用角色检查，不符合返回 `ROLE_CONFLICT`，不提供部分几何或自动改变角色。
-- `set_contour_roles` 传明确的 `assignments`，每行 `entity_id` 和 `role`（`on_line`、`region`、`outline`、`ignore`，或 `null` 清除）；`list_contour_roles` 分页复核。使用「保存/另存工程」保留角色；含角色的工程写 v7，v1–v6 仍可读取。DXF 仍是几何交换格式，不携带工程角色。无角色保持旧保存格式。
+- `set_contour_roles` 传明确的 `assignments`，每行 `entity_id` 和 `role`（`on_line`、`region`、`outline`、`ignore`，或 `null` 清除）；`list_contour_roles` 分页复核。使用「保存/另存工程」保留角色；含角色的工程写 v7，v1–v6 仍可读取。DXF 仍是几何交换格式，不携带工程角色。无角色保持旧保存格式。通用 [S17 Commands／MCP 试算](s17-design-toolpath.md#请求和边界)会拒绝整个包含“忽略”对象的明确选区，不根据左右图幅或相同图层自动增减加工对象。
 
 [顺序台账](jdpaint-test-ledger.md)列出合成复验及本地步骤。此项不分割两幅的加工范围、不生成工序或 ENG，也不连接设备。

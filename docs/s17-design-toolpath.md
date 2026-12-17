@@ -6,7 +6,7 @@
 
 调用 `preview_design_toolpath(entity_ids, spec, setup, intent, document_id, expected_revision, offset=0, limit=50, model_hash=null)`。
 
-- `get_document` 获取工程标识和版本。明确列出当前图纸的非空、无重复设计对象 ID；不会从图层名、选择顺序猜测刀具或使用参考 ENG。
+- `get_document` 获取工程标识和版本。明确列出当前图纸的非空、无重复设计对象 ID；不会从图层名、选择顺序猜测刀具或使用参考 ENG。对于此通用 Commands／MCP 入口，若明确选区含[S11 已标为“忽略”](s11-contour-repair.md)的原件，首屏和续页均返回 `ROLE_CONFLICT` 并指出原 ID；不跳过该原件后返回部分模型。须移除该原件，或先明确清除其角色再重新选取、读首屏。未分配对象和其他已存角色保持原规则，不按左右图幅或图层推断。原桌面「二维刀路预览」使用另一入口，本项不改。
 - `spec` 采用 `cam_preview` 参数。先调用 `cam_preview` 取得规范化的 `parameters`（包含默认补偿、原点等），随后按 [S13](s13-machining-setup.md) 填写本次 `setup`：`units: "mm"`、`stock`、`tool`、`frame`、`sources`。来源字典必须显式包含 `stock`、`tool`、`frame` 和每个规范化参数键。兼容时可以把原始 `spec` 继续传给 S17；不会自行保存设置。
 - 本入口仅接受已声明的平底刀，使用已有通用几何和严格校验；开放线、圆弧、多段线，闭环及其内外补偿沿用 CAM 的计算。补偿、闭环方向和起点用同一组 CAM 选项，保留真实线弧及原顺序（自动补偿时内轮廓优先），不假设顺逆铣。原生 Bézier、口袋、钻孔、浮雕不在本入口范围。
 
