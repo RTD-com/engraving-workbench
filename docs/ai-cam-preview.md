@@ -9,7 +9,7 @@
 3. 「计算预览」不改工程。分层选择器显示刀心实线与空移虚线。工程编辑使当前预览失效，需要重新计算后才能保存工序。保存工序后，再使用常规「保存」持久化。当引用实体删除或几何改变时，已存工序显示过期。
 4. 已存工序可用「加工 → 查看保存的工序」重新预览。保存的工序随撤销/重做；普通无工序工程继续使用 v2，有工序用 v3。老程序不能读含 v3 工序的文件；用 DXF 只移交几何，不能移交工序。
 
-MCP 提供 `cam_inspect`、`cam_preview`、`cam_audit`、`cam_commit`、`cam_list`、`cam_get` 和 `cam_reorder`。先用 `get_document` 取得工程和版本，再传入明确的实体 ID。预览返回 `plan_hash`。保存使用同一参数、工程和版本，以及唯一的 `request_id`。重试同一个有效请求只保存一次。修改或重开工程后先重新读取状态。
+MCP 提供 `cam_inspect`、`cam_preview`、`cam_audit`、`cam_export_audit_json`、`cam_commit`、`cam_list`、`cam_get` 和 `cam_reorder`。先用 `get_document` 取得工程和版本，再传入明确的实体 ID。预览返回 `plan_hash`。保存使用同一参数、工程和版本，以及唯一的 `request_id`。重试同一个有效请求只保存一次。修改或重开工程后先重新读取状态。
 
 ### 从外部图纸开始，不依赖鼠标选区
 
@@ -122,3 +122,10 @@ MCP 和 CLI 的预览使用 `"mode": "pocket_raster"`，并提供 `"stepover_mm"
 从「加工 → 查看保存的工序」选一条过期工序，点「重算预览」查看新的分层叠图。只有点「确认更新原工序」才写工程；没确认就关面板不会更新。仍引用原对象，沿用原参数；对象缺失或新几何不合规时拒绝。更新后原工序的 ID 和顺序不变；可撤销、重做，使用常规「保存」持久化。
 
 AI 先用 `cam_list` 取得工序 ID 与版本，再用 `cam_refresh_preview(operation_id, document_id, expected_revision)`。核对返回的 `preview` 后，把 `refresh_hash` 和同一工程 ID、版本、工序 ID 传给 `cam_refresh_commit`。工程变动后重新预览；相同几何的确认返回 `changed: false`，不增加撤销记录。原创建请求仍按原契约重试，不会重复添加工序。
+
+
+## 保存离线审核报告
+
+对固定深度的 `closed_profile` 或 `on_line`，用 `cam_preview` 得到哈希，再向 `cam_export_audit_json` 传完全相同的 `entity_ids`、`spec`、`document_id`、`expected_revision`、`plan_hash`，另加项目内的 `output_path`，如 `review.cam-audit.json`。不需要先保存工序，也不用逐页拼接。切换工程、改图或改预览参数后需重新取哈希。
+
+报告版本为 1，`scope` 为 `offline_preview_only`，以毫米记录工件原点、预览哈希和按原顺序排列的深度层、路径及动作。真弧保留圆心、半径、有符号角度；报告也保留每条路径的切削长度和理想圆刀 XY 扫掠边界。工具返回文件字节数和 SHA-256，可用标准 JSON 解析器独立复核。最多 10,000 行、8 MiB；超限不保存部分结果，已有同名文件不会被覆盖。报告不是工程文件，也不是控制器程序，不包含速度、设备或机器控制指令。
