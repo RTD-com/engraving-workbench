@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 ENTITY_PAGE_LIMIT = 100
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
-FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
+FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "cam_verify_audit_json", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds",
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "move_entities", "undo", "redo",
@@ -711,6 +711,11 @@ class Commands:
         written = storage.write_cam_audit_json(report, path)
         return {**written, "scope": report["scope"], "row_count": report["row_count"],
                 "document_id": document_id, "revision": expected_revision, "plan_hash": plan_hash}
+
+    def cam_verify_audit_json(self, path: Path | str, expected_sha256: str | None = None) -> dict:
+        from .cam_audit_verify import verify_report
+
+        return verify_report(Path(path), expected_sha256)
 
     def cam_commit(self, entity_ids: list[str], spec: dict, document_id: str, expected_revision: int,
                    plan_hash: str, request_id: str) -> dict:
