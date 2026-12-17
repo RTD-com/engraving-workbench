@@ -111,7 +111,7 @@ def make_server(workspace: Path) -> MCPServer:
     def preflight_dxf(path: str, source_unit: Literal["mm", "cm", "m", "in", "ft"] | None = None,
                       preserve_layer_state: StrictBool = False,
                       spline_tolerance_mm: PositiveFiniteFloat | None = None) -> dict[str, Any]:
-        """预检 DXF，不换工程、不写文件。可显式给毫米容差，检查支持的开放三次样条折线近似。"""
+        """预检 DXF，不换工程、不写文件。可显式给毫米容差，检查支持的三次样条折线近似。"""
         return call("preflight_dxf", path=path, source_unit=source_unit,
                     preserve_layer_state=preserve_layer_state, spline_tolerance_mm=spline_tolerance_mm)
 

@@ -1,12 +1,14 @@
-"""Convert the explicit, clamped planar cubic subset of DXF SPLINE."""
+"""Convert explicitly opted-in, clamped planar cubic DXF SPLINE entities."""
 
 from collections.abc import Iterator
 from fractions import Fraction
-from math import ulp
+from math import dist, ulp
 
 from .curve_sampling import flatten_bezier
 from .document import WorkbenchError
 from .geometry import Point, Polyline, Vertex, number
+from .regions import validate_simple_ring
+from .segments import EPSILON
 
 MAX_SPLINE_CONTROLS = 64
 MAX_SPLINE_VERTICES = 4096
@@ -69,21 +71,40 @@ def _bezier_spans(controls: list[Point], knots: tuple[float, ...]) -> Iterator[l
         start = end
 
 
+def _validate_closed_controls(controls: list[Point]) -> None:
+    if controls[0] != controls[-1]:
+        raise ValueError("闭合样条的首尾控制点必须在源文件中精确同点，不作吸附或补线。")
+    # For P0 == P3, a closed cubic with noncollinear remaining controls is
+    # injective for 0<t<1: in the (P1-P0, P2-P0) basis, y/x = t/(1-t).
+    origin, a, b = [tuple(map(Fraction, p)) for p in controls[:3]]
+    ux, uy = a[0] - origin[0], a[1] - origin[1]
+    vx, vy = b[0] - origin[0], b[1] - origin[1]
+    if ux * vy == uy * vx:
+        raise ValueError("闭合样条的控制点共线或重合，不能形成有效轮廓。")
+
+
 def cubic_polyline(entity, scale: float, tolerance: float, remaining: int) -> Polyline:
     count = len(entity.control_points)
-    if (entity.dxf.degree != 3 or entity.dxf.flags & ~8 or not 4 <= count <= MAX_SPLINE_CONTROLS
+    flags = entity.dxf.flags
+    closed = bool(flags & 1)
+    if (entity.dxf.degree != 3 or flags & ~9 or not 4 <= count <= MAX_SPLINE_CONTROLS
             or len(entity.knots) != count + 4 or len(entity.weights) or len(entity.fit_points)
             or entity.dxf.hasattr("start_tangent") or entity.dxf.hasattr("end_tangent")):
-        raise ValueError("仅支持 4–64 控制点、无权重和拟合点的开放三次样条。")
+        raise ValueError("仅支持非周期、4–64 控制点、无权重和拟合点的三次样条。")
+    if closed and count != 4:
+        raise ValueError("闭合样条目前只支持四控制点的单跨度三次曲线。")
     knots = tuple(number(k) for k in entity.knots)
     if (not knots[0] < knots[-1] or knots[:4] != (knots[0],) * 4 or knots[-4:] != (knots[-1],) * 4):
         raise ValueError("样条需要首尾各重复四次的夹持节点。")
-    controls = []
+    source_controls = []
     for x, y, z in entity.control_points:
         if z != 0:
             raise ValueError("样条含非零 Z 坐标。")
-        controls.append((number(float(x) * scale), number(float(y) * scale)))
-    if controls[0] == controls[-1]:
+        source_controls.append((number(float(x)), number(float(y))))
+    if closed:
+        _validate_closed_controls(source_controls)
+    controls = [(number(x * scale), number(y * scale)) for x, y in source_controls]
+    if not closed and controls[0] == controls[-1]:
         raise ValueError("样条端点重合，不能作为开放折线导入。")
     # Leave room for coordinate rounding and repeated binary subdivisions; the
     # finite-chord test uses only half the requested tolerance.
@@ -92,18 +113,31 @@ def cubic_polyline(entity, scale: float, tolerance: float, remaining: int) -> Po
     if chord_tolerance <= 512 * resolution:
         raise ValueError("样条坐标精度不足以满足指定的毫米容差。")
     limit = min(MAX_SPLINE_VERTICES, remaining)
-    if limit < 2:
+    if limit < (3 if closed else 2):
         raise ValueError("样条近似顶点数超过上限。")
     points = [controls[0]]
     for span in _bezier_spans(controls, knots):
         if span[0] != points[-1]:
             raise ValueError("样条的分段端点不连续。")
         for point in flatten_bezier(span, chord_tolerance):
-            if len(points) >= limit:
+            if len(points) >= limit + int(closed):
                 raise ValueError("样条近似顶点数超过上限。")
             if point == points[-1]:
+                if closed and len(points) == 1:
+                    raise ValueError("样条近似的顶点不足以封闭轮廓。")
                 raise ValueError("样条近似产生零长线段。")
             points.append(point)
     if points[-1] != controls[-1]:
         raise ValueError("样条近似未保留末端坐标。")
-    return Polyline(tuple(Vertex(*point) for point in points), False)
+    if closed:
+        if len(points) < 4:
+            raise ValueError("样条近似的顶点不足以封闭轮廓。")
+        if any(dist(a, b) <= EPSILON for a, b in zip(points, points[1:])):
+            raise ValueError("样条近似产生退化边。")
+        points.pop()  # The POLYLINE closed flag supplies the last edge.
+        if len(set(points)) != len(points):
+            raise ValueError("样条近似产生重复顶点。")
+    geometry = Polyline(tuple(Vertex(*point) for point in points), closed)
+    if closed:
+        validate_simple_ring(geometry)
+    return geometry

@@ -154,6 +154,11 @@ def _ring(geometry: Geometry) -> _Ring:
     return _Ring(edges, tuple(_ray_pieces(edges)), (min(left), min(bottom), max(right), max(top)), area)
 
 
+def validate_simple_ring(geometry: Geometry) -> None:
+    """Reject an open, self-intersecting or degenerate region boundary."""
+    _ring(geometry)
+
+
 def _nesting(first: _Ring, second: _Ring) -> tuple[bool, bool]:
     """Return which boundary lies inside the other, allowing point contacts."""
     edges = first.edges + second.edges
