@@ -4264,6 +4264,17 @@ class Commands:
         return selected
 
     @staticmethod
+    def _ignored_cam_source(entity_ids, roles) -> str | None:
+        return next((key for key in entity_ids if roles.get(key) == "ignore"), None)
+
+    @classmethod
+    def _require_unignored_cam_sources(cls, doc: Document, entity_ids) -> None:
+        excluded = cls._ignored_cam_source(entity_ids, dict(doc.drawing.contour_roles))
+        if excluded is not None:
+            raise WorkbenchError("ROLE_CONFLICT", f"原对象 {excluded} 已标为“忽略”，不能生成刀路。"
+                                 "请取消选择此对象，或明确清除其忽略角色后重新选取。")
+
+    @staticmethod
     def _nested_role_conflict(doc: Document, mode: str, entities: list[Entity], windows) -> str | None:
         if mode != pocket_nested.MODE:
             return None
@@ -4290,6 +4301,7 @@ class Commands:
         entities = self._cam_entities(doc, entity_ids)
         if isinstance(spec, dict):
             self._require_nested_roles(doc, spec.get("mode"), entities, spec.get("window_ids"))
+        self._require_unignored_cam_sources(doc, entity_ids)
         result = cam.preview(entities, spec)
         source_hash = cam.geometry_fingerprint(entities)
         plan_hash = cam.canonical_digest({"document_id": doc.id, "revision": doc.revision,
@@ -4399,6 +4411,8 @@ class Commands:
                    index: dict[str, Entity] | None = None, roles=None) -> tuple[dict, list[Entity]]:
         if index is None:
             index = {e.id: e for e in doc.drawing.entities}
+        if roles is None:
+            roles = dict(doc.drawing.contour_roles)
         entities = [index[e] for e in operation.entity_ids if e in index]
         parameters = json.loads(operation.settings_json)
         reasons = []
@@ -4408,6 +4422,8 @@ class Commands:
             reasons.append("OPERATION_GEOMETRY_CHANGED")
         if cls._nested_role_conflict(doc, parameters.get("mode"), entities, parameters.get("window_ids")) is not None:
             reasons.append("POCKET_ROLE_CONFLICT")
+        elif cls._ignored_cam_source((entity.id for entity in entities), roles) is not None:
+            reasons.append("OPERATION_SOURCE_IGNORED")
         dependency_status = "unknown"
         if operation.dependency_hash is not None:
             if cls._cam_dependency_hash(doc, operation, roles=roles) == operation.dependency_hash:
@@ -5248,11 +5264,7 @@ class Commands:
                 or any(type(key) is not str or not key for key in entity_ids)):
             raise WorkbenchError("INVALID_ARGUMENT", "请明确给出非空的设计对象 ID 列表。")
         entities = self._cam_entities(doc, entity_ids)
-        roles = dict(doc.drawing.contour_roles)
-        excluded = next((key for key in entity_ids if roles.get(key) == "ignore"), None)
-        if excluded is not None:
-            raise WorkbenchError("ROLE_CONFLICT", f"原对象 {excluded} 已标为“忽略”，不能生成刀路。"
-                                 "请取消选择此对象，或明确清除其忽略角色后重新选取。")
+        self._require_unignored_cam_sources(doc, entity_ids)
         parameters, declaration = toolpath_preview.normalize_design_setup(spec, setup, intent, source_kind=source_kind)
         preview = cam.preview(entities, parameters)
         machining_setup.check_geometry(declaration, entities)
@@ -7726,6 +7738,7 @@ class Commands:
             raise WorkbenchError("MISSING_OPERATION_GEOMETRY", "原工序引用的对象已删除，不能以其他对象替代。")
         parameters = info["parameters"]
         self._require_nested_roles(doc, parameters.get("mode"), entities, parameters.get("window_ids"))
+        self._require_unignored_cam_sources(doc, operation.entity_ids)
         if operation.machining_setup_json is not None:
             machining_setup.check_geometry(json.loads(operation.machining_setup_json), entities)
         preview = cam.preview(entities, parameters)

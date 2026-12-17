@@ -2818,7 +2818,7 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def cam_preview(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
                     expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """生成离线刀心与分层预览。闭环可指定走向和起点；不写工程、不生成控制器程序。"""
+        """生成离线刀心与分层预览；选入已存忽略对象时整批拒绝。闭环可指定走向和起点；不写工程、不生成控制器程序。"""
         return call("cam_preview", entity_ids=entity_ids, document_id=document_id,
                     expected_revision=expected_revision, spec=spec.model_dump(exclude_none=True, exclude_unset=True))
 
@@ -2855,7 +2855,7 @@ def make_server(workspace: Path) -> MCPServer:
 
     @server.strict_tool
     def cam_get(document_id: str, operation_id: str) -> dict[str, Any]:
-        """重算可用的已保存预览；依赖几何已改变时只回报过期。"""
+        """重算可用的已保存预览；依赖变化或已存来源被忽略时只回报过期。"""
         return call("cam_get", document_id=document_id, operation_id=operation_id)
 
     @server.strict_tool
@@ -3607,7 +3607,7 @@ def make_server(workspace: Path) -> MCPServer:
 
     @server.strict_tool
     def cam_refresh_preview(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """用现存引用几何及已存参数重算离线预览，不写工程。"""
+        """用现存引用几何及已存参数重算离线预览；已忽略来源拒绝重算，不写工程。"""
         return call("cam_refresh_preview", operation_id=operation_id, document_id=document_id,
                     expected_revision=expected_revision)
 
