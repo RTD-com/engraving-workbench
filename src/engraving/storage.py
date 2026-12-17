@@ -13,6 +13,7 @@ from ezdxf import units
 from ezdxf.lldxf.const import DXFError
 
 from .document import CamOperation, Drawing, Entity, Layer, WorkbenchError
+from .dxf_spline import MAX_FILE_SPLINE_VERTICES, checked_tolerance, cubic_polyline
 from .geometry import (
     Arc, Circle, Line, Polyline, Vertex, geometry_from_dict, number,
     positive_radius, validate_extents,
@@ -57,13 +58,13 @@ def _xy(vector, scale: float) -> tuple[float, float]:
     return (number(vector.x * scale), number(vector.y * scale))
 
 
-def _geometry(entity, scale: float):
+def _geometry(entity, scale: float, spline_tolerance_mm: float | None, remaining: int):
     kind = entity.dxftype()
     if entity.dxf.hasattr("true_color"):
         raise ValueError("含 R12 无法保留的真彩色。")
     if tuple(entity.dxf.get("extrusion", (0, 0, 1))) != (0, 0, 1):
         raise ValueError("实体平面法向不是 +Z。")
-    if entity.dxf.get("thickness", 0):
+    if kind != "SPLINE" and entity.dxf.get("thickness", 0):
         raise ValueError("实体具有三维厚度。")
 
     match kind:
@@ -94,6 +95,8 @@ def _geometry(entity, scale: float):
                     raise ValueError("顶点包含线宽。")
                 vertices.append(Vertex(number(x * scale), number(y * scale), number(bulge)))
             geometry = Polyline(tuple(vertices), entity.closed)
+        case "SPLINE" if spline_tolerance_mm is not None:
+            geometry = cubic_polyline(entity, scale, spline_tolerance_mm, remaining)
         case _:
             raise ValueError("首版未实现该实体。")
     if isinstance(geometry, Polyline) and len(geometry.vertices) < 2:
@@ -120,34 +123,40 @@ def _dxf_layers(source) -> dict[str, Layer]:
     ) for layer in source.layers}
 
 
-def _dxf_checks(source, layers, scale, preserve_layer_state):
+def _dxf_checks(source, layers, scale, preserve_layer_state, spline_tolerance_mm):
     """Yield one accounted result per modelspace entity for both preflight and import."""
+    remaining = MAX_FILE_SPLINE_VERTICES
     for item in source.modelspace():
         kind = item.dxftype()
         layer_name = "0"
         try:
             layer_name = getattr(item.dxf, "layer", "0")
-            if kind not in PLANAR_TYPES:
+            convert_spline = kind == "SPLINE" and spline_tolerance_mm is not None
+            if kind not in PLANAR_TYPES and not convert_spline:
                 yield kind, layer_name, ("UNSUPPORTED_TYPE", "不在工作台支持的二维实体范围。"), None
                 continue
             layer = layers.setdefault(layer_name.casefold(), Layer(layer_name))
             if item.dxf.get("invisible", 0) or (not preserve_layer_state and not layer.visible):
                 raise ValueError("含隐藏或冻结的轮廓。")
             color = _display_color(item.dxf.color)
-            checked = (_geometry(item, scale), color) if scale is not None else None
+            checked = (_geometry(item, scale, spline_tolerance_mm, remaining), color) if scale is not None else None
+            if checked is not None and convert_spline:
+                remaining -= len(checked[0].vertices)
         except (DXFError, TypeError, ValueError, OverflowError) as error:
             yield kind, layer_name, ("NOT_IMPORTABLE", str(error)), None
         else:
             yield kind, layer_name, None, checked
 
 
-def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False) -> Drawing:
+def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False,
+             spline_tolerance_mm: float | None = None) -> Drawing:
+    spline_tolerance_mm = checked_tolerance(spline_tolerance_mm)
     with _dxf_input(path) as source:
         scale = _scale(source, source_unit)
         layers = _dxf_layers(source)
         entities = []
         omissions = set()
-        for kind, layer_name, issue, checked in _dxf_checks(source, layers, scale, preserve_layer_state):
+        for kind, layer_name, issue, checked in _dxf_checks(source, layers, scale, preserve_layer_state, spline_tolerance_mm):
             if issue is not None:
                 code, detail = issue
                 omissions.add(kind if code == "UNSUPPORTED_TYPE" else f"{kind}（{detail}）")
@@ -172,8 +181,10 @@ def _count_group(groups: Counter, key: str) -> int:
     return 0
 
 
-def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False) -> dict:
+def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False,
+                  spline_tolerance_mm: float | None = None) -> dict:
     """Inspect a snapshot of ordinary DXF modelspace; do not construct or save a workbench drawing."""
+    spline_tolerance_mm = checked_tolerance(spline_tolerance_mm)
     with _dxf_input(path) as source:
         header = source.header.get("$INSUNITS", 0)
         unit_error = None
@@ -185,8 +196,9 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
         layers = _dxf_layers(source)
         kinds, occupied = Counter(), Counter()
         count = accepted = rejected = unchecked = unlisted_kinds = unlisted_layers = 0
-        issues = []
-        for kind, layer, issue, checked in _dxf_checks(source, layers, scale, preserve_layer_state):
+        issues, approximated = [], []
+        approximated_count = approximation_vertices = 0
+        for kind, layer, issue, checked in _dxf_checks(source, layers, scale, preserve_layer_state, spline_tolerance_mm):
             count += 1
             unlisted_kinds += _count_group(kinds, kind)
             unlisted_layers += _count_group(occupied, layer.casefold())
@@ -199,7 +211,14 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
                 unchecked += 1
             else:
                 accepted += 1
-        return {
+                if kind == "SPLINE":
+                    vertex_count = len(checked[0].vertices)
+                    approximated_count += 1
+                    approximation_vertices += vertex_count
+                    if len(approximated) < _DXF_ISSUE_LIMIT:
+                        approximated.append({"modelspace_index": count, "layer": layer[:255],
+                                             "vertex_count": vertex_count})
+        result = {
             "dxf_version": source.dxfversion,
             "ready_to_import": unit_error is None and rejected == 0,
             "preserve_layer_state": preserve_layer_state,
@@ -218,6 +237,13 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
             "unlisted_type_entities": unlisted_kinds, "unlisted_layer_entities": unlisted_layers,
             "issues": issues, "unlisted_issue_count": rejected - len(issues),
         }
+        if spline_tolerance_mm is not None:
+            result["spline_approximation"] = {
+                "output_type": "POLYLINE", "tolerance_mm": spline_tolerance_mm,
+                "count": approximated_count, "vertex_count": approximation_vertices,
+                "examples": approximated, "unlisted_count": approximated_count - len(approximated),
+            }
+        return result
 
 
 def read_project(path: Path) -> Drawing:
