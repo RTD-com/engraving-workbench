@@ -16,7 +16,7 @@ from .relief_finishing_panel import _FormVisibility, _View, _strict_mm, _text
 from .relief_job import KIND, L_KIND, PLANAR
 from .relief_playback import (
     ExplicitPlaybackSnapshot, KeepoutPlaybackSnapshot, LPlaybackSnapshot, PlaybackError, PlaybackFrames,
-    PlaybackLocation, PointState,
+    PlaybackLocation, PlaybackSnapshot, PointState,
 )
 from .relief_process import ProcessStep
 from .toolpath_model import Motion
@@ -218,6 +218,7 @@ class PlaybackReview(QWidget):
         self.frames = QComboBox(objectName=f"{name}Frames")
         self.frames.setAccessibleName("跳至已计算的工序层")
         self.summary = _text(f"{name}Summary")
+        self.work_frame = _text(f"{name}WorkFrame")
         self.legend = _text(f"{name}Legend", _LEGEND)
         self.detail = _text(f"{name}Detail")
         self.action_detail = _text(f"{name}Action")
@@ -251,6 +252,7 @@ class PlaybackReview(QWidget):
             navigation.addWidget(button)
         layout.addLayout(navigation)
         layout.addWidget(self.summary)
+        layout.addWidget(self.work_frame)
         layout.addWidget(self.legend)
         layout.addWidget(self.plot, 1)
         if self.points is not None:
@@ -265,7 +267,7 @@ class PlaybackReview(QWidget):
         self.clear()
 
     def controls(self):
-        return (self, self.frames, self.summary, self.legend, self.detail, self.action_detail, self.plot, self.timer,
+        return (self, self.frames, self.summary, self.work_frame, self.legend, self.detail, self.action_detail, self.plot, self.timer,
                 self.previous, self.next, self.play, self.pause, self.first, self.last,
                 *((self.points,) if self.points is not None else ()))
 
@@ -275,6 +277,8 @@ class PlaybackReview(QWidget):
         self.plot.set_frame(None, None)
         self.summary.clear()
         self.summary.setToolTip("")
+        self.work_frame.clear()
+        self.work_frame.hide()
         self.legend.setText(_LEGEND)
         with QSignalBlocker(self.frames):
             self.frames.clear()
@@ -290,6 +294,14 @@ class PlaybackReview(QWidget):
     def show_snapshot(self, snapshot):
         self.clear()
         self.snapshot = snapshot
+        if isinstance(snapshot, PlaybackSnapshot):
+            identity = snapshot.identity()
+            frame = identity["work_frame"]
+            x, y = frame["origin_drawing_xy_mm"]
+            self.work_frame.setText(f"工件坐标 {frame['frame_id']} · 与图纸 XY 同向 · 工件原点在图纸 XY ({x}, {y}) mm。\n"
+                                    f"料顶：工件 Z=0 对应设计 Z={frame['design_height_at_stock_top_mm']} mm；"
+                                    f"虚拟安全面：工件 Z={identity['safety_z_mm']} mm。")
+            self.work_frame.show()
         if isinstance(snapshot, (LPlaybackSnapshot, *_EXPLICIT_FRAMES)):
             if isinstance(snapshot, KeepoutPlaybackSnapshot):
                 self.legend.setText(_LEGEND + " 淡紫闭框内含边界不评估，不绘制样点。")

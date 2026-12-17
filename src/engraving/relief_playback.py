@@ -166,7 +166,7 @@ class PlaybackSnapshot(PlaybackFrames):
                 "document_id": grid.document_id, "revision": grid.revision,
                 "operation_id": self.source.operation_id, "grid_id": grid.grid_id, "boundary_id": grid.boundary_id,
                 "source_plan_hash": self.source.plan_hash, "playback_hash": self.playback_hash,
-                "tool": params["tool"], "stock_thickness_mm": params["stock_thickness_mm"],
+                "work_frame": params["frame"], "tool": params["tool"], "stock_thickness_mm": params["stock_thickness_mm"],
                 "safety_z_mm": params["safety_z_mm"], "model": "conservative_nominal_flat_end_point_samples",
                 "coverage_verified": False, "physical_verified": False, "frame_count": len(self.frames),
                 "sampling": self.sampling()}

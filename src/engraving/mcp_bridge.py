@@ -1086,7 +1086,7 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def inspect_relief_playback(operation_id: StrictStr, spec: dict[str, Any], document_id: StrictStr,
                                 expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """只读计算有效保存浮雕工序的名义圆刀采样点逐层播放，不模拟实物或运行设备。"""
+        """只读计算有效保存浮雕工序的名义圆刀采样点逐层播放，并回显已核工件坐标；不模拟实物或运行设备。"""
         return call("inspect_relief_playback", operation_id=operation_id, spec=spec, document_id=document_id,
                     expected_revision=expected_revision)
 
