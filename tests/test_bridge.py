@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+import json
 import os
 from pathlib import Path
 import shutil
@@ -81,7 +82,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_cam_preview_and_commit_over_desktop_stdio(self):
         async def exercise():
-            async with self.desktop_bridge() as (client, _, initial):
+            async with self.desktop_bridge() as (client, workspace, initial):
                 guard = {"document_id": initial["document_id"], "expected_revision": initial["revision"]}
                 entity = await self.bridge_ok(client, "create_circle", center_mm=[5.0, 5.0],
                                               radius_mm=2.0, **guard)
@@ -92,6 +93,13 @@ class BridgeTests(unittest.TestCase):
                 prior = await self.bridge_ok(client, "get_document")
                 preview = await self.bridge_ok(client, "cam_preview", entity_ids=ids, spec=spec, **guard)
                 self.assertEqual(preview["levels"][0]["paths"][0]["centerline"]["radius"], 3.0)
+                output = "bridge.cam-audit.json"
+                archive = await self.bridge_ok(client, "cam_export_audit_json", output_path=output,
+                                               entity_ids=ids, spec=spec, plan_hash=preview["plan_hash"], **guard)
+                data = json.loads((workspace / output).read_bytes())
+                self.assertEqual((data["scope"], data["plan_hash"]), ("offline_preview_only", preview["plan_hash"]))
+                self.assertEqual(data["row_count"], archive["row_count"])
+                self.assertAlmostEqual(data["levels"][0]["paths"][0]["rows"][1]["radius_mm"], 3)
                 self.assertEqual(await self.bridge_ok(client, "get_document"), prior)
                 commit = await self.bridge_ok(client, "cam_commit", entity_ids=ids, spec=spec,
                                              plan_hash=preview["plan_hash"], request_id="bridge-cam", **guard)

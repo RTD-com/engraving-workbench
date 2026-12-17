@@ -41,7 +41,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "offset_contours", "boolean_contours", "list_layers", "create_layer", "update_layer", "delete_layer",
     "set_entity_style", "measure_geometry", "create_text_outlines", "create_arc_text_outlines", "array_polar", "distribute_entities",
-    "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_commit", "cam_get", "cam_list", "cam_reorder", "cam_delete",
+    "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_export_audit_json", "cam_commit", "cam_get", "cam_list", "cam_reorder", "cam_delete",
     "cam_refresh_preview", "cam_refresh_commit",
 } | TRACE_TOOLS
 
@@ -688,13 +688,29 @@ class Commands:
                   plan_hash: str, level_index: int, path_index: int, *, offset: int = 0, limit: int = 32) -> dict:
         self._write_guard(document_id, expected_revision)
         cam_audit.validate_options(plan_hash, level_index, path_index, offset, limit)
+        result = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash)
+        return cam_audit.audit_page(result, level_index, path_index, offset, limit)
+
+    def _bound_audit_preview(self, entity_ids, spec, document_id, expected_revision, plan_hash) -> dict:
         params = cam.parameters(spec)
         if params["mode"] not in ("on_line", "closed_profile"):
             raise WorkbenchError("AUDIT_UNSUPPORTED", "逐段核查仅支持固定深度的线上走线和闭环轮廓。")
         result = self.cam_preview(entity_ids, params, document_id, expected_revision)
         if result["plan_hash"] != plan_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "预览对象或参数已变化，请重新获取预览哈希。")
-        return cam_audit.audit_page(result, level_index, path_index, offset, limit)
+        return result
+
+    def cam_export_audit_json(self, output_path: Path | str, *, entity_ids: list[str], spec: dict,
+                              document_id: str, expected_revision: int, plan_hash: str) -> dict:
+        self._write_guard(document_id, expected_revision)
+        cam_audit.validate_plan_hash(plan_hash)
+        path = Path(output_path)
+        storage.validate_cam_audit_filename(path)
+        preview = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash)
+        report = cam_audit.audit_report(preview)
+        written = storage.write_cam_audit_json(report, path)
+        return {**written, "scope": report["scope"], "row_count": report["row_count"],
+                "document_id": document_id, "revision": expected_revision, "plan_hash": plan_hash}
 
     def cam_commit(self, entity_ids: list[str], spec: dict, document_id: str, expected_revision: int,
                    plan_hash: str, request_id: str) -> dict:
@@ -1373,7 +1389,9 @@ class Commands:
                 if not path.is_relative_to(workspace):
                     raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "请选择当前项目中的路径。")
                 params["path"] = path
-            if name in {"relief_export_obj", "relief_crop_png", "relief_export_level_dxf", "relief_export_batch_dxf"}:
+            if name in {"relief_export_obj", "relief_crop_png", "relief_export_level_dxf",
+                        "relief_export_batch_dxf", "cam_export_audit_json"}:
+                workspace = workspace.resolve()
                 supplied = params["output_path"]
                 if not isinstance(supplied, str) or not supplied.strip():
                     raise WorkbenchError("INVALID_ARGUMENT", "导出路径必须为非空文字。")

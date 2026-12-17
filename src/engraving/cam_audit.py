@@ -7,12 +7,17 @@ from .geometry import geometry_from_dict
 from .segments import EPSILON, segments_of
 
 MAX_AUDIT_PAGE = 64
+MAX_REPORT_ROWS = 10_000
 
 
-def validate_options(plan_hash: str, level_index: int, path_index: int, offset: int, limit: int) -> None:
+def validate_plan_hash(plan_hash: str) -> None:
     if (not isinstance(plan_hash, str) or len(plan_hash) != 64
             or any(c not in "0123456789abcdef" for c in plan_hash)):
         raise WorkbenchError("INVALID_ARGUMENT", "需要 cam_preview 返回的完整预览哈希。")
+
+
+def validate_options(plan_hash: str, level_index: int, path_index: int, offset: int, limit: int) -> None:
+    validate_plan_hash(plan_hash)
     if (any(type(n) is not int or n < 0 for n in (level_index, path_index, offset))
             or type(limit) is not int or not 1 <= limit <= MAX_AUDIT_PAGE):
         raise WorkbenchError("INVALID_ARGUMENT", f"层、路径和偏移从 0 起，每页 1 至 {MAX_AUDIT_PAGE} 行。")
@@ -46,6 +51,11 @@ def _stock_sweep(bounds: dict, parameters: dict) -> dict:
 
 def audit_page(preview: dict, level_index: int, path_index: int, offset: int, limit: int) -> dict:
     """Select one depth and one path in the original execution order."""
+    return _audit_path(preview, level_index, path_index, offset, limit)
+
+
+def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
+                limit: int | None, *, budget: int | None = None) -> dict:
     levels = preview["levels"]
     if level_index >= len(levels):
         raise WorkbenchError("AUDIT_RANGE", "深度层索引超出预览范围。")
@@ -59,6 +69,8 @@ def audit_page(preview: dict, level_index: int, path_index: int, offset: int, li
     segments = segments_of(geometry_from_dict(shape["type"], shape))
     motions = path["motions"]
     total = len(segments) + len(motions) - 1  # replace the one cut marker with its geometry
+    if budget is not None and total > budget:
+        raise WorkbenchError("AUDIT_REPORT_LIMIT", f"审核报告最多支持 {MAX_REPORT_ROWS} 行，未保存部分结果。")
     if offset >= total:
         raise WorkbenchError("AUDIT_RANGE", "行偏移超出所选路径范围。")
 
@@ -78,12 +90,13 @@ def audit_page(preview: dict, level_index: int, path_index: int, offset: int, li
                 yield row
 
     page = []
+    end = total if limit is None else offset + limit
     previous = None
     for index, row in enumerate(rows()):
         if previous is not None and previous != row["start_mm"]:
             raise WorkbenchError("AUDIT_DISCONTINUITY", "预览几何与动作端点未连续，不自动添加连接段。")
         previous = row["end_mm"]
-        if offset <= index < offset + limit:
+        if offset <= index < end:
             page.append({"row_index": index, **row})
 
     try:
@@ -105,4 +118,33 @@ def audit_page(preview: dict, level_index: int, path_index: int, offset: int, li
         "total_rows": total, "offset": offset,
         "next_offset": offset + len(page) if offset + len(page) < total else None,
         "rows": page,
+    }
+
+
+def audit_report(preview: dict) -> dict:
+    """Collect a complete, bounded offline report from one verified plan."""
+    params = preview["parameters"]
+    levels = []
+    row_count = 0
+    previous = None
+    for level_index, level in enumerate(preview["levels"]):
+        paths = []
+        for path_index in range(len(level["paths"])):
+            audit = _audit_path(preview, level_index, path_index, 0, None,
+                                budget=MAX_REPORT_ROWS - row_count)
+            rows = audit["rows"]
+            if previous is not None and previous != rows[0]["start_mm"]:
+                raise WorkbenchError("AUDIT_DISCONTINUITY", "预览各路径端点未连续，不自动添加连接段。")
+            previous = rows[-1]["end_mm"]
+            row_count += audit["total_rows"]
+            paths.append({k: audit[k] for k in (
+                "path_index", "entity_id", "role", "closed", "side",
+                "cut_length_mm", "stock_sweep", "total_rows", "rows",
+            )})
+        levels.append({"level_index": level_index, "z_mm": level["z_mm"], "paths": paths})
+    return {
+        "schema_version": 1, "scope": "offline_preview_only", "units": preview["units"],
+        "document_id": preview["document_id"], "revision": preview["revision"],
+        "plan_hash": preview["plan_hash"], "mode": params["mode"],
+        "work_origin_mm": params["work_origin_mm"], "row_count": row_count, "levels": levels,
     }
