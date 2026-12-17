@@ -91,6 +91,7 @@ class Receipt:
     target_ids: tuple[str, ...]
     affected_ids: tuple[str, ...]
     stale: tuple[tuple[str, bool, tuple[str, ...]], ...]
+    stale_plan_hashes: tuple[tuple[str, str], ...]
     expected_entities_hash: str
 
 
@@ -248,11 +249,20 @@ def _readback(commands, entry):
             if (not state["stale"] or state["enabled"] != enabled or tuple(state["stale_reasons"]) != reasons):
                 raise _error("TASK_READBACK_MISMATCH", "真实工序状态与本次确认报告不一致。")
             stale.append({name: state[name] for name in ("operation_id", "kind", "enabled", "stale", "stale_reasons", "dependency_status")})
+    plan_evidence = {}
+    if entry.stale_plan_hashes:
+        live = edit_transaction.stale_project_plans(commands)
+        plans = []
+        for kind, digest in entry.stale_plan_hashes:
+            if kind not in live or canonical_digest(live[kind]) != digest:
+                raise _error("TASK_READBACK_MISMATCH", "实际离线方案或失效原因与本次确认报告不一致。")
+            plans.append(live[kind])
+        plan_evidence["newly_stale_project_plans"] = plans
     return {"scope": "chinese_edit_task_result", "schema_version": _VERSION, **entry.context.report(),
             "status": "applied" if entry.changed else "no_change", "changed": entry.changed,
             "readback_status": "current", "task_hash": entry.task_hash, "plan_hash": entry.plan_hash,
             "units": "mm", "affected_entity_ids": list(entry.affected_ids), "entities": entities,
-            "newly_stale_operations": stale, "writes_files": False}
+            "newly_stale_operations": stale, **plan_evidence, "writes_files": False}
 
 
 class Workflow:
@@ -398,13 +408,16 @@ class Workflow:
                 raise _error("TASK_RESULT_UNAVAILABLE", "有更新的任务结果接管了当前读回。")
             pending = Receipt(uuid4().hex, "", context, task_hash, answer["plan_hash"], answer["changed"], preview.target_ids,
                               tuple(answer["affected_entity_ids"]), tuple((row["operation_id"], row["enabled"], tuple(row["stale_reasons"]))
-                              for row in answer["newly_stale_operations"]), preview.expected_entities_hash)
+                              for row in answer["newly_stale_operations"]),
+                              tuple((row["kind"], canonical_digest(row)) for row in answer.get("newly_stale_project_plans", ())),
+                              preview.expected_entities_hash)
             report = _readback(commands, pending)
             self._check(commands, context)
             if generation != self._confirmation_generation:
                 raise _error("TASK_RESULT_UNAVAILABLE", "有更新的任务结果接管了当前读回。")
         except WorkbenchError as error:
-            return {**{key: value for key, value in answer.items() if key != "newly_stale_operations"},
+            return {**{key: value for key, value in answer.items()
+                       if key not in ("newly_stale_operations", "newly_stale_project_plans")},
                     "scope": "chinese_edit_task_result", "schema_version": _VERSION, "task_hash": task_hash, "units": "mm",
                     "status": "applied" if answer["changed"] else "no_change", "readback_status": "unavailable",
                     "result_id": None, "result_hash": None, "writes_files": False,

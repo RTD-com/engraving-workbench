@@ -12,7 +12,7 @@ from shiboken6 import isValid
 from .chinese_edit_dxf_panel import ChineseDxfPanel
 from .chinese_edit_engraving_pair_panel import ChineseEngravingPairPanel, TAB_TITLE as ENGRAVING_TAB
 from .document import WorkbenchError
-from .edit_transaction_panel import EditReview, _REASONS
+from .edit_transaction_panel import EditReview, _REASONS, _plan_details
 from .model_suggestion_panel import ModelSuggestionPanel
 from .relief_finishing_panel import _FormVisibility, _text
 
@@ -282,6 +282,7 @@ class ChineseTaskPanel(QWidget):
                 lines.append(f"  {operation['operation_id']} · {'启用' if operation['enabled'] else '停用'} · {reasons}")
             if not row["newly_stale_operations"]:
                 lines.append("  无新失效的已核实工序。")
+            lines.extend(_plan_details(row))
         else:
             lines.append("这是历史提交状态，当前已不能复核，不可当作当前结果。")
             if row.get("readback_error"):

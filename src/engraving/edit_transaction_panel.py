@@ -110,6 +110,26 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(", ", ": "))
 
 
+def _plan_count(snapshot):
+    count = len(snapshot.get("newly_stale_project_plans", ()))
+    return f" · {count} 项离线方案失效" if count else ""
+
+
+def _plan_details(snapshot):
+    plans = snapshot.get("newly_stale_project_plans", ())
+    lines = ["本次新增失效的具名离线方案（非活动工序）"] if plans else []
+    for plan in plans:
+        lines.append(f"方案 {_json(plan['name'])} · {plan['plan_id']} · 来源问题 {plan['source_issue_count']} 项")
+        for issue in plan["source_issues"]:
+            code = issue["code"]
+            cause = ("原件角色改变" if code.endswith("_ROLE_CHANGED") else
+                     "原件几何改变" if code.endswith("_SOURCE_CHANGED") else "来源失效")
+            lines.append(f"  {issue['entity_id'] or '整组'} · {cause} [{code}]")
+        if len(plan["source_issues"]) < plan["source_issue_count"]:
+            lines.append(f"  仅列前 {len(plan['source_issues'])} 项。")
+    return lines
+
+
 def _details(snapshot):
     lines = ["本次新增失效工序（按当前工序顺序）"]
     for row in snapshot["newly_stale_operations"]:
@@ -117,6 +137,7 @@ def _details(snapshot):
         lines.append(f"工序 {row['operation_id']} · {'启用' if row['enabled'] else '停用'} · {causes}")
     if not snapshot["newly_stale_operations"]:
         lines.append("无新失效的已核实工序。")
+    lines.extend(_plan_details(snapshot))
     lines.append("最终实际变化对象 ID：" + ("、".join(snapshot["affected_entity_ids"]) or "无"))
     keys = ("min_x", "min_y", "max_x", "max_y")
     for step in snapshot["steps"]:
@@ -163,7 +184,7 @@ class EditReview(QWidget):
         count = sum(len(step["effects"]) for step in snapshot["steps"])
         self.summary.setText(f"{len(snapshot['steps'])} 步 · {count} 条逐步对象明细（全量）"
                              f" · 最终改 {len(snapshot['affected_entity_ids'])} 个对象"
-                             f" · 新过期 {len(snapshot['newly_stale_operations'])} 道工序\n"
+                             f" · 新过期 {len(snapshot['newly_stale_operations'])} 道工序{_plan_count(snapshot)}\n"
                              f"版本 {snapshot['revision']} · 选区代数 {snapshot['selection_epoch']}\n"
                              f"计划摘要：{snapshot['plan_hash']}")
         self.details.setPlainText(_details(snapshot))
@@ -338,7 +359,7 @@ def open_edit_transaction(window):
                 update_controls()
         if owned():
             notice = (f"已执行整批编辑 · 改 {len(answer['affected_entity_ids'])} 个对象 · "
-                      f"新过期 {len(answer['newly_stale_operations'])} 道工序 · 未重算刀路"
+                      f"新过期 {len(answer['newly_stale_operations'])} 道工序{_plan_count(answer)} · 未重算刀路"
                       if answer["changed"] else "整批无净变化，未新增撤销记录。")
             window.status.setText(notice)
             dialog.accept()

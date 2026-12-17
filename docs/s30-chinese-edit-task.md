@@ -56,13 +56,13 @@
 
 `choices` 在没有歧义时为 `[]`；否则每个歧义步骤恰给一项 `{"clause_index":0,"entity_id":"操作者明确选的稳定ID"}`，不能替换唯一命中。任何缺失、不可编辑、太多或逾期的目标都会阻止整批试算。新发布的有效解析报告（即使同一句、或有未能解决的目标）会使同一工作台旧的中文任务试算失效。语法错误不撤回已审阅的试算。其他 S29 调用者的新票据不会被撤回。候选报告 5 分钟内有效。
 
-试算用原 [S29](s29-edit-transaction.md) 实际编辑命令，报告 `resolved_targets` 及 `edit_preview` 中的全部前后几何、毫米外框、角色、实际将过期的已存工序。试算时不修改工程、选区或文件，不暴露可脱离中文任务使用的底层确认票据。
+试算用原 [S29](s29-edit-transaction.md) 实际编辑命令，报告 `resolved_targets` 及 `edit_preview` 中的全部前后几何、毫米外框、角色、实际将过期的已存工序。如有[新失效的具名离线方案](s29-edit-transaction.md#具名离线方案与活动工序分开核对)，会在 `edit_preview.newly_stale_project_plans` 单列。试算时不修改工程、选区或文件，不暴露可脱离中文任务使用的底层确认票据。
 
 ## 3. 获得明确同意后确认并核对结果
 
 操作者逐步审阅后，只有明确同意才调用 `confirm_chinese_edit_task(task_preview_id, task_hash, document_id, expected_revision, expected_selection_epoch, confirmed=true)`，使用同一次试算返回的参数。`true` 是调用者提交的明确确认，不是身份认证。工程版本或原生选区改变（即使后来选回）、底层试算过期/被替换或任何后续步骤失败，旧票据不能提交；试算不能重放。通过才一次改图、可整批撤销。没有净变化不新增历史。
 
-返回值使用**提交后**的 `revision` 和 `selection_epoch`。`readback_status: "current"` 时含 `result_id`、`result_hash`、真实 `entities` 几何/图层/角色及新过期工序的真实依赖状态。可用 `read_chinese_edit_result(result_id, result_hash, document_id, expected_revision, expected_selection_epoch)` 在同一工程、定稿修订和选区下复核这份结果，不能用它重放编辑。撤销、打开别的工程或随后编辑后不能把旧结果当作当前结果。若已执行，但刷新过程中版本又变了，明确返回 `applied` 和 `readback_status: "unavailable"`，不把另一版本的图形或工序当成这次结果。
+返回值使用**提交后**的 `revision` 和 `selection_epoch`。`readback_status: "current"` 时含 `result_id`、`result_hash`、真实 `entities` 几何/图层/角色及新过期工序的真实依赖状态。本次有新失效的离线方案时，另以当前原图重新核对方案 ID、记录摘要及失效原因，匹配才返回 `newly_stale_project_plans`。若读回不一致则保留已执行事实，报告无法读回，不返回失效明细或有效回执。可用 `read_chinese_edit_result(result_id, result_hash, document_id, expected_revision, expected_selection_epoch)` 在同一工程、定稿修订和选区下复核这份结果，不能用它重放编辑。撤销、打开别的工程或随后编辑后不能把旧结果当作当前结果。若已执行，但刷新过程中版本又变了，明确返回 `applied` 和 `readback_status: "unavailable"`，不把另一版本的图形或工序当成这次结果。
 
 见[顺序测试台账](jdpaint-test-ledger.md)。Windows 原生传输和实际加工验收不在本阶段范围。
 

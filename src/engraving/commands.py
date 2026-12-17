@@ -2469,6 +2469,8 @@ class Commands:
             response = {"document_id": doc.id, "revision": doc.revision, "selection_epoch": doc.selection_epoch,
                         "plan_hash": ticket.plan_hash, **{key: review.report[key] for key in (
                             "changed", "affected_entity_ids", "newly_stale_operations")}}
+            if "newly_stale_project_plans" in review.report:
+                response["newly_stale_project_plans"] = review.report["newly_stale_project_plans"]
         finally:
             if self._edit_transaction_confirming is ticket:
                 self._edit_transaction_confirming = None
