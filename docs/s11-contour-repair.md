@@ -4,12 +4,12 @@
 
 1. 选中待检轮廓，进入「编辑 → 轮廓 → 断口检查」。无选区则检查当前画布中的图形。报告列出有限直线与解析圆弧上的断口、重复/重叠线弧段、交叉或接触、重合端点及退化段，点击一行定位图上坐标。正常闭合接缝不算问题。源段号从 1 起；圆和整周弧在报告里按解析的两个半圆定位，并不修改源几何。默认用 0.01 mm 查找邻近断口，不把近端自动连上。
 2. 明确选择「拼接」「修剪」或「偏移」，输入参数后先点「预览」，核对再点「确定」。拼接如果要成闭环，需明确勾选允许闭合；偏移默认保留原件。改参数、改图、改选区、换命令或隐藏修整表单会清除旧结果并禁用确认；只是最小化整个窗口不作废。取消不产生编辑。
-3. 用「设置加工角色…」把选区明确标为沿线、区域、外框或忽略，或清除既有角色。角色只是设计意图，不等于闭环成立或可加工；不会按图层名、左右位置或输入次序猜角色。保留 ID 的原位编辑仍保留标注；新增副本无角色，删除对象移除原标注，撤销可还原。若拼接所选的已分配角色冲突，先明确清除或统一后再试。
+3. 用「设置加工角色…」把选区明确标为沿线、区域、外框或忽略，或清除既有角色。角色只是设计意图，不等于闭环成立或可加工；不会按图层名、左右位置或输入次序猜角色。保留 ID 的原位编辑仍保留标注；新增副本无角色，删除对象移除原标注，撤销可还原。拼接保留首个原件的 ID，所选原件必须全部为同一角色，或全部未分配。同一连线中“未分配”与任何明确角色混选也会拒绝，例如不能因选择顺序把标为“忽略”的附线吞进沿线笔画。若确实要拼接，先明确为所选原件统一角色，或清除角色后重新预览。
 
 ## MCP 及工程保存
 
 - `inspect_contours` 用实体 ID 和 `tolerance_mm` 返回按 ID、段号、毫米坐标定位的问题，并给出有界明细、分类计数和省略数。上限 4096 段；若关系过密而不能完整检查，直接拒绝并提示缩小选区。只处理可表达的直线及圆弧，不强行折线化 Bézier。
-- `preview_contour_repair` 接收 `spec` 和当前工程版本。示例：`{"operation":"join","entity_ids":["id-a","id-b"],"tolerance_mm":0.01,"allow_close":false}`。修剪用 `operation: "trim"`、目标 `entity_id`、`boundary_ids` 和待移除段内的 `point_mm`。偏移用 `operation: "offset"`、`entity_ids`、`distance_mm`、`side` 及可选 `join`/ `keep_original` 或侧向参考点。把同一参数、当前版本与返回的 `confirmation_token` 传给 `confirm_contour_repair`；换工程、改版本、改参数或选区来回切换都不能沿用旧令牌。
+- `preview_contour_repair` 接收 `spec` 和当前工程版本。示例：`{"operation":"join","entity_ids":["id-a","id-b"],"tolerance_mm":0.01,"allow_close":false}`。修剪用 `operation: "trim"`、目标 `entity_id`、`boundary_ids` 和待移除段内的 `point_mm`。偏移用 `operation: "offset"`、`entity_ids`、`distance_mm`、`side` 及可选 `join`/ `keep_original` 或侧向参考点。把同一参数、当前版本与返回的 `confirmation_token` 传给 `confirm_contour_repair`；换工程、改版本、改参数或选区来回切换都不能沿用旧令牌。直接 `join_contours` 和带确认的修整共用角色检查，不符合返回 `ROLE_CONFLICT`，不提供部分几何或自动改变角色。
 - `set_contour_roles` 传明确的 `assignments`，每行 `entity_id` 和 `role`（`on_line`、`region`、`outline`、`ignore`，或 `null` 清除）；`list_contour_roles` 分页复核。使用「保存/另存工程」保留角色；含角色的工程写 v7，v1–v6 仍可读取。DXF 仍是几何交换格式，不携带工程角色。无角色保持旧保存格式。
 
 [顺序台账](jdpaint-test-ledger.md)列出合成复验及本地步骤。此项不分割两幅的加工范围、不生成工序或 ENG，也不连接设备。

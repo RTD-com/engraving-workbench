@@ -3621,7 +3621,7 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def join_contours(entity_ids: list[str], document_id: str, expected_revision: StrictInt,
                       tolerance_mm: StrictFloat = 0.01, preview: StrictBool = False) -> dict[str, Any]:
-        """按毫米容差拼接开放轮廓。预览返回结果几何。"""
+        """按毫米容差拼接开放轮廓；所有原件须为同一已存角色，或全部未分配。预览不改图。"""
         return call("join_contours", entity_ids=entity_ids, tolerance_mm=tolerance_mm,
                     document_id=document_id, expected_revision=expected_revision, preview=preview)
 

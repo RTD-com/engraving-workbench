@@ -4219,11 +4219,6 @@ class Commands:
         ids = [options["entity_id"], *options["boundary_ids"]] if kind == "trim" else options["entity_ids"]
         items = self._entities(doc, ids)
         self._calculate(lambda: contour_diagnostics.require_repairable(items))
-        if kind == "join":
-            selected = set(ids)
-            assigned = {role for entity_id, role in doc.drawing.contour_roles if entity_id in selected}
-            if len(assigned) > 1:
-                raise WorkbenchError("ROLE_CONFLICT", "拼接选区含不同的已分配角色，请先明确改为一致或清除。")
         command = {"join": self.join_contours, "trim": self.trim_contour, "offset": self.offset_contours}[kind]
         result = command(**options, document_id=doc.id, expected_revision=doc.revision, preview=True)
         token = cam.canonical_digest({"domain": "contour_repair_v1", "document_id": doc.id,
@@ -7762,6 +7757,13 @@ class Commands:
             raise WorkbenchError("INVALID_ARGUMENT", "允许拼接闭合需要布尔值。")
         selected = self._entities(doc, entity_ids)
         self._require_editable(doc, selected)
+        roles = dict(doc.drawing.contour_roles)
+        # The composite retains the first input ID, so all inputs must have
+        # the same explicit role (or all be unassigned). Neither inherit
+        # from the first input nor silently drop the other inputs' intent.
+        if len({roles.get(item.id) for item in selected}) > 1:
+            raise WorkbenchError("ROLE_CONFLICT", "待拼接原件的加工角色不一致（含未分配）。"
+                                 "请先为全部原件指定同一角色，或清除所选原件的角色。")
 
         def join():
             tolerance = number(tolerance_mm)
