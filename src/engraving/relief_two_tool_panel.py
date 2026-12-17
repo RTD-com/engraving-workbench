@@ -13,6 +13,7 @@ from shiboken6 import isValid
 from . import relief_finishing, relief_job, relief_process, relief_two_tools
 from .cam_operation_panel import operation_status_text
 from .document import TwoToolReliefOperation, WorkbenchError
+from .height_grid_picker import add_grid_picker
 from .relief_finishing_panel import _FIELDS, _settings, _strict_mm, _text
 from .relief_process_panel import ProcessReview, _SAVED_REASONS, _button, _labelled, _ownership
 from .relief_two_tool_probe_panel import TwoToolProbePanel
@@ -257,9 +258,7 @@ def _setup_controls(tabs, grids, prefix, *, phase_labels=_PHASE_LABELS, tool_lab
     settings_layout.addLayout(form)
     picker = QComboBox(objectName=f"{prefix}Grid")
     picker.addItem("请选择原生高度网格", None)
-    for grid in grids:
-        picker.addItem(f"{grid['name']} · {grid['nx']} × {grid['ny']}", grid["id"])
-    form.addRow("共同高度网格", picker)
+    add_grid_picker(form, "共同高度网格", picker, grids)
     common = _row(form, (("StockId", "毛坯 ID"), ("MaterialId", "材质 ID")), prefix)
     for group in _FIELDS:
         shared = [(key, title) for key, title in group if key not in _TOOL_FIELDS]

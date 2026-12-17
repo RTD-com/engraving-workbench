@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from .document import WorkbenchError
+from .height_grid_picker import add_grid_picker
 from .relief_finishing_panel import _FIELDS, _FormVisibility, _settings, _text
 
 MENU_TITLE = "矩形域球头刀精加工预览…"
@@ -32,9 +33,7 @@ def _input_area(layout, grids):
     fields_layout = QFormLayout(content)
     picker = QComboBox(objectName=f"{_PREFIX}Grid")
     picker.addItem("请选择原生高度网格", None)
-    for grid in grids:
-        picker.addItem(f"{grid['name']} · {grid['nx']} × {grid['ny']}", grid["id"])
-    fields_layout.addRow("原生高度网格", picker)
+    add_grid_picker(fields_layout, "原生高度网格", picker, grids)
     fields = {}
     for group in _FIELDS:
         for key, label in group:

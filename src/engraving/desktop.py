@@ -51,6 +51,7 @@ from .model_suggestion import HTTPSChatTransport
 from .height_design_panel import EDIT_TITLE as HEIGHT_EDIT_TITLE, GRAY_TITLE as HEIGHT_GRAY_TITLE, VIEW_TITLE as HEIGHT_VIEW_TITLE
 from .height_design_panel import open_gray_grid, open_grid_edit, open_grid_view
 from .height_grid_datum_panel import MENU_TITLE as HEIGHT_GRID_DATUM_TITLE, open_height_grid_datum
+from .height_grid_picker import grid_caption, grid_evidence
 from .jdp_relief_selection_panel import open_jdp_relief_selection
 from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open_paired_plaque_author
 from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, open_paired_plaque_check
@@ -1037,14 +1038,8 @@ class WorkbenchWindow(QMainWindow):
     def inspect_height_grids(self):
         rows = self.commands.list_height_grids(self.commands.document.id)["height_grids"]
         text = []
-        for row in rows:
-            ox, oy = row["origin_xy_mm"]
-            dx, dy = row["pitch_xy_mm"]
-            low, high = row["z_range_mm"]
-            basis = ("来源未确认" if row["z_datum_mm"] is None else f"设计 {row['z_datum_mm']:g} mm")
-            text.extend((f"{row['name']} · {row['nx']} × {row['ny']}",
-                         f"原点 ({ox:g}, {oy:g}) · 间距 ({dx:g}, {dy:g}) mm",
-                         f"原高度 {low:g} 至 {high:g} mm · Z 基准：{basis}", ""))
+        for index, row in enumerate(rows, 1):
+            text.extend((grid_caption(index, row), grid_evidence(row), ""))
         self._jdp_read_only_report(Path("当前工程"), "工程高度网格",
                                    "\n".join(text) if text else "当前工程没有高度网格。",
                                    prefix="heightGrids")

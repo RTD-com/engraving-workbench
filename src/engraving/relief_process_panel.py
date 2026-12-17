@@ -14,6 +14,7 @@ from shiboken6 import isValid
 from . import relief_job
 from .cam_operation_panel import operation_status_text
 from .document import KeepoutReliefOperation, LReliefOperation, ReliefOperation, WorkbenchError
+from .height_grid_picker import add_grid_picker
 from .relief_finishing import (
     KEEP_OUT_SCOPE as KEEP_OUT_FINISHING_SCOPE, KEEP_OUT_VERIFICATION, KEEP_OUT_WITNESS_NAMES,
     L_SCOPE as L_FINISHING_SCOPE, SCOPE as RECTANGULAR_FINISHING_SCOPE,
@@ -423,9 +424,7 @@ def open_relief_process(window):
     dialog.resize(940, 660)
     picker = QComboBox(objectName="reliefProcessGrid")
     picker.addItem("请选择高度网格", None)
-    for grid in grids:
-        picker.addItem(f"{grid['name']} · {grid['nx']} × {grid['ny']}", grid["id"])
-    form.addRow("原生高度网格", picker)
+    add_grid_picker(form, "原生高度网格", picker, grids)
     mode = QComboBox(objectName="reliefProcessBoundaryMode")
     mode.setAccessibleName("加工边界模式")
     mode.addItem("矩形加工域", _RECTANGLE)

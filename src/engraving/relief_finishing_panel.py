@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QComboBox, QDialogButtonBox, QHBoxLayout, QLabel, 
 from shiboken6 import isValid
 
 from .document import WorkbenchError
+from .height_grid_picker import add_grid_picker
 from .geometry import number
 from .relief_finishing import (
     KEEP_OUT_SCOPE, KEEP_OUT_WITNESS_NAMES, L_SCOPE, SCOPE, ReliefSnapshot, ReliefStep, boundary_identity,
@@ -304,9 +305,7 @@ def open_relief_finishing(window):
     dialog.resize(690, 590)
     picker = QComboBox(objectName="reliefFinishingGrid")
     picker.addItem("请选择高度网格", None)
-    for grid in grids:
-        picker.addItem(f"{grid['name']} · {grid['nx']} × {grid['ny']}", grid["id"])
-    form.addRow("原生高度网格", picker)
+    add_grid_picker(form, "原生高度网格", picker, grids)
     mode = QComboBox(objectName="reliefFinishingBoundaryMode")
     mode.setAccessibleName("加工边界模式")
     mode.addItem("矩形加工域", _RECTANGLE)

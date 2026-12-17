@@ -5,6 +5,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSlider, QSpinBox
 
 from .document import WorkbenchError
+from .height_grid_picker import add_grid_picker
 from .relief_panel import _section_plot
 
 GRAY_TITLE = "从灰度 PNG 新建高度网格…"
@@ -47,12 +48,10 @@ def _grid_form(window, title, *, explicit_picker_name=None):
         return None
     dialog, layout, form = widget
     picker = QComboBox(objectName=explicit_picker_name or "heightGridPick")
-    for grid in grids:
-        picker.addItem(f"{grid['name']} · {grid['nx']} × {grid['ny']}", grid)
+    add_grid_picker(form, "高度网格", picker, grids, id_only=False)
     if explicit_picker_name is not None:
         picker.setPlaceholderText("请明确选择一个已在工程内的网格")
         picker.setCurrentIndex(-1)
-    form.addRow("高度网格", picker)
     return guard, dialog, layout, form, picker
 
 
