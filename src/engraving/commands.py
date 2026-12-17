@@ -4022,9 +4022,18 @@ class Commands:
             raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
 
     def _edit_paths(self, doc: Document, edits: list[tuple[Entity, tuple[Geometry, ...]]], *,
-                    preview: bool, keep_original: bool = False, fresh_ids: bool = False) -> dict:
+                    preview: bool, keep_original: bool = False, fresh_ids: bool = False,
+                    preserve_fragment_exclusion: bool = False) -> dict:
         if type(preview) is not bool or type(keep_original) is not bool:
             raise WorkbenchError("INVALID_ARGUMENT", "预览及保留原件选项需要布尔值。")
+        excluded_sources = set()
+        if preserve_fragment_exclusion and not keep_original and not fresh_ids:
+            stored_roles = dict(doc.drawing.contour_roles)
+            excluded_sources = {item.id for item, pieces in edits
+                                if len(pieces) > 1 and stored_roles.get(item.id) == "ignore"}
+            extra_roles = sum(len(pieces) - 1 for item, pieces in edits if item.id in excluded_sources)
+            if len(stored_roles) + extra_roles > MAX_PROJECT_METADATA_ROWS:
+                raise WorkbenchError("TOO_COMPLEX", "保留全部忽略片段会超出工程角色上限，未修剪轮廓。")
         shapes = tuple(geometry for _, pieces in edits for geometry in pieces)
         for geometry in shapes:
             self._calculate(lambda: validate_extents(geometry))
@@ -4052,7 +4061,14 @@ class Commands:
         updated = tuple(result for item in doc.drawing.entities for result in replacements.get(item.id, (item,)))
         updated += tuple(added)
         removed = [entity_id for entity_id in replacements if entity_id not in result_ids]
-        return self._publish(doc, updated, result_ids, removed=removed)
+        roles = None
+        if excluded_sources:
+            # Trimming only removes geometry. Both retained parts of an
+            # excluded original remain excluded, not new machining targets.
+            stored = dict(doc.drawing.contour_roles)
+            stored.update((fragment.id, "ignore") for key in excluded_sources for fragment in replacements[key][1:])
+            roles = tuple((item.id, stored[item.id]) for item in updated if item.id in stored)
+        return self._publish(doc, updated, result_ids, removed=removed, contour_roles=roles)
 
     @staticmethod
     def _verify_extent(geometries) -> None:
@@ -4065,10 +4081,12 @@ class Commands:
             raise WorkbenchError("INVALID_ARGUMENT", "编辑后的全图外框超过有限坐标范围。") from error
 
     def _publish(self, doc: Document, entities: tuple[Entity, ...], result_ids: list[str],
-                 *, removed: list[str] | None = None, selection: tuple[str, ...] | None = None) -> dict:
+                 *, removed: list[str] | None = None, selection: tuple[str, ...] | None = None,
+                 contour_roles: tuple[tuple[str, str], ...] | None = None) -> dict:
         if entities != doc.drawing.entities:
             self._verify_extent(item.geometry for item in entities)
-            doc.edit(replace(doc.drawing, entities=entities))
+            doc.edit(replace(doc.drawing, entities=entities,
+                             contour_roles=doc.drawing.contour_roles if contour_roles is None else contour_roles))
             doc.selection = tuple(result_ids) if selection is None else selection
             self._changed()
         result = {**self.get_document(), "entity_ids": result_ids}
@@ -7778,13 +7796,14 @@ class Commands:
                                 preview=preview)
 
     def _edit_one_path(self, entity_id: str, make_pieces, *, document_id: str, expected_revision: int,
-                       preview: bool) -> dict:
+                       preview: bool, preserve_fragment_exclusion: bool = False) -> dict:
         doc = self._write_guard(document_id, expected_revision)
         items = self._entities(doc, [entity_id])
         self._require_editable(doc, items)
         item = items[0]
         pieces = self._calculate(lambda: make_pieces(item.geometry))
-        return self._edit_paths(doc, [(item, pieces)], preview=preview)
+        return self._edit_paths(doc, [(item, pieces)], preview=preview,
+                                preserve_fragment_exclusion=preserve_fragment_exclusion)
 
     def close_contour(self, entity_id: str, *, document_id: str, expected_revision: int, preview=False) -> dict:
         return self._edit_one_path(entity_id, lambda geometry: (contours.close_path(geometry),),
@@ -7824,20 +7843,22 @@ class Commands:
         return self._edit_paths(doc, self._calculate(explode), preview=preview)
 
     def _edit_with_boundary(self, entity_id, boundary_ids, make_pieces, *, document_id, expected_revision,
-                            preview):
+                            preview, preserve_fragment_exclusion=False):
         doc = self._write_guard(document_id, expected_revision)
         boundaries = self._entities(doc, boundary_ids)
         if not boundaries or any(item.id == entity_id for item in boundaries):
             raise WorkbenchError("INVALID_ARGUMENT", "请选择独立的边界对象。")
         geometries = [item.geometry for item in boundaries]
         return self._edit_one_path(entity_id, lambda geometry: make_pieces(geometry, geometries),
-                                   document_id=document_id, expected_revision=expected_revision, preview=preview)
+                                   document_id=document_id, expected_revision=expected_revision, preview=preview,
+                                   preserve_fragment_exclusion=preserve_fragment_exclusion)
 
     def trim_contour(self, entity_id: str, boundary_ids: list[str], point_mm, *, document_id: str,
                      expected_revision: int, preview=False) -> dict:
         return self._edit_with_boundary(entity_id, boundary_ids,
                                         lambda geometry, edges: contours.trim_path(geometry, edges, point(point_mm)),
-                                        document_id=document_id, expected_revision=expected_revision, preview=preview)
+                                        document_id=document_id, expected_revision=expected_revision, preview=preview,
+                                        preserve_fragment_exclusion=True)
 
     def extend_contour(self, entity_id: str, boundary_ids: list[str], endpoint: str, *, document_id: str,
                        expected_revision: int, preview=False) -> dict:

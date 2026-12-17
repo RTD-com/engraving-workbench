@@ -3657,7 +3657,7 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def trim_contour(entity_id: str, boundary_ids: list[str], point_mm: Position, document_id: str,
                      expected_revision: StrictInt, preview: StrictBool = False) -> dict[str, Any]:
-        """移除拾取点所在的修剪段。"""
+        """移除拾取点所在的修剪段；原目标标为忽略则所有保留片段仍标为忽略。"""
         return call("trim_contour", entity_id=entity_id, boundary_ids=boundary_ids, point_mm=point_mm,
                     document_id=document_id, expected_revision=expected_revision, preview=preview)
 
