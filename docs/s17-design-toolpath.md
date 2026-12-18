@@ -23,6 +23,18 @@
 动作沿用 [S14](s14-toolpath-model.md) 结构，补上每条在模型中的 `index`。切削、进退与虚拟连接按各自含义报告；没有停顿、换刀或不明的设备指令。每一段圆弧保留圆心、半径和带符号扫角，不通过折线猜测。操作前后工程、现有工序和文件不变。结果不能作为控制器文件或实机安全依据。整体验收见[测试台账](jdpaint-test-ledger.md)。
 
 
+## 按明确的 R12 原序试算已标沿线的开放原件
+
+外部标注写的是原模型空间序号时，另用只读 Commands／登记 MCP
+`preview_r12_trace_toolpath(source_id, source_sha256, ordinals, spec, setup, intent, document_id, expected_revision, offset=0, limit=50, model_hash=null)`。
+
+1. 先[明确按毫米导入并记录原序](s10-r12-import.md#按原模型空间序号核对)，并确认所需原件已经明确标为 S11 的 `on_line`（沿线）。如果只有外部提议，先[单独核对并确认角色](s29-edit-transaction.md#按-r12-原序准备新增角色预览)；本命令不会分配角色。传当前工程 ID、修订、实际导入实例 `source_id`、独立核过的原 DXF 文件 SHA-256（64 个小写十六进制字符）及 1–12 个不同的原序号，例如 `[3, 1]`。列表是操作者为本次指定的顺序，不改各笔原方向。不会采用当前画布选区、图层、整图其他沿线、当前行号或几何相似度；外观完全重合的两个原件仍分别核对。
+2. 每页只允许仍存在、几何未变、当前可见且未锁定、并已标沿线的原生开放 LINE／ARC／二维 POLYLINE。整周弧、圆、闭合多段线和首尾坐标恰好重合的多段线拒绝。已移除、改过形状、隐藏／冻结／锁定、分配别的角色或未分配的任何一件使整批拒绝。没有原序索引、文件／实例不符或当前修订失效也不返回任何动作。
+3. 一律明确给 `intent: "trace"`；`spec` 必填 `mode: "on_line"`、`compensation: "none"`、`work_origin_mm`、`stock_bounds_mm`、`tool_diameter_mm`、`depth_mm`、`max_stepdown_mm`、`safety_z_mm`。另传完整的 [S13](s13-machining-setup.md) 毫米设置及各项来源，声明平底刀、毛坯和工件坐标。不会补默认原点或参数；沿线深度必须小于明确料厚，不接受切穿、轮廓补偿、旋转或起点重排。保留原来有向真线弧，不增加一套求路算法。
+4. 输出含 `scope: "offline_r12_trace_toolpath"`、`r12_source`（实例、原文件指纹、索引摘要及有序 `members`：原序、类型、稳定 ID 与几何摘要），以及原 S17 的 S14 动作分页。它是工程中记录的证据，不是来源认证。续页仍传同一来源、原序、设置、意图、当前工程 ID 和修订，并带前页 `next_offset`、`model_hash`。摘要绑定完整原索引、顺序、设置和实际模型，与通用 S17 的分页不能互用。任何工程编辑（含无关编辑）使旧页过期；撤销、重开或同一文件重导后要重新核对首屏。仅改变未被本命令采用的画布选区不影响分页。
+
+原通用 S17、普通桌面预览和角色编辑契约保持不变。此入口不改图、选区、历史或角色，不新增／保存工序，不写加工文件，不访问设备。结果仍是离线设计证据，不能替代原版、Windows 原生或实机验收。
+
 ## 四个原件的轴向长圆，不先编辑拼接
 
 既有 `preview_design_toolpath` 仍直接接受原生闭合长圆多段线。若设计是两个独立的 `LINE` 和两个独立的真半圆 `ARC`，可以另用 Commands／MCP 的 `preview_capsule_contour_toolpath(edges, spec, setup, intent, document_id, expected_revision, offset=0, limit=50, model_hash=null)`，不先改 CAD 图：

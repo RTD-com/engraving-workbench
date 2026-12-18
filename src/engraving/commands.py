@@ -157,7 +157,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_export_audit_json", "cam_commit", "cam_get", "cam_list", "cam_check_setup", "cam_reorder", "cam_set_enabled", "cam_delete",
     "cam_refresh_preview", "cam_refresh_commit",
     "get_machining_setup", "preview_machining_setup", "commit_machining_setup",
-    "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath", "preview_capsule_contour_toolpath",
+    "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath", "preview_r12_trace_toolpath",
+    "preview_capsule_contour_toolpath",
     "preview_convex_line_contour_toolpath", "preview_convex_line_region_toolpath", "preview_convex_line_round_island_toolpath",
     "inspect_convex_line_round_island_preview_points", "preview_slanted_line_region_toolpath",
     "preview_multispan_line_region_toolpath",
@@ -4679,6 +4680,75 @@ class Commands:
         self._write_guard(document_id, expected_revision)
         return self._page_design_toolpath(operation, report, offset, limit, model_hash)
 
+    def preview_r12_trace_toolpath(
+            self, source_id: str, source_sha256: str, ordinals: list[int], spec: dict, setup: dict, intent: str,
+            document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Preview stated R12 originals only, using current S11 on-line marks and S17 geometry."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        if type(ordinals) is not list or not 1 <= len(ordinals) <= MAX_R12_ROLE_PROPOSALS:
+            raise WorkbenchError("INVALID_ARGUMENT", f"请按试算顺序明确列出 1–{MAX_R12_ROLE_PROPOSALS} 个不同的原序号。")
+        fields = {"mode", "compensation", "work_origin_mm", "stock_bounds_mm",
+                  "tool_diameter_mm", "depth_mm", "max_stepdown_mm", "safety_z_mm"}
+        if type(spec) is not dict or spec.keys() != fields:
+            raise WorkbenchError("INVALID_ARGUMENT", "请明确填写沿线参数、工件原点和边界，不使用默认值或其他加工模式参数。")
+        if intent != "trace" or spec["mode"] != "on_line" or spec["compensation"] != "none":
+            raise WorkbenchError("INVALID_CONTOUR_INTENT", "按 R12 原序只接受 trace、on_line 与明确不补偿。")
+
+        ordinals = ordinals.copy()
+        review = self.review_r12_contour_roles(
+            document_id, expected_revision, source_id=source_id, source_sha256=source_sha256,
+            proposals=[{"ordinal": ordinal, "role": "on_line"} for ordinal in ordinals])
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "核对原件期间工程已变化，不生成动作。")
+        if review["status"] == "unknown":
+            raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "没有记录的 R12 原序，不能代选沿线原件。")
+        rows = review["rows"]
+        if ((review["document_id"], review["revision"], review["source_id"], review["source_sha256"])
+                != (doc.id, expected_revision, source_id, source_sha256)
+                or [row["ordinal"] for row in rows] != ordinals
+                or any(row["proposed_role"] != "on_line" for row in rows)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "本次沿线请求与已核对的原序、来源或版本不一致。")
+        blocked = []
+        for row in rows:
+            reasons = [reason for reason in row["blockers"] if reason != "ROLE_CONFLICT"]
+            if row["current_id"] is not None and row["current_role"] != "on_line":
+                reasons.append(f"ROLE_NOT_ON_LINE ({row['current_role'] or 'unassigned'})")
+            if reasons:
+                blocked.append(f"#{row['ordinal']} {', '.join(reasons)}")
+        if blocked or not review["all_reviewable"]:
+            raise WorkbenchError("R12_TRACE_SOURCE_BLOCKED", "整批原件沿线核对未通过：" + "；".join(blocked))
+
+        ids = [row["current_id"] for row in rows]
+        index = drawing.r12_source_index
+        members = []
+        for row, entity in zip(rows, self._entities(doc, ids), strict=True):
+            original = index.entries[row["ordinal"] - 1]
+            if (row["geometry_status"] != "unchanged" or row["reviewable"] is not True
+                    or entity.id != row["original_id"] or entity.id != original.original_id):
+                raise WorkbenchError("PREVIEW_MISMATCH", f"原件 #{row['ordinal']} 的当前身份与核对结果不符。")
+            g = entity.geometry
+            if (type(g) not in (Line, Arc, Polyline) or geometry_type(g) != original.original_type or is_closed(g)
+                    or (type(g) is Polyline and (not g.vertices or g.vertices[0].xy == g.vertices[-1].xy))):
+                raise WorkbenchError("UNSUPPORTED_R12_TRACE_GEOMETRY",
+                                     f"原件 #{row['ordinal']} 不是支持的原生开放直线、圆弧或二维多段线。")
+            members.append({"ordinal": original.ordinal, "original_type": original.original_type,
+                            "entity_id": entity.id, "geometry_sha256": original.geometry_sha256})
+
+        evidence = {"source_id": source_id, "source_sha256": source_sha256, "authenticated": False,
+                    "ordinal_basis": review["ordinal_basis"], "index_sha256": index.wire()["index_sha256"],
+                    "members": members}
+        operation, report = self._design_toolpath_model(
+            doc, ids, spec, setup, intent, binding={"scope": "offline_r12_trace_toolpath_v1", "r12_source": evidence})
+        page = self._page_design_toolpath(
+            operation, report | {"scope": "offline_r12_trace_toolpath", "r12_source": evidence},
+            offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "原序沿线分页期间工程已变化，不返回旧动作。")
+        return page
+
     def preview_capsule_contour_toolpath(
             self, edges: list[dict], spec: dict, setup: dict, intent: str, document_id: str, expected_revision: int,
             *, offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
@@ -5416,7 +5486,8 @@ class Commands:
                                        or any(c not in "0123456789abcdef" for c in model_hash)):
             raise WorkbenchError("INVALID_ARGUMENT", "需要有效的模型摘要。")
 
-    def _design_toolpath_model(self, doc, entity_ids, spec, setup, intent, *, source_kind="computed_offline_preview"):
+    def _design_toolpath_model(self, doc, entity_ids, spec, setup, intent, *, source_kind="computed_offline_preview",
+                               binding=None):
         if (type(entity_ids) is not list or not 1 <= len(entity_ids) <= cam.MAX_SEGMENTS
                 or any(type(key) is not str or not key for key in entity_ids)):
             raise WorkbenchError("INVALID_ARGUMENT", "请明确给出非空的设计对象 ID 列表。")
@@ -5425,7 +5496,8 @@ class Commands:
         parameters, declaration = toolpath_preview.normalize_design_setup(spec, setup, intent, source_kind=source_kind)
         preview = cam.preview(entities, parameters)
         machining_setup.check_geometry(declaration, entities)
-        return self._package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview)
+        return self._package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview,
+                                             binding=binding)
 
     @staticmethod
     def _design_toolpath_request_id(doc, geometry_hash, parameters, declaration, intent, source_kind, binding):

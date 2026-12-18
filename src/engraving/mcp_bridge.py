@@ -483,6 +483,19 @@ class CamPreviewInput(BaseModel):
     work_origin_mm: TracePixelPoint = Field(default_factory=lambda: [0.0, 0.0])
 
 
+class R12TraceSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    mode: Literal["on_line"]
+    compensation: Literal["none"]
+    tool_diameter_mm: PositiveFiniteFloat
+    depth_mm: PositiveFiniteFloat
+    max_stepdown_mm: PositiveFiniteFloat
+    safety_z_mm: PositiveFiniteFloat
+    stock_bounds_mm: WorkCellBounds
+    work_origin_mm: DraftingXY
+
+
 class SplitCapsuleContourSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     mode: Literal["closed_profile"]
@@ -3155,6 +3168,21 @@ def make_server(workspace: Path) -> MCPServer:
                     spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
                     document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
                     model_hash=model_hash)
+
+    @server.strict_tool
+    def preview_r12_trace_toolpath(
+        source_id: ProjectRecipeDraftId, source_sha256: ProjectRecipeDigest,
+        ordinals: Annotated[list[Annotated[StrictInt, Field(ge=1, le=MAX_R12_SOURCE_ROWS)]],
+                            Field(min_length=1, max_length=MAX_R12_ROLE_PROPOSALS)],
+        spec: R12TraceSpec, setup: dict[str, Any], intent: Literal["trace"],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        model_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """只按明确排序的 R12 原序和独立核对的 SHA，试算已有沿线角色的开放原件；不代选，不写工序或文件。"""
+        return call("preview_r12_trace_toolpath", source_id=source_id, source_sha256=source_sha256, ordinals=ordinals,
+                    spec=spec.model_dump(), setup=setup, intent=intent, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, model_hash=model_hash)
 
     @server.strict_tool
     def preview_capsule_contour_toolpath(
