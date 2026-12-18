@@ -11,7 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 from PySide6.QtCore import QCoreApplication
 
 from .cam_audit import MAX_AUDIT_PAGE
-from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
+from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT, MAX_R12_ROLE_PROPOSALS
+from .document import CONTOUR_ROLES
 from .capsule_contour_plan import NAME_LIMIT as CAPSULE_CONTOUR_NAME_LIMIT
 from .convex_line_contour_plan import NAME_LIMIT as CONVEX_LINE_PLAN_NAME_LIMIT
 from .capsule_contour_probe import MAX_POINTS as MAX_CAPSULE_CONTOUR_PROBE_POINTS
@@ -41,6 +42,7 @@ from .local_ipc import request_tool
 from .rectangle_contour_plan import MAX_PROBE_POINTS as MAX_RECTANGLE_PLAN_PROBE_POINTS
 from .rectangle_contour_plan import NAME_LIMIT as RECTANGLE_PLAN_NAME_LIMIT
 from .recipe_pair_probe import MAX_POINTS_PER_LANE as MAX_RECIPE_PAIR_PROBE_POINTS
+from .r12_source_index import MAX_ROWS as MAX_R12_SOURCE_ROWS
 from .relief_playback import MAX_EXPLICIT_POINTS as MAX_RELIEF_EXPLICIT_POINTS
 from .relief_rough_ball_allowance import MAX_ACTIONS as MAX_RELIEF_ALLOWANCE_ACTIONS
 from .mixed_v_groove_width import MAX_V_ANGLE_DEG, MIN_EFFECTIVE_DIAMETER_MM, MIN_V_ANGLE_DEG
@@ -81,6 +83,13 @@ type DraftingXY = Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)
 type ExactWorkXY = Annotated[list[StrictInt | FiniteFloat], Field(min_length=2, max_length=2)]
 type WorkCellBounds = Annotated[list[StrictInt | FiniteFloat], Field(min_length=4, max_length=4)]
 type PolylineVertexInput = Annotated[list[FiniteFloat], Field(min_length=2, max_length=3)]
+
+
+class R12RoleProposalInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ordinal: Annotated[StrictInt, Field(ge=1, le=MAX_R12_SOURCE_ROWS)]
+    role: Literal[*CONTOUR_ROLES] | None
 
 
 class ReliefExplicitPointsInput(BaseModel):
@@ -2807,6 +2816,17 @@ def make_server(workspace: Path) -> MCPServer:
         """分页查看明确已分配的轮廓角色，不从图层名称或位置推断。"""
         return call("list_contour_roles", document_id=document_id, expected_revision=expected_revision,
                     offset=offset, limit=limit)
+
+    @server.strict_tool
+    def review_r12_contour_roles(
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        source_id: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{32}$")], source_sha256: ProjectRecipeDigest,
+        proposals: Annotated[list[R12RoleProposalInput], Field(min_length=1, max_length=MAX_R12_ROLE_PROPOSALS)],
+    ) -> dict[str, Any]:
+        """按原 DXF SHA-256、导入实例和原序号核对明确提议的 S11 角色。只读，可能阻碍或冲突，绝不应用、不返回确认令牌。"""
+        return call("review_r12_contour_roles", document_id=document_id, expected_revision=expected_revision,
+                    source_id=source_id, source_sha256=source_sha256,
+                    proposals=[row.model_dump() for row in proposals])
 
     @server.strict_tool
     def set_contour_roles(assignments: list[dict[str, Any]], document_id: str,

@@ -16,6 +16,15 @@
 
 - `inspect_contours` 用实体 ID 和 `tolerance_mm` 返回按 ID、段号、毫米坐标定位的问题，并给出有界明细、分类计数和省略数。上限 4096 段；若关系过密而不能完整检查，直接拒绝并提示缩小选区。只处理可表达的直线及圆弧，不强行折线化 Bézier。
 - `preview_contour_repair` 接收 `spec` 和当前工程版本。示例：`{"operation":"join","entity_ids":["id-a","id-b"],"tolerance_mm":0.01,"allow_close":false}`。修剪用 `operation: "trim"`、目标 `entity_id`、`boundary_ids` 和待移除段内的 `point_mm`。偏移用 `operation: "offset"`、`entity_ids`、`distance_mm`、`side` 及可选 `join`/ `keep_original` 或侧向参考点。把同一参数、当前版本与返回的 `confirmation_token` 传给 `confirm_contour_repair`；换工程、改版本、改参数或选区来回切换都不能沿用旧令牌。直接 `join_contours` 和带确认的修整共用角色检查，不符合返回 `ROLE_CONFLICT`，不提供部分几何或自动改变角色。
-- `set_contour_roles` 传明确的 `assignments`，每行 `entity_id` 和 `role`（`on_line`、`region`、`outline`、`ignore`，或 `null` 清除）；`list_contour_roles` 分页复核。使用「保存/另存工程」保留角色；含角色的工程写 v7，v1–v6 仍可读取。DXF 仍是几何交换格式，不携带工程角色。无角色保持旧保存格式。通用 [S17 Commands／MCP 试算](s17-design-toolpath.md#请求和边界)会拒绝整个包含“忽略”对象的明确选区，不根据左右图幅或相同图层自动增减加工对象。
+- `set_contour_roles` 传明确的 `assignments`，每行 `entity_id` 和 `role`（`on_line`、`region`、`outline`、`ignore`，或 `null` 清除）；`list_contour_roles` 分页复核。使用「保存/另存工程」保留角色；无更高层级元数据的角色工程写 v7，v1–v6 仍可读取；显式记录原序号的工程保留 v22 来源索引。DXF 仍是几何交换格式，不携带工程角色。无角色保持旧保存格式。通用 [S17 Commands／MCP 试算](s17-design-toolpath.md#请求和边界)会拒绝整个包含“忽略”对象的明确选区，不根据左右图幅或相同图层自动增减加工对象。
+
+### 按原 R12 序号核对外部角色提议
+
+当纸面标注写的是「原图第 3 件」，可用 Commands 或登记的 MCP `review_r12_contour_roles` 先核对当前图形。不必手工复制稳定 ID，也不能用拼接后的第 3 行、重合图形或图层名代替。目前此核对仅提供 Commands 和 MCP 入口。
+
+1. 使用[明确记录原序号的 R12 导入](s10-r12-import.md#按原模型空间序号核对)，独立核对标注所对应原 DXF 的 SHA-256。传当前 `document_id`、`expected_revision`、`source_id` 和 `source_sha256`（64 个小写十六进制字符）。只对照既存指纹，不重新打开磁盘文件，不是来源认证。
+2. 传 `proposals`，1–12 个不同的模型空间原序号，从 1 起；每行需明确写 `ordinal` 和 `role`，例如 `[{"ordinal":4,"role":"outline"},{"ordinal":3,"role":"ignore"},{"ordinal":7,"role":null}]`。只接受 S11 的 `on_line`、`region`、`outline`、`ignore` 或显式 `null`（提议清除），不可省略角色。不得传选区、其它 ID 或文件路径来自动匹配。
+3. 按输入顺序返回原序号、原类型、原 ID、仍存在时的当前 ID、几何状态（`unchanged`／`modified`／`missing`）、当前图层可见与锁定状态，以及 `current_role` 和 `proposed_role`。已有明确角色与提议不一致，包括改为或改掉 `ignore`、或提议清除已有标注时，列 `ROLE_CONFLICT`，需人工核实，绝不覆盖。角色本来就未指定与「原对象已消失，当前角色未知」用 `role_comparison`（分别为 `no_current_role`〔未指定但提出新值〕与 `unknown`）区分；`null` 值本身不能作为这两者相同的证据。
+4. 只要有已修改、消失、隐藏／冻结、锁定或角色冲突，批次的 `all_reviewable` 就为 false，仍显示各原件原因。全部可复核也只代表这一刻在指定工程修订下的只读证据，不授予应用或加工权限；不挑选、不编辑、不写文件，不生成 S29 令牌。过期、不同的原文件或导入实例与重复／越界输入拒绝；旧图没有索引时返回 `unknown` 且不返回任何猜测行。
 
 [顺序台账](jdpaint-test-ledger.md)列出合成复验及本地步骤。此项不分割两幅的加工范围、不生成工序或 ENG，也不连接设备。

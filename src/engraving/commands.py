@@ -49,6 +49,7 @@ if TYPE_CHECKING:
 ENTITY_PAGE_LIMIT = 100
 GROUP_MEMBER_LIMIT = 10_000
 MAX_SAVED_CAM_OPERATIONS = 100
+MAX_R12_ROLE_PROPOSALS = 12
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
 DUAL_FILE_TOOLS = {
     "compare_jdp_dxf_primitive", "compare_jdp_dxf_arc", "compare_jdp_dxf_rounded_rectangle",
@@ -150,7 +151,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_project_split_convex_recipe_pair_plan_points",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
-    "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "set_contour_roles",
+    "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "review_r12_contour_roles", "set_contour_roles",
     "offset_contours", "boolean_contours", "list_layers", "create_layer", "update_layer", "delete_layer",
     "set_entity_style", "measure_geometry", "create_text_outlines", "create_arc_text_outlines", "array_polar", "distribute_entities",
     "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_export_audit_json", "cam_commit", "cam_get", "cam_list", "cam_check_setup", "cam_reorder", "cam_set_enabled", "cam_delete",
@@ -2808,11 +2809,16 @@ class Commands:
                 "promoted_group_ids": promoted}
 
     @staticmethod
-    def _require_editable(doc: Document, entities: list[Entity]) -> None:
+    def _layer_edit_blockers(layer: Layer) -> tuple[str, ...]:
+        hidden = ("LAYER_HIDDEN",) if not layer.visible else ()
+        return hidden + (("LAYER_LOCKED",) if layer.locked else ())
+
+    @classmethod
+    def _require_editable(cls, doc: Document, entities: list[Entity]) -> None:
         layers = {layer.name.casefold(): layer for layer in doc.drawing.layers}
         for entity in entities:
             layer = layers[entity.layer.casefold()]
-            if layer.locked or not layer.visible:
+            if cls._layer_edit_blockers(layer):
                 raise WorkbenchError("LAYER_NOT_EDITABLE", f"图层 {layer.name} 已锁定或隐藏。")
 
     def measure_bounds(self, document_id: str, entity_ids: list[str] | None = None) -> dict:
@@ -4175,6 +4181,72 @@ class Commands:
         return {"document_id": doc.id, "revision": doc.revision, "count": len(rows),
                 "roles": [{"entity_id": entity_id, "role": role} for entity_id, role in rows[offset:offset + limit]],
                 "next_offset": offset + limit if offset + limit < len(rows) else None}
+
+    def review_r12_contour_roles(self, document_id: str, expected_revision: int, *, source_id: str,
+                                 source_sha256: str, proposals: list[dict]) -> dict:
+        """Reconcile explicit annotations with native R12 origins and current S11 roles, without editing."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if type(proposals) is not list or not 1 <= len(proposals) <= MAX_R12_ROLE_PROPOSALS:
+            raise WorkbenchError("INVALID_ARGUMENT", f"请明确给出 1–{MAX_R12_ROLE_PROPOSALS} 条原序号及提议角色。")
+        proposed = {}
+        for item in proposals:
+            if type(item) is not dict or item.keys() != {"ordinal", "role"}:
+                raise WorkbenchError("INVALID_ARGUMENT", "每行须明确给出原序号 ordinal 与提议角色 role。")
+            ordinal, role = item["ordinal"], item["role"]
+            if type(ordinal) is not int or not 1 <= ordinal <= r12_source_index.MAX_ROWS:
+                raise WorkbenchError("INVALID_ARGUMENT", "原序号须为有效的正整数。")
+            if ordinal in proposed:
+                raise WorkbenchError("INVALID_ARGUMENT", f"同一个原序号 #{ordinal} 不能重复提议角色。")
+            if role is not None and (type(role) is not str or role not in CONTOUR_ROLES):
+                raise WorkbenchError("INVALID_ARGUMENT", "提议角色须是明确的 S11 角色，或使用 null 明确提议清除。")
+            proposed[ordinal] = role
+
+        source = r12_source_index.inspect(drawing, source_id, source_sha256, list(proposed))
+        rows = []
+        if source["status"] == "recorded":
+            roles = dict(drawing.contour_roles)
+            layers = {layer.name.casefold(): layer for layer in drawing.layers}
+            current_ids = {row["current_id"] for row in source["rows"] if row["current_id"] is not None}
+            live = {item.id: item for item in drawing.entities if item.id in current_ids}
+            for row in source["rows"]:
+                item = live.get(row["current_id"])
+                layer, current_role = None, None
+                proposed_role = proposed[row["ordinal"]]
+                comparison = "unknown"
+                blockers = []
+                if item is None:
+                    blockers.append("ORIGINAL_OBJECT_MISSING")
+                else:
+                    layer, current_role = layers[item.layer.casefold()], roles.get(item.id)
+                    if row["status"] == "modified":
+                        blockers.append("ORIGINAL_GEOMETRY_MODIFIED")
+                    blockers.extend(self._layer_edit_blockers(layer))
+                    if current_role == proposed_role:
+                        comparison = "same"
+                    elif current_role is None:
+                        comparison = "no_current_role"
+                    else:
+                        comparison = "conflict"
+                        blockers.append("ROLE_CONFLICT")
+                rows.append({"ordinal": row["ordinal"], "original_id": row["original_id"],
+                             "original_type": row["original_type"], "current_id": row["current_id"],
+                             "geometry_status": row["status"], "current_role": current_role,
+                             "proposed_role": proposed_role, "role_comparison": comparison,
+                             "layer": layer.name if layer is not None else None,
+                             "layer_visible": layer.visible if layer is not None else None,
+                             "layer_locked": layer.locked if layer is not None else None,
+                             "blockers": blockers, "reviewable": not blockers})
+
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "核对期间工程已变化，不返回旧原件或角色。")
+        all_reviewable = bool(rows) and all(row["reviewable"] for row in rows)
+        status = "unknown" if source["status"] == "unknown" else ("reviewable" if all_reviewable else "blocked")
+        return {"document_id": doc.id, "revision": expected_revision, "scope": "r12_contour_role_review",
+                "source_id": source.get("source_id"), "source_sha256": source.get("source_sha256"),
+                "ordinal_basis": source["ordinal_basis"], "authenticated": source["authenticated"],
+                "status": status, "reason": source.get("reason"), "all_reviewable": all_reviewable,
+                "read_only": True, "can_apply": False, "rows": rows}
 
     def set_contour_roles(self, assignments: list[dict], *, document_id: str, expected_revision: int) -> dict:
         doc = self._write_guard(document_id, expected_revision)
