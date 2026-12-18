@@ -295,12 +295,17 @@ def inspect_points(commands, plan_id, name, record_hash, review_hash, points_wor
     return result
 
 
-def remove(commands, plan_id, name, record_hash, document_id, expected_revision, confirmed):
+def remove(commands, plan_id, name, record_hash, document_id, expected_revision, confirmed, *, view_current=None):
     if confirmed is not True:
         raise WorkbenchError("RECTANGLE_PLAN_CONFIRMATION_REQUIRED", "须明确确认移除已存声明，原图不删除。")
     doc, drawing = _base(commands, document_id, expected_revision)
     _exact_plan(drawing, plan_id, name, record_hash)
     _current(commands, doc, drawing, expected_revision)
+    if view_current is not None:
+        if not view_current():
+            raise WorkbenchError("STALE_RECTANGLE_PLAN_VIEW", "移除确认已失效；原声明未变。")
+        if commands.document is not doc or doc.revision != expected_revision or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "确认期间工程已变化；原声明未变。")
     doc.edit(replace(drawing, rectangle_contour_plan=None))
     response = _metadata(doc, None) | {"changed": True}
     commands._changed()

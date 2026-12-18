@@ -5258,7 +5258,13 @@ class Commands:
     def remove_project_rectangle_contour_plan(
             self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
             confirmed: bool) -> dict:
-        return rectangle_contour_plan.remove(self, plan_id, name, record_hash, document_id, expected_revision, confirmed)
+        return self._remove_project_rectangle_contour_plan(plan_id, name, record_hash, document_id, expected_revision,
+                                                           confirmed=confirmed)
+
+    def _remove_project_rectangle_contour_plan(self, plan_id, name, record_hash, document_id, expected_revision, *,
+                                               confirmed, view_current=None):
+        return rectangle_contour_plan.remove(self, plan_id, name, record_hash, document_id, expected_revision,
+                                             confirmed, view_current=view_current)
 
     @staticmethod
     def _guard_design_toolpath_page(offset, limit, model_hash):

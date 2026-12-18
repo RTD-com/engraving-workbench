@@ -23,6 +23,7 @@ from .rounded_board_panel import (
     ENGRAVE_MENU_TITLE as ROUNDED_BOARD_ENGRAVE_TITLE, MENU_TITLE as ROUNDED_BOARD_TITLE,
     open_rounded_board_preview,
 )
+from .rectangle_contour_remove_panel import MENU_TITLE as REMOVE_RECTANGLE_PLAN, open_rectangle_contour_remove
 from .rectangle_contour_points_panel import MENU_TITLE as SAVED_RECTANGLE_POINTS, open_rectangle_contour_points
 from .capsule_contour_panel import (
     CONVEX_LINE_MENU_TITLE, CONVEX_LINE_REGION_MENU_TITLE, CONVEX_LINE_ROUND_ISLAND_REGION_MENU_TITLE,
@@ -323,6 +324,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, CAPSULE_CONTOUR_TITLE, lambda: open_capsule_contour_preview(self))
         self._action(cam_menu, RECTANGLE_MENU_TITLE, lambda: open_rectangle_contour_preview(self))
         self._action(cam_menu, SAVED_RECTANGLE_POINTS, lambda: open_rectangle_contour_points(self))
+        self._action(cam_menu, REMOVE_RECTANGLE_PLAN, lambda: open_rectangle_contour_remove(self))
         self._action(cam_menu, CONVEX_LINE_MENU_TITLE, lambda: open_convex_line_contour_preview(self))
         self._action(cam_menu, CONVEX_LINE_REGION_MENU_TITLE, lambda: open_convex_line_region_preview(self))
         self._action(cam_menu, CONVEX_LINE_ROUND_ISLAND_REGION_MENU_TITLE,
