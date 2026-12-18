@@ -6,6 +6,7 @@ from shiboken6 import isValid
 
 from .cam import canonical_digest
 from .capsule_contour_panel import _shown, _watch
+from .chinese_drawing_profile_panel import ChineseDrawingProfilePanel
 from .chinese_drawing_task import SCOPE
 from .chinese_edit_dxf_panel import ChineseDxfPanel
 from .chinese_edit_panel import _args
@@ -82,6 +83,8 @@ class ChineseDrawingPanel(QWidget):
         self.dxf = ChineseDxfPanel(self, whole_drawing=True)
         self.tabs.addTab(self.draw_page, "1. 中文批绘制")
         self.tabs.addTab(self.dxf, "2. 另行交接整批 DXF")
+        self.profile = ChineseDrawingProfilePanel(self)
+        self.tabs.addTab(self.profile, "3. 定稿四线轮廓试算")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.tabs)
@@ -128,17 +131,21 @@ class ChineseDrawingPanel(QWidget):
             return True
         if self.result is result:
             self.retire()
-            self.dxf.error.setText("本批绘制定稿已不能从当前工程复核，不能交接文件。")
+            where = self.profile.status if self.tabs.currentWidget() is self.profile else self.dxf.error
+            where.setText("本批绘制定稿已不能从当前工程复核，不能继续交接或试算。")
         return False
 
     def _tab_changed(self, _index):
-        if self.tabs.currentWidget() is self.dxf:
+        target = self.tabs.currentWidget()
+        if target is not self.profile:
+            self.profile.retire()
+        if target is not self.dxf:
+            self.dxf.retire()
+        if target is not self.draw_page:
             if self.preview is not None or self.pending is not None:
                 self.retire()
             if self.result is not None:
                 self.result_is_current()
-        else:
-            self.dxf.retire()
         self.update_controls()
 
     def update_controls(self):
@@ -156,11 +163,13 @@ class ChineseDrawingPanel(QWidget):
         else:
             self.timer.stop()
         self.dxf.sync(self.result)
+        self.profile.sync(self.result)
 
     _update = update_controls
 
     def retire(self):
         self.serial += 1
+        self.profile.retire()
         self.dxf.retire()
         for row in (self.preview, self.pending):
             if row is not None:
@@ -186,6 +195,8 @@ class ChineseDrawingPanel(QWidget):
             self.error.setText("绘制预览已过期、已使用或已被替换。请重新预览。")
         if self.tabs.currentWidget() is self.dxf:
             self.dxf.poll()
+        elif self.tabs.currentWidget() is self.profile and self.result is not None and not self.profile.running:
+            self.result_is_current()
 
     def stage(self):
         if not self.ready() or not self.preview_button.isEnabled():
