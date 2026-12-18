@@ -22,6 +22,7 @@ from .pocket_l_island import MODE as ORTHOGONAL_L_ISLAND
 from .pocket_l_perimeter import MODE as ORTHOGONAL_L_PERIMETER, PAIR_MODE as ORTHOGONAL_L_PERIMETER_PAIR
 from .pocket_mixed_islands import MODE as MIXED_ISLANDS
 from .pocket_rectangular_island import MODE as RECTANGULAR_ISLAND_MODE, PAIR_MODE as TWO_RECTANGULAR_ISLANDS
+from .pocket_slanted_islands import MODE as SLANTED_ROUND
 from .pocket_u_island import MODE as ORTHOGONAL_U_ISLAND
 from .relief_finishing_panel import _FormVisibility, _text
 
@@ -69,6 +70,7 @@ _SHAPES = {
     MIXED_ISLANDS: "矩形外框与一个矩形岛、一个正交 L 岛（仅限离线试算）",
 }
 _REGION_RECIPES = {
+    SLANTED_ROUND: (1, "单圆岛多区间：单道复核…"),
     RECTANGULAR_ISLAND_MODE: (1, "矩形岛离线配方…"),
     TWO_RECTANGULAR_ISLANDS: (2, "双矩形岛离线配方…"),
     CONVEX_LINEAR_ISLAND: (1, "凸直边岛离线配方…"),
@@ -660,6 +662,13 @@ def open_engraving_region_review(window):
                 channels.bind(context)
                 channel_button.show()
             entry = _REGION_RECIPES.get(mode)
+            if mode == SLANTED_ROUND and (
+                not exact_targets or review.get("scope") != "offline_engraving_region_review"
+                or review["perimeter"]["entity_type"] != "POLYLINE" or not review["perimeter"]["source_closed"]
+                or len(island_ids) != 1 or review["islands"][0]["entity_type"] != "CIRCLE"
+                or review["region_hash"] != canonical_digest({k: v for k, v in review.items() if k != "region_hash"})
+            ):
+                entry = None
             if review["status"] == "verified" and entry is not None and len(island_ids) == entry[0]:
                 recipe_context = mode, context, mixed_roles
                 recipe_button.setText(entry[1])
@@ -678,9 +687,14 @@ def open_engraving_region_review(window):
         if running or not active() or recipe_context is None:
             return
         mode, context, mixed_roles = recipe_context
-        if mode in _BOUND_RECIPE_MODES and targets() != [context["pocket_id"], *context["island_ids"]]:
+        check_targets = mode in _BOUND_RECIPE_MODES or mode == SLANTED_ROUND
+        if check_targets and targets() != [context["pocket_id"], *context["island_ids"]]:
             clear()
             sync()
+            return
+        if mode == SLANTED_ROUND:
+            from .single_polyline_circle_review import open_multispan_review
+            open_multispan_review(window, context)
             return
         from .rectangular_island_recipe_panel import open_recipe_panel
         rim_name = "正交 L 外框" if mode in _L_PERIMETER_MODES else "外框"
