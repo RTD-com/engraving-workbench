@@ -20,12 +20,12 @@ _SOURCE_KEYS = ("pocket_id", "island_ids", "region_hash", "draft_hash", "recipe_
                 "verification", "operation_id", "s14_model_hash", "frame")
 
 
-def _cells(raw):
+def _cells(raw, max_count=MAX_PROBE_CELLS):
     if len(raw) > _MAX_TEXT:
         raise ValueError("整格输入过长，请减少粘贴内容。")
     rows = [(i, line) for i, line in enumerate(raw.splitlines(), 1) if line.strip()]
-    if not 1 <= len(rows) <= MAX_PROBE_CELLS:
-        raise ValueError(f"请明确输入 1 至 {MAX_PROBE_CELLS} 个工件 XY 矩形。")
+    if not 1 <= len(rows) <= max_count:
+        raise ValueError(f"请明确输入 1 至 {max_count} 个工件 XY 矩形。")
     boxes = []
     for line, text in rows:
         try:
@@ -56,6 +56,8 @@ def _bind_rows(result, boxes):
 
 
 class CellProbePanel(QWidget):
+    max_cells = MAX_PROBE_CELLS
+
     def __init__(self, inspect_cells, scope, is_active, parent, prefix):
         super().__init__(parent, objectName=prefix + "Panel")
         self._inspect_cells, self._scope, self._is_active = inspect_cells, scope, is_active
@@ -67,9 +69,10 @@ class CellProbePanel(QWidget):
         self.source = _text(prefix + "Source")
         self.source.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.source)
-        layout.addWidget(_text(prefix + "Scope",
-                               "只核一条真切线的名义刀具足迹能否包住整个矩形，不拼切线或样点。"
-                               "未知不等于未切，不代表整件覆盖、实际去料或可上机。"))
+        self.explanation = _text(prefix + "Scope",
+                                 "只核一条真切线的名义刀具足迹能否包住整个矩形，不拼切线或样点。"
+                                 "未知不等于未切，不代表整件覆盖、实际去料或可上机。")
+        layout.addWidget(self.explanation)
         self.input = QPlainTextEdit(objectName=prefix + "Input")
         self.input.setAccessibleName("明确的工件矩形边界，每行左、下、右、上，单位毫米")
         self.input.setPlaceholderText("每行填一个工件矩形：左, 下, 右, 上（毫米）；没有默认矩形。")
@@ -145,22 +148,30 @@ class CellProbePanel(QWidget):
         self._running = True
         self.sync()
         try:
-            boxes = _cells(self.input.toPlainText())
-            result = self._inspect_cells(**preview, cells_work_xy_mm=boxes)
+            boxes = _cells(self.input.toPlainText(), self.max_cells)
+            extra = self._extra_parameters()
+            result = self._inspect_cells(**preview, cells_work_xy_mm=boxes, **extra)
             if self._generation != ticket or not self._current():
                 return
-            if (result.get("scope") != self._scope
+            if (not isinstance(result, dict) or result.get("scope") != self._scope
                     or result.get("source_model_hash") != preview["model_hash"]
-                    or any(result.get(key) != value for key, value in source.items())
-                    or not _bind_rows(result, boxes)):
+                    or any(result.get(key) != value for key, value in source.items())):
                 raise WorkbenchError("PREVIEW_MISMATCH", "整格结果不属于当前预览和已填矩形。")
-            self._show_rows(result["cells"])
+            self._render(result, boxes, extra)
         except (ValueError, WorkbenchError) as error:
             if self._generation == ticket and self._current():
                 self.status.setText(f"未复核整格：{error}")
         finally:
             self._running = False
             self.sync()
+
+    def _extra_parameters(self):
+        return {}
+
+    def _render(self, result, boxes, extra):
+        if not _bind_rows(result, boxes):
+            raise WorkbenchError("PREVIEW_MISMATCH", "整格结果与已填矩形不符。")
+        self._show_rows(result["cells"])
 
     def _show_rows(self, cells):
         with QSignalBlocker(self.table):

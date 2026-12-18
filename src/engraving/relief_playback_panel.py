@@ -2,7 +2,7 @@
 
 from math import hypot
 
-from PySide6.QtCore import QRectF, QSize, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRectF, QSize, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QComboBox, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget,
@@ -471,6 +471,21 @@ class PlaybackReview(QWidget):
             self.action_detail.setText(f"{prefix} · {details}")
 
 
+class _SavedPlanarVisibility(_FormVisibility):
+    """Re-enable explicit reading after restore. Never restore a proof or compute a model."""
+
+    def __init__(self, dialog, window, clear, resumed):
+        super().__init__(dialog, window, clear)
+        self._resumed = resumed
+
+    def eventFilter(self, watched, event):
+        super().eventFilter(watched, event)
+        if event.type() == QEvent.Type.Show or (event.type() == QEvent.Type.WindowStateChange
+                                                and not watched.isMinimized()):
+            QTimer.singleShot(0, self, self._resumed)
+        return False
+
+
 def open_relief_playback(window):
     _open_playback(window, planar=False)
 
@@ -505,7 +520,8 @@ def _open_playback(window, *, planar):
         picked.addItem(f"{detail} · {operation_status_text(row)}", row)
         picked.setItemData(picked.count() - 1, operation, Qt.ItemDataRole.ToolTipRole)
     form.addRow(f"已存{scope_name}工序", picked)
-    tabs = cell_review = lock_cells = cells_binding = cell_toggle = None
+    tabs = cell_toggle = None
+    cell_pages = {}
     point_layout, point_form = layout, form
     if planar:
         tabs = QTabWidget(objectName=f"{name}Tabs")
@@ -531,8 +547,8 @@ def _open_playback(window, *, planar):
     def point_active():
         return active() and (tabs is None or tabs.currentIndex() == 0)
 
-    def cell_active():
-        return active() and window.isVisible() and tabs.currentIndex() == 1
+    def cell_active(index):
+        return active() and tabs.currentIndex() == index
 
     review = PlaybackReview(point_active, name)
     point_layout.addWidget(review, 1)
@@ -542,20 +558,31 @@ def _open_playback(window, *, planar):
     point_layout.addWidget(error)
     if planar:
         from .rectangular_island_cell_panel import CellProbePanel
+        from .saved_cell_union_panel import SavedCellUnionPanel
 
-        cell_page = QWidget(tabs)
-        cells_layout = QVBoxLayout(cell_page)
-        lock_cells = _push(f"{name}CellBind", "读取当前工序模型")
-        lock_cells.setDefault(False)
-        lock_cells.setEnabled(False)
-        cells_layout.addWidget(lock_cells, alignment=Qt.AlignmentFlag.AlignLeft)
-        cells_binding = _text(f"{name}CellBinding")
-        cells_layout.addWidget(cells_binding)
-        cell_review = CellProbePanel(lambda **args: commands.inspect_planar_playback_cells(**args),
-                                     SAVED_CELL_SCOPE, cell_active, cell_page, f"{name}Cell")
-        cell_review.input.setEnabled(False)
-        cells_layout.addWidget(cell_review, 1)
-        tabs.addTab(cell_page, "整格复核")
+        for index, key, title in ((1, "Cell", "整格复核"), (2, "CellUnion", "目标深度联合整格")):
+            cell_page = QWidget(tabs)
+            cells_layout = QVBoxLayout(cell_page)
+            lock_cells = _push(f"{name}{key}Bind", "读取当前工序模型")
+            lock_cells.setDefault(False)
+            lock_cells.setEnabled(False)
+            cells_layout.addWidget(lock_cells, alignment=Qt.AlignmentFlag.AlignLeft)
+            cells_binding = _text(f"{name}{key}Binding")
+            cells_layout.addWidget(cells_binding)
+
+            def is_active(i=index):
+                return cell_active(i)
+
+            if index == 1:
+                cell_review = CellProbePanel(lambda **args: commands.inspect_planar_playback_cells(**args),
+                                             SAVED_CELL_SCOPE, is_active, cell_page, name + key)
+            else:
+                cell_review = SavedCellUnionPanel(lambda **args: commands.inspect_planar_playback_cell_union(**args),
+                                                  is_active, cell_page, name + key)
+            cell_review.input.setEnabled(False)
+            cells_layout.addWidget(cell_review, 1)
+            cell_pages[index] = cell_review, lock_cells, cells_binding
+            tabs.addTab(cell_page, title)
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
     prepare = buttons.addButton("计算离线播放", QDialogButtonBox.ButtonRole.ActionRole)
     prepare.setObjectName(f"{name}Prepare")
@@ -585,11 +612,12 @@ def _open_playback(window, *, planar):
     def clear_cells():
         nonlocal cell_generation
         cell_generation += 1
-        if cell_review is not None and isValid(cell_review):
-            cell_review.clear_preview()
-            cell_review.input.setEnabled(False)
-            cells_binding.clear()
-            lock_cells.setEnabled(False)
+        for cell_review, lock_cells, cells_binding in cell_pages.values():
+            if isValid(cell_review):
+                cell_review.clear_preview()
+                cell_review.input.setEnabled(False)
+                cells_binding.clear()
+                lock_cells.setEnabled(False)
 
     def clear_live():
         clear_points()
@@ -601,20 +629,21 @@ def _open_playback(window, *, planar):
             prepare.setEnabled(False)
 
     def sync_cells(*, explain=False):
-        if cell_review is None or not isValid(cell_review):
-            return
-        usable = cell_active()
-        row = picked.currentData()
-        lock_cells.setEnabled(usable and row is not None and blocked is None and not cell_loading)
-        cell_review.input.setEnabled(usable and cell_review.has_preview and not cell_loading)
-        if explain and usable:
-            if row is None:
-                cells_binding.setText("请先明确选择一个已存二维工序。")
-            elif blocked is not None:
-                cells_binding.setText(f"工序 {row['operation_id']} · {blocked}")
-            else:
-                cells_binding.setText("请先读取当前工序模型；不需要填写样点间距。")
-        cell_review.sync()
+        for index, (cell_review, lock_cells, cells_binding) in cell_pages.items():
+            if not isValid(cell_review):
+                continue
+            usable = cell_active(index)
+            row = picked.currentData()
+            lock_cells.setEnabled(usable and row is not None and blocked is None and not cell_loading)
+            cell_review.input.setEnabled(usable and cell_review.has_preview and not cell_loading)
+            if explain and usable:
+                if row is None:
+                    cells_binding.setText("请先明确选择一个已存二维工序。")
+                elif blocked is not None:
+                    cells_binding.setText(f"工序 {row['operation_id']} · {blocked}")
+                else:
+                    cells_binding.setText("请先读取当前工序模型；不需要填写样点间距。")
+            cell_review.sync()
 
     def sync_points():
         usable = point_active()
@@ -676,11 +705,12 @@ def _open_playback(window, *, planar):
             if tabs.currentIndex() != 1:
                 tabs.setCurrentIndex(1)
             else:
-                sync_cells(explain=not cell_review.has_preview)
+                sync_cells(explain=not cell_pages[1][0].has_preview)
 
-    def bind_cells():
+    def bind_cells(index):
         nonlocal cell_loading
-        if cell_loading or not cell_active() or not lock_cells.isEnabled():
+        cell_review, lock_cells, cells_binding = cell_pages[index]
+        if cell_loading or not cell_active(index) or not lock_cells.isEnabled():
             return
         row, setup = picked.currentData(), selected_setup
         if row is None or setup is None or blocked is not None:
@@ -692,7 +722,7 @@ def _open_playback(window, *, planar):
         oid = row["operation_id"]
         try:
             summary = commands.inspect_toolpath_model([oid], **guard)
-            if cell_generation != ticket or not cell_active():
+            if cell_generation != ticket or not cell_active(index):
                 return
             operations, digest = summary.get("operations"), summary.get("model_hash")
             if (summary.get("document_id") != guard["document_id"] or summary.get("revision") != guard["expected_revision"]
@@ -711,9 +741,10 @@ def _open_playback(window, *, planar):
             identity |= {"document_id": guard["document_id"], "revision": guard["expected_revision"],
                          "stock": setup["stock"], "safety_z_mm": row["parameters"]["safety_z_mm"]}
             cell_review.bind_source(request, identity, "当前 S14 模型摘要")
-            cells_binding.setText("已读取当前单工序模型。请明确填矩形，再另点「复核已填整格」。")
+            cells_binding.setText("已读取当前单工序模型。请明确填矩形，再另点「复核已填整格」。" if index == 1
+                                  else "已读取当前单工序模型。请明确填目标工件 Z 和矩形，再另点复核。")
         except WorkbenchError as issue:
-            if cell_generation == ticket and cell_active():
+            if cell_generation == ticket and cell_active(index):
                 cells_binding.setText(f"{issue.code}：{issue}")
         finally:
             cell_loading = False
@@ -776,7 +807,12 @@ def _open_playback(window, *, planar):
 
     dialog._repair_reset = retire
     dialog.preview_hidden.connect(clear_live)
-    filter_ = _FormVisibility(dialog, window, clear_live)
+    def resume_union():
+        if cell_active(2) and not cell_pages[2][0].has_preview and not cell_loading:
+            sync_cells(explain=True)
+
+    filter_ = (_SavedPlanarVisibility(dialog, window, clear_live, resume_union) if planar
+               else _FormVisibility(dialog, window, clear_live))
     dialog._playback_visibility = filter_
 
     def detach(_):
@@ -792,6 +828,7 @@ def _open_playback(window, *, planar):
     prepare.clicked.connect(calculate)
     if planar:
         tabs.currentChanged.connect(change_page)
-        lock_cells.clicked.connect(bind_cells)
+        for index, (_, bind_button, _) in cell_pages.items():
+            bind_button.clicked.connect(lambda _checked=False, i=index: bind_cells(i))
         cell_toggle.clicked.connect(enter_cells)
     dialog.open()

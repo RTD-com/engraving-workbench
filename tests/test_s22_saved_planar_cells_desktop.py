@@ -44,7 +44,7 @@ class S22SavedPlanarCellsDesktopTests(unittest.TestCase):
         self.go = self.control(dialog, QPushButton, "Prepare")
         self.review = self.control(dialog, PlaybackReview, "Review")
         self.tabs = self.control(dialog, QTabWidget, "Tabs")
-        self.assertEqual([self.tabs.tabText(i) for i in range(self.tabs.count())], ["分层样点", "整格复核"])
+        self.assertEqual([self.tabs.tabText(i) for i in range(self.tabs.count())], ["分层样点", "整格复核", "目标深度联合整格"])
         for key, kind in (("Toggle", QPushButton), ("Bind", QPushButton), ("Inspect", QPushButton),
                           ("Input", QPlainTextEdit), ("Table", QTableWidget), ("Binding", QLabel),
                           ("Status", QLabel), ("Source", QLabel), ("Scope", QLabel)):
