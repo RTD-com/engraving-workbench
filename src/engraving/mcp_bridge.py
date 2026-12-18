@@ -1626,6 +1626,17 @@ def make_server(workspace: Path) -> MCPServer:
                     document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def preview_r12_contour_role_edit(
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        source_id: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{32}$")], source_sha256: ProjectRecipeDigest,
+        proposals: Annotated[list[R12RoleProposalInput], Field(min_length=1, max_length=MAX_R12_ROLE_PROPOSALS)],
+    ) -> dict[str, Any]:
+        """按独立核对的原 SHA、导入实例、原序和明确提议复核，只预览新增角色。绝不覆盖、清除或应用。"""
+        return call("preview_r12_contour_role_edit", document_id=document_id, expected_revision=expected_revision,
+                    source_id=source_id, source_sha256=source_sha256,
+                    proposals=[row.model_dump() for row in proposals])
+
+    @server.strict_tool
     def confirm_edit_transaction(preview_id: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{32}$")],
                                  plan_hash: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")],
                                  document_id: StrictStr, expected_revision: NonNegativeInt,

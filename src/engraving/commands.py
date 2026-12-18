@@ -81,7 +81,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "inspect_r12_source_index", "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "query_selection_candidates", "read_selection_candidates", "confirm_selection_candidates",
-    "preview_edit_transaction", "confirm_edit_transaction",
+    "preview_edit_transaction", "preview_r12_contour_role_edit", "confirm_edit_transaction",
     "resolve_chinese_edit_task", "preview_chinese_edit_task", "confirm_chinese_edit_task", "read_chinese_edit_result",
     "prepare_chinese_edit_engraving_pair", "preview_chinese_edit_engraving_pair", "confirm_chinese_edit_engraving_pair_plan",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
@@ -2405,7 +2405,13 @@ class Commands:
     def preview_edit_transaction(self, steps: list[dict], document_id: str, expected_revision: int) -> dict:
         """Return a bounded, read-only edit review with one live confirmation ticket."""
         doc = self._candidate_context(document_id, expected_revision)
-        drawing, epoch = doc.drawing, doc.selection_epoch
+        return self._preview_edit_transaction_at(steps, doc, doc.drawing, expected_revision, doc.selection_epoch,
+                                                 self._edit_transaction_generation)
+
+    def _preview_edit_transaction_at(self, steps: list[dict], doc: Document, drawing: Drawing,
+                                     revision: int, epoch: int, previous_generation: int) -> dict:
+        """Stage the ordinary S29 preview only on the exact snapshot checked by the caller."""
+        self._edit_transaction_context(doc, drawing, revision, epoch, previous_generation)
         self._edit_transaction_generation += 1
         generation = self._edit_transaction_generation
         self._edit_transaction_ticket = None
@@ -2416,13 +2422,63 @@ class Commands:
                             if entity.id in selected and entity.layer.casefold() in visible_layers}:
                 raise WorkbenchError("INVALID_EDIT_SOURCE", "当前选区与图纸不一致，无法保证原样保留选区。")
         normalized = edit_transaction.parameters(steps)
-        review = self._build_edit_transaction(drawing, normalized, document_id, expected_revision, epoch)
-        self._edit_transaction_context(doc, drawing, expected_revision, epoch, generation)
-        ticket = edit_transaction.Ticket(uuid4().hex, doc, drawing, expected_revision, epoch, normalized,
+        review = self._build_edit_transaction(drawing, normalized, doc.id, revision, epoch)
+        self._edit_transaction_context(doc, drawing, revision, epoch, generation)
+        ticket = edit_transaction.Ticket(uuid4().hex, doc, drawing, revision, epoch, normalized,
                                          review.plan_hash, monotonic() + edit_transaction.TICKET_SECONDS)
         self._edit_transaction_ticket = ticket
         return {**review.report, "preview_id": ticket.id, "plan_hash": ticket.plan_hash,
                 "confirmation_required": True, "expires_in_seconds": edit_transaction.TICKET_SECONDS}
+
+    def preview_r12_contour_role_edit(self, document_id: str, expected_revision: int, *, source_id: str,
+                                      source_sha256: str, proposals: list[dict]) -> dict:
+        """Translate newly marked, explicitly verified R12 originals into one ordinary S29 preview."""
+        doc = self._candidate_context(document_id, expected_revision)
+        drawing, epoch, generation = doc.drawing, doc.selection_epoch, self._edit_transaction_generation
+        # Copy possible valid scalar rows before calling the trusted reviewer; S11 owns all input validation.
+        if type(proposals) is list and 1 <= len(proposals) <= MAX_R12_ROLE_PROPOSALS:
+            proposals = [item.copy() if type(item) is dict and len(item) == 2 else item for item in proposals]
+        review = self.review_r12_contour_roles(doc.id, expected_revision, source_id=source_id,
+                                               source_sha256=source_sha256, proposals=proposals)
+        self._edit_transaction_context(doc, drawing, expected_revision, epoch, generation)
+        if review["status"] == "unknown":
+            raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "当前工程没有可核对的原 R12 索引，未建立编辑预览。")
+        if review["status"] != "reviewable" or review["all_reviewable"] is not True:
+            reasons = "；".join(f"#{row['ordinal']} {', '.join(row['blockers'])}"
+                               for row in review["rows"] if row["blockers"])
+            raise WorkbenchError("R12_ROLE_REVIEW_BLOCKED", f"整批原件角色核对未通过，未建立编辑预览。{reasons}")
+
+        rows = review["rows"]
+        if ((review["document_id"], review["revision"], review["source_id"], review["source_sha256"])
+                != (doc.id, expected_revision, source_id, source_sha256)
+                or [(row["ordinal"], row["proposed_role"]) for row in rows]
+                != [(item["ordinal"], item["role"]) for item in proposals]):
+            raise WorkbenchError("PREVIEW_MISMATCH", "原序、工程、来源或提议与本次请求不一致。")
+
+        assignments, planned, noops = [], [], []
+        current_roles = dict(drawing.contour_roles)
+        for row in rows:
+            ordinal, key, proposed = row["ordinal"], row["current_id"], row["proposed_role"]
+            if (row["reviewable"] is not True or row["blockers"] or row["geometry_status"] != "unchanged"
+                    or key is None or key != row["original_id"] or current_roles.get(key) != row["current_role"]):
+                raise WorkbenchError("PREVIEW_MISMATCH", f"原件 #{ordinal} 的当前身份或角色与核对结果不一致。")
+            if row["current_role"] == proposed:
+                noops.append(ordinal)
+            elif row["current_role"] is None and proposed in CONTOUR_ROLES:
+                assignments.append({"entity_id": key, "role": proposed})
+                planned.append(ordinal)
+            else:
+                raise WorkbenchError("R12_ROLE_REVIEW_BLOCKED", f"原件 #{ordinal} 已有角色，不允许覆盖或清除。")
+
+        preview = None
+        if assignments:
+            preview = self._preview_edit_transaction_at(
+                [{"operation": "set_contour_roles", "assignments": assignments}],
+                doc, drawing, expected_revision, epoch, generation,
+            )
+        return {"scope": "r12_contour_role_edit_preview", "status": "previewed" if preview else "no_role_changes",
+                "review": review, "planned_ordinals": planned, "skipped_noop_ordinals": noops,
+                "preview": preview, "applied": False}
 
     def _edit_transaction_preview_is_current(self, preview_id: str, plan_hash: str, document_id: str,
                                              revision: int, selection_epoch: int) -> bool:
