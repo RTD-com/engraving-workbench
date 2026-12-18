@@ -1,12 +1,13 @@
 """A separate desktop review of S30's fixed Chinese blank-drawing command."""
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QDialogButtonBox, QHBoxLayout, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialogButtonBox, QHBoxLayout, QPlainTextEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget
 from shiboken6 import isValid
 
 from .cam import canonical_digest
 from .capsule_contour_panel import _shown, _watch
 from .chinese_drawing_task import SCOPE
+from .chinese_edit_dxf_panel import ChineseDxfPanel
 from .chinese_edit_panel import _args
 from .document import WorkbenchError
 from .relief_finishing_panel import _text
@@ -65,7 +66,8 @@ class ChineseDrawingPanel(QWidget):
         self.error = _text("error")
         self.preview_button, self.confirm_button, self.read_button = map(_button, ("预览待建图元", "确认整批绘制", "复核当前图元"))
         self.revoke_button = _button("撤销预览")
-        layout = QVBoxLayout(self)
+        self.draw_page = QWidget()
+        layout = QVBoxLayout(self.draw_page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(_text("chineseBlankDrawingIntro",
                                "只在空白图纸上绘制直线、圆。请写明已有图层和毫米值；多步以中文分号隔开，最多 12 步。"))
@@ -76,6 +78,14 @@ class ChineseDrawingPanel(QWidget):
         layout.addLayout(row)
         layout.addWidget(self.details, 1)
         layout.addWidget(self.error)
+        self.tabs = QTabWidget(objectName="chineseBlankDrawingTabs")
+        self.dxf = ChineseDxfPanel(self, whole_drawing=True)
+        self.tabs.addTab(self.draw_page, "1. 中文批绘制")
+        self.tabs.addTab(self.dxf, "2. 另行交接整批 DXF")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.tabs)
+        self.tabs.currentChanged.connect(self._tab_changed)
         self.timer = QTimer(self)
         self.timer.setInterval(250)
         self.timer.timeout.connect(self.poll)
@@ -89,24 +99,69 @@ class ChineseDrawingPanel(QWidget):
     def owned(self):
         return isValid(self.dialog) and isValid(self.window) and self.window._operation_form is self.dialog
 
+    @property
+    def commands(self):
+        return self.c
+
+    @property
+    def edit_running(self):
+        return self.busy
+
+    def visible(self):
+        return _shown(self.window, self.dialog)
+
     def ready(self):
-        return _shown(self.window, self.dialog) and self.window._form_is_current(self.dialog)
+        return self.visible() and self.window._form_is_current(self.dialog)
+
+    # The shared file-handoff panel reuses the same active-command/visibility checks as the edit task.
+    active = ready
+
+    def result_is_current(self):
+        result = self.result
+        if result is None or not self.ready() or _stamp(result) != self.window._context_stamp():
+            return False
+        try:
+            actual = self.c.read_chinese_drawing_result(**_args(result, "result_id", "result_hash"))
+        except WorkbenchError:
+            actual = None
+        if actual == result and self.result is result and self.ready():
+            return True
+        if self.result is result:
+            self.retire()
+            self.dxf.error.setText("本批绘制定稿已不能从当前工程复核，不能交接文件。")
+        return False
+
+    def _tab_changed(self, _index):
+        if self.tabs.currentWidget() is self.dxf:
+            if self.preview is not None or self.pending is not None:
+                self.retire()
+            if self.result is not None:
+                self.result_is_current()
+        else:
+            self.dxf.retire()
+        self.update_controls()
 
     def update_controls(self):
         if not self.owned():
             return
-        live = not self.busy and self.window._operation_context == self.window._context_stamp()
-        self.preview_button.setEnabled(live and bool(self.task.toPlainText().strip()) and self.result is None)
-        self.revoke_button.setEnabled(live and self.preview is not None)
-        self.confirm_button.setEnabled(live and self.preview is not None)
-        self.read_button.setEnabled(live and self.result is not None)
+        live = (not self.busy and not self.dxf.running
+                and self.window._operation_context == self.window._context_stamp())
+        draw = live and self.tabs.currentWidget() is self.draw_page
+        self.preview_button.setEnabled(draw and bool(self.task.toPlainText().strip()) and self.result is None)
+        self.revoke_button.setEnabled(draw and self.preview is not None)
+        self.confirm_button.setEnabled(draw and self.preview is not None)
+        self.read_button.setEnabled(draw and self.result is not None)
         if (self.preview is not None or self.result is not None) and live:
             self.timer.start()
         else:
             self.timer.stop()
+        self.dxf.sync(self.result)
+
+    _update = update_controls
 
     def retire(self):
         self.serial += 1
+        self.dxf.retire()
         for row in (self.preview, self.pending):
             if row is not None:
                 self.c._dismiss_chinese_drawing_preview(row)
@@ -129,6 +184,8 @@ class ChineseDrawingPanel(QWidget):
         if self.preview is not None and not self.c._chinese_drawing_preview_current(self.preview):
             self.retire()
             self.error.setText("绘制预览已过期、已使用或已被替换。请重新预览。")
+        if self.tabs.currentWidget() is self.dxf:
+            self.dxf.poll()
 
     def stage(self):
         if not self.ready() or not self.preview_button.isEnabled():
@@ -226,7 +283,7 @@ def open_chinese_drawing_task(window):
     if widgets is None:
         return
     dialog, layout, _ = widgets
-    dialog.resize(700, 530)
+    dialog.resize(740, 590)
     panel = ChineseDrawingPanel(window, dialog)
     layout.addWidget(panel, 1)
     box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)

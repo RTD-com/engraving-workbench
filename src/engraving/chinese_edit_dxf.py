@@ -506,6 +506,15 @@ class Workflow:
                     and monotonic() < draft.expires and draft.context.matches(commands.document)
                     and self._receipt_source_is_current(commands, draft))
 
+    def matches_displayed_preview(self, report):
+        """Check the public report shown by the UI against this exact ticket, including the private workspace binding."""
+        draft = self.draft
+        if not self._same_draft(draft, report.get("export_preview_id"), report.get("export_hash")):
+            return False
+        public = {k: v for k, v in report.items() if k not in ("export_preview_id", "export_hash")}
+        return canonical_digest(public | {"workspace_identity": draft.workspace.identities,
+                                          "workspace_path": str(draft.workspace.path)}) == draft.digest
+
     def receipt_is_current(self, commands, export_id, file_hash):
         # This is only receipt authority, not a claim about current on-disk bytes.
         entry = self.receipt

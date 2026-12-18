@@ -12,7 +12,7 @@
 
 桌面上，把原句填入空白文本框，点**预览待建图元**。先核对工程、版本、选区代数和毫米单位，再逐项核对图层、待建 ID、直线起终点或圆心半径及外框。图纸此时不变。只有另点**确认整批绘制**才在内存中一次写入；“实际图元”取自此时工程的独立读回。**复核当前图元**不会再创建；一次撤销或重做覆盖整批。
 
-取消、修改原句、离开或最小化窗口会作废这个窗口的未提交预览；工程、版本或选区改变后须重新打开命令。过期或被其他调用替换的预览不能确认。若已提交但当前无法读回，会告知不要重复提交。这个窗口不提供模型调用、写文件、刀路或设备操作。
+取消、修改原句、离开或最小化窗口会作废这个窗口的未提交预览；工程、版本或选区改变后须重新打开命令。过期或被其他调用替换的预览不能确认。若已提交但当前无法读回，会告知不要重复提交。绘制页不写文件。另一个页签只用单独授权交接二维设计图；没有模型、刀路或设备操作。
 
 - 整行最多 12 条，使用全角逗号和分号，最后可加句号。只能用上面的两种完整句式；分别给每个 X、Y、圆半径明确写毫米，不推断单位、图层或形状。坐标允许正负及最多 12 位小数，不接受科学计数法、混合编辑已有对象、设置角色、文件路径或附带命令。远坐标的真实轴差精度与 [S05/S29 批绘制限制](s05-drawing-batch.md) 继续生效。任何后句无效都不返回一部分图形。
 - 先调用 `preview_chinese_drawing_task(task, document_id, expected_revision)` 审阅原句、按序实际几何、图层、毫米外框及待建 ID。预览不改图。审阅后用同一次票据 `confirm_chinese_drawing_task(preview_id, plan_hash, document_id, expected_revision, expected_selection_epoch, confirmed=true)` 另行确认。整批一笔写入，可一次撤销、重做；`false` 取消匹配票据。原句和几何绑定，不能用普通批绘制或中文编辑接口消费这张票，也不能替换参数。
@@ -31,7 +31,9 @@
 
 ### 将这份绘制定稿另行交接成 R12 DXF
 
-决定交接时，先以当前 `read_chinese_drawing_result` 的实际定稿调用 `preview_chinese_drawing_dxf(result_id, result_hash, filename, entity_ids, format, document_id, expected_revision, expected_selection_epoch)`。必须明确按定稿顺序给本次实际创建的**全部**原生直线、圆 ID；不接子集、替身、选区或其它工程。格式明确填 `dxf-r12`，文件只可为当前工作区根尚不存在的普通 `.dxf` 名称。预检不写文件，报告已独立读取的模型空间类型、毫米几何、图层及计划 SHA-256。
+桌面上，确认绘制且看到“实际图元”后，点 **2. 另行交接整批 DXF**。列表按定稿原顺序给出本批全部对象，不能改成子集。输入工作区根下尚不存在的文件名，点 **预检新 DXF（不写文件）**，核对文件名、毫米几何、图层、对象顺序及拟写摘要。交接的是二维设计，不是雕刻刀路。点 **明确确认并新建 DXF** 才写入；实际版本、模型空间、回执 ID 和文件 SHA-256 来自独立读回。**独立复核已写 DXF** 会再次打开同一文件；文件被替换或读回失败，不作当前证据。改文件名（即便改回）、取消文件预检、换页、隐藏／关闭或修改工程都会作废旧确认；若文件已经写入但无法核实，不删除或自动重试。
+
+用 Commands／MCP 交接时，先以当前 `read_chinese_drawing_result` 的实际定稿调用 `preview_chinese_drawing_dxf(result_id, result_hash, filename, entity_ids, format, document_id, expected_revision, expected_selection_epoch)`。必须明确按定稿顺序给本次实际创建的**全部**原生直线、圆 ID；不接子集、替身、选区或其它工程。格式明确填 `dxf-r12`，文件只可为当前工作区根尚不存在的普通 `.dxf` 名称。预检不写文件，报告已独立读取的模型空间类型、毫米几何、图层及计划 SHA-256。
 
 审阅后才另行调用 `confirm_chinese_drawing_dxf(result_id, result_hash, filename, export_preview_id, export_hash, document_id, expected_revision, expected_selection_epoch, confirmed=true)`。绘制授权不允许写文件。合格时原子新建并独立读回，不覆盖同名文件；确认之前若工程、修订、选区或路径身份变化则拒绝。发布成功但之后无法证实读回时仍显示已写入、未验证，不提供有效交接 ID，不擅自删除文件或重试覆盖。
 
