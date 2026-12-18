@@ -43,6 +43,7 @@ from .rectangle_contour_plan import MAX_PROBE_POINTS as MAX_RECTANGLE_PLAN_PROBE
 from .rectangle_contour_plan import NAME_LIMIT as RECTANGLE_PLAN_NAME_LIMIT
 from .recipe_pair_probe import MAX_POINTS_PER_LANE as MAX_RECIPE_PAIR_PROBE_POINTS
 from .r12_source_index import MAX_ROWS as MAX_R12_SOURCE_ROWS
+from .r12_trace_plan import NAME_LIMIT as R12_TRACE_PLAN_NAME_LIMIT
 from .relief_playback import MAX_EXPLICIT_POINTS as MAX_RELIEF_EXPLICIT_POINTS
 from .relief_rough_ball_allowance import MAX_ACTIONS as MAX_RELIEF_ALLOWANCE_ACTIONS
 from .mixed_v_groove_width import MAX_V_ANGLE_DEG, MIN_EFFECTIVE_DIAMETER_MM, MIN_V_ANGLE_DEG
@@ -481,6 +482,13 @@ class CamPreviewInput(BaseModel):
     safety_z_mm: Annotated[StrictFloat, Field(gt=0)]
     stock_bounds_mm: Annotated[Position, Field(min_length=4, max_length=4)]
     work_origin_mm: TracePixelPoint = Field(default_factory=lambda: [0.0, 0.0])
+
+
+R12TraceOrdinals = Annotated[
+    list[Annotated[StrictInt, Field(ge=1, le=MAX_R12_SOURCE_ROWS)]],
+    Field(min_length=1, max_length=MAX_R12_ROLE_PROPOSALS),
+]
+R12TracePlanName = Annotated[StrictStr, Field(min_length=1, max_length=R12_TRACE_PLAN_NAME_LIMIT)]
 
 
 class R12TraceSpec(BaseModel):
@@ -3171,9 +3179,7 @@ def make_server(workspace: Path) -> MCPServer:
 
     @server.strict_tool
     def preview_r12_trace_toolpath(
-        source_id: ProjectRecipeDraftId, source_sha256: ProjectRecipeDigest,
-        ordinals: Annotated[list[Annotated[StrictInt, Field(ge=1, le=MAX_R12_SOURCE_ROWS)]],
-                            Field(min_length=1, max_length=MAX_R12_ROLE_PROPOSALS)],
+        source_id: ProjectRecipeDraftId, source_sha256: ProjectRecipeDigest, ordinals: R12TraceOrdinals,
         spec: R12TraceSpec, setup: dict[str, Any], intent: Literal["trace"],
         document_id: StrictStr, expected_revision: NonNegativeInt,
         offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
@@ -3183,6 +3189,42 @@ def make_server(workspace: Path) -> MCPServer:
         return call("preview_r12_trace_toolpath", source_id=source_id, source_sha256=source_sha256, ordinals=ordinals,
                     spec=spec.model_dump(), setup=setup, intent=intent, document_id=document_id,
                     expected_revision=expected_revision, offset=offset, limit=limit, model_hash=model_hash)
+
+    @server.strict_tool
+    def inspect_project_r12_trace_plan(document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """读取当前工程原序沿线声明和来源失效原因；不试算或修改。"""
+        return call("inspect_project_r12_trace_plan", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_project_r12_trace_plan(
+        name: R12TracePlanName, source_id: ProjectRecipeDraftId, source_sha256: ProjectRecipeDigest,
+        ordinals: R12TraceOrdinals, spec: R12TraceSpec, setup: dict[str, Any], intent: Literal["trace"],
+        model_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt, confirmed: StrictBool,
+    ) -> dict[str, Any]:
+        """审阅当前 S17 原序试算后另行明确确认，只存具名声明到工程内存，不覆盖。"""
+        return call("confirm_project_r12_trace_plan", name=name, source_id=source_id, source_sha256=source_sha256,
+                    ordinals=ordinals, spec=spec.model_dump(), setup=setup, intent=intent, model_hash=model_hash,
+                    document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
+
+    @server.strict_tool
+    def read_project_r12_trace_plan(
+        plan_id: ProjectRecipeDraftId, name: R12TracePlanName, record_hash: ProjectRecipeDigest,
+        document_id: StrictStr, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, review_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """重新核对同一 R12 原件及当前角色，从已存声明完整复算，只读分页。"""
+        return call("read_project_r12_trace_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    review_hash=review_hash)
+
+    @server.strict_tool
+    def remove_project_r12_trace_plan(
+        plan_id: ProjectRecipeDraftId, name: R12TracePlanName, record_hash: ProjectRecipeDigest,
+        document_id: StrictStr, expected_revision: NonNegativeInt, confirmed: StrictBool,
+    ) -> dict[str, Any]:
+        """明确移除匹配的工程内存声明，可撤销；不删除原图或文件。"""
+        return call("remove_project_r12_trace_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
 
     @server.strict_tool
     def preview_capsule_contour_toolpath(

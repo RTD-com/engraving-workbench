@@ -24,7 +24,7 @@ from .document import (
     RoughBallReliefOperation, TwoToolReliefOperation, WorkbenchError, validate_project_metadata,
 )
 from . import capsule_contour_plan, convex_line_contour_plan, engraving_recipe_pair_preset, mixed_recipe_pair_plan, rectangle_contour_plan, split_convex_recipe_pair_plan
-from . import r12_source_index
+from . import r12_source_index, r12_trace_plan
 from .height_grid import read_grid_rows
 from .machining_setup import check_shared_identities, normalize as normalize_machining_setup
 from .dxf_blocks import (
@@ -649,16 +649,25 @@ def read_project(path: Path) -> Drawing:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
-        index = None
-        # v22 adds one orthogonal audit table to a strictly validated existing design schema.
-        # Neither infer the format of a prior recipe nor allow a v1-v3 permissive nested schema.
-        if type(version) is int and version == 22:
+        index = trace = None
+        # Both envelopes retain the old strict design format; only v23 adds a declaration.
+        if type(version) is int and version in (22, 23):
+            envelope = version
             version = data["schema_version"] = data.pop("design_schema_version")
             if type(version) is not int or not 4 <= version <= 21 or nonrepresentable:
-                raise ValueError("v22 原序索引的设计版本或数值无效。")
+                raise ValueError(f"v{envelope} 原序索引的设计版本或数值无效。")
             index = r12_source_index.read_index(data.pop("r12_source_index"))
+            if envelope == 23:
+                record = data.pop("r12_trace_plan")
+                try:
+                    trace = r12_trace_plan.read(record)
+                except WorkbenchError as error:
+                    raise ValueError(str(error)) from error
+                r12_trace_plan.check_recorded_index(record, index)
         elif "design_schema_version" in data or "r12_source_index" in data:
-            raise ValueError("原 R12 来源索引须使用工程格式 v22。")
+            raise ValueError("原 R12 来源索引须使用工程格式 v22 或 v23。")
+        if "r12_trace_plan" in data:
+            raise ValueError("具名原序沿线声明须使用工程格式 v23。")
         if type(version) is not int or not 1 <= version <= 21 or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
         if version < 3 and "cam_operations" in data:
@@ -878,7 +887,7 @@ def read_project(path: Path) -> Drawing:
         drawing = Drawing(tuple(layers), tuple(entities), tuple(operations), groups, sources, grids, tuple(roles),
                           recipe_pair_draft=draft, recipe_pair_plan=plan, capsule_contour_plan=capsule,
                           convex_line_contour_plan=convex, split_convex_recipe_pair_plan=split_pair,
-                          rectangle_contour_plan=rectangle, r12_source_index=index)
+                          rectangle_contour_plan=rectangle, r12_source_index=index, r12_trace_plan=trace)
         validate_project_metadata(drawing)
         return drawing
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError, RecursionError) as error:
@@ -1051,6 +1060,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
                       split_convex_recipe_pair_plan.entry(drawing.split_convex_recipe_pair_plan))
         rectangle = (None if drawing.rectangle_contour_plan is None else
                      rectangle_contour_plan.entry(drawing.rectangle_contour_plan))
+        trace = None if drawing.r12_trace_plan is None else r12_trace_plan.entry(drawing.r12_trace_plan)
+        if trace is not None:
+            r12_trace_plan.check_recorded_index(trace, drawing.r12_source_index)
     except (WorkbenchError, TypeError, ValueError, OverflowError, RecursionError) as error:
         raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
     has_beziers = any(isinstance(item.geometry, BezierPath) for item in drawing.entities)
@@ -1153,6 +1165,8 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
 
     if drawing.r12_source_index is not None:
         data.update(schema_version=22, design_schema_version=version, r12_source_index=drawing.r12_source_index.wire())
+        if trace is not None:
+            data.update(schema_version=23, r12_trace_plan=trace)
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)

@@ -300,6 +300,7 @@ def stale_project_plans(commands) -> dict[str, dict]:
         (drawing.split_convex_recipe_pair_plan, "split_convex_recipe_pair",
          commands.inspect_project_split_convex_recipe_pair_plan),
         (drawing.rectangle_contour_plan, "rectangle_contour", commands.inspect_project_rectangle_contour_plan),
+        (drawing.r12_trace_plan, "r12_trace", commands.inspect_project_r12_trace_plan),
     )
     stale = {}
     for plan, kind, inspect in inspections:

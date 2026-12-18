@@ -24,7 +24,7 @@ from .geometry import (
     validate_extents,
 )
 from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, rectangle_contour_toolpath, regions, relief_finishing, relief_job, relief_keepout, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
-from . import r12_source_index
+from . import r12_source_index, r12_trace_plan
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -49,7 +49,7 @@ if TYPE_CHECKING:
 ENTITY_PAGE_LIMIT = 100
 GROUP_MEMBER_LIMIT = 10_000
 MAX_SAVED_CAM_OPERATIONS = 100
-MAX_R12_ROLE_PROPOSALS = 12
+MAX_R12_ROLE_PROPOSALS = r12_source_index.MAX_ROLE_REVIEW_ROWS
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
 DUAL_FILE_TOOLS = {
     "compare_jdp_dxf_primitive", "compare_jdp_dxf_arc", "compare_jdp_dxf_rounded_rectangle",
@@ -166,6 +166,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_project_rectangle_contour_plan", "confirm_project_rectangle_contour_plan",
     "read_project_rectangle_contour_plan", "inspect_project_rectangle_contour_plan_points",
     "remove_project_rectangle_contour_plan",
+    "inspect_project_r12_trace_plan", "confirm_project_r12_trace_plan",
+    "read_project_r12_trace_plan", "remove_project_r12_trace_plan",
     "inspect_project_capsule_contour_plan", "confirm_project_capsule_contour_plan",
     "read_project_capsule_contour_plan", "remove_project_capsule_contour_plan",
     "inspect_project_capsule_contour_plan_points",
@@ -4688,14 +4690,21 @@ class Commands:
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         self._guard_design_toolpath_page(offset, limit, model_hash)
+        operation, report = self._r12_trace_toolpath_snapshot(
+            source_id, source_sha256, ordinals, spec, setup, intent, document_id, expected_revision,
+        )
+        page = self._page_design_toolpath(operation, report, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "原序沿线分页期间工程已变化，不返回旧动作。")
+        return page
+
+    def _r12_trace_toolpath_snapshot(self, source_id, source_sha256, ordinals, spec, setup, intent,
+                                    document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
         if type(ordinals) is not list or not 1 <= len(ordinals) <= MAX_R12_ROLE_PROPOSALS:
             raise WorkbenchError("INVALID_ARGUMENT", f"请按试算顺序明确列出 1–{MAX_R12_ROLE_PROPOSALS} 个不同的原序号。")
-        fields = {"mode", "compensation", "work_origin_mm", "stock_bounds_mm",
-                  "tool_diameter_mm", "depth_mm", "max_stepdown_mm", "safety_z_mm"}
-        if type(spec) is not dict or spec.keys() != fields:
-            raise WorkbenchError("INVALID_ARGUMENT", "请明确填写沿线参数、工件原点和边界，不使用默认值或其他加工模式参数。")
-        if intent != "trace" or spec["mode"] != "on_line" or spec["compensation"] != "none":
-            raise WorkbenchError("INVALID_CONTOUR_INTENT", "按 R12 原序只接受 trace、on_line 与明确不补偿。")
+        toolpath_preview.validate_r12_trace_spec(spec, intent)
 
         ordinals = ordinals.copy()
         review = self.review_r12_contour_roles(
@@ -4713,9 +4722,8 @@ class Commands:
             raise WorkbenchError("PREVIEW_MISMATCH", "本次沿线请求与已核对的原序、来源或版本不一致。")
         blocked = []
         for row in rows:
-            reasons = [reason for reason in row["blockers"] if reason != "ROLE_CONFLICT"]
-            if row["current_id"] is not None and row["current_role"] != "on_line":
-                reasons.append(f"ROLE_NOT_ON_LINE ({row['current_role'] or 'unassigned'})")
+            reasons = [f"ROLE_NOT_ON_LINE ({row['current_role'] or 'unassigned'})"
+                       if code == "ROLE_NOT_ON_LINE" else code for code in toolpath_preview.r12_trace_blockers(row)]
             if reasons:
                 blocked.append(f"#{row['ordinal']} {', '.join(reasons)}")
         if blocked or not review["all_reviewable"]:
@@ -4742,12 +4750,7 @@ class Commands:
                     "members": members}
         operation, report = self._design_toolpath_model(
             doc, ids, spec, setup, intent, binding={"scope": "offline_r12_trace_toolpath_v1", "r12_source": evidence})
-        page = self._page_design_toolpath(
-            operation, report | {"scope": "offline_r12_trace_toolpath", "r12_source": evidence},
-            offset, limit, model_hash)
-        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
-            raise WorkbenchError("STALE_DOCUMENT", "原序沿线分页期间工程已变化，不返回旧动作。")
-        return page
+        return operation, report | {"scope": "offline_r12_trace_toolpath", "r12_source": evidence}
 
     def preview_capsule_contour_toolpath(
             self, edges: list[dict], spec: dict, setup: dict, intent: str, document_id: str, expected_revision: int,
@@ -5474,6 +5477,26 @@ class Commands:
                                                confirmed, view_current=None):
         return rectangle_contour_plan.remove(self, plan_id, name, record_hash, document_id, expected_revision,
                                              confirmed, view_current=view_current)
+
+    def inspect_project_r12_trace_plan(self, document_id: str, expected_revision: int) -> dict:
+        return r12_trace_plan.inspect(self, document_id, expected_revision)
+
+    def confirm_project_r12_trace_plan(
+            self, name: str, source_id: str, source_sha256: str, ordinals: list[int], spec: dict, setup: dict,
+            intent: str, model_hash: str, document_id: str, expected_revision: int, *, confirmed: bool) -> dict:
+        return r12_trace_plan.confirm(self, name, source_id, source_sha256, ordinals, spec, setup, intent,
+                                      model_hash, document_id, expected_revision, confirmed)
+
+    def read_project_r12_trace_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, review_hash: str | None = None) -> dict:
+        return r12_trace_plan.recalculate(self, plan_id, name, record_hash, document_id, expected_revision,
+                                          offset, limit, review_hash)
+
+    def remove_project_r12_trace_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            confirmed: bool) -> dict:
+        return r12_trace_plan.remove(self, plan_id, name, record_hash, document_id, expected_revision, confirmed)
 
     @staticmethod
     def _guard_design_toolpath_page(offset, limit, model_hash):

@@ -11,6 +11,23 @@ from .geometry import Point, geometry_from_dict
 from .toolpath_model import MAX_OPERATIONS, MAX_STEPS, SCOPE, VERSION, parse_toolpath
 
 
+def validate_r12_trace_spec(spec, intent):
+    fields = {"mode", "compensation", "work_origin_mm", "stock_bounds_mm",
+              "tool_diameter_mm", "depth_mm", "max_stepdown_mm", "safety_z_mm"}
+    if type(spec) is not dict or spec.keys() != fields:
+        raise WorkbenchError("INVALID_ARGUMENT", "请明确填写沿线参数、工件原点和边界，不使用默认值或其他加工模式参数。")
+    if intent != "trace" or spec["mode"] != "on_line" or spec["compensation"] != "none":
+        raise WorkbenchError("INVALID_CONTOUR_INTENT", "按 R12 原序只接受 trace、on_line 与明确不补偿。")
+
+
+def r12_trace_blockers(row):
+    """S11 can review unassigned roles; S17 tracing requires an existing on_line role."""
+    reasons = [reason for reason in row["blockers"] if reason != "ROLE_CONFLICT"]
+    if row["current_id"] is not None and row["current_role"] != "on_line":
+        reasons.append("ROLE_NOT_ON_LINE")
+    return reasons
+
+
 def normalize_design_setup(spec, setup, intent, *, source_kind="computed_offline_preview"):
     """Normalize the explicit S13 declaration and check S17 contour intent/depth."""
     parameters = cam.parameters(spec)
