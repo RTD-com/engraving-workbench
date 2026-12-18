@@ -1,6 +1,6 @@
 # S21 · 四条原生 LINE 的轴向矩形具名离线声明
 
-工程可以在审阅实际 S17 轮廓后明确留下一项具名配置。此入口只接轴向矩形的四条原生 LINE，与已有斜边凸闭环、长圆、双道预设和浮雕工序分开。只提供 Commands／登记 MCP，不接桌面新增入口、现有活动 CAM 工序或设备。
+工程可以在审阅实际 S17 轮廓后明确留下一项具名配置。此入口只接轴向矩形的四条原生 LINE，与已有斜边凸闭环、长圆、双道预设和浮雕工序分开。新建、移除声明只提供 Commands／登记 MCP；桌面可只读复核已存声明的明确样点。不接现有活动 CAM 工序或设备。
 
 1. 先按明确的闭环原件顺序与方向调用 [`preview_rectangle_contour_toolpath`](s17-design-toolpath.md#四条原生直线的轴向矩形轮廓)。检查内外补偿、原线、毫米工件系、毛坯、平底刀、层深和用途。若来自中文绘制定稿，可先通过[定稿矩形审阅](s30-chinese-edit-task.md#从同一定稿单独审阅一个已有-s17-矩形轮廓)确认原线范围和排除的圆孔。
 2. 审阅后另行调用 `confirm_project_rectangle_contour_plan(name, edges, spec, setup, intent, model_hash, document_id, expected_revision, confirmed=true)`。须用实际 S17 模型摘要；若通过中文定稿工具计算，则用其 `s17_model_hash`，不能传其外层分页摘要。确认以同一现行 S17 整体模型重核，不接受预检或一段路径替代。已有声明不覆盖；同名同设置且新鲜完整模型相同可核验，不多写撤销项。确认只改工程内存，可撤销；普通保存才写盘。

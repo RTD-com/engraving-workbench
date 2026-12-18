@@ -89,8 +89,14 @@ Commands／登记 MCP 的 `inspect_project_split_convex_recipe_pair_plan_points`
 
 ## 已核 v21 四线矩形的明确样点
 
+桌面打开 **加工 → 已存四线矩形：样点复核…**，从当前工程选定已存的具名方案。对照面板上工件原点在图纸中的位置、料顶 Z=0 及虚拟安全面，逐行填入工件毫米坐标 `X,Y`（1–16 个不同点），点「复算声明并复核已填样点」。在下拉框选择原料顶或某层结束，再选表格行，可查看首触／末降的零基动作号、原边 ID 和方向。外角真弧列出相邻两条边。未到达只表示该帧该点缺少名义切段证据。
+
+没有计划或原边已失效时不计算，不从当前选区建计划。改坐标后旧帧立即清空；切换方案、隐藏／最小化或重开后不保留输入和结果。工程／选区变化后要重开命令，不能把旧帧套用到新坐标系。只读页不保存或改变工序；声明的写入仍通过 S21。
+
+**内部命令与复核边界**
+
 1. 经 [v21 工程声明](s21-project-rectangle-contour-plan.md)的 `read_project_rectangle_contour_plan` 复算当前四原线轮廓，取它的 `review_hash`，不是原 S17 预览或中文定稿摘要。另存重开、工程修改及撤销／重做后应读取当前版本，旧摘要不通用。
-2. 经 Commands／登记 MCP 调 `inspect_project_rectangle_contour_plan_points`，传确切 `plan_id`、`name`、`record_hash`、`review_hash`、`document_id`、`expected_revision` 和 `points_work_xy_mm`。每次明确给 1–16 个不同的、可准确表示且在声明毛坯内的工件毫米 XY。不会从原图、选区、旁边的圆或上次请求自动取点。这一入口无专用桌面页。
+2. 经 Commands／登记 MCP 调 `inspect_project_rectangle_contour_plan_points`，传确切 `plan_id`、`name`、`record_hash`、`review_hash`、`document_id`、`expected_revision` 和 `points_work_xy_mm`。每次明确给 1–16 个不同的、可准确表示且在声明毛坯内的工件毫米 XY。不会从原图、选区、旁边的圆或上次请求自动取点。桌面读回使用同一命令。
 3. 从同一原边重算当次全部 S17/S14 动作，按原 S22 判定校验完整平底刀盘在毛坯内。即使 S17 刀心在界，一段刀盘超出、原边失效、错记录／摘要、非法点或超预算也不返回部分帧。输出初始料顶和每层名义深度，区分未到达、首触与末次降低；料顶以下精确接触刀缘仍可见该点名义降低。进退与虚拟安全动作不计入；未选圆不形成孔或保留区工艺，不提供这些对象的切削动作。
 4. 样点动作号可回查同一次 `read_project_rectangle_contour_plan` 的分页。直边绑定一条原线，外补偿真实四分之一有向弧绑定相邻两原线；内补偿仍是原 S17 直线交角。不把真弧转弦。样点自身有绑定结果的 `probe_hash`。不改图、选区、归档或设备，也不证明点间连续覆盖、实际余料、仿真结果或实机精度。
 

@@ -2,18 +2,18 @@
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QHeaderView, QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem,
+    QComboBox, QPlainTextEdit, QPushButton,
     QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
 from . import cam, capsule_contour_probe
 from .document import WorkbenchError
+from .nominal_point_table import fill_point_table, point_table
 from .rectangular_island_probe_panel import _points
 from .relief_finishing_panel import _text
 
 _PREFIX = "capsuleContourSavedProbe"
-_NOMINAL_STATES = {"unreached": "未获名义触达证据", "contact_only": "仅接触", "lowered": "名义高度降低"}
 
 
 class CapsuleContourProbePanel(QWidget):
@@ -44,16 +44,7 @@ class CapsuleContourProbePanel(QWidget):
         self.frame = QComboBox(objectName=_PREFIX + "Frame")
         self.frame.setAccessibleName("明确选择原料顶或某层结束后的样点帧")
         layout.addWidget(self.frame)
-        self.table = QTableWidget(0, 7, objectName=_PREFIX + "Table")
-        self.table.setAccessibleName("名义样点状态、工件坐标和对应原切段索引")
-        self.table.setHorizontalHeaderLabels(("样点", "X (mm)", "Y (mm)", "名义状态", "Z (mm)",
-                                              "首触动作", "末降动作"))
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.verticalHeader().hide()
+        self.table = point_table(_PREFIX + "Table")
         layout.addWidget(self.table, 1)
         self.detail = _text(_PREFIX + "Detail")
         self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -169,17 +160,7 @@ class CapsuleContourProbePanel(QWidget):
             return
         self.status.setText(f"{self.frame.currentText()} · {frame['lowered_count']} 点名义降低，"
                             f"{frame['unreached_count']} 点未获名义触达证据。选择一行可定位实际切段。")
-        with QSignalBlocker(self.table):
-            self.table.setRowCount(len(frame["samples"]))
-            for row, sample in enumerate(frame["samples"]):
-                values = (row + 1, *sample["xy_mm"], _NOMINAL_STATES[sample["status"]], sample["z_mm"],
-                          sample["first_contact_action_index"], sample["last_lowering_action_index"])
-                for col, value in enumerate(values):
-                    item = QTableWidgetItem("—" if value is None else str(value))
-                    if col == 0:
-                        item.setData(Qt.ItemDataRole.UserRole, sample)
-                    self.table.setItem(row, col, item)
-            self.table.setCurrentCell(-1, -1)
+        fill_point_table(self.table, frame["samples"])
 
     def locate(self, row, *_):
         self.detail.clear()
