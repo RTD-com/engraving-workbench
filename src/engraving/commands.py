@@ -24,7 +24,7 @@ from .geometry import (
     validate_extents,
 )
 from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, rectangle_contour_toolpath, regions, relief_finishing, relief_job, relief_keepout, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
-from . import r12_source_index, r12_trace_plan
+from . import r12_source_index, r12_trace_plan, r12_trace_probe
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -167,7 +167,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "read_project_rectangle_contour_plan", "inspect_project_rectangle_contour_plan_points",
     "remove_project_rectangle_contour_plan",
     "inspect_project_r12_trace_plan", "confirm_project_r12_trace_plan",
-    "read_project_r12_trace_plan", "remove_project_r12_trace_plan",
+    "read_project_r12_trace_plan", "inspect_project_r12_trace_plan_points", "remove_project_r12_trace_plan",
     "inspect_project_capsule_contour_plan", "confirm_project_capsule_contour_plan",
     "read_project_capsule_contour_plan", "remove_project_capsule_contour_plan",
     "inspect_project_capsule_contour_plan_points",
@@ -5498,6 +5498,13 @@ class Commands:
             offset: int = 0, limit: int = 50, review_hash: str | None = None) -> dict:
         return r12_trace_plan.recalculate(self, plan_id, name, record_hash, document_id, expected_revision,
                                           offset, limit, review_hash)
+
+    def inspect_project_r12_trace_plan_points(
+            self, plan_id: str, name: str, record_hash: str, review_hash: str, points_work_xy_mm: list[list[float]],
+            document_id: str, expected_revision: int) -> dict:
+        """Sample genuine cuts of the exact freshly recomputed, named original R12 trace."""
+        return r12_trace_probe.inspect(self, plan_id, name, record_hash, review_hash, points_work_xy_mm,
+                                       document_id, expected_revision)
 
     def remove_project_r12_trace_plan(
             self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,

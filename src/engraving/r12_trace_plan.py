@@ -200,10 +200,9 @@ def confirm(commands, name, source_id, source_sha256, ordinals, spec, setup, int
     return response
 
 
-def recalculate(commands, plan_id, name, record_hash, document_id, expected_revision, offset, limit, review_hash):
-    doc = commands._write_guard(document_id, expected_revision)
-    drawing = doc.drawing
-    commands._guard_design_toolpath_page(offset, limit, review_hash)
+def _recalculated_snapshot(commands, doc, drawing, plan_id, name, record_hash, expected_revision, review_hash):
+    """Shared complete S21 recomputation; neither action pagination nor point-only sampling changes this digest."""
+    document_id = doc.id
     record = _exact_plan(drawing, plan_id, name, record_hash)
     if issues := _source_issues(commands, doc, drawing, expected_revision, record):
         issue = issues[0]
@@ -219,6 +218,15 @@ def recalculate(commands, plan_id, name, record_hash, document_id, expected_revi
     digest = cam.canonical_digest(identity)
     if review_hash is not None and review_hash != digest:
         raise WorkbenchError("PREVIEW_MISMATCH", "声明、工程版本或复算结果已变，请重读首屏。")
+    return operation, report, record, identity, digest
+
+
+def recalculate(commands, plan_id, name, record_hash, document_id, expected_revision, offset, limit, review_hash):
+    doc = commands._write_guard(document_id, expected_revision)
+    drawing = doc.drawing
+    commands._guard_design_toolpath_page(offset, limit, review_hash)
+    operation, report, _, identity, digest = _recalculated_snapshot(
+        commands, doc, drawing, plan_id, name, record_hash, expected_revision, review_hash)
     result = commands._page_design_toolpath(operation, report, offset, limit, model_hash=None)
     _current(commands, doc, drawing, expected_revision)
     return {key: value for key, value in result.items() if key != "model_hash"} | identity | {

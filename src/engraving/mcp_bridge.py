@@ -44,6 +44,7 @@ from .rectangle_contour_plan import NAME_LIMIT as RECTANGLE_PLAN_NAME_LIMIT
 from .recipe_pair_probe import MAX_POINTS_PER_LANE as MAX_RECIPE_PAIR_PROBE_POINTS
 from .r12_source_index import MAX_ROWS as MAX_R12_SOURCE_ROWS
 from .r12_trace_plan import NAME_LIMIT as R12_TRACE_PLAN_NAME_LIMIT
+from .r12_trace_probe import MAX_POINTS as MAX_R12_TRACE_PROBE_POINTS
 from .relief_playback import MAX_EXPLICIT_POINTS as MAX_RELIEF_EXPLICIT_POINTS
 from .relief_rough_ball_allowance import MAX_ACTIONS as MAX_RELIEF_ALLOWANCE_ACTIONS
 from .mixed_v_groove_width import MAX_V_ANGLE_DEG, MIN_EFFECTIVE_DIAMETER_MM, MIN_V_ANGLE_DEG
@@ -3216,6 +3217,18 @@ def make_server(workspace: Path) -> MCPServer:
         return call("read_project_r12_trace_plan", plan_id=plan_id, name=name, record_hash=record_hash,
                     document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
                     review_hash=review_hash)
+
+    @server.strict_tool
+    def inspect_project_r12_trace_plan_points(
+        plan_id: ProjectRecipeDraftId, name: R12TracePlanName, record_hash: ProjectRecipeDigest,
+        review_hash: ProjectRecipeDigest,
+        points_work_xy_mm: Annotated[list[ExactWorkXY], Field(min_length=1, max_length=MAX_R12_TRACE_PROBE_POINTS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按当前已核具名 R12 原序沿线声明复核明确工件 XY 样点，只计切段、不改工程或输出。"""
+        return call("inspect_project_r12_trace_plan_points", plan_id=plan_id, name=name, record_hash=record_hash,
+                    review_hash=review_hash, points_work_xy_mm=points_work_xy_mm,
+                    document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
     def remove_project_r12_trace_plan(
