@@ -242,18 +242,28 @@ def _dxf_input(path: Path, *, errors: str = "surrogateescape", snapshot: bytes |
         raise WorkbenchError("INVALID_FILE", f"无法读取 DXF 文件 {path.name}。") from error
 
 
-def dxf_source_sha256(path: Path) -> str:
+def dxf_source_sha256(path: Path, *, max_bytes: int | None = None) -> str:
     """Fingerprint the source without rewriting it or loading a second copy in memory."""
     try:
         _input_file(path, ".dxf")
         with path.open("rb") as stream:
-            return file_digest(stream, "sha256").hexdigest()
+            if max_bytes is None:
+                return file_digest(stream, "sha256").hexdigest()
+            digest = sha256()
+            while chunk := stream.read(min(256 * 1024, max_bytes + 1)):
+                max_bytes -= len(chunk)
+                if max_bytes < 0:
+                    break
+                digest.update(chunk)
+            else:
+                return digest.hexdigest()
     except (OSError, WorkbenchError) as error:
         raise WorkbenchError("DXF_SOURCE_CHANGED", "无法核对 DXF 源文件，请重新预检。") from error
+    raise WorkbenchError("DXF_SOURCE_CHANGED", "DXF 源文件超过预检字节上限，请重新预检。")
 
 
-def require_dxf_source(path: Path, expected_sha256: str) -> None:
-    if dxf_source_sha256(path) != expected_sha256:
+def require_dxf_source(path: Path, expected_sha256: str, *, max_bytes: int | None = None) -> None:
+    if dxf_source_sha256(path, max_bytes=max_bytes) != expected_sha256:
         raise WorkbenchError("DXF_SOURCE_CHANGED", "DXF 源文件已变化，请重新预检。")
 
 

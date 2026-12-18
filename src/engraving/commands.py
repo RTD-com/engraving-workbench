@@ -24,6 +24,7 @@ from .geometry import (
     validate_extents,
 )
 from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, rectangle_contour_toolpath, regions, relief_finishing, relief_job, relief_keepout, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import r12_source_index
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -378,8 +379,9 @@ class Commands:
         if type(preserve_layer_state) is not bool:
             raise WorkbenchError("INVALID_ARGUMENT", "保留图层状态需要布尔值。")
         source = Path(path).resolve()
+        digest_options = {"max_bytes": r12_source_index.MAX_BYTES} if track_r12_source_ordinals else {}
         if _previewed_source_sha256 is not None:
-            storage.require_dxf_source(source, _previewed_source_sha256)
+            storage.require_dxf_source(source, _previewed_source_sha256, **digest_options)
         drawing = storage.read_dxf(source, source_unit, preserve_layer_state=preserve_layer_state,
                                    spline_tolerance_mm=spline_tolerance_mm, ellipse_tolerance_mm=ellipse_tolerance_mm,
                                    ellipse_arc_tolerance_mm=ellipse_arc_tolerance_mm,
@@ -390,15 +392,13 @@ class Commands:
         if _previewed_source_sha256 is not None:
             if track_r12_source_ordinals and drawing.r12_source_index.source_sha256 != _previewed_source_sha256:
                 raise WorkbenchError("DXF_SOURCE_CHANGED", "原序索引绑定的字节与预检不符。")
-            storage.require_dxf_source(source, _previewed_source_sha256)
+            storage.require_dxf_source(source, _previewed_source_sha256, **digest_options)
         self.document = Document(drawing, source_path=source)
         self._changed()
         return self.get_document()
 
     def inspect_r12_source_index(self, document_id: str, expected_revision: int, *, source_id=None,
                                  source_sha256=None, ordinals=None) -> dict:
-        from . import r12_source_index
-
         doc = self._write_guard(document_id, expected_revision)
         return {"document_id": doc.id, "revision": doc.revision,
                 **r12_source_index.inspect(doc.drawing, source_id, source_sha256, ordinals)}
