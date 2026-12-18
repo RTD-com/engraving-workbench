@@ -163,11 +163,24 @@ class Workflow:
         self._scope = scope
         self._preview = None
         self._receipt = None
+        self._checking = None
         self._generation = 0
 
     def discard_preview(self):
         self._generation += 1
         self._preview = None
+
+    def preview_current(self, doc, key, digest):
+        p = self._preview
+        return (p is not None and (p.id, p.digest) == (key, digest)
+                and p.context.current(doc) and monotonic() < p.expires_at)
+
+    def dismiss(self, key, digest):
+        # A form may be hidden while a confirmation is still rechecking. Revoke
+        # only its own ticket, never a newer caller's. Already committed edits stand.
+        p = self._preview if self._preview is not None else self._checking
+        if p is not None and (p.id, p.digest) == (key, digest):
+            self.discard_preview()
 
     def invalidate(self, doc):
         if self._preview is not None and (not self._preview.context.current(doc)
@@ -214,17 +227,22 @@ class Workflow:
                     "applied": False, "readback_status": "cancelled"}
         self._generation += 1
         generation = self._generation
-        # Recheck the frozen geometry and current layer eligibility. No submitted
-        # replacement geometry, paths or other action can ride on this approval.
-        for entity in preview.entities:
-            _validate_geometry(entity.geometry)
-            commands._target_layer(doc, entity.layer)
-        body = _plan_body(self._scope, preview.context, preview.entities, preview.source_task)
-        if canonical_digest(body | {"preview_id": preview.id}) != preview.digest:
-            raise WorkbenchError("PREVIEW_MISMATCH", "重核无法证明这是已审阅的同一批几何。")
-        if monotonic() >= preview.expires_at:
-            raise WorkbenchError("DRAWING_BATCH_PREVIEW_UNAVAILABLE", "绘制预览在确认期间过期。")
-        self._require(commands, preview.context, generation)
+        self._checking = preview
+        try:
+            # Recheck the frozen geometry and current layer eligibility. No submitted
+            # replacement geometry, paths or other action can ride on this approval.
+            for entity in preview.entities:
+                _validate_geometry(entity.geometry)
+                commands._target_layer(doc, entity.layer)
+            body = _plan_body(self._scope, preview.context, preview.entities, preview.source_task)
+            if canonical_digest(body | {"preview_id": preview.id}) != preview.digest:
+                raise WorkbenchError("PREVIEW_MISMATCH", "重核无法证明这是已审阅的同一批几何。")
+            if monotonic() >= preview.expires_at:
+                raise WorkbenchError("DRAWING_BATCH_PREVIEW_UNAVAILABLE", "绘制预览在确认期间过期。")
+            self._require(commands, preview.context, generation)
+        finally:
+            if self._checking is preview:
+                self._checking = None
         original = preview.context.drawing
         doc.edit(replace(original, entities=original.entities + preview.entities))
         committed = _Context.capture(doc)

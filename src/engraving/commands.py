@@ -2498,6 +2498,12 @@ class Commands:
         """Translate only the admitted explicit blank-drawing phrases into a native batch preview."""
         return self._chinese_drawing_tasks.preview(self, task, document_id, expected_revision)
 
+    def _chinese_drawing_preview_current(self, snapshot):
+        return self._chinese_drawing_tasks.preview_current(self.document, snapshot)
+
+    def _dismiss_chinese_drawing_preview(self, snapshot):
+        self._chinese_drawing_tasks.dismiss(snapshot)
+
     def confirm_chinese_drawing_task(self, preview_id: str, plan_hash: str, document_id: str, expected_revision: int,
                                      expected_selection_epoch: int, confirmed: bool) -> dict:
         """Apply only the approved current Chinese drawing batch, once and in memory."""

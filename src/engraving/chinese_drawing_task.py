@@ -89,6 +89,12 @@ class Workflow:
     def invalidate(self, document):
         self._batch.invalidate(document)
 
+    def preview_current(self, document, snapshot):
+        return self._batch.preview_current(document, snapshot["preview_id"], snapshot["plan_hash"])
+
+    def dismiss(self, snapshot):
+        self._batch.dismiss(snapshot["preview_id"], snapshot["plan_hash"])
+
     def preview(self, commands, task, document_id, expected_revision):
         doc = commands._write_guard(document_id, expected_revision)
         drawing = doc.drawing

@@ -34,6 +34,7 @@ from .capsule_contour_panel import (
 )
 from .capsule_preview_panel import LAYER_MENU_TITLE, MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
 from .commands import Commands
+from .chinese_drawing_panel import MENU_TITLE as CHINESE_DRAWING_TITLE, open_chinese_drawing_task
 from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_edit_task
 from .document import WorkbenchError
 from .eng_comparison_panel import (
@@ -408,6 +409,7 @@ class WorkbenchWindow(QMainWindow):
             for title, callback in (("直线", self.add_line), ("圆", self.add_circle), ("矩形", self.add_rectangle),
                                     ("圆角矩形", self.add_rounded_rectangle))
         ]
+        drawing.append(self._action(draw_menu, CHINESE_DRAWING_TITLE, lambda: open_chinese_drawing_task(self)))
         drawing.extend(self.editor.setup_menus(edit_menu, self.transform_menu, draw_menu, view_menu))
         fit = self._action(view_menu, "适合窗口", self.canvas.fit_all, "F", switch=False)
         zoom_in = self._action(view_menu, "放大", lambda: self.canvas.zoom(1.2), switch=False)
