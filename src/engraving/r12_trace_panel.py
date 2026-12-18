@@ -4,12 +4,13 @@ from copy import deepcopy
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QFormLayout, QFrame, QLineEdit, QPlainTextEdit, QScrollArea, QSplitter, QVBoxLayout, QWidget,
+    QComboBox, QFormLayout, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSplitter,
+    QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
-from . import r12_source_index, toolpath_model
-from .capsule_contour_panel import _Setup
+from . import r12_source_index, r12_trace_plan, toolpath_model
+from .capsule_contour_panel import _PlanChange, _Setup, _shown
 from .commands import MAX_R12_ROLE_PROPOSALS
 from .document import WorkbenchError
 from .machining_setup_panel import SOURCE_LABELS
@@ -105,8 +106,72 @@ def _review_page(page, args, guard, offset, prior):
         raise WorkbenchError("PREVIEW_MISMATCH", "动作页与当前原序、工件设置或分页摘要不一致，不显示旧页。") from error
 
 
+def _nonexecuting(reply):
+    return all(reply.get(key) is False for key in
+               ("active_cam_operation", "supports_export", "machine_ready", "writes_files"))
+
+
+def _checked_metadata(reply, commands, guard):
+    """Bind the display to the actual stored declaration, not just its caption."""
+    doc = commands.document
+    try:
+        record, issues = reply["plan"], reply["source_issues"]
+        stored = doc.drawing.r12_trace_plan
+        state = "empty" if stored is None else "stale" if issues else "ready_to_recalculate"
+        if (commands.guard() != guard
+                or (reply["document_id"], reply["revision"], reply["scope"], reply["schema_version"]) !=
+                (guard["document_id"], guard["expected_revision"], r12_trace_plan.SCOPE, r12_trace_plan.VERSION)
+                or not _nonexecuting(reply) or reply["toolpath_generated"] is not False or reply["status"] != state
+                or type(issues) is not list):
+            raise ValueError("声明状态或工程版本不一致。")
+        if stored is None:
+            if record is not None or issues:
+                raise ValueError("当前工程没有该声明。")
+        elif r12_trace_plan.read(record) != stored:
+            raise ValueError("声明身份与当前工程不符。")
+    except (WorkbenchError, KeyError, TypeError, ValueError) as error:
+        raise WorkbenchError("PREVIEW_MISMATCH", "声明或状态不属于当前工程，不显示或确认。") from error
+    return record
+
+
+def _checked_write(context, result, before, same_lifetime, notice, expected):
+    """Independent readback after the exact intended in-memory revision change."""
+    changed = result.get("changed") if isinstance(result, dict) else None
+    if type(changed) is not bool or (expected is None and not changed):
+        raise WorkbenchError("PREVIEW_MISMATCH", "操作结果未核实；请查看已存声明，不要重复确认。")
+    window, dialog, commands = context.window, context.dialog, context.commands
+    expected_stamp = (before[0], before[1] + int(changed), before[2])
+    guard = {"document_id": expected_stamp[0], "expected_revision": expected_stamp[1]}
+
+    def current():
+        return _shown(window, dialog) and window._context_stamp() == expected_stamp and same_lifetime(int(changed))
+
+    if not current():
+        raise WorkbenchError("STALE_R12_TRACE_PLAN_VIEW", "工程或窗口已变化，不显示旧的操作结果。")
+    try:
+        actual = commands.inspect_project_r12_trace_plan(**guard)
+        record = _checked_metadata(actual, commands, guard)
+        matches = (record is None if expected is None else
+                   record is not None and actual["status"] == "ready_to_recalculate"
+                   and all(record.get(key) == value for key, value in expected.items()))
+        if not matches or result != (actual | {"changed": changed}):
+            raise WorkbenchError("PREVIEW_MISMATCH", "未能从当前工程核对该声明。")
+    except WorkbenchError as error:
+        if changed and current():
+            notice.setText(f"工程已变化，但本次声明操作未能复核 [{error.code}]。请重开此窗口查看，不要重复确认。")
+        raise
+    if not current():
+        raise WorkbenchError("STALE_R12_TRACE_PLAN_VIEW", "复读时工程或窗口已变化。")
+    if changed:
+        action = "移除" if expected is None else "存入"
+        window.status.setText(f"已在工程内存{action} R12 原序沿线声明；未写盘。可用普通保存或另存为保留。")
+        if current():
+            dialog.accept()
+    return result
+
+
 def open_r12_trace_preview(window):
-    widgets = window._command_form(MENU_TITLE.rstrip("…") + "（只读）")
+    widgets = window._command_form(MENU_TITLE.rstrip("…"))
     if widgets is None:
         return
     dialog, layout, heading = widgets
@@ -114,7 +179,7 @@ def open_r12_trace_preview(window):
     dialog.resize(970, 585)
     context = _Context(window, dialog)
     heading.addRow(_text(_PREFIX + "Scope", "按指定原序查看当前已标沿线的开放原件。不会采用画布选区、把其他沿线加入本次，"
-                         "或改变角色。工件坐标仅供离线核对，不保存、不输出，也不是实机依据。"))
+                         "或改变角色。试算只供离线核对；另行确认可存声明，不保存动作、不输出。"))
 
     panes = QSplitter(Qt.Orientation.Horizontal)
     layout.addWidget(panes, 1)
@@ -159,24 +224,45 @@ def open_r12_trace_preview(window):
     preview = _button(bar, "计算只读预览", _PREFIX + "Preview")
     back = _button(bar, "上一页", _PREFIX + "Prev")
     forward = _button(bar, "下一页", _PREFIX + "Next")
+    plan_bar = QHBoxLayout()
+    layout.addLayout(plan_bar)
+    plan_name = QLineEdit(objectName=_PREFIX + "PlanName")
+    plan_name.setAccessibleName("具名原序沿线声明名称")
+    plan_name.setPlaceholderText("填写要留存的方案名")
+    plan_name.setMaxLength(r12_trace_plan.NAME_LIMIT + 1)
+    plan_bar.addWidget(plan_name, 1)
+    prepare = QPushButton("准备存入声明", objectName=_PREFIX + "PreparePlan")
+    prepare.setAutoDefault(False)
+    prepare.setDefault(False)
+    plan_bar.addWidget(prepare)
+    notice = _text(_PREFIX + "PlanStatus")
+    layout.addWidget(notice)
 
     initial = "请明确选择记录的实例，粘贴独立核过的原文件摘要，并填全本次毫米设置。"
     known = busy = False
-    epoch, request, page = 0, None, None
+    epoch, name_epoch, request, page = 0, 0, None, None
 
     def controls():
         if isValid(preview):
-            usable = context.bound() and known and not busy
-            input_scroll.setEnabled(usable)
-            preview.setEnabled(bool(usable and instance.currentData() and sha.text() and numbers.text().strip()
+            usable = context.bound() and known and not busy and not change.busy
+            editing = usable and change.pending is None
+            input_scroll.setEnabled(editing)
+            preview.setEnabled(bool(editing and instance.currentData() and sha.text() and numbers.text().strip()
                                     and setup.ready()))
-            back.setEnabled(usable and page is not None and page["offset"] > 0)
-            forward.setEnabled(usable and page is not None and page["next_offset"] is not None)
+            back.setEnabled(editing and page is not None and page["offset"] > 0)
+            forward.setEnabled(editing and page is not None and page["next_offset"] is not None)
+            plan_name.setEnabled(usable and page is not None)
+            prepare.setEnabled(bool(editing and page is not None and plan_name.text().strip()))
+            change.sync()
+
+    change = _PlanChange(_PREFIX + "Plan", context.active, lambda: _shown(window, dialog),
+                         context.commands, plan_bar, controls, notice, scope=r12_trace_plan.SCOPE)
 
     def reset(message=""):
         nonlocal epoch, request, page
         epoch += 1
         request = page = None
+        change.clear()
         if isValid(actions):
             evidence.clear()
             actions.clear()
@@ -223,7 +309,7 @@ def open_r12_trace_preview(window):
                 if current():
                     actions.setPlainText(lower)
                     if current():
-                        request, page = args, answer
+                        request, page = args, deepcopy(answer)
                         status.setText("当前页仅为离线试算；原件、角色、选区和工序保持不变。")
         except (WorkbenchError, ValueError) as error:
             if current():
@@ -233,7 +319,54 @@ def open_r12_trace_preview(window):
             busy = False
             controls()
 
+    def stage_plan():
+        if not prepare.isEnabled() or not context.active() or busy or change.busy or change.pending is not None:
+            return
+        name, args, reviewed = plan_name.text(), request, page
+        if args is None or reviewed is None:
+            return
+        started, named = epoch, name_epoch
+        try:
+            r12_trace_plan._name(name)
+            painted = _review_page(reviewed, args, context.guard, reviewed["offset"], None)
+        except WorkbenchError as error:
+            notice.setText(_error(error))
+            return
+
+        def sealed():
+            return (context.active() and epoch == started and name_epoch == named and plan_name.text() == name
+                    and request is args and page is reviewed
+                    and (evidence.toPlainText(), actions.toPlainText()) == painted)
+
+        if not sealed():
+            notice.setText("当前显示的试算页已变，请重新试算。")
+            return
+        before = window._context_stamp()
+
+        def write(current):
+            def at_commit():
+                return current() and sealed()
+
+            if not at_commit():
+                raise WorkbenchError("STALE_R12_TRACE_PLAN_VIEW", "原试算、显示或名称已经变动，请重新审阅。")
+            result = context.commands._confirm_project_r12_trace_plan(
+                name, **deepcopy(args), **context.guard, model_hash=reviewed["model_hash"], confirmed=True,
+                view_current=at_commit)
+            expected = {"name": name, "recipe": {key: args[key] for key in ("spec", "setup", "intent")},
+                        "r12_source": reviewed["r12_source"]}
+            return _checked_write(context, result, before,
+                                  lambda n: epoch == started + n and name_epoch == named, notice, expected)
+
+        change.stage("存入此声明", f"待存入「{name}」。仅保存本页绑定的原件顺序和参数，不保存动作或写盘。", write)
+
+    def rename(*_):
+        nonlocal name_epoch
+        name_epoch += 1
+        change.reset()
+
     context.watch(reset)
+    plan_name.textChanged.connect(rename)
+    prepare.clicked.connect(stage_plan)
     for field in (instance.currentIndexChanged, sha.textChanged, numbers.textChanged):
         field.connect(lambda *_: reset())
     setup.connect(lambda *_: reset())

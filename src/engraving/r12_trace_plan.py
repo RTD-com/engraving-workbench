@@ -157,8 +157,16 @@ def inspect(commands, document_id, expected_revision):
     return _metadata(doc, record, issues)
 
 
+def _current_write(commands, doc, drawing, revision, view_current):
+    _current(commands, doc, drawing, revision)
+    if view_current is not None:
+        if not view_current():
+            raise WorkbenchError("STALE_R12_TRACE_PLAN_VIEW", "当前窗口、试算或待确认声明已失效，未修改工程。")
+        _current(commands, doc, drawing, revision)
+
+
 def confirm(commands, name, source_id, source_sha256, ordinals, spec, setup, intent, model_hash,
-            document_id, expected_revision, confirmed):
+            document_id, expected_revision, confirmed, *, view_current=None):
     if confirmed is not True:
         raise WorkbenchError("R12_TRACE_PLAN_CONFIRMATION_REQUIRED", "先审阅 S17 原序试算，再明确确认存入工程内存。")
     _name(name)
@@ -183,7 +191,7 @@ def confirm(commands, name, source_id, source_sha256, ordinals, spec, setup, int
     plan = read(record)
     if existing is not None and plan != existing:
         raise WorkbenchError("PROJECT_R12_TRACE_PLAN_EXISTS", "已有具名原序沿线声明；须明确移除后另建。")
-    _current(commands, doc, drawing, expected_revision)
+    _current_write(commands, doc, drawing, expected_revision, view_current)
     if existing is None:
         doc.edit(replace(drawing, r12_trace_plan=plan))
     response = _metadata(doc, record) | {"changed": existing is None}
@@ -220,13 +228,13 @@ def recalculate(commands, plan_id, name, record_hash, document_id, expected_revi
     }
 
 
-def remove(commands, plan_id, name, record_hash, document_id, expected_revision, confirmed):
+def remove(commands, plan_id, name, record_hash, document_id, expected_revision, confirmed, *, view_current=None):
     if confirmed is not True:
         raise WorkbenchError("R12_TRACE_PLAN_CONFIRMATION_REQUIRED", "须明确确认移除指定声明。")
     doc = commands._write_guard(document_id, expected_revision)
     drawing = doc.drawing
     _exact_plan(drawing, plan_id, name, record_hash)
-    _current(commands, doc, drawing, expected_revision)
+    _current_write(commands, doc, drawing, expected_revision, view_current)
     doc.edit(replace(drawing, r12_trace_plan=None))
     response = _metadata(doc, None) | {"changed": True}
     commands._changed()

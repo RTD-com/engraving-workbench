@@ -5484,8 +5484,14 @@ class Commands:
     def confirm_project_r12_trace_plan(
             self, name: str, source_id: str, source_sha256: str, ordinals: list[int], spec: dict, setup: dict,
             intent: str, model_hash: str, document_id: str, expected_revision: int, *, confirmed: bool) -> dict:
+        return self._confirm_project_r12_trace_plan(name, source_id, source_sha256, ordinals, spec, setup, intent,
+                                                     model_hash, document_id, expected_revision, confirmed=confirmed)
+
+    def _confirm_project_r12_trace_plan(self, name, source_id, source_sha256, ordinals, spec, setup, intent,
+                                        model_hash, document_id, expected_revision, *, confirmed, view_current=None):
+        # Local desktop callback only; the registered Commands/MCP mutation does not accept it.
         return r12_trace_plan.confirm(self, name, source_id, source_sha256, ordinals, spec, setup, intent,
-                                      model_hash, document_id, expected_revision, confirmed)
+                                      model_hash, document_id, expected_revision, confirmed, view_current=view_current)
 
     def read_project_r12_trace_plan(
             self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
@@ -5496,7 +5502,13 @@ class Commands:
     def remove_project_r12_trace_plan(
             self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
             confirmed: bool) -> dict:
-        return r12_trace_plan.remove(self, plan_id, name, record_hash, document_id, expected_revision, confirmed)
+        return self._remove_project_r12_trace_plan(plan_id, name, record_hash, document_id, expected_revision,
+                                                    confirmed=confirmed)
+
+    def _remove_project_r12_trace_plan(self, plan_id, name, record_hash, document_id, expected_revision, *,
+                                       confirmed, view_current=None):
+        return r12_trace_plan.remove(self, plan_id, name, record_hash, document_id, expected_revision, confirmed,
+                                     view_current=view_current)
 
     @staticmethod
     def _guard_design_toolpath_page(offset, limit, model_hash):

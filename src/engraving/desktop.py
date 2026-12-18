@@ -64,6 +64,7 @@ from .r12_role_review_panel import MENU_TITLE as R12_ROLE_REVIEW, open_r12_role_
 from .r12_source_panel import IMPORT_TITLE as R12_SOURCE_IMPORT, LOOKUP_TITLE as R12_SOURCE_LOOKUP
 from .r12_source_panel import open_r12_source_import, open_r12_source_lookup
 from .r12_trace_panel import MENU_TITLE as R12_TRACE_TITLE, open_r12_trace_preview
+from .r12_trace_plan_panel import MENU_TITLE as R12_TRACE_PLAN_TITLE, open_r12_trace_plan
 from .relief_ball_panel import MENU_TITLE as RELIEF_BALL_TITLE, open_relief_ball
 from .relief_finishing_panel import MENU_TITLE as RELIEF_FINISHING_TITLE, open_relief_finishing
 from .relief_job import KEEP_OUT_KIND as KEEP_OUT_RELIEF_OPERATION_KIND
@@ -326,6 +327,7 @@ class WorkbenchWindow(QMainWindow):
         cam_menu = self.menuBar().addMenu("加工")
         self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
         self._action(cam_menu, R12_TRACE_TITLE, lambda: open_r12_trace_preview(self))
+        self._action(cam_menu, R12_TRACE_PLAN_TITLE, lambda: open_r12_trace_plan(self))
         self._action(cam_menu, CAPSULE_CONTOUR_TITLE, lambda: open_capsule_contour_preview(self))
         self._action(cam_menu, RECTANGLE_MENU_TITLE, lambda: open_rectangle_contour_preview(self))
         self._action(cam_menu, SAVED_RECTANGLE_POINTS, lambda: open_rectangle_contour_points(self))
