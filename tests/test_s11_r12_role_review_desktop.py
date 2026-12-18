@@ -70,7 +70,8 @@ class DesktopR12RoleReviewTests(unittest.TestCase):
         self.assertEqual((state.sha.text(), state.proposals.toPlainText()), ("", ""))
         self.assertFalse(state.query.isEnabled())
         buttons = d.findChild(QDialogButtonBox).buttons()
-        self.assertEqual({button.text() for button in buttons}, {"关闭", "核对提议（只读）"})
+        self.assertEqual({button.text() for button in buttons}, {"关闭", "核对提议（只读）", "准备新增角色预览…"})
+        self.assertFalse(d.findChild(QPushButton, "r12RoleReviewPrepareEdit").isEnabled())
         return state
 
     def fill(self, p, data, digest=None):

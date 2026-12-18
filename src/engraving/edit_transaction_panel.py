@@ -146,7 +146,11 @@ def _details(snapshot):
         if step["operation"] == Move.operation:
             lines.append(f"  声明 XY (mm)：{_json(step['parameters']['delta_mm'])}")
         else:
-            lines.append(f"  明确角色：{_json(step['parameters']['assignments'][0]['role'])}（null 表示清除）")
+            roles = {row["role"] for row in step["parameters"]["assignments"]}
+            if len(roles) == 1:
+                lines.append(f"  明确角色：{_json(next(iter(roles)))}（null 表示清除）")
+            else:
+                lines.append("  各对象的明确角色见下方拟改值。")
         for effect in effects:
             lines.append(f"  对象 {effect['entity_id']} · {'本步有变化' if effect['changed'] else '本步不变'}")
             for side, label in (("before", "原值"), ("after", "拟改")):
@@ -190,32 +194,51 @@ class EditReview(QWidget):
         self.details.setPlainText(_details(snapshot))
 
 
-def open_edit_transaction(window):
+def open_edit_transaction(window, *, r12_preview=None, original_ordinals=()):
+    commands = window.commands
+
+    def key(snapshot):
+        return snapshot["preview_id"], snapshot["plan_hash"]
+
+    def is_current(snapshot):
+        return commands._edit_transaction_preview_is_current(*key(snapshot), snapshot["document_id"],
+                                                             snapshot["revision"], snapshot["selection_epoch"])
+
+    ordinary = r12_preview is None
+    if not ordinary and not is_current(r12_preview):
+        return False
     result = window._command_form(DIALOG_TITLE)
     if result is None:
-        return
+        return False
     dialog, layout, _ = result
     dialog.resize(790, 690)
-    commands = window.commands
     generation, in_flight = 0, None
-    tabs = _named(QTabWidget, "Steps")
-    tabs.setMovable(True)
-    layout.addWidget(_text(_PREFIX + "Intro", "逐步指定完整对象 ID。选择先在图纸上完成；这个命令不会自动选中、保存或重算刀路。"))
-    layout.addWidget(tabs)
-    add, remove = _button("AddStep", "添加步骤"), _button("RemoveStep", "删除本步")
-    earlier, later = _button("MoveEarlier", "本步前移"), _button("MoveLater", "本步后移")
-    step_controls = QHBoxLayout()
-    for control in (add, remove, earlier, later):
-        step_controls.addWidget(control)
-    step_controls.addStretch()
-    layout.addLayout(step_controls)
+    if ordinary:
+        tabs = _named(QTabWidget, "Steps")
+        tabs.setMovable(True)
+        layout.addWidget(_text(_PREFIX + "Intro", "逐步指定完整对象 ID。选择先在图纸上完成；这个命令不会自动选中、保存或重算刀路。"))
+        layout.addWidget(tabs)
+        add, remove = _button("AddStep", "添加步骤"), _button("RemoveStep", "删除本步")
+        earlier, later = _button("MoveEarlier", "本步前移"), _button("MoveLater", "本步后移")
+        step_controls = QHBoxLayout()
+        for control in (add, remove, earlier, later):
+            step_controls.addWidget(control)
+        step_controls.addStretch()
+        layout.addLayout(step_controls)
+    else:
+        dialog.setObjectName(_PREFIX + "R12Dialog")
+        additions = "、".join(f"#{n}" for n in original_ordinals)
+        layout.addWidget(_text(_PREFIX + "Intro", f"R12 原序 {additions}：只新增角色，不覆盖或清除。"
+                               "在下方核对实际前后和将过期的工序或方案。修改提议请关闭后重新核对 R12。"))
     review, error = EditReview(), _text("error")
     layout.addWidget(review, 1)
     layout.addWidget(error)
-    prepare, confirm, cancel = (_button("Prepare", "预览整批编辑"), _button("Confirm", "明确确认并执行整批编辑"),
-                                _button("Cancel", "取消"))
+    confirm, cancel = _button("Confirm", "明确确认并执行整批编辑"), _button("Cancel", "取消")
+    confirm.setEnabled(False)
     buttons = QDialogButtonBox()
-    buttons.addButton(prepare, QDialogButtonBox.ButtonRole.ActionRole)
+    if ordinary:
+        prepare = _button("Prepare", "预览整批编辑")
+        buttons.addButton(prepare, QDialogButtonBox.ButtonRole.ActionRole)
     buttons.addButton(confirm, QDialogButtonBox.ButtonRole.ActionRole)
     buttons.addButton(cancel, QDialogButtonBox.ButtonRole.RejectRole)
     buttons.rejected.connect(dialog.reject)
@@ -230,14 +253,13 @@ def open_edit_transaction(window):
         return (owned() and window._form_is_current(dialog) and window.isVisible() and dialog.isVisible()
                 and not window.isMinimized() and not dialog.isMinimized())
 
-    def key(snapshot):
-        return snapshot["preview_id"], snapshot["plan_hash"]
-
     def discard(snapshot):
         if snapshot is not None:
             commands._dismiss_edit_transaction_preview(*key(snapshot))
 
     def update_controls():
+        if not ordinary:
+            return
         current = window._operation_context == window._context_stamp() and in_flight is None
         index = tabs.currentIndex()
         add.setEnabled(current and tabs.count() < MAX_STEPS)
@@ -258,14 +280,23 @@ def open_edit_transaction(window):
             error.clear()
             update_controls()
 
-    def is_current(snapshot):
-        return commands._edit_transaction_preview_is_current(*key(snapshot), snapshot["document_id"],
-                                                             snapshot["revision"], snapshot["selection_epoch"])
-
     def poll():
         if active() and review.snapshot is not None and not is_current(review.snapshot):
             invalidate()
-            error.setText("此编辑预览已过期、被替换或使用，请重新预览。")
+            error.setText("此编辑预览已过期、被替换或使用，请重新预览。" if ordinary else
+                          "此编辑预览已过期、被替换或使用，请关闭后重新核对 R12。")
+
+    def present(snapshot, stamp):
+        if active() and generation == stamp and is_current(snapshot):
+            review.show_snapshot(snapshot)
+            if active() and generation == stamp and is_current(snapshot):
+                confirm.setEnabled(True)
+                timer.start()
+                return True
+        discard(snapshot)
+        if owned() and (review.snapshot is snapshot or review.snapshot is None):
+            review.clear()
+        return False
 
     def changed(step):
         if owned() and tabs.indexOf(step) != -1:
@@ -325,12 +356,7 @@ def open_edit_transaction(window):
             if active() and generation == stamp:
                 error.setText(f"{issue.code}：{issue}")
             return
-        if active() and generation == stamp and is_current(snapshot):
-            review.show_snapshot(snapshot)
-            confirm.setEnabled(True)
-            timer.start()
-        else:
-            discard(snapshot)
+        present(snapshot, stamp)
 
     def apply():
         nonlocal in_flight
@@ -374,14 +400,23 @@ def open_edit_transaction(window):
             dialog.removeEventFilter(watcher)
 
     dialog.finished.connect(detach)
-    tabs.tabBar().tabMoved.connect(lambda *_: reindex())
-    tabs.currentChanged.connect(lambda *_: update_controls())
-    add.clicked.connect(add_step)
-    remove.clicked.connect(remove_step)
-    earlier.clicked.connect(lambda: reorder(-1))
-    later.clicked.connect(lambda: reorder(1))
-    prepare.clicked.connect(preview)
     confirm.clicked.connect(apply)
     timer.timeout.connect(poll)
-    append_step()
+    if ordinary:
+        tabs.tabBar().tabMoved.connect(lambda *_: reindex())
+        tabs.currentChanged.connect(lambda *_: update_controls())
+        add.clicked.connect(add_step)
+        remove.clicked.connect(remove_step)
+        earlier.clicked.connect(lambda: reorder(-1))
+        later.clicked.connect(lambda: reorder(1))
+        prepare.clicked.connect(preview)
+        append_step()
+        dialog.show()
+        return True
+    stamp = generation
     dialog.show()
+    accepted = present(r12_preview, stamp)
+    if not accepted and owned():
+        dialog.reject()
+        window.status.setText("此编辑预览已失效，请重新核对 R12。")
+    return accepted
