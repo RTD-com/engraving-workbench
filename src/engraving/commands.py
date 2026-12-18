@@ -5233,8 +5233,14 @@ class Commands:
     def confirm_project_rectangle_contour_plan(
             self, name: str, edges: list[dict], spec: dict, setup: dict, intent: str, model_hash: str,
             document_id: str, expected_revision: int, *, confirmed: bool) -> dict:
+        return self._confirm_project_rectangle_contour_plan(name, edges, spec, setup, intent, model_hash,
+                                                          document_id, expected_revision, confirmed=confirmed)
+
+    def _confirm_project_rectangle_contour_plan(self, name, edges, spec, setup, intent, model_hash,
+                                                document_id, expected_revision, *, confirmed, view_current=None):
+        # A local UI may retire mid-computation; this callable is not part of the MCP/IPC protocol.
         return rectangle_contour_plan.confirm(self, name, edges, spec, setup, intent, model_hash,
-                                               document_id, expected_revision, confirmed)
+                                              document_id, expected_revision, confirmed, view_current=view_current)
 
     def read_project_rectangle_contour_plan(
             self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,

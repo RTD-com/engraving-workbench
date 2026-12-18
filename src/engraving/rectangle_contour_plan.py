@@ -143,7 +143,8 @@ def inspect(commands, document_id, expected_revision):
     return report
 
 
-def confirm(commands, name, edges, spec, setup, intent, model_hash, document_id, expected_revision, confirmed):
+def confirm(commands, name, edges, spec, setup, intent, model_hash, document_id, expected_revision, confirmed,
+            *, view_current=None):
     if confirmed is not True:
         raise WorkbenchError("RECTANGLE_PLAN_CONFIRMATION_REQUIRED", "须在 S17 试算后另行明确确认存入，仅改工程内存。")
     _name(name)
@@ -168,6 +169,11 @@ def confirm(commands, name, edges, spec, setup, intent, model_hash, document_id,
     if response["source_issues"]:
         raise WorkbenchError("STALE_PROJECT_RECTANGLE_PLAN_SOURCE", "原边身份、角色或图层有变化，未保存。")
     _current(commands, doc, drawing, expected_revision)
+    if view_current is not None:
+        if not view_current():
+            raise WorkbenchError("STALE_RECTANGLE_PLAN_VIEW", "确认时定稿、选区、窗口或输入已变，未存入方案。")
+        if commands.document is not doc or doc.revision != expected_revision or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "确认时工程已改变，未存入方案。")
     if existing is None:
         doc.edit(replace(drawing, rectangle_contour_plan=plan))
     response |= {"changed": existing is None, "revision": doc.revision}

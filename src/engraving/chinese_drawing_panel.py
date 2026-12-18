@@ -180,6 +180,8 @@ class ChineseDrawingPanel(QWidget):
         self.update_controls()
 
     def model_reset(self):
+        if self.profile.expects_keep_reset():
+            return  # One possible S21 self-edit; do not adopt it as a new S30 drawing receipt.
         p = self.pending
         if (p and _shown(self.window, self.dialog) and not self.window._switching_command
                 and self.window._operation_context is None
