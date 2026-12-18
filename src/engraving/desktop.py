@@ -60,6 +60,7 @@ from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open
 from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, open_paired_plaque_check
 from .paired_plaque_panel import MENU_TITLE as PAIRED_PLAQUE_REVIEW_TITLE, open_paired_plaque_review
 from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count
+from .r12_role_review_panel import MENU_TITLE as R12_ROLE_REVIEW, open_r12_role_review
 from .r12_source_panel import IMPORT_TITLE as R12_SOURCE_IMPORT, LOOKUP_TITLE as R12_SOURCE_LOOKUP
 from .r12_source_panel import open_r12_source_import, open_r12_source_lookup
 from .relief_ball_panel import MENU_TITLE as RELIEF_BALL_TITLE, open_relief_ball
@@ -377,6 +378,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(file_menu, "预检 DXF…", self.preflight_dxf)
         self._action(file_menu, R12_SOURCE_IMPORT, lambda: open_r12_source_import(self))
         self._action(file_menu, R12_SOURCE_LOOKUP, lambda: open_r12_source_lookup(self))
+        self._action(file_menu, R12_ROLE_REVIEW, lambda: open_r12_role_review(self))
         self._action(file_menu, "导入 JDP 5.21", self.import_jdp)
         self._action(file_menu, "JDP 5.21：仅导入二维设计…", self.import_jdp_design_only)
         self._action(file_menu, "JDP 5.21：追加浮雕网格…", self.import_jdp_height_grid)
