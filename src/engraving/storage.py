@@ -2,6 +2,7 @@
 
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import replace
 from hashlib import file_digest, sha256
 from io import StringIO
 import json
@@ -23,6 +24,7 @@ from .document import (
     RoughBallReliefOperation, TwoToolReliefOperation, WorkbenchError, validate_project_metadata,
 )
 from . import capsule_contour_plan, convex_line_contour_plan, engraving_recipe_pair_preset, mixed_recipe_pair_plan, rectangle_contour_plan, split_convex_recipe_pair_plan
+from . import r12_source_index
 from .height_grid import read_grid_rows
 from .machining_setup import check_shared_identities, normalize as normalize_machining_setup
 from .dxf_blocks import (
@@ -392,17 +394,44 @@ def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state
              ellipse_arc_tolerance_mm: float | None = None,
              flatten_translated_blocks: bool = False,
              allow_quarter_turn_blocks: bool = False,
-             allow_uniform_scale_blocks: bool = False) -> Drawing:
+             allow_uniform_scale_blocks: bool = False,
+             track_r12_source_ordinals: bool = False) -> Drawing:
     _validate_block_options(flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks)
     tolerances = {"SPLINE": checked_tolerance(spline_tolerance_mm),
                   "ELLIPSE": checked_ellipse_tolerance(ellipse_tolerance_mm),
                   "ELLIPSE_ARC": checked_ellipse_tolerance(ellipse_arc_tolerance_mm, arc=True)}
-    with _dxf_input(path) as source:
+    if type(track_r12_source_ordinals) is not bool:
+        raise WorkbenchError("INVALID_ARGUMENT", "记录原 R12 序号需要布尔值。")
+    snapshot = None
+    if track_r12_source_ordinals:
+        if (source_unit != "mm" or flatten_translated_blocks or any(t is not None for t in tolerances.values())):
+            raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "原序核对须明确毫米，不接受图块展开或近似。")
+        _input_file(path, ".dxf")
+        try:
+            with path.open("rb") as stream:
+                snapshot = stream.read(r12_source_index.MAX_BYTES + 1)
+        except OSError as error:
+            raise WorkbenchError("INVALID_FILE", "无法读取原 R12 字节。") from error
+        if len(snapshot) > r12_source_index.MAX_BYTES:
+            raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "原序核对的文本 DXF 超过 32 MiB。")
+    with _dxf_input(path, snapshot=snapshot) as source:
+        inventory = None
+        if snapshot is not None:
+            if source.dxfversion != "AC1009" or source.header.get("$INSUNITS", 0):
+                raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "仅为明确毫米、无单位声明的原生 R12 建立原序。")
+            inventory = r12_source_index.native_inventory(snapshot)
+            space = source.modelspace()
+            if len(inventory) != len(space) or any(
+                kind != item.dxftype() or (handle is not None and handle != (item.dxf.get("handle") or "").upper())
+                for (kind, handle), item in zip(inventory, space)
+            ):
+                raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "原始模型实体和解析序列不一一对应。")
         scale = _scale(source, source_unit)
         layers = _dxf_layers(source)
         if count := _r12_paperspace_count(source):
             raise WorkbenchError("UNSUPPORTED_GEOMETRY", f"R12 图纸空间有 {count} 个对象；不会只导入模型空间。")
         entities = []
+        origins = []
         checks = _dxf_checks(source, layers, scale, preserve_layer_state, tolerances,
                              flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks)
         for index, (kind, layer_name, issue, checked) in enumerate(checks, 1):
@@ -410,12 +439,27 @@ def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state
                 _, detail = issue
                 raise WorkbenchError("UNSUPPORTED_GEOMETRY",
                                      f"模型空间 #{index} {kind[:80]} · {layer_name[:255]}：{detail[:256]}")
-            entities.extend(Entity(uuid4().hex, row.geometry, row.layer, row.color) for row in checked.entities)
+            if inventory is not None and (index > len(inventory) or kind != inventory[index - 1][0]
+                                          or checked is None or len(checked.entities) != 1):
+                raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "原始实体并非一对一导入。")
+            for row in checked.entities:
+                entity = Entity(uuid4().hex, row.geometry, row.layer, row.color)
+                entities.append(entity)
+                if inventory is not None:
+                    origins.append(r12_source_index.Origin(index, entity.id, kind,
+                                                          r12_source_index.geometry_sha(row.geometry)))
         header = source.header.get("$INSUNITS", 0)
         code = header or UNIT_CODES[source_unit.lower()]
         label = next((name for name, value in UNIT_CODES.items() if value == code), f"dxf-{code}")
-        return Drawing(tuple(layers.values()), tuple(entities)).with_import_source(
+        drawing = Drawing(tuple(layers.values()), tuple(entities)).with_import_source(
             "dxf", label, "header" if header else "explicit", (scale, 0.0, 0.0, 0.0, scale, 0.0))
+        if inventory is not None:
+            if len(origins) != len(inventory):
+                raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "导入未保留全部原始实体。")
+            provenance = r12_source_index.R12SourceIndex(drawing.sources[0].id, sha256(snapshot).hexdigest(), tuple(origins))
+            drawing = replace(drawing, r12_source_index=provenance)
+            validate_project_metadata(drawing)
+        return drawing
 
 
 _DXF_GROUP_LIMIT = 32
@@ -595,6 +639,16 @@ def read_project(path: Path) -> Drawing:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
+        index = None
+        # v22 adds one orthogonal audit table to a strictly validated existing design schema.
+        # Neither infer the format of a prior recipe nor allow a v1-v3 permissive nested schema.
+        if type(version) is int and version == 22:
+            version = data["schema_version"] = data.pop("design_schema_version")
+            if type(version) is not int or not 4 <= version <= 21 or nonrepresentable:
+                raise ValueError("v22 原序索引的设计版本或数值无效。")
+            index = r12_source_index.read_index(data.pop("r12_source_index"))
+        elif "design_schema_version" in data or "r12_source_index" in data:
+            raise ValueError("原 R12 来源索引须使用工程格式 v22。")
         if type(version) is not int or not 1 <= version <= 21 or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
         if version < 3 and "cam_operations" in data:
@@ -814,7 +868,7 @@ def read_project(path: Path) -> Drawing:
         drawing = Drawing(tuple(layers), tuple(entities), tuple(operations), groups, sources, grids, tuple(roles),
                           recipe_pair_draft=draft, recipe_pair_plan=plan, capsule_contour_plan=capsule,
                           convex_line_contour_plan=convex, split_convex_recipe_pair_plan=split_pair,
-                          rectangle_contour_plan=rectangle)
+                          rectangle_contour_plan=rectangle, r12_source_index=index)
         validate_project_metadata(drawing)
         return drawing
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError, RecursionError) as error:
@@ -1086,6 +1140,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
             except ValueError as error:
                 raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
         data["cam_operations"] = rows
+
+    if drawing.r12_source_index is not None:
+        data.update(schema_version=22, design_schema_version=version, r12_source_index=drawing.r12_source_index.wire())
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)

@@ -77,7 +77,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
-    "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
+    "inspect_r12_source_index", "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "query_selection_candidates", "read_selection_candidates", "confirm_selection_candidates",
     "preview_edit_transaction", "confirm_edit_transaction",
     "resolve_chinese_edit_task", "preview_chinese_edit_task", "confirm_chinese_edit_task", "read_chinese_edit_result",
@@ -373,7 +373,7 @@ class Commands:
                    flatten_translated_blocks: bool = False,
                    allow_quarter_turn_blocks: bool = False,
                    allow_uniform_scale_blocks: bool = False,
-                   _previewed_source_sha256: str | None = None) -> dict:
+                   track_r12_source_ordinals: bool = False, _previewed_source_sha256: str | None = None) -> dict:
         self._replace_guard(document_id, expected_revision)
         if type(preserve_layer_state) is not bool:
             raise WorkbenchError("INVALID_ARGUMENT", "保留图层状态需要布尔值。")
@@ -385,12 +385,23 @@ class Commands:
                                    ellipse_arc_tolerance_mm=ellipse_arc_tolerance_mm,
                                    flatten_translated_blocks=flatten_translated_blocks,
                                    allow_quarter_turn_blocks=allow_quarter_turn_blocks,
-                                   allow_uniform_scale_blocks=allow_uniform_scale_blocks)
+                                   allow_uniform_scale_blocks=allow_uniform_scale_blocks,
+                                   track_r12_source_ordinals=track_r12_source_ordinals)
         if _previewed_source_sha256 is not None:
+            if track_r12_source_ordinals and drawing.r12_source_index.source_sha256 != _previewed_source_sha256:
+                raise WorkbenchError("DXF_SOURCE_CHANGED", "原序索引绑定的字节与预检不符。")
             storage.require_dxf_source(source, _previewed_source_sha256)
         self.document = Document(drawing, source_path=source)
         self._changed()
         return self.get_document()
+
+    def inspect_r12_source_index(self, document_id: str, expected_revision: int, *, source_id=None,
+                                 source_sha256=None, ordinals=None) -> dict:
+        from . import r12_source_index
+
+        doc = self._write_guard(document_id, expected_revision)
+        return {"document_id": doc.id, "revision": doc.revision,
+                **r12_source_index.inspect(doc.drawing, source_id, source_sha256, ordinals)}
 
     def open_project(self, path: Path | str, *, document_id: str, expected_revision: int) -> dict:
         self._replace_guard(document_id, expected_revision)

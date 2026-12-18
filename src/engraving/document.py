@@ -3,11 +3,15 @@
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
+from typing import TYPE_CHECKING
 import re
 from uuid import uuid4
 
 from .geometry import Geometry, geometry_dict, geometry_type, number
 from .height_grid import HeightGrid, validate_grids
+
+if TYPE_CHECKING:
+    from .r12_source_index import R12SourceIndex
 
 
 class WorkbenchError(Exception):
@@ -226,6 +230,7 @@ class Drawing:
     convex_line_contour_plan: SavedConvexLineContourPlan | None = None
     split_convex_recipe_pair_plan: SavedSplitConvexRecipePairPlan | None = None
     rectangle_contour_plan: SavedRectangleContourPlan | None = None
+    r12_source_index: "R12SourceIndex | None" = None
 
     def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
                            to_project_mm: AffineXY = IDENTITY_XY) -> "Drawing":
@@ -263,6 +268,9 @@ def _check_affine(values: object) -> None:
 
 def validate_project_metadata(drawing: Drawing) -> None:
     """Validate design metadata without treating old CAM refs as live memberships."""
+    if drawing.r12_source_index is not None:
+        from . import r12_source_index
+        r12_source_index.validate(drawing)
     validate_grids(drawing.height_grids, (item.id for item in drawing.entities))
     if drawing.recipe_pair_draft is not None and not isinstance(drawing.recipe_pair_draft, SavedRecipePairDraft):
         raise ValueError("工程离线配方草稿记录无效。")
@@ -361,6 +369,8 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
             or edited.convex_line_contour_plan is not previous.convex_line_contour_plan
             or edited.split_convex_recipe_pair_plan is not previous.split_convex_recipe_pair_plan
             or edited.rectangle_contour_plan is not previous.rectangle_contour_plan
+            or edited.r12_source_index is not previous.r12_source_index
+            or (edited.r12_source_index is not None and edited.entities is not previous.entities)
             or ((edited.height_grids or edited.contour_roles) and edited.entities is not previous.entities)):
         validate_project_metadata(edited)
     return edited
