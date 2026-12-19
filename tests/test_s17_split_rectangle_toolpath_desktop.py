@@ -1,24 +1,30 @@
-"""Real split-contour Qt entry, shared S14 snapshot and the original source of each true corner."""
+"""Real split-contour Qt entry, original edges, and explicit v21 declaration handoff."""
 
+from dataclasses import replace
+import json
 from math import cos, radians, sin
 import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QComboBox, QPushButton
+from PySide6.QtWidgets import QComboBox, QFileDialog, QPushButton
 
+from engraving import storage
 from engraving.capsule_contour_panel import MENU_TITLE as CAPSULE_MENU_TITLE
 from engraving.capsule_contour_panel import RECTANGLE_DIALOG_TITLE, RECTANGLE_MENU_TITLE
+from engraving.document import WorkbenchError
 from engraving.mcp_bridge import make_server
 import test_engraving_region_review_desktop as desktop
 import test_s17_split_capsule_toolpath_desktop as capsule
 import test_s17_split_rectangle_toolpath as core
+import test_s30_chinese_edit_desktop as edit_desktop
+from test_s30_chinese_edit_task import moving, receipt
 
 
 class SplitRectangleDesktopTests(unittest.TestCase):
     setUpClass = classmethod(desktop.EngravingRegionReviewDesktopTests.setUpClass.__func__)
-    action = desktop.EngravingRegionReviewDesktopTests.action
+    action = edit_desktop.ChineseEditDesktopTests.action
     tool = capsule.SplitCapsuleDesktopTests.tool
     fixture = core.SplitRectangleToolpathTests.fixture
     request = core.SplitRectangleToolpathTests.request
@@ -129,8 +135,8 @@ class SplitRectangleDesktopTests(unittest.TestCase):
         for key in ("Compensation", "Intent", "Sources"):
             self.assertIsNone(self.combo(dialog, key).currentData())
         self.assertEqual(self.line(dialog, "OriginX").text(), "")
-        self.assertIsNone(self.line(dialog, "PlanName"))
-        self.assertIsNone(self.button(dialog, "PlanPrepare"))
+        self.assertEqual(self.line(dialog, "PlanName").text(), "")
+        self.assertFalse(self.button(dialog, "PlanPrepare").isEnabled())
         self.assertIsNone(self.button(dialog, "Save"))
         self.assertFalse(self.button(dialog, "Prepare").isEnabled())
         self.fill(dialog, args)
@@ -296,6 +302,231 @@ class SplitRectangleDesktopTests(unittest.TestCase):
         self.blank(dialog)
         self.assertFalse(self.button(dialog, "Prepare").isEnabled())
         self.assertFalse(self.window.canvas._cam_paths)
+
+    def archive_fields(self, dialog):
+        return (self.line(dialog, "PlanName"), self.button(dialog, "PlanPrepare"),
+                self.button(dialog, "PlanConfirm"))
+
+    def plan_preview(self, edges, *, name="普通进口图四线", **kwargs):
+        dialog = self.open()
+        self.fill(dialog, self.request(edges, **kwargs))
+        self.button(dialog, "Prepare").click()
+        self.choose_layer(dialog, 0, 6 if kwargs.get("side") == "inside" else 10)
+        label, stage, confirm = self.archive_fields(dialog)
+        label.setText(name)
+        self.assertTrue(stage.isEnabled())
+        self.assertFalse(confirm.isVisible())
+        return dialog, label, stage, confirm
+
+    def test_actual_imported_design_edit_readback_to_original_rectangle_archive_and_reopen(self):
+        c = self.c
+        edges, _ = self.fixture()
+        keys = [edge["entity_id"] for edge in edges]
+        prior_rows = [c.get_entity(c.document.id, key) for key in keys]
+        twin = c.create_line([-6.25, 2.5], [25.375, 2.5], **c.guard())["entity_id"]
+        circle = c.create_circle([3., 10.], 2., **c.guard())["entity_id"]
+        c.select_entities([twin, circle])
+        _, editor = edit_desktop.ChineseEditDesktopTests.open(self)
+        preview = edit_desktop.ChineseEditDesktopTests.load(
+            self, editor, "；".join(moving(key, "+1", "-2") for key in keys))
+        self.assertIsNotNone(preview)
+        editor.confirm_button.click()
+        self.assertEqual(editor.result["readback_status"], "current")
+        lookup = c.read_chinese_edit_result
+        with patch.object(c, "read_chinese_edit_result", wraps=lookup) as read:
+            editor.read_button.click()
+            read.assert_called_once_with(**receipt(editor.result))
+        self.assertEqual(editor.result["affected_entity_ids"], keys)
+        self.assertEqual([item["entity_id"] for item in editor.result["entities"]], keys)
+        for before, after in zip(prior_rows, editor.result["entities"], strict=True):
+            self.assertEqual(after["geometry"]["start"], [before["start"][0] + 1., before["start"][1] - 2.])
+            self.assertEqual(after["geometry"]["end"], [before["end"][0] + 1., before["end"][1] - 2.])
+        self.assertEqual(c.get_entity(c.document.id, keys[0])["start"], c.get_entity(c.document.id, twin)["start"])
+        self.assertEqual(c.get_entity(c.document.id, keys[0])["end"], c.get_entity(c.document.id, twin)["end"])
+        self.assertEqual(c.document.selection, (twin, circle))
+
+        dialog = self.open()
+        self.assertIsNone(self.combo(dialog, "Edge1").currentData())  # no automatic handoff from selected objects
+        args = self.request(edges, origin=(2., -1.))
+        self.fill(dialog, args)
+        name, stage, confirm = self.archive_fields(dialog)
+        name.setText("导入图纸·四条边")
+        self.assertFalse(stage.isEnabled())
+        before = self.state()
+        self.button(dialog, "Prepare").click()
+        self.assertFalse(stage.isEnabled())  # must view one real S17 layer
+        confirm.clicked.emit()
+        self.assertEqual(self.state(), before)
+        self.choose_layer(dialog, 1, 10)
+        full = c.preview_rectangle_contour_toolpath(limit=100, **args)
+        self.assertTrue(stage.isEnabled())
+        stage.click()
+        self.assertIn(name.text(), self.text(dialog, "PlanStatus"))
+        self.assertIn(full["model_hash"], self.text(dialog, "PlanStatus"))
+        self.assertTrue(confirm.isEnabled())
+        self.assertEqual(self.state(), before)
+        write = c._confirm_project_rectangle_contour_plan
+        with (patch.object(storage, "save_project", side_effect=AssertionError("implicit disk write")),
+              patch.object(c, "_confirm_project_rectangle_contour_plan", wraps=write) as confirm_command):
+            confirm.click()
+            confirm.clicked.emit()
+            confirm_command.assert_called_once()
+        self.assertIn("已在工程内存存入方案", self.text(dialog, "PlanStatus"))
+        plan = c.inspect_project_rectangle_contour_plan(**c.guard())["plan"]
+        self.assertEqual((plan["name"], plan["recipe"]["edges"]), ("导入图纸·四条边", edges))
+        self.assertEqual(set(plan["source_geometry"]), set(keys))
+        self.assertFalse(set(plan["source_geometry"]) & {twin, circle})
+        self.assertEqual(c.document.drawing, replace(before[1], rectangle_contour_plan=c.document.drawing.rectangle_contour_plan))
+        self.assertEqual(self.state()[2:4], before[2:4])
+        self.assertEqual(self.state()[-1], before[-1])
+        self.assertEqual(c.document.revision, before[0]["revision"] + 1)
+        c.undo(**c.guard())
+        self.assertIs(c.document.drawing, before[1])
+        c.redo(**c.guard())
+        self.assertEqual(c.inspect_project_rectangle_contour_plan(**c.guard())["plan"], plan)
+        dialog.close()
+
+        target = self.workspace / "明确原边.cad.json"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(target), "")):
+            self.action("另存为").trigger()
+        self.assertTrue(target.is_file())
+        persisted = json.loads(target.read_bytes())
+        self.assertEqual(persisted["schema_version"], 21)
+        self.assertEqual(persisted["rectangle_contour_plan"], plan)
+        self.assertTrue({"steps", "model_hash", "preview", "program"}.isdisjoint(plan))
+        old = c.document
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(target), "")):
+            self.action("打开工程").trigger()
+        self.assertIsNot(c.document, old)
+        reopened = c.read_project_rectangle_contour_plan(plan["id"], plan["name"], plan["record_hash"],
+                                                        limit=100, **c.guard())
+        self.assertEqual(reopened["steps"], full["steps"])
+        self.assertEqual(reopened["cut_sources"], full["cut_sources"])
+
+    def test_name_layer_and_input_aba_never_reuse_old_confirmation(self):
+        edges, _ = self.fixture()
+        dialog, name, stage, confirm = self.plan_preview(edges)
+        c = self.c
+        before = self.state()
+        with patch.object(c, "_confirm_project_rectangle_contour_plan",
+                          side_effect=AssertionError("stale confirmation reached the writer")):
+            stage.click()
+            original = name.text()
+            name.setText("另外名字")
+            name.setText(original)
+            self.assertFalse(confirm.isEnabled())
+            confirm.clicked.emit()
+            stage.click()
+            self.choose_layer(dialog, 1, 10)
+            self.choose_layer(dialog, 0, 10)
+            self.assertFalse(confirm.isEnabled())
+            confirm.clicked.emit()
+            stage.click()
+            diameter = self.line(dialog, "Diameter")
+            original = diameter.text()
+            diameter.setText("4.0")
+            diameter.setText(original)
+            self.blank(dialog)
+            self.assertFalse(confirm.isEnabled())
+            confirm.clicked.emit()
+        self.assertEqual(self.state(), before)
+
+    def test_late_selection_aba_during_full_recompute_keeps_original_and_disk(self):
+        edges, _ = self.fixture()
+        dialog, _, stage, confirm = self.plan_preview(edges)
+        c = self.c
+        stage.click()
+        before = self.state()
+        compute = c._rectangle_contour_toolpath_snapshot
+
+        def recalculate(*args, **kwargs):
+            result = compute(*args, **kwargs)
+            c.select_entities([edges[0]["entity_id"]])
+            c.select_entities(list(before[2]))
+            return result
+
+        with patch.object(c, "_rectangle_contour_toolpath_snapshot", side_effect=recalculate) as compute_spy:
+            confirm.click()
+            confirm.clicked.emit()
+            compute_spy.assert_called_once()
+        after = self.state()
+        self.assertEqual(after[:3], before[:3])
+        self.assertGreater(after[3], before[3])
+        self.assertEqual(after[4:], before[4:])
+        self.blank(dialog)
+        self.assertFalse(confirm.isEnabled())
+
+    def test_changed_page_evidence_during_archive_preparation_does_not_stage(self):
+        c = self.c
+        edges, _ = self.fixture()
+        dialog = self.open()
+        self.fill(dialog, self.request(edges))
+        self.button(dialog, "Prepare").click()
+        page, layer = c._page_rectangle_contour_toolpath, []
+
+        def track(*args):
+            result = page(*args)
+            layer.append(result)
+            return result
+
+        with patch.object(c, "_page_rectangle_contour_toolpath", side_effect=track):
+            self.choose_layer(dialog, 0, 10)
+        name, stage, confirm = self.archive_fields(dialog)
+        name.setText("不存变化的证据")
+        before = self.state()
+        inspect = c.inspect_project_rectangle_contour_plan
+
+        def change_after_inspect(**guard):
+            result = inspect(**guard)
+            layer[0]["offset"] += 1
+            return result
+
+        with patch.object(c, "inspect_project_rectangle_contour_plan", side_effect=change_after_inspect):
+            stage.click()
+        self.assertIn("PREVIEW_MISMATCH", self.text(dialog, "PlanStatus"))
+        self.assertFalse(confirm.isEnabled())
+        confirm.clicked.emit()
+        self.assertEqual(self.state(), before)
+
+    def test_slot_occupied_refuses_same_name_and_changed_recipe(self):
+        edges, _ = self.fixture()
+        original_name = "已有声明"
+        dialog, _, stage, confirm = self.plan_preview(edges, name=original_name)
+        stage.click()
+        confirm.click()
+        dialog.close()
+        before = self.state()
+        for name, side in ((original_name, "outside"), (original_name, "inside"), ("新名称", "inside")):
+            with self.subTest(name=name, side=side):
+                dialog, _, stage, confirm = self.plan_preview(edges, name=name, side=side)
+                stage.click()
+                self.assertIn("PROJECT_RECTANGLE_PLAN_EXISTS", self.text(dialog, "PlanStatus"))
+                self.assertFalse(confirm.isVisible())
+                confirm.clicked.emit()
+                self.assertEqual(self.state(), before)
+                dialog.close()
+
+    def test_failed_postcommit_readback_warns_without_retry_or_overwrite(self):
+        edges, _ = self.fixture()
+        dialog, _, stage, confirm = self.plan_preview(edges)
+        c = self.c
+        stage.click()
+        old = c.document.drawing
+        version = c.document.revision
+        inspect = c.inspect_project_rectangle_contour_plan
+        with (patch.object(c, "inspect_project_rectangle_contour_plan",
+                           side_effect=WorkbenchError("FAIL_READBACK", "synthetic view read failure")) as spy,
+              patch.object(c, "_confirm_project_rectangle_contour_plan",
+                           wraps=c._confirm_project_rectangle_contour_plan) as confirm_command):
+            confirm.click()
+            confirm.clicked.emit()
+            spy.assert_called_once()
+            confirm_command.assert_called_once()
+        self.assertIn("不要重复确认", self.text(dialog, "PlanStatus"))
+        self.assertNotIn("已在工程内存存入方案", self.text(dialog, "PlanStatus"))
+        self.assertEqual(c.document.revision, version + 1)
+        self.assertEqual(inspect(**c.guard())["status"], "ready_to_recalculate")
+        self.assertEqual(replace(c.document.drawing, rectangle_contour_plan=None), old)
 
 
 if __name__ == "__main__":

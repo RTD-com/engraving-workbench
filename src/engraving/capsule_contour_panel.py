@@ -14,7 +14,8 @@ from shiboken6 import isValid
 
 from . import (
     cam, capsule_contour_plan, capsule_contour_toolpath, convex_line_contour_plan, convex_line_contour_toolpath,
-    pocket, pocket_split_convex, pocket_split_convex_round_island, rectangle_contour_toolpath, toolpath_model,
+    pocket, pocket_split_convex, pocket_split_convex_round_island, rectangle_contour_plan, rectangle_contour_toolpath,
+    toolpath_model,
 )
 from .capsule_contour_probe_panel import CapsuleContourProbePanel
 from .document import WorkbenchError
@@ -291,7 +292,7 @@ class _ContourReview(QWidget):
         if self.kind == "rectangle":
             geometry = "四条真实平移线 + 四个真四分之一圆弧" if outside else "四条真实内移线按交点转角"
             lines = [f"{side} · {direction} · {depth} · {geometry}",
-                     f"{report['step_count']} 个实际动作 · 请选择深度层 · 矩形只读试算，不存方案。"]
+                     f"{report['step_count']} 个实际动作 · 请选择深度层 · 试算不会自动存入声明。"]
         elif self.kind == "convex":
             geometry = f"{n} 条真实平移线 + {n} 个真圆弧" if outside else f"{n} 条真实内移线在交点相接"
             lines = [f"{side} · {direction} · {depth} · {geometry}",
@@ -332,7 +333,7 @@ class _ContourReview(QWidget):
                 _check_polygon_page(frozen[0] if summary is not None else frozen, rendered, offset, count, summary)
         except WorkbenchError as error:
             if isValid(self) and self.epoch == stamp and self.active():
-                if self.kind == "convex":
+                if self.kind in ("convex", "rectangle"):
                     self.invalidate()
                 self.status.setText(f"{error.code}：{error}")
             return
@@ -870,8 +871,9 @@ def _open_split_contour_preview(window, *, kind):
         limits = "选层后：橙色点线标出原圆（非刀路）；绿色虚线是本层的实际切段。" + limits
     layout.addWidget(_text(prefix + "Limits", limits))
     change = None
-    if not rectangle and not region:
-        record_type = convex_line_contour_plan if convex else capsule_contour_plan
+    if not region:
+        record_type = (rectangle_contour_plan if rectangle else
+                       convex_line_contour_plan if convex else capsule_contour_plan)
         plan_status = _text(prefix + "PlanStatus")
         layout.addWidget(plan_status)
         archive = QHBoxLayout()
@@ -936,7 +938,8 @@ def _open_split_contour_preview(window, *, kind):
             if convex:
                 stage.setVisible(change.pending is None)
             stage.setEnabled(current and not busy and not archive_busy and trial is not None
-                             and review.snapshot is not None and bool(name.text()))
+                             and review.snapshot is not None and bool(name.text())
+                             and (not rectangle or review.page is not None))
             change.sync()
         if len([x for x in ids if x]) != len({x for x in ids if x}) and current:
             status.setText("原 LINE ID 须各不相同。" if variable_lines else "四件原实体 ID 须各不相同。")
@@ -963,15 +966,43 @@ def _open_split_contour_preview(window, *, kind):
         if bound is None or not active() or not stage.isEnabled():
             return
         epoch, new_name = change.epoch, name.text()
+        frozen, viewed, layer_epoch = review.snapshot, review.page, review.epoch
+        level = review.layer.currentData()
+        stamp = window._context_stamp()
+        seal = None
+
+        def same_rectangle_view():
+            try:
+                return (trial is bound and review.snapshot is frozen and review.page is viewed
+                        and review.epoch == layer_epoch and review.layer.currentData() == level and name.text() == new_name
+                        and review.digest == bound["model_hash"]
+                        and cam.canonical_digest({"inputs": bound, "layer": viewed}) == seal)
+            except (TypeError, ValueError):
+                return False
+
         try:
-            record_type.plan_name(new_name)
-            inspect_slot = commands.inspect_project_convex_line_contour_plan if convex else commands.inspect_project_capsule_contour_plan
+            if rectangle:
+                if frozen is None or viewed is None or level is None:
+                    return
+                _check_polygon_page(frozen, viewed, review.stride * level, review.stride)
+                seal = cam.canonical_digest({"inputs": bound, "layer": viewed})
+                rectangle_contour_plan._name(new_name)
+                inspect_slot = commands.inspect_project_rectangle_contour_plan
+            else:
+                record_type.plan_name(new_name)
+                inspect_slot = (commands.inspect_project_convex_line_contour_plan if convex
+                                else commands.inspect_project_capsule_contour_plan)
             meta = inspect_slot(**guard)
             if not active() or change.epoch != epoch or bound is not trial or change.pending is not None:
                 return
+            if rectangle and not same_rectangle_view():
+                raise WorkbenchError("PREVIEW_MISMATCH", "原输入或已看动作层发生变化，请重新审阅。")
             if not _same_context(meta, guard, record_type.SCOPE):
                 raise WorkbenchError("STALE_DOCUMENT", "当前方案信息不属于此工程修订。")
             record = meta["plan"]
+            if rectangle and record is not None:
+                raise WorkbenchError("PROJECT_RECTANGLE_PLAN_EXISTS",
+                                     "已有四线矩形声明，不覆盖；需要另建时请先明确移除原声明。")
             replace_guard = {} if record is None else {
                 "expected_plan_id": record["id"], "expected_record_hash": record["record_hash"],
             }
@@ -979,8 +1010,35 @@ def _open_split_contour_preview(window, *, kind):
             explanation = f"确认后{caption}「{new_name}」，只改工程内存，不写盘、不加入加工工序。"
             if record is not None:
                 explanation += f"\n将替换「{record['name']}」 · 原 ID {record['id']} · 原摘要 {record['record_hash']}"
+            elif rectangle:
+                explanation += f"\n已看第 {level + 1} 层；完整 S17 模型 {bound['model_hash']}。仅存原四件及工件声明。"
 
             def confirm(current):
+                if rectangle:
+                    if not current() or not same_rectangle_view():
+                        raise WorkbenchError("STALE_RECTANGLE_PLAN_VIEW", "确认时原输入或已看动作层已变化。")
+                    result = commands._confirm_project_rectangle_contour_plan(
+                        new_name, **bound, **guard, confirmed=True,
+                        view_current=lambda: current() and same_rectangle_view())
+                    expected = (stamp[0], stamp[1] + 1, stamp[2])
+
+                    def shown_at_commit():
+                        return _shown(window, dialog) and window._context_stamp() == expected
+
+                    if result.get("changed") is not True or not shown_at_commit():
+                        raise WorkbenchError("STALE_RECTANGLE_PLAN_VIEW", "原窗口已变化，未能复核存入结果。")
+                    try:
+                        actual = commands.inspect_project_rectangle_contour_plan(expected[0], expected[1])
+                        if (not shown_at_commit() or actual != {k: v for k, v in result.items() if k != "changed"}
+                                or actual["status"] != "ready_to_recalculate" or actual["plan"] is None
+                                or actual["plan"]["name"] != new_name
+                                or actual["plan"]["recipe"]["edges"] != bound["edges"]):
+                            raise WorkbenchError("PREVIEW_MISMATCH", "未能核对已存四线矩形声明。")
+                    except WorkbenchError:
+                        if shown_at_commit():
+                            plan_status.setText("存入后未能独立复核，请核对工程记录，不要重复确认。")
+                        raise
+                    return actual | {"changed": True}
                 write = (commands._confirm_project_convex_line_contour_plan if convex
                          else commands._confirm_project_capsule_contour_plan)
                 return write(new_name, **bound, **guard, confirmed=True, view_current=current, **replace_guard)
@@ -1056,7 +1114,7 @@ def _open_split_contour_preview(window, *, kind):
             busy = False
             sync()
 
-    if variable_lines:
+    if variable_lines or rectangle:
         review.invalidate = changed
     _watch(window, dialog, retire, changed)
     for pick in (*picks, *([island] if island is not None else [])):
@@ -1071,6 +1129,8 @@ def _open_split_contour_preview(window, *, kind):
     if change is not None:
         name.textChanged.connect(change.reset)
         stage.clicked.connect(prepare_archive)
+        if rectangle:
+            review.layer.currentIndexChanged.connect(change.reset)
     prepare.clicked.connect(run)
     close.clicked.connect(dialog.reject)
     clear()
