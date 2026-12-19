@@ -22,6 +22,7 @@ ORDERED_SCOPE = "offline_ordered_job_eng_reference_comparison"
 SPLIT_CONVEX_SCOPE = "offline_project_split_convex_recipe_pair_eng_reference_comparison"
 ROUGH_BALL_SCOPE = "offline_saved_relief_flat_rough_ball_finish_eng_reference_comparison"
 R12_TRACE_SCOPE = "offline_project_r12_trace_plan_eng_reference_comparison"
+R12_TRACE_KIND = "project_r12_trace_plan"
 VERSION = 1
 ALIGNMENT = "aligned_xyz_translation"
 MAX_FILE_BYTES = 16 * 1024 * 1024
@@ -659,7 +660,7 @@ def bind_r12_trace_source(operation, report, record, identity, review_hash, spec
         "source_record_hash": identity["record_hash"], "r12_source": record["r12_source"],
         "operation_id": operation.operation_id, "step_count": len(operation.steps), "frame": operation.frame.as_dict(),
     }
-    return OrderedSource((_OrderedLane(operation, 0, "project_r12_trace_plan", model_hash),), _json(source))
+    return OrderedSource((_OrderedLane(operation, 0, R12_TRACE_KIND, model_hash),), _json(source))
 
 
 def build_r12_trace(reference, source, spec):

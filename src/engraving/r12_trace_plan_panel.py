@@ -12,6 +12,7 @@ from .document import WorkbenchError
 from .r12_source_panel import _Context, _button, _buttons, _error
 from .r12_trace_panel import _PAGE, _checked_metadata, _checked_write, _nonexecuting, _review_page
 from .r12_trace_point_panel import R12TracePointsPanel
+from .r12_trace_reference_panel import R12TraceReferencePanel
 from .relief_finishing_panel import _text
 
 MENU_TITLE = "已存 R12 原序沿线声明…"
@@ -122,14 +123,18 @@ def open_r12_trace_plan(window):
 
     epoch, busy, metadata, page, painted_page = 0, False, None, None, None
 
-    def point_active(candidate):
+    def tab_active(candidate, panel):
         return (page is candidate and not busy and not change.busy and change.pending is None
-                and tabs.currentWidget() is point_panel and actions.toPlainText() == painted_page)
+                and tabs.currentWidget() is panel and actions.toPlainText() == painted_page)
 
-    point_panel = R12TracePointsPanel(context, point_active, tabs)
+    point_panel = R12TracePointsPanel(context, lambda candidate: tab_active(candidate, point_panel), tabs)
     point_tab = tabs.addTab(point_panel, "工件样点复核")
     tabs.setTabEnabled(point_tab, False)
     tabs.currentChanged.connect(point_panel.clear_view)
+    reference_panel = R12TraceReferencePanel(context, lambda candidate: tab_active(candidate, reference_panel), tabs)
+    reference_tab = tabs.addTab(reference_panel, "ENG 参考对照（只读）")
+    tabs.setTabEnabled(reference_tab, False)
+    tabs.currentChanged.connect(reference_panel.clear_view)
 
     def controls():
         if not isValid(inspect):
@@ -145,6 +150,9 @@ def open_r12_trace_plan(window):
         point_panel.bind(candidate)
         tabs.setTabEnabled(point_tab, candidate is not None)
         point_panel.sync()
+        reference_panel.bind(candidate)
+        tabs.setTabEnabled(reference_tab, candidate is not None)
+        reference_panel.sync()
         change.sync()
 
     change = _PlanChange(_PREFIX + "Remove", context.active, lambda: _shown(window, dialog), context.commands,
@@ -226,7 +234,7 @@ def open_r12_trace_plan(window):
                 actions.setPlainText(lower)
                 if current():
                     page, painted_page = deepcopy(result), lower
-                    status.setText("已按当前原件复算；可另行打开工件样点复核。仅供离线核对。")
+                    status.setText("已按当前原件复算；可另行打开工件样点复核或 ENG 参考对照。仅供离线核对。")
         except WorkbenchError as error:
             if current():
                 actions.clear()

@@ -7730,12 +7730,21 @@ class Commands:
             raise WorkbenchError("PREVIEW_MISMATCH", "参考文件、工序/工程或明确映射已变化，请重新读取摘要。")
         return comparison.page(offset, limit)
 
-    def _project_r12_trace_eng_comparison(
+    def _project_r12_trace_eng_comparison_snapshot(
         self, path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash, *,
-        workspace, pagination=None,
-    ) -> dict:
+        workspace, view_current=None,
+    ) -> eng_reference_compare.Snapshot:
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
+
+        def current():
+            r12_trace_plan._current(self, doc, drawing, expected_revision)
+            if view_current is not None:
+                if not view_current():
+                    raise WorkbenchError("STALE_R12_TRACE_COMPARE_VIEW", "原序对照窗口、选择或明确映射已变化。")
+                r12_trace_plan._current(self, doc, drawing, expected_revision)
+
+        current()
         if not eng_reference_compare.hash_value(review_hash):
             raise WorkbenchError("INVALID_ARGUMENT", "须提供当前原序沿线声明的完整复算摘要。")
         mapping = eng_reference_compare.parameters(spec)
@@ -7746,9 +7755,22 @@ class Commands:
             source = eng_reference_compare.bind_r12_trace_source(operation, report, record, identity, digest, mapping)
         except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError, RecursionError) as error:
             raise WorkbenchError("INVALID_ENG_COMPARE_SOURCE", "未能完整核对当前原序沿线原件及动作。") from error
-        r12_trace_plan._current(self, doc, drawing, expected_revision)
+        current()
         reference = eng_reference_compare.read_reference(workspace, path)
+        current()
         comparison = eng_reference_compare.build_r12_trace(reference, source, mapping)
+        current()
+        return comparison
+
+    def _project_r12_trace_eng_comparison(
+        self, path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash, *,
+        workspace, pagination=None,
+    ) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        comparison = self._project_r12_trace_eng_comparison_snapshot(
+            path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash, workspace=workspace,
+        )
         if pagination is None:
             response = comparison.summary()
         else:

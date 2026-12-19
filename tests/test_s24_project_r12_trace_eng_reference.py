@@ -25,6 +25,21 @@ _READ = "read_project_r12_trace_eng_comparison_rows"
 _RELATIVE = "标注参考.ENG"
 
 
+def reference_blocks():
+    # Reference coordinates come from the independently authored drawing,
+    # not generated actions. Four slices have distinct caller-declared
+    # shifts; a repeated record and unsupported untouched block stay in.
+    return [
+        (0, 1, 0, (17., 14., 2.5), ((7, 17., 14., 1.25), (17, 14., 17., 14., 14.),
+                                   (7, 14., 17., -2.5)), b""),
+        (1, 1, 0, (10., 1., -.5), ((7, 14., 1., .5), (7, 14., 1., .5)), b"\x41"),
+        (0, 1, 0, (6., 8., 3.), ((7, 22., 8., -3.), (7, 22., 8., .75),
+                                 (16, 26., 8., 24., 8.)), b""),
+        (1, 1, 0, (19., 12., -1.25), ((17, 16., 15., 16., 12.),), b""),
+        (0, 7, 0, (0., 0., 0.), ((0xB1, 9.),), b""),
+    ]
+
+
 class S24R12TraceEngComparisonTests(unittest.TestCase):
     def prepare(self, origin=trace.FAR):
         helper = plans.ProjectR12TraceTests()
@@ -44,18 +59,7 @@ class S24R12TraceEngComparisonTests(unittest.TestCase):
         self.assertEqual(h.originals[1]["geometry_sha256"], h.originals[2]["geometry_sha256"])
         self.assertNotEqual(h.ids[1], h.ids[2])
         c.select_entities([h.ids[2], h.ids[7]])
-        # Reference coordinates come from the independently authored drawing,
-        # not generated actions. Four slices have distinct caller-declared
-        # shifts; a repeated record and unsupported untouched block stay in.
-        blocks = [
-            (0, 1, 0, (17., 14., 2.5), ((7, 17., 14., 1.25), (17, 14., 17., 14., 14.),
-                                       (7, 14., 17., -2.5)), b""),
-            (1, 1, 0, (10., 1., -.5), ((7, 14., 1., .5), (7, 14., 1., .5)), b"\x41"),
-            (0, 1, 0, (6., 8., 3.), ((7, 22., 8., -3.), (7, 22., 8., .75),
-                                     (16, 26., 8., 24., 8.)), b""),
-            (1, 1, 0, (19., 12., -1.25), ((17, 16., 15., 16., 12.),), b""),
-            (0, 7, 0, (0., 0., 0.), ((0xB1, 9.),), b""),
-        ]
+        blocks = reference_blocks()
         raw, starts, offsets = archive(blocks)
         self.reference = h.root / _RELATIVE
         self.reference.write_bytes(raw)

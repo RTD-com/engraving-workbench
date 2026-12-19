@@ -13,7 +13,9 @@ from shiboken6 import isValid
 from . import ordered_job_review, split_convex_recipe_pair_plan
 from .cam_operation_panel import operation_mode_text, operation_status_text
 from .document import WorkbenchError
-from .eng_reference_compare import ALIGNMENT, MAX_PAIRS, ROUGH_BALL_SCOPE, SPLIT_CONVEX_SCOPE, hash_value
+from .eng_reference_compare import (
+    ALIGNMENT, MAX_PAIRS, R12_TRACE_KIND, R12_TRACE_SCOPE, ROUGH_BALL_SCOPE, SPLIT_CONVEX_SCOPE, hash_value,
+)
 from .engraving_recipe import SPLIT_CONVEX_PAIR_KIND
 from .relief_finishing_panel import _FormVisibility, _strict_mm, _text
 from .relief_job import PLANAR
@@ -42,6 +44,8 @@ _SPLIT_LABELS = {"on_line": "沿线", SPLIT_CONVEX_PAIR_KIND: "斜凸原 LINE �
 _ROUGH_BALL_LABELS = {"rough": "平底粗相", "finish": "球头精相"}
 _RELIEF_MOTIONS = {"cut": "真实扫描切段", "approach": "进刀（非扫描切段）",
                    "retract": "退刀（非切削）", "connect": "虚拟安全横移（非切削）"}
+_TRACE_MOTIONS = {"cut": "实际切段", "approach": "进刀（非比较切段）",
+                  "retract": "退刀（非比较切段）", "connect": "虚拟横移（非切削）"}
 _ROW_REASONS = {"reference_motion_record_does_not_identify_events": "参考位置记录不能辨认计划的辅助事件。",
                 "plan_motion_is_not_a_cut": "计划是虚拟横移或进退等非切段；保留位置，不与参考判定匹配。"}
 
@@ -92,9 +96,10 @@ def _boundary_text(label, boundary):
 def _pair_text(view):
     tool = view["tool"]
     ref, plan = tool["reference"], tool["plan"]
+    origin = (f"本次复算 {view['operation_id']}（非活动工序）" if view.get("operation_kind") == R12_TRACE_KIND else
+              f"工序 {view['operation_id']}（工程序号 {view['operation_index']}）")
     lines = [
-        f"映射 {view['pair_index']} · 工序 {view['operation_id']}（工程序号 {view['operation_index']}）"
-        f" · 工件坐标 {view['work_frame_id']}",
+        f"映射 {view['pair_index']} · {origin} · 工件坐标 {view['work_frame_id']}",
         f"块 {view['block_index']}（模式 {view['coding_mode']}）"
         f" · 块头 {_hex(view['block_offset'])} · 载荷 {_hex(view['block_data_offset'])}"
         f"–{_hex(view['block_end_offset'])}（末端不含）",
@@ -156,6 +161,8 @@ def _row_text(row, pair):
                              f"原 S19 动作 {plan['source_s19_action_index'] if plan['source_s19_action_index'] is not None else '—'}",
                              f"网格 {plan['grid_id']}"))
             motion = _RELIEF_MOTIONS[motion]
+        elif pair.get("operation_kind") == R12_TRACE_KIND:
+            motion = _TRACE_MOTIONS[motion]
         lines.append(" · ".join((f"计划动作 {row['action_index']}", motion, *evidence)))
         lines.append(f"计划工件 XYZ (mm) {_coords(plan['start_mm'])} → {_coords(plan['end_mm'])}")
         if plan["type"] == "arc":
@@ -168,6 +175,10 @@ def _row_text(row, pair):
         lines.extend((f"真实清料 · 层 {witness['layer_index']} · 扫描行 {witness['scan_row']}（零基）",
                       f"起点限制原边：{edges('start_edges')}；末点限制原边：{edges('end_edges')}。"
                       "原边见证属于计划，不是参考文件的加工证据。"))
+    if witness := row.get("plan_r12_witness"):
+        lines.append(f"实际切段见证：R12 原 #{witness['ordinal']} · {witness['original_type']} · ID {witness['entity_id']}"
+                     f" · 层 {witness['layer_index']}／路径 {witness['path_index']}（零基）。"
+                     "只说明计划原件，不验证参考的运动分类。")
     for key, check in row["checks"].items():
         if key == "reason":
             lines.append(_ROW_REASONS.get(check, "参考记录不能核对计划动作类别。"))
@@ -187,14 +198,16 @@ def _row_text(row, pair):
 class PairForm(QWidget):
     """One explicitly filled comparison mapping; no automatic alignment."""
 
-    def __init__(self, operations, declaration, changed, *, lane=None, split_convex=False, rough_ball=False):
+    def __init__(self, operations, declaration, changed, *, lane=None, split_convex=False, rough_ball=False,
+                 r12_trace=False):
         super().__init__()
         self.lines = {name: _named(QLineEdit, name) for name, _ in _INDEX_FIELDS}
         self.lines.update({name: _named(QLineEdit, name) for name in _AXES})
         self.lane = lane
         self._split_convex = split_convex
         self._rough_ball = rough_ball
-        self._tolerances = _TOLERANCES[:1] if rough_ball else _TOLERANCES
+        self._r12_trace = r12_trace
+        self._tolerances = () if r12_trace else _TOLERANCES[:1] if rough_ball else _TOLERANCES
         self.operation = None
         if lane is None:
             self.operation = _named(QComboBox, "Operation")
@@ -231,7 +244,7 @@ class PairForm(QWidget):
         form.addRow(self.note)
         form.addRow("计划区间（零基）", fields((("ActionStart", "首动作"), ("ActionCount", "条数"))))
         form.addRow("参考→工件平移 (mm)", fields(tuple(zip(_AXES, "XYZ", strict=True))))
-        if lane is not None:
+        if lane is not None and self._tolerances:
             titles = ("位置 (mm)",) if self._rough_ball else ("位置 (mm)", "角度 (°)")
             form.addRow("本相容差" if self._rough_ball else "本道容差",
                         fields(tuple((key, title) for (key, _), title in zip(self._tolerances, titles, strict=True))))
@@ -246,6 +259,8 @@ class PairForm(QWidget):
                     source = f"{_ROUGH_BALL_LABELS[lane['phase']]} · {cutter['tool_id']} · Ø{cutter['diameter_mm']} mm"
                 elif self._split_convex:
                     source = f"本次复算 · {_SPLIT_LABELS[lane['kind']]}"
+                elif self._r12_trace:
+                    source = "当前具名 R12 原序复算"
                 else:
                     source = f"{_ORDER_LABELS[lane['source_kind']]} · 原记录 {lane['source_record_id']}"
                 notice = (f"坐标 {frame['frame_id']} · 图纸 XY 原点 (mm) {_coords(frame['origin_drawing_xy_mm'])}"
@@ -278,7 +293,7 @@ class PairForm(QWidget):
     def spec(self):
         def supplied_number(field):
             entry = self.lines[field]
-            if self._split_convex or self._rough_ball:
+            if self._split_convex or self._rough_ball or self._r12_trace:
                 return _strict_mm(entry.text().strip(), entry.accessibleName())
             return float(entry.text())
 
@@ -404,7 +419,7 @@ class EngComparisonReview(QWidget):
         counts = "，".join(f"{label} {report['counts'].get(key, 0)}" for key, label in _STATUSES.items())
         if report.get("scope") == ROUGH_BALL_SCOPE:
             scope = "仅比两相所选真实直线切段的起末 XYZ；进退与虚拟横移不可比。"
-        elif report.get("scope") == SPLIT_CONVEX_SCOPE:
+        elif report.get("scope") in (SPLIT_CONVEX_SCOPE, R12_TRACE_SCOPE):
             scope = "仅比所选计划切段的位置和真弧；虚拟横移、进退不判定匹配。"
         else:
             scope = "仅比所选位置和真弧。"
@@ -447,9 +462,10 @@ class EngComparisonReview(QWidget):
                                   if key in _CHECKS and not check["within_tolerance"])
                 phase = _ROUGH_BALL_LABELS.get(row.get("phase"))
                 name = f" · {phase}" if phase else ""
+                original = (f" · 原 #{witness['ordinal']}" if (witness := row.get("plan_r12_witness")) else "")
                 cells = (f"{row['index']} / {row['pair_index']}{name}", _STATUSES[row["status"]],
                          f"{row['record_index']} / {_hex(ref['offset'])}" if ref is not None else "—",
-                         str(action) if action is not None else "—", failed or "—")
+                         f"{action}{original}" if action is not None else "—", failed or "—")
                 for j, text in enumerate(cells):
                     self.rows.setItem(i, j, QTableWidgetItem(text))
             self.rows.setCurrentCell(-1, -1)
