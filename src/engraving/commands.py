@@ -62,6 +62,7 @@ FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_re
 RAW_WORKSPACE_FILE_TOOLS = {
     "inspect_jdp_relief_sources", "preview_jdp_height_grid_import", "confirm_jdp_height_grid_import",
     "compare_eng_reference", "read_eng_comparison_rows",
+    "compare_eng_reference_to_project_r12_trace_plan", "read_project_r12_trace_eng_comparison_rows",
     "compare_eng_reference_to_ordered_job", "read_ordered_job_eng_comparison_rows",
     "compare_eng_reference_to_split_convex_recipe_pair", "read_split_convex_recipe_pair_eng_comparison_rows",
     "compare_eng_reference_to_relief_process_rough_ball_finish", "read_rough_ball_relief_eng_comparison_rows",
@@ -7728,6 +7729,60 @@ class Commands:
         if comparison.comparison_hash != comparison_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "参考文件、工序/工程或明确映射已变化，请重新读取摘要。")
         return comparison.page(offset, limit)
+
+    def _project_r12_trace_eng_comparison(
+        self, path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash, *,
+        workspace, pagination=None,
+    ) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if not eng_reference_compare.hash_value(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供当前原序沿线声明的完整复算摘要。")
+        mapping = eng_reference_compare.parameters(spec)
+        try:
+            operation, report, record, identity, digest = r12_trace_plan._recalculated_snapshot(
+                self, doc, drawing, plan_id, name, record_hash, expected_revision, review_hash,
+            )
+            source = eng_reference_compare.bind_r12_trace_source(operation, report, record, identity, digest, mapping)
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError, RecursionError) as error:
+            raise WorkbenchError("INVALID_ENG_COMPARE_SOURCE", "未能完整核对当前原序沿线原件及动作。") from error
+        r12_trace_plan._current(self, doc, drawing, expected_revision)
+        reference = eng_reference_compare.read_reference(workspace, path)
+        comparison = eng_reference_compare.build_r12_trace(reference, source, mapping)
+        if pagination is None:
+            response = comparison.summary()
+        else:
+            comparison_hash, offset, limit = pagination
+            if comparison.comparison_hash != comparison_hash:
+                raise WorkbenchError("PREVIEW_MISMATCH", "参考文件、原序沿线复算或明确映射已变化，请重新比较。")
+            response = comparison.page(offset, limit)
+        comparison.assert_current()
+        r12_trace_plan._current(self, doc, drawing, expected_revision)
+        return response
+
+    def compare_eng_reference_to_project_r12_trace_plan(
+        self, path: Path | str, spec: dict, plan_id: str, name: str, record_hash: str, document_id: str,
+        expected_revision: int, review_hash: str, *, workspace: Path,
+    ) -> dict:
+        """Compare explicit reference slices to the current named R12 trace, without writing."""
+        return self._project_r12_trace_eng_comparison(
+            path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash, workspace=workspace,
+        )
+
+    def read_project_r12_trace_eng_comparison_rows(
+        self, path: Path | str, spec: dict, plan_id: str, name: str, record_hash: str, document_id: str,
+        expected_revision: int, review_hash: str, comparison_hash: str, *, workspace: Path,
+        offset: int = 0, limit: int = 50,
+    ) -> dict:
+        """Page the exact named comparison only after recomputing its source and re-reading the reference."""
+        if (not eng_reference_compare.hash_value(comparison_hash)
+                or type(offset) is not int or not 0 <= offset <= eng_reference_compare.MAX_ROWS
+                or type(limit) is not int or not 1 <= limit <= eng_reference_compare.MAX_PAGE):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供原序沿线比较摘要、合法行偏移和每页 1 至 100 行。")
+        return self._project_r12_trace_eng_comparison(
+            path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash,
+            workspace=workspace, pagination=(comparison_hash, offset, limit),
+        )
 
     def _ordered_job_eng_comparison(
         self, path, spec, planar_operation_id, plan_id, name, record_hash, source_order,

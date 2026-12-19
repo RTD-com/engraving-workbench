@@ -1,10 +1,11 @@
 """One explicitly confirmed R12 original-stroke declaration, never cached motion."""
 
 from dataclasses import replace
+from hashlib import sha256
 import json
 from uuid import uuid4
 
-from . import cam, convex_line_contour_plan, r12_source_index, toolpath_preview
+from . import cam, convex_line_contour_plan, r12_source_index, toolpath_model, toolpath_preview
 from .document import SavedR12TracePlan, WorkbenchError
 
 SCOPE = "offline_project_r12_trace_plan"
@@ -201,7 +202,7 @@ def confirm(commands, name, source_id, source_sha256, ordinals, spec, setup, int
 
 
 def _recalculated_snapshot(commands, doc, drawing, plan_id, name, record_hash, expected_revision, review_hash):
-    """Shared complete S21 recomputation; neither action pagination nor point-only sampling changes this digest."""
+    """Shared complete S21 recomputation; no downstream view changes this digest."""
     document_id = doc.id
     record = _exact_plan(drawing, plan_id, name, record_hash)
     if issues := _source_issues(commands, doc, drawing, expected_revision, record):
@@ -219,6 +220,50 @@ def _recalculated_snapshot(commands, doc, drawing, plan_id, name, record_hash, e
     if review_hash is not None and review_hash != digest:
         raise WorkbenchError("PREVIEW_MISMATCH", "声明、工程版本或复算结果已变，请重读首屏。")
     return operation, report, record, identity, digest
+
+
+def check_recalculated_model(operation, report, record, identity, *, evidence_name=""):
+    """Keep downstream evidence tied to the typed S14 result, not just its receipt."""
+    spec, setup, intent = (record["recipe"][key] for key in ("spec", "setup", "intent"))
+    ids = [row["entity_id"] for row in record["r12_source"]["members"]]
+    expected = {
+        "scope": "offline_r12_trace_toolpath", "model_scope": toolpath_model.SCOPE,
+        "schema_version": toolpath_model.VERSION, "document_id": identity["document_id"],
+        "revision": identity["revision"], "units": "mm", "intent": intent, "parameters": spec,
+        "stock": setup["stock"], "tool": setup["tool"], "frame": setup["frame"],
+        "entity_ids": ids, "source": operation.source.as_dict(), "operation_id": operation.operation_id,
+        "step_count": len(operation.steps), "r12_source": record["r12_source"], "model_hash": identity["s17_model_hash"],
+    }
+    if (any(report.get(key) != value for key, value in expected.items())
+            or list(operation.source.entity_ids) != ids
+            or operation.tool.as_dict() != setup["tool"] or operation.frame.as_dict() != setup["frame"]
+            or dict(operation.source.parameter_sources) != setup["sources"]):
+        raise WorkbenchError("PREVIEW_MISMATCH", f"{evidence_name}来源不是当前完整的原序沿线声明、模型和工件配置。")
+    try:
+        actual_hash = sha256(toolpath_model.Toolpath((operation,)).to_json().encode("utf-8")).hexdigest()
+    except (TypeError, ValueError, OverflowError) as error:
+        raise WorkbenchError("PREVIEW_MISMATCH", "无法核对当前完整 S14 动作摘要。") from error
+    if actual_hash != expected["model_hash"]:
+        suffix = f"，未返回{evidence_name}" if evidence_name else ""
+        raise WorkbenchError("PREVIEW_MISMATCH", f"实际 S14 动作与本次复算摘要不符{suffix}。")
+    return actual_hash
+
+
+def check_path_members(operation, members):
+    """Bind complete open-path layers to the explicitly ordered original R12 members."""
+    required = set(range(len(members)))
+    layers = {}
+    for step in operation.steps:
+        if type(step) is not toolpath_model.Motion or step.path_ref is None:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原序沿线复算包含无原件路径的动作。")
+        layer, path = step.path_ref
+        if path not in required or step.entity_id != members[path]["entity_id"] or step.path_closed is not False:
+            raise WorkbenchError("PREVIEW_MISMATCH", "开放路径动作不属于声明中的有序原件。")
+        cuts = layers.setdefault(layer, set())
+        if step.motion == "cut":
+            cuts.add(path)
+    if not layers or any(cuts != required for cuts in layers.values()):
+        raise WorkbenchError("PREVIEW_MISMATCH", "原序沿线试算没有完整复算每层的所有原件。")
 
 
 def recalculate(commands, plan_id, name, record_hash, document_id, expected_revision, offset, limit, review_hash):

@@ -1,9 +1,8 @@
 """Nominal cut-only workpiece samples of one confirmed original R12 trace."""
 
-from hashlib import sha256
 import json
 
-from . import cam, convex_line_contour_plan, planar_playback, r12_trace_plan, recipe_pair_probe, toolpath_model
+from . import cam, convex_line_contour_plan, planar_playback, r12_trace_plan, recipe_pair_probe
 from .document import WorkbenchError
 
 SCOPE = "offline_project_r12_trace_point_probe"
@@ -11,50 +10,12 @@ MAX_POINTS = 16
 _MAX_REPORT_BYTES = 256 * 1024
 
 
-def _mismatch(message):
-    return WorkbenchError("PREVIEW_MISMATCH", message)
-
-
 def _source(operation, report, record, identity):
-    spec, setup, intent = (record["recipe"][key] for key in ("spec", "setup", "intent"))
-    ids = [row["entity_id"] for row in record["r12_source"]["members"]]
-    expected = {
-        "scope": "offline_r12_trace_toolpath", "model_scope": toolpath_model.SCOPE,
-        "schema_version": toolpath_model.VERSION, "document_id": identity["document_id"],
-        "revision": identity["revision"], "units": "mm", "intent": intent, "parameters": spec,
-        "stock": setup["stock"], "tool": setup["tool"], "frame": setup["frame"],
-        "entity_ids": ids, "source": operation.source.as_dict(), "operation_id": operation.operation_id,
-        "step_count": len(operation.steps), "r12_source": record["r12_source"], "model_hash": identity["s17_model_hash"],
-    }
-    if (any(report.get(key) != value for key, value in expected.items())
-            or list(operation.source.entity_ids) != ids
-            or operation.tool.as_dict() != setup["tool"] or operation.frame.as_dict() != setup["frame"]
-            or dict(operation.source.parameter_sources) != setup["sources"]):
-        raise _mismatch("样点来源不是当前完整的原序沿线声明、模型和工件配置。")
-    try:
-        actual_hash = sha256(toolpath_model.Toolpath((operation,)).to_json().encode("utf-8")).hexdigest()
-    except (TypeError, ValueError, OverflowError) as error:
-        raise _mismatch("无法核对当前完整 S14 动作摘要。") from error
-    if actual_hash != expected["model_hash"]:
-        raise _mismatch("实际 S14 动作与本次复算摘要不符，未返回样点。")
-    stock = setup["stock"]
+    actual_hash = r12_trace_plan.check_recalculated_model(operation, report, record, identity, evidence_name="样点")
+    spec, stock = record["recipe"]["spec"], record["recipe"]["setup"]["stock"]
     return planar_playback.Source(identity["document_id"], identity["revision"], actual_hash, operation,
                                   stock["stock_id"], tuple(stock["bounds_work_mm"]), stock["thickness_mm"],
                                   spec["safety_z_mm"])
-
-
-def _check_path_members(operation, ordinals):
-    """After full S22 validation, bind every layer/path to its original R12 member."""
-    required = set(range(len(ordinals)))
-    layers = {}
-    for step in operation.steps:
-        layer, path = step.path_ref
-        if path not in required or step.entity_id != ordinals[path]["entity_id"] or step.path_closed is not False:
-            raise _mismatch("开放路径动作不属于声明中的有序原件。")
-        if step.motion == "cut":
-            layers.setdefault(layer, set()).add(path)
-    if not layers or any(cuts != required for cuts in layers.values()):
-        raise _mismatch("原序沿线试算没有完整复算每层的所有原件。")
 
 
 def inspect(commands, plan_id, name, record_hash, review_hash, points_work_xy_mm, document_id, expected_revision):
@@ -71,7 +32,7 @@ def inspect(commands, plan_id, name, record_hash, review_hash, points_work_xy_mm
     # nominal contact; entry, retract and virtual XY transfers are not witnesses.
     prepared = planar_playback.prepare_preview_cut_probe(source, points)
     members = record["r12_source"]["members"]
-    _check_path_members(operation, members)
+    r12_trace_plan.check_path_members(operation, members)
     frames = prepared.evaluate()
     originals = {row["entity_id"]: row for row in members}
     cuts = [row | {"ordinal": originals[row["entity_id"]]["ordinal"],

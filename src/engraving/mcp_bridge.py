@@ -3609,6 +3609,29 @@ def make_server(workspace: Path) -> MCPServer:
                     document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit)
 
     @server.strict_tool
+    def compare_eng_reference_to_project_r12_trace_plan(
+        path: StrictStr, spec: dict[str, Any], plan_id: ProjectRecipeDraftId, name: R12TracePlanName,
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        review_hash: ProjectRecipeDigest,
+    ) -> dict[str, Any]:
+        """按明确区间只读对照当前具名 R12 的实际切段，保留原序和真弧，不写出设备文件。"""
+        return call("compare_eng_reference_to_project_r12_trace_plan", path=path, spec=spec, plan_id=plan_id,
+                    name=name, record_hash=record_hash, document_id=document_id, expected_revision=expected_revision,
+                    review_hash=review_hash)
+
+    @server.strict_tool
+    def read_project_r12_trace_eng_comparison_rows(
+        path: StrictStr, spec: dict[str, Any], plan_id: ProjectRecipeDraftId, name: R12TracePlanName,
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        review_hash: ProjectRecipeDigest, comparison_hash: ProjectRecipeDigest, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """重新核对同一当前复算、参考文件和明确区间后只读分页，不推定进退或块间运动。"""
+        return call("read_project_r12_trace_eng_comparison_rows", path=path, spec=spec, plan_id=plan_id,
+                    name=name, record_hash=record_hash, document_id=document_id, expected_revision=expected_revision,
+                    review_hash=review_hash, comparison_hash=comparison_hash, offset=offset, limit=limit)
+
+    @server.strict_tool
     def compare_eng_reference_to_ordered_job(
         path: StrictStr, spec: dict[str, Any], planar_operation_id: DraftingId, plan_id: ProjectRecipeDraftId,
         name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],

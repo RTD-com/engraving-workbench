@@ -13,7 +13,7 @@ import re
 import stat
 
 from . import cam, eng_motion, eng_reference, eng_write_preflight, engraving_recipe, ordered_job_review
-from . import relief_job, relief_playback, relief_process, relief_rough_ball, relief_rough_ball_playback
+from . import r12_trace_plan, relief_job, relief_playback, relief_process, relief_rough_ball, relief_rough_ball_playback
 from . import split_convex_recipe_pair_plan, split_convex_recipe_pair_probe, toolpath_model
 from .document import WorkbenchError
 
@@ -21,6 +21,7 @@ SCOPE = "offline_eng_reference_comparison"
 ORDERED_SCOPE = "offline_ordered_job_eng_reference_comparison"
 SPLIT_CONVEX_SCOPE = "offline_project_split_convex_recipe_pair_eng_reference_comparison"
 ROUGH_BALL_SCOPE = "offline_saved_relief_flat_rough_ball_finish_eng_reference_comparison"
+R12_TRACE_SCOPE = "offline_project_r12_trace_plan_eng_reference_comparison"
 VERSION = 1
 ALIGNMENT = "aligned_xyz_translation"
 MAX_FILE_BYTES = 16 * 1024 * 1024
@@ -630,6 +631,68 @@ class OrderedSource:
 
     def summary(self):
         return json.loads(self.metadata_json)
+
+
+def bind_r12_trace_source(operation, report, record, identity, review_hash, spec):
+    """Bind one recomputed original R12 lane and every plan-side range before reference access."""
+    if (type(operation) is not toolpath_model.PathOperation
+            or operation.source.kind != "computed_offline_preview"
+            or operation.source.record_id != operation.operation_id):
+        raise WorkbenchError("INVALID_ENG_COMPARE_SOURCE", "须使用当前完整的原序沿线 S14 试算。")
+    model_hash = r12_trace_plan.check_recalculated_model(operation, report, record, identity)
+    r12_trace_plan.check_path_members(operation, record["r12_source"]["members"])
+    last_end = 0
+    for index, pair in enumerate(spec.pairs):
+        if pair.operation_id != operation.operation_id:
+            raise WorkbenchError("INVALID_ENG_COMPARE_RANGE", f"映射 {index} 须使用本次复算的实际工序标识。")
+        if pair.work_frame_id != operation.frame.frame_id:
+            raise WorkbenchError("ENG_COMPARE_FRAME_MISMATCH", f"映射 {index} 的工件坐标标识与原声明不符。")
+        end = pair.action_start + pair.action_count
+        if pair.action_start < last_end or end > len(operation.steps):
+            raise WorkbenchError("INVALID_ENG_COMPARE_RANGE",
+                                 f"映射 {index} 的动作越界、倒序或重叠，不读取参考。")
+        last_end = end
+    source = {
+        "document_id": identity["document_id"], "revision": identity["revision"],
+        "source_review_scope": identity["scope"], "source_review_hash": review_hash, "source_model_hash": model_hash,
+        "source_record_id": identity["plan_id"], "source_record_name": identity["name"],
+        "source_record_hash": identity["record_hash"], "r12_source": record["r12_source"],
+        "operation_id": operation.operation_id, "step_count": len(operation.steps), "frame": operation.frame.as_dict(),
+    }
+    return OrderedSource((_OrderedLane(operation, 0, "project_r12_trace_plan", model_hash),), _json(source))
+
+
+def build_r12_trace(reference, source, spec):
+    """Compare the declared slices as-is. Original witnesses apply only to actual cuts."""
+    original = source.summary()
+    members = original["r12_source"]["members"]
+
+    def add_witness(row, lane, action_index):
+        if action_index is not None:
+            step = lane.steps[action_index]
+            if step.motion == "cut":
+                layer, path = step.path_ref
+                row["plan_r12_witness"] = members[path] | {"layer_index": layer, "path_index": path}
+
+    bounds = (spec.position_tolerance_mm, spec.angle_tolerance_deg)
+    blocks, pairs, data, counts, rows_hash = _compare_ranges(
+        reference, source.operations, spec.pairs, (bounds,) * len(spec.pairs), cut_only=True, annotate=add_witness,
+    )
+    digest = cam.canonical_digest({"scope": R12_TRACE_SCOPE, "schema": VERSION, "reference_token": reference.token(),
+                                   "source": original, "spec": spec.report(), "rows_hash": rows_hash, "pairs": pairs})
+    info = original | {
+        "schema_version": VERSION, "scope": R12_TRACE_SCOPE, "units": "mm", "comparison_hash": digest,
+        "reference_sha256": reference.content_hash, "reference_file_size": len(reference.raw),
+        "reference_block_count": blocks, "pair_count": len(pairs), "row_count": len(data), "counts": counts,
+        "position_tolerance_mm": bounds[0], "angle_tolerance_deg": bounds[1],
+        "scope_of_match": "selected_plan_cut_position_and_true_xy_arc_evidence_only",
+        "whole_file_integrity_verified": False, "motion_classification_verified": False,
+        "interblock_motion": "not_inferred", "tool_change_verified": False, "target_event_semantics_verified": False,
+        "physical_verified": False, "target_format_verified": False, "active_cam_operation": False,
+        "executable_model": False, "can_write_eng": False, "writes_files": False, "machine_ready": False,
+        "supports_export": False,
+    }
+    return Snapshot(_json(info), _json(pairs), data, reference.identity)
 
 
 def bind_ordered_source(snapshot, spec, document_id, revision, review_hash):
