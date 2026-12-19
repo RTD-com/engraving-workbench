@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QFileDialog, Q
 
 from engraving import storage
 from engraving.desktop import WorkbenchWindow
+from test_dxf_quarter_turn_blocks import FAR_COORDINATE, write_precision_block
 from test_rotated_block_plate import CAD_HOLES, SOURCE, write_rotated_plate
 
 
@@ -113,6 +114,21 @@ class DesktopDxfBlockTests(unittest.TestCase):
         snapshots = [c.get_entity(c.document.id, h["id"]) for h in holes]
         self.assertEqual([(s["center"], s["radius"]) for s in snapshots], [(list(p), 5) for p in CAD_HOLES])
         self.assertEqual(self.path.read_bytes(), self.original)
+
+    def test_rounded_away_circle_disables_real_desktop_confirmation(self):
+        c = self.commands
+        c.create_line((0, 0), (6, 5), **c.guard())
+        before = c.get_document()
+        write_precision_block(self.path, "circle", (FAR_COORDINATE, 20), rotation=90)
+        original = self.path.read_bytes()
+        self.dialog()
+        self.blocks.setChecked(True)
+        self.turns.setChecked(True)
+        self.inspect.click()
+        self.assertFalse(self.apply.isEnabled())
+        self.assertIn("退化", self.report.toPlainText())
+        self.assertEqual(c.get_document(), before)
+        self.assertEqual(self.path.read_bytes(), original)
 
     def test_changed_source_is_rejected_even_while_import_parses_and_new_defect_is_shown(self):
         c = self.commands
