@@ -135,7 +135,8 @@ class DxfQuarterTurnBlockTests(unittest.TestCase):
         old_project = c.get_document()
         for label, rotation, scale, opts in (
                 ("translation", 0, 1, TRANSLATE),
-                ("quarter_turn", 90, 1, ROTATE)):
+                ("quarter_turn", 90, 1, ROTATE),
+                ("uniform_scale", 90, 0.5, ROTATE | {"allow_uniform_scale_blocks": True})):
             for kind in ("line", "polyline", "bulge", "circle", "arc"):
                 with self.subTest(placement=label, kind=kind):
                     write_precision_block(self.path, kind, (22, 41), rotation, scale)

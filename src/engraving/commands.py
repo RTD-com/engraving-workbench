@@ -199,14 +199,16 @@ class Commands:
                       ellipse_tolerance_mm: float | None = None,
                       ellipse_arc_tolerance_mm: float | None = None,
                       flatten_translated_blocks: bool = False,
-                      allow_quarter_turn_blocks: bool = False) -> dict:
+                      allow_quarter_turn_blocks: bool = False,
+                      allow_uniform_scale_blocks: bool = False) -> dict:
         if type(preserve_layer_state) is not bool:
             raise WorkbenchError("INVALID_ARGUMENT", "保留图层状态需要布尔值。")
         return storage.preflight_dxf(Path(path), source_unit, preserve_layer_state=preserve_layer_state,
                                      spline_tolerance_mm=spline_tolerance_mm, ellipse_tolerance_mm=ellipse_tolerance_mm,
                                      ellipse_arc_tolerance_mm=ellipse_arc_tolerance_mm,
                                      flatten_translated_blocks=flatten_translated_blocks,
-                                     allow_quarter_turn_blocks=allow_quarter_turn_blocks)
+                                     allow_quarter_turn_blocks=allow_quarter_turn_blocks,
+                                     allow_uniform_scale_blocks=allow_uniform_scale_blocks)
 
     def import_dxf(self, path: Path | str, *, document_id: str, expected_revision: int,
                    source_unit: str | None = None, preserve_layer_state: bool = False,
@@ -214,6 +216,7 @@ class Commands:
                    ellipse_arc_tolerance_mm: float | None = None,
                    flatten_translated_blocks: bool = False,
                    allow_quarter_turn_blocks: bool = False,
+                   allow_uniform_scale_blocks: bool = False,
                    _previewed_source_sha256: str | None = None) -> dict:
         self._replace_guard(document_id, expected_revision)
         if type(preserve_layer_state) is not bool:
@@ -225,7 +228,8 @@ class Commands:
                                    spline_tolerance_mm=spline_tolerance_mm, ellipse_tolerance_mm=ellipse_tolerance_mm,
                                    ellipse_arc_tolerance_mm=ellipse_arc_tolerance_mm,
                                    flatten_translated_blocks=flatten_translated_blocks,
-                                   allow_quarter_turn_blocks=allow_quarter_turn_blocks)
+                                   allow_quarter_turn_blocks=allow_quarter_turn_blocks,
+                                   allow_uniform_scale_blocks=allow_uniform_scale_blocks)
         if _previewed_source_sha256 is not None:
             storage.require_dxf_source(source, _previewed_source_sha256)
         self.document = Document(drawing, source_path=source)
