@@ -3,7 +3,7 @@
 from copy import deepcopy
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QPushButton, QSplitter
+from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QPushButton, QSplitter, QTabWidget
 from shiboken6 import isValid
 
 from . import cam, r12_trace_plan as plan
@@ -11,6 +11,7 @@ from .capsule_contour_panel import _PlanChange, _shown
 from .document import WorkbenchError
 from .r12_source_panel import _Context, _button, _buttons, _error
 from .r12_trace_panel import _PAGE, _checked_metadata, _checked_write, _nonexecuting, _review_page
+from .r12_trace_point_panel import R12TracePointsPanel
 from .relief_finishing_panel import _text
 
 MENU_TITLE = "已存 R12 原序沿线声明…"
@@ -97,8 +98,11 @@ def open_r12_trace_plan(window):
         widget.setReadOnly(True)
         widget.setTabChangesFocus(True)
         widget.setAccessibleName(caption)
-        panes.addWidget(widget)
-    panes.setSizes([460, 460])
+    panes.addWidget(evidence)
+    tabs = QTabWidget(objectName=_PREFIX + "ReviewTabs")
+    tabs.addTab(actions, "本次复算动作")
+    panes.addWidget(tabs)
+    panes.setSizes([400, 520])
     status = _text(_PREFIX + "Status")
     layout.addWidget(status)
     bar = _buttons(dialog, layout)
@@ -116,7 +120,16 @@ def open_r12_trace_plan(window):
     remove_notice = _text(_PREFIX + "RemoveStatus")
     layout.addWidget(remove_notice)
 
-    epoch, busy, metadata, page = 0, False, None, None
+    epoch, busy, metadata, page, painted_page = 0, False, None, None, None
+
+    def point_active(candidate):
+        return (page is candidate and not busy and not change.busy and change.pending is None
+                and tabs.currentWidget() is point_panel and actions.toPlainText() == painted_page)
+
+    point_panel = R12TracePointsPanel(context, point_active, tabs)
+    point_tab = tabs.addTab(point_panel, "工件样点复核")
+    tabs.setTabEnabled(point_tab, False)
+    tabs.currentChanged.connect(point_panel.clear_view)
 
     def controls():
         if not isValid(inspect):
@@ -128,15 +141,19 @@ def open_r12_trace_plan(window):
         back.setEnabled(ready and page is not None and page["offset"] > 0)
         forward.setEnabled(ready and page is not None and page["next_offset"] is not None)
         prepare.setEnabled(bool(available and metadata and metadata["plan"] is not None))
+        candidate = page if ready and actions.toPlainText() == painted_page else None
+        point_panel.bind(candidate)
+        tabs.setTabEnabled(point_tab, candidate is not None)
+        point_panel.sync()
         change.sync()
 
     change = _PlanChange(_PREFIX + "Remove", context.active, lambda: _shown(window, dialog), context.commands,
                          remove_bar, controls, remove_notice, scope=plan.SCOPE)
 
     def clear(message=""):
-        nonlocal epoch, metadata, page
+        nonlocal epoch, metadata, page, painted_page
         epoch += 1
-        metadata = page = None
+        metadata = page = painted_page = None
         change.clear()
         if isValid(evidence):
             evidence.clear()
@@ -177,7 +194,7 @@ def open_r12_trace_plan(window):
             controls()
 
     def read(direction=0):
-        nonlocal busy, page, epoch
+        nonlocal busy, page, painted_page, epoch
         button = {-1: back, 0: recalculate, 1: forward}[direction]
         snapshot, prior = metadata, page if direction else None
         if (busy or change.busy or not context.active() or not button.isEnabled()
@@ -189,7 +206,7 @@ def open_r12_trace_plan(window):
         busy = True
         epoch += 1
         started = epoch
-        page = None
+        page = painted_page = None
 
         def current():
             return context.active() and epoch == started and metadata is snapshot
@@ -208,8 +225,8 @@ def open_r12_trace_plan(window):
             if current():
                 actions.setPlainText(lower)
                 if current():
-                    page = deepcopy(result)
-                    status.setText("按已存声明从当前原件重新计算；动作仅供离线复核，无设备输出。")
+                    page, painted_page = deepcopy(result), lower
+                    status.setText("已按当前原件复算；可另行打开工件样点复核。仅供离线核对。")
         except WorkbenchError as error:
             if current():
                 actions.clear()
@@ -245,6 +262,7 @@ def open_r12_trace_plan(window):
         change.stage("移除此声明", f"待移除「{record['name']}」。请核对上方 ID 和声明摘要，再明确确认。", write)
 
     context.watch(clear)
+    actions.textChanged.connect(controls)
     inspect.clicked.connect(load)
     recalculate.clicked.connect(lambda: read())
     back.clicked.connect(lambda: read(-1))
