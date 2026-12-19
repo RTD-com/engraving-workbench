@@ -12,7 +12,8 @@ from shiboken6 import isValid
 
 from . import relief_job, relief_rough_ball
 from .cam_operation_panel import operation_status_text
-from .document import RoughBallReliefOperation, WorkbenchError
+from .document import Document, Drawing, RoughBallReliefOperation, WorkbenchError
+from .height_grid import HeightGrid
 from .relief_finishing_panel import _text
 from .relief_process_panel import ProcessReview, _button, _ownership
 from .relief_rough_ball_eng_panel import failure_text, report_text
@@ -195,21 +196,95 @@ class _ConfirmDeclaration:
     request_id: str
 
 
-def open_relief_rough_ball(window):
+@dataclass(frozen=True, slots=True)
+class _SavedSetupDraft:
+    document: Document
+    drawing: Drawing
+    context: tuple[str, int, int]
+    grid: HeightGrid
+    settings_json: str
+
+    def current(self, window):
+        return (isValid(window) and window.isVisible() and not window.isMinimized()
+                and window.commands.document is self.document and self.document.drawing is self.drawing
+                and window._context_stamp() == self.context
+                and any(grid is self.grid for grid in self.drawing.height_grids))
+
+
+def _fill_saved_setup(draft, picker, common, phase_fields):
+    spec = json.loads(draft.settings_json)
+    first = spec["phases"][0]["setup"]
+    frame = first["frame"]
+    fields = {"StockId": spec["stock_id"], "MaterialId": spec["material_id"],
+              "FrameId": frame["frame_id"], "StockTop": frame["design_height_at_stock_top_mm"],
+              "Thickness": first["stock_thickness_mm"],
+              **dict(zip(("Left", "Bottom", "Right", "Top"), first["bounds_work_mm"], strict=True)),
+              **dict(zip(("OriginX", "OriginY"), frame["origin_drawing_xy_mm"], strict=True))}
+
+    def write(controls, values):
+        if controls.keys() != values.keys():
+            raise ValueError("新草稿不能保留原设置的全部字段。")
+        for key, value in values.items():
+            controls[key].setText(str(value))
+
+    index = picker.findData(draft.grid.id)
+    if index < 0:
+        raise ValueError("新草稿找不到同一原高度网格。")
+    write(common, fields)
+    for values, declared in zip(phase_fields, spec["phases"], strict=True):
+        setup, stage = declared["setup"], declared["stage"]
+        tool = setup["tool"]
+        phase = {"StageId": stage["stage_id"], "Stepdown": stage["max_stepdown_mm"],
+                 "ToolId": tool["tool_id"], "Diameter": tool["diameter_mm"],
+                 "Stepover": setup["stepover_mm"], "MaxSpan": setup["max_span_mm"],
+                 "SafetyZ": setup["safety_z_mm"]}
+        if stage["kind"] == "rough":
+            phase["Allowance"] = stage["allowance_mm"]
+        write(values, phase)
+    check = _declare(common, phase_fields, tool_kinds=("flat_end", "ball_end"))
+    if relief_job.rough_ball_settings_json(check) != draft.settings_json:
+        raise ValueError("新草稿未能精确保留原设置。")
+    picker.setCurrentIndex(index)
+
+
+def open_relief_rough_ball(window, *, _draft=None, _source_current=None):
     commands = window.commands
     guard, doc = commands.guard(), commands.document
     drawing = doc.drawing
     grids = commands.list_height_grids(guard["document_id"])["height_grids"]
+    if _draft is not None and (not _draft.current(window)
+                               or _source_current is None or not _source_current()):
+        return
     form = window._command_form(DIALOG_TITLE)
     if form is None:
         return
     dialog, layout, _ = form
     dialog.setObjectName(f"{_PREFIX}Dialog")
     dialog.resize(975, 640)
+    if _draft is not None:
+        layout.addWidget(_text(f"{_PREFIX}DraftNotice",
+            "设置来自已存两相。这里编辑的是新草稿；须另行计算和确认，原复核项不会更改。"))
     tabs = QTabWidget(objectName=f"{_PREFIX}Tabs")
     layout.addWidget(tabs, 1)
     picker, common, phase_fields = _setup_controls(tabs, grids, _PREFIX, phase_labels=_LABELS, tool_labels=_TOOLS)
     current, active = _window_guard(window, dialog, doc, drawing, guard)
+
+    def abandon_copy():
+        if isValid(dialog) and isValid(window) and window._operation_form is dialog:
+            dialog.reject()
+            window.status.setText("未复制原设置，请重新读取当前已存两相。")
+
+    if _draft is not None:
+        try:
+            # Switching forms retires the saved view; the proof after that
+            # switch is the original project, revision, selection and grid.
+            if not current() or not _draft.current(window):
+                abandon_copy()
+                return
+            _fill_saved_setup(_draft, picker, common, phase_fields)
+        except (KeyError, ValueError, WorkbenchError):
+            abandon_copy()
+            return
     review = _Review(lambda: active() and tabs.currentIndex() == 1)
     tabs.addTab(review, "两相对照与动作")
     error = _text("error")
@@ -328,6 +403,10 @@ def open_relief_rough_ball(window):
     tabs.currentChanged.connect(tab_changed)
     review.table.page_rejected.connect(reject_page)
     clear()
+    if _draft is not None and (not current() or not _draft.current(window)
+                               or picker.currentData() != _draft.grid.id):
+        abandon_copy()
+        return
     dialog.open()
 
 
@@ -361,11 +440,15 @@ def open_saved_rough_ball_relief(window, row, guard):
     review = _Review(lambda: active() and views.currentWidget() is tabs and tabs.currentIndex() == 0)
     open_reference = QPushButton("对照 ENG 参考记录…", objectName=f"{_PREFIX}ReferenceOpen",
                                  autoDefault=False, default=False)
+    copy_draft = QPushButton("复制设置到新草稿…", objectName=f"{_PREFIX}CopyDraft",
+                             autoDefault=False, default=False)
+    copy_draft.setToolTip("仅复制已核原网格和设置，不计算、保存或替换原复核项。")
     review_layout = review.layout()
     phase_index = review_layout.indexOf(review.phase)
     review_layout.removeWidget(review.phase)
     phase_bar = QHBoxLayout()
     phase_bar.addWidget(review.phase, 1)
+    phase_bar.addWidget(copy_draft)
     phase_bar.addWidget(open_reference)
     review_layout.insertLayout(phase_index, phase_bar)
     # This sibling tab's minimum also applies while the point tab is visible.
@@ -404,6 +487,7 @@ def open_saved_rough_ball_relief(window, row, guard):
     can_recalc = (row["enabled"] and row["stale"] and row["dependency_status"] == "current"
                   and "MISSING_OPERATION_GRID" not in row["stale_reasons"])
     generation, eng_epoch, running, pending = 0, 0, False, None
+    copy_binding = None
 
     def saved_source():
         saved = review.saved
@@ -411,6 +495,13 @@ def open_saved_rough_ball_relief(window, row, guard):
                 and saved.scope == relief_job.ROUGH_BALL_SAVED_SCOPE and saved.operation_id == operation_id
                 and review.group is saved.preview):
             return saved
+        return None
+
+    def copy_source():
+        if copy_binding is not None and views.currentWidget() is tabs and tabs.currentWidget() is review:
+            saved, draft = copy_binding
+            if saved_source() is saved and draft.current(window):
+                return draft
         return None
 
     def sync():
@@ -421,6 +512,7 @@ def open_saved_rough_ball_relief(window, row, guard):
         load.setEnabled(available and can_load)
         recalc.setEnabled(available and can_recalc)
         apply.setEnabled(available and pending is not None and review.saved is pending)
+        copy_draft.setEnabled(available and copy_source() is not None)
         diagnose.setVisible(showing_actions and tabs.currentWidget() is review and can_load)
         diagnose.setEnabled(available and tabs.currentWidget() is review and saved_source() is not None)
         open_reference.setVisible(showing_actions and tabs.currentWidget() is review and can_load)
@@ -456,10 +548,28 @@ def open_saved_rough_ball_relief(window, row, guard):
         reference.bind(saved)
         sync()
 
+    def start_draft():
+        nonlocal running
+        if running or not active() or not copy_draft.isEnabled():
+            return
+        draft = copy_source()
+        if draft is None:
+            return
+        ticket = generation
+        running = True
+        try:
+            open_relief_rough_ball(window, _draft=draft,
+                                   _source_current=lambda: ticket == generation and active() and copy_source() is draft)
+        finally:
+            running = False
+            if isValid(dialog) and isValid(window) and window._operation_form is dialog:
+                sync()
+
     def clear():
-        nonlocal generation, pending
+        nonlocal generation, pending, copy_binding
         generation += 1
         pending = None
+        copy_binding = None
         retire_diagnostic()
         retire_reference()
         review.clear()
@@ -474,7 +584,7 @@ def open_saved_rough_ball_relief(window, row, guard):
         error.setText(message)
 
     def load_view(refreshing):
-        nonlocal running, pending
+        nonlocal running, pending, copy_binding
         if (running or not active() or views.currentWidget() is not tabs
                 or not (can_recalc if refreshing else can_load)):
             return
@@ -522,6 +632,9 @@ def open_saved_rough_ball_relief(window, row, guard):
                 else:
                     probes.bind(saved)
                     tabs.setTabEnabled(1, True)
+                    if owns() and saved_source() is saved:
+                        copy_binding = saved, _SavedSetupDraft(doc, drawing, window._context_stamp(),
+                                                              grid, operation.settings_json)
         except WorkbenchError as issue:
             if owns():
                 clear()
@@ -624,10 +737,11 @@ def open_saved_rough_ball_relief(window, row, guard):
 
     _ownership(window, dialog, clear, review.table, status, error, load, recalc, apply, tabs, views,
                *review.owned_widgets(), *probes.controls(), diagnose, diagnostic, eng_text, eng_back,
-               open_reference, *reference.controls())
+               open_reference, copy_draft, *reference.controls())
     tabs.currentChanged.connect(tab_changed)
     review.phase.currentIndexChanged.connect(phase_changed)
     open_reference.clicked.connect(start_reference)
+    copy_draft.clicked.connect(start_draft)
     load.clicked.connect(lambda: load_view(False))
     recalc.clicked.connect(lambda: load_view(True))
     apply.clicked.connect(confirm)
