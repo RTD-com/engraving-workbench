@@ -130,6 +130,71 @@ class OpenBezierTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), raw)
         self.assertEqual(set(self.root.iterdir()), {self.path, native})
 
+    def test_strict_import_never_replaces_a_project_changed_while_the_source_is_read(self):
+        raw, _ = write_drawing(self.path, [payload()], legacy=True)
+        for undo in (False, True):
+            with self.subTest(undo=undo):
+                commands = Commands()
+                key = commands.create_line((1., 2.), (4., 8.), **commands.guard())["entity_id"]
+                native = self.root / f"prior-{undo}.cad.json"
+                commands.save_project_as(native, **commands.guard())
+                saved = native.read_bytes()
+                commands.select_entities([key])
+                initial_guard = commands.guard()
+                initial_drawing = commands.document.drawing
+                refreshes = []
+                after_edit = []
+                commands.on_change = lambda: refreshes.append(commands.guard())
+
+                def captured_state():
+                    doc = commands.document
+                    return (doc, doc.drawing, commands.get_document(), doc.selection, doc.selection_epoch,
+                            tuple(doc._history), doc._index)
+
+                def read_then_edit(path, source_unit=None):
+                    drawing = read_jdp(path, source_unit)
+                    commands.move_entities([key], [2., -3.], **commands.guard())
+                    if undo:
+                        commands.undo(**commands.guard())
+                        self.assertIs(commands.document.drawing, initial_drawing)
+                        self.assertTrue(commands.document.can_redo)
+                        self.assertFalse(commands.document.dirty)
+                    else:
+                        self.assertTrue(commands.document.dirty)
+                    self.assertEqual(commands.document.selection, (key,))
+                    after_edit.append(captured_state())
+                    return drawing
+
+                with (patch("engraving.jdp.read_jdp", side_effect=read_then_edit) as decode,
+                      self.assertRaises(WorkbenchError) as error):
+                    commands.call_local("import_jdp", {"path": self.path.name, **initial_guard}, self.root)
+                self.assertEqual(error.exception.code, "STALE_DOCUMENT")
+                decode.assert_called_once_with(self.path.resolve(), None)
+                self.assertEqual(captured_state(), after_edit[0])
+                self.assertEqual(len(refreshes), 2 if undo else 1)
+                self.assertEqual(refreshes[-1], commands.guard())
+                self.assertEqual(native.read_bytes(), saved)
+                self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_fresh_strict_import_publishes_only_one_complete_open_curve_drawing(self):
+        points = POINTS[::-1]
+        raw, _ = write_drawing(self.path, [payload(points, flags=(1, 0, 0, 2, 0, 0, 0))], legacy=True)
+        commands = Commands()
+        old = commands.document
+        refreshes = []
+        commands.on_change = lambda: refreshes.append(commands.get_document())
+        result = commands.call_local("import_jdp", {"path": self.path.name, **commands.guard()}, self.root)
+        self.assertIsNot(commands.document, old)
+        self.assertEqual(refreshes, [result])
+        self.assertEqual(result["entity_counts"], {"BEZIERPATH": 1, "POLYLINE": 1})
+        curve, line = commands.document.drawing.entities
+        self.assertEqual(curve.geometry.points, points)
+        self.assertEqual(commands.document.drawing.sources[0].entity_ids, (curve.id, line.id))
+        self.assertEqual(commands.document.selection, ())
+        self.assertFalse(commands.document.can_undo or commands.document.dirty)
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(set(self.root.iterdir()), {self.path})
+
     def test_native_rejects_version_downgrade_and_unknown_geometry_fields(self):
         write_drawing(self.path, [payload()])
         commands = Commands()

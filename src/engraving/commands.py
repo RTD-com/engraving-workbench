@@ -2286,6 +2286,7 @@ class Commands:
         self._replace_guard(document_id, expected_revision)
         source = Path(path).resolve()
         drawing = read_jdp(source, source_unit)
+        self._replace_guard(document_id, expected_revision)
         self.document = Document(drawing, source_path=source)
         self._changed()
         return self.get_document()
