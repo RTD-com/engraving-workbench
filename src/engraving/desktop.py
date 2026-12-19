@@ -56,6 +56,7 @@ from .height_design_panel import open_gray_grid, open_grid_edit, open_grid_view
 from .height_grid_datum_panel import MENU_TITLE as HEIGHT_GRID_DATUM_TITLE, open_height_grid_datum
 from .height_grid_picker import grid_caption, grid_evidence
 from .jdp_relief_selection_panel import open_jdp_relief_selection
+from .jdp_project_source_panel import MENU_TITLE as JDP_PROJECT_SOURCE_TITLE, open_jdp_project_sources
 from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open_paired_plaque_author
 from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, open_paired_plaque_check
 from .paired_plaque_panel import MENU_TITLE as PAIRED_PLAQUE_REVIEW_TITLE, open_paired_plaque_review
@@ -385,6 +386,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(file_menu, R12_ROLE_REVIEW, lambda: open_r12_role_review(self))
         self._action(file_menu, "导入 JDP 5.21", self.import_jdp)
         self._action(file_menu, "JDP 5.21：仅导入二维设计…", self.import_jdp_design_only)
+        self._action(file_menu, JDP_PROJECT_SOURCE_TITLE, lambda: open_jdp_project_sources(self), switch=False)
         self._action(file_menu, "JDP 5.21：追加浮雕网格…", self.import_jdp_height_grid)
         self._action(file_menu, "查看工程高度网格…", self.inspect_height_grids, switch=False)
         self._action(file_menu, HEIGHT_GRID_DATUM_TITLE, lambda: open_height_grid_datum(self))

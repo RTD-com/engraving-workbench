@@ -79,6 +79,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
+    "inspect_project_jdp_sources",
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "inspect_r12_source_index", "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "query_selection_candidates", "read_selection_candidates", "confirm_selection_candidates",
@@ -2285,6 +2286,17 @@ class Commands:
         self.document = Document(drawing, source_path=source)
         self._changed()
         return self.get_document()
+
+    def inspect_project_jdp_sources(self, document_id: str, expected_revision: int, *,
+                                    source_id: str | None = None, offset: int = 0, limit: int = 50) -> dict:
+        from .jdp_project_source import inspect
+
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        result = inspect(drawing, source_id, offset, limit, ENTITY_PAGE_LIMIT)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "工程或版本已变化，请重新读取当前状态。")
+        return {"document_id": document_id, "revision": expected_revision, **result}
 
     def import_jdp_design_only(self, path: Path | str, *, document_id: str, expected_revision: int) -> dict:
         from .jdp_sections import read_jdp_design_only

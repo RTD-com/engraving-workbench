@@ -715,6 +715,14 @@ def make_server(workspace: Path) -> MCPServer:
         return call("inspect_jdp_curve_record", path=path, layer=layer, object_index=object_index)
 
     @server.strict_tool
+    def inspect_project_jdp_sources(document_id: StrictStr, expected_revision: NonNegativeInt,
+                                    source_id: StrictStr | None = None, offset: NonNegativeInt = 0,
+                                    limit: GroupPageLimit = 50) -> dict[str, Any]:
+        """只读当前工程的 JDP 导入实例；指定实例 ID 分页看当前成员，不定位原文件或推断导入历史。"""
+        return call("inspect_project_jdp_sources", document_id=document_id, expected_revision=expected_revision,
+                    source_id=source_id, offset=offset, limit=limit)
+
+    @server.strict_tool
     def inspect_jdp_sections(path: StrictStr) -> dict[str, Any]:
         """只读盘点 JDP 图层、组、浮雕及已有路径。不替代导入几何验证。"""
         return call("inspect_jdp_sections", path=path)
