@@ -31,6 +31,7 @@ from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import DESIGN_Z, HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
 from . import chinese_drawing_rectangle_profile, chinese_drawing_task, drawing_batch, jdp_relief_selection
 from . import height_grid_datum, relief_ball_finishing, relief_rough_ball
+from . import relief_rectangular_bounds_hint
 from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, pocket_split_convex_round_island
 from . import chinese_edit_engraving_pair
 from . import relief_rough_ball_allowance, relief_rough_ball_playback
@@ -853,13 +854,15 @@ class Commands:
             flat = self._relief_finishing_snapshot(grid.id, rough_setup, document_id, expected_revision)
             rough = relief_rough_ball.rough_phase(flat, rough_stage, grid, doc.id, expected_revision, rough_setup)
         except WorkbenchError as error:
-            raise WorkbenchError(error.code, f"平底粗相 {rough_stage.stage_id}：{error}") from error
+            detail = relief_rectangular_bounds_hint.explain(error, grid, rough_setup)
+            raise WorkbenchError(error.code, f"平底粗相 {rough_stage.stage_id}：{detail}") from error
         current()
         try:
             ball = self._relief_finishing_ball_snapshot(grid.id, ball_setup, document_id, expected_revision)
             finish = relief_rough_ball.finish_phase(ball, ball_stage, grid, doc.id, expected_revision, ball_setup)
         except WorkbenchError as error:
-            raise WorkbenchError(error.code, f"球刀精相 {ball_stage.stage_id}：{error}") from error
+            detail = relief_rectangular_bounds_hint.explain(error, grid, ball_setup)
+            raise WorkbenchError(error.code, f"球刀精相 {ball_stage.stage_id}：{detail}") from error
         current()
         result = relief_rough_ball.assemble(stock, material, rough, finish)
         current()

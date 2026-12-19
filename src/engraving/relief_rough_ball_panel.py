@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 import json
 from uuid import uuid4
 
-from PySide6.QtCore import QSignalBlocker
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QComboBox, QHBoxLayout, QPlainTextEdit, QPushButton, QStackedWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
@@ -213,6 +213,7 @@ def open_relief_rough_ball(window):
     review = _Review(lambda: active() and tabs.currentIndex() == 1)
     tabs.addTab(review, "两相对照与动作")
     error = _text("error")
+    error.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     layout.addWidget(error)
     buttons = _close_buttons(dialog, layout)
     prepare = _button(buttons, f"{_PREFIX}Prepare", "计算独立粗精预览")
