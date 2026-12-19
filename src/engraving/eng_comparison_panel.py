@@ -49,6 +49,8 @@ _TRACE_MOTIONS = {"cut": "实际切段", "approach": "进刀（非比较切段�
 _ROW_REASONS = {"reference_motion_record_does_not_identify_events": "参考位置记录不能辨认计划的辅助事件。",
                 "plan_motion_is_not_a_cut": "计划是虚拟横移或进退等非切段；保留位置，不与参考判定匹配。"}
 
+_RADIUS_RELATIONS = {"below_minimum": "精确半径低于允许下限", "above_maximum": "精确半径高于允许上限"}
+
 
 def _named(cls, name, *args, **kwargs):
     return cls(*args, objectName=_PREFIX + name, **kwargs)
@@ -188,6 +190,10 @@ def _row_text(row, pair):
             text += f" · 参考映入工件 {_coords(check['reference_work_mm'])} · 差 (mm) {_coords(check['delta_mm'])}"
         elif "delta" in check:
             text += f" · 参考 {check['reference']}，计划 {check['plan']}，差 {check['delta']}"
+            if key in ("arc_start_radius", "arc_end_radius"):
+                text += "（参考半径和差值为近似显示）"
+                if relation := _RADIUS_RELATIONS.get(check.get("exact_radius_range_relation")):
+                    text += f" · {relation}"
         lines.append(text)
     lines.append("不核参考运动分类、进给、暂停、跨块动作或整文件完整性。")
     if phase:

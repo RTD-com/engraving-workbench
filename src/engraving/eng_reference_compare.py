@@ -418,9 +418,13 @@ def _radius(record_point, center, ideal, tolerance):
     x, y = (F(point) - F(c) for point, c in zip(record_point[:2], center, strict=True))
     minimum, maximum = max(F(0), F(ideal) - tolerance), F(ideal) + tolerance
     squared = x*x + y*y
+    low_squared, high_squared = minimum*minimum, maximum*maximum
     estimate = hypot(float(x), float(y))
-    return {"reference": estimate, "plan": ideal, "delta": estimate - ideal,
-            "within_tolerance": minimum*minimum <= squared <= maximum*maximum}
+    check = {"reference": estimate, "plan": ideal, "delta": estimate - ideal,
+             "within_tolerance": low_squared <= squared <= high_squared}
+    if not check["within_tolerance"]:
+        check["exact_radius_range_relation"] = "below_minimum" if squared < low_squared else "above_maximum"
+    return check
 
 
 def _angle(start, center):

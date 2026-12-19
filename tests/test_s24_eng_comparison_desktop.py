@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from math import atan2, degrees
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton, QTabWidget,
 )
 
+from engraving import eng_reference_compare
 from engraving.desktop import WorkbenchWindow
 from engraving.eng_comparison_panel import DIALOG_TITLE, MENU_TITLE, EngComparisonReview
 from engraving.local_ipc import LocalCommandServer
@@ -215,6 +217,69 @@ class S24EngComparisonDesktopTests(unittest.TestCase):
                 self.assertIn("参考：本区间无对应记录", review.detail.toPlainText())
                 build.assert_called_once()
         asyncio.run(through_mcp(snap, pages))
+        self.assertEqual(self.state(), before)
+
+    def test_rounded_radius_detail_identifies_exact_exterior_side(self):
+        _, operation, _, offsets, _ = self.installed()
+        before = self.state()
+        dialog = self.open()
+        review = self.review(dialog)
+        spec = {"units": "mm", "position_tolerance_mm": .125, "angle_tolerance_deg": .001,
+                "pairs": [pair(1, operation, "frame-rear", 1, (20., 14., 0.), records=1, actions=1)]}
+        self.fields(dialog, spec)
+        read_blocks = eng_reference_compare._read_selected_blocks
+
+        for radius, y, center_x, side, explanation in (
+            (4.125, 0., 0., None, ""),
+            (4.125, 2.**-29, 0., "above_maximum", "精确半径高于允许上限"),
+            (3.875, 0., 0., None, ""),
+            (3.875, 0., 2.**-60, "below_minimum", "精确半径低于允许下限"),
+        ):
+            with self.subTest(display_radius=radius, exact_side=side):
+                def neutral_radius(raw, mappings):
+                    # Keep the public fixture's actual decoded location, type and
+                    # explicit mapping; vary only the neutral geometry it hands off.
+                    original = read_blocks(raw, mappings)[1][0]
+                    start_angle = degrees(atan2(y, radius - center_x))
+                    return {1: (SimpleNamespace(
+                        offset=original.offset, opcode=original.opcode, kind=original.kind,
+                        start_xyz_mm=(radius, y, -1.25), xyz_mm=(-radius, 0., -1.25),
+                        center_xy_mm=(center_x, 0.), sweep_deg=-180. - start_angle,
+                    ),)}
+
+                with patch.object(eng_reference_compare, "_read_selected_blocks", side_effect=neutral_radius):
+                    self.button(dialog, "Prepare").click()
+                    snapshot = review.snapshot
+                    self.assertIsNotNone(snapshot)
+                    report = snapshot.summary()
+                    status = "difference" if side else "match"
+                    self.assertEqual(report["counts"], {status: 1})
+                    page = self.c.read_eng_comparison_rows(
+                        PATH, spec, report["comparison_hash"], **self.c.guard(), workspace=self.root, offset=0, limit=12,
+                    )
+                self.assertEqual(review.page, page)
+                row, = page["rows"]
+                self.assertEqual((report["pairs"][0]["block_index"], row["pair_index"],
+                                  row["record_index"], row["action_index"], row["reference"]["offset"]),
+                                 (1, 0, 0, 1, offsets[1][0]))
+                expected = {"reference": radius, "plan": 4., "delta": radius - 4., "within_tolerance": side is None}
+                if side:
+                    expected["exact_radius_range_relation"] = side
+                self.assertEqual(row["checks"]["arc_start_radius"], expected)
+                self.assertEqual([key for key, value in row["checks"].items() if not value["within_tolerance"]],
+                                 ["arc_start_radius"] if side else [])
+                self.assertEqual(review.rows.item(0, 4).text(), "起半径" if side else "—")
+                review.rows.setCurrentCell(0, 0)
+                text = review.detail.toPlainText()
+                self.assertIn(f"参考块 1 · 记录 0 · 字节 0x{offsets[1][0]:X}", text)
+                self.assertIn("计划动作 1", text)
+                detail = next(line for line in text.splitlines() if line.startswith("起半径："))
+                self.assertIn(f"参考 {radius}，计划 4.0，差 {radius-4.}", detail)
+                self.assertIn("参考半径和差值为近似显示", detail)
+                if side:
+                    self.assertIn(explanation, detail)
+                else:
+                    self.assertNotIn("精确半径", detail)
         self.assertEqual(self.state(), before)
 
     def test_reference_replacement_stops_paging_locating_and_periodic_watch(self):
