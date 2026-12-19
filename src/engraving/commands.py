@@ -213,16 +213,21 @@ class Commands:
                    spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None,
                    ellipse_arc_tolerance_mm: float | None = None,
                    flatten_translated_blocks: bool = False,
-                   allow_quarter_turn_blocks: bool = False) -> dict:
+                   allow_quarter_turn_blocks: bool = False,
+                   _previewed_source_sha256: str | None = None) -> dict:
         self._replace_guard(document_id, expected_revision)
         if type(preserve_layer_state) is not bool:
             raise WorkbenchError("INVALID_ARGUMENT", "保留图层状态需要布尔值。")
         source = Path(path).resolve()
+        if _previewed_source_sha256 is not None:
+            storage.require_dxf_source(source, _previewed_source_sha256)
         drawing = storage.read_dxf(source, source_unit, preserve_layer_state=preserve_layer_state,
                                    spline_tolerance_mm=spline_tolerance_mm, ellipse_tolerance_mm=ellipse_tolerance_mm,
                                    ellipse_arc_tolerance_mm=ellipse_arc_tolerance_mm,
                                    flatten_translated_blocks=flatten_translated_blocks,
                                    allow_quarter_turn_blocks=allow_quarter_turn_blocks)
+        if _previewed_source_sha256 is not None:
+            storage.require_dxf_source(source, _previewed_source_sha256)
         self.document = Document(drawing, source_path=source)
         self._changed()
         return self.get_document()
