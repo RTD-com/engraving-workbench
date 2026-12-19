@@ -18,6 +18,9 @@ RIM_CIRCLE_SCOPE = "standalone_region_recipe_multispan_circle"
 PRECISION = "MULTISPAN_POCKET_PRECISION"
 TOPOLOGY = "MULTISPAN_POCKET_TOPOLOGY"
 MAX_SPANS = 384
+# In the same order as _frames(): represented work, exact work after mapping
+# through the drawing, and represented work after mapping back once more.
+_LINE_CLEARANCE_FRAMES = ("实际工件坐标", "回映图纸后的精确工件坐标", "回映图纸后再换算的实际工件坐标")
 
 
 def normalize(spec, setup):
@@ -30,7 +33,7 @@ def normalize(spec, setup):
 order = original.order
 
 
-def _topology(points, guard_sq):
+def _topology(points, guard_sq, *, line_witness=None):
     edges = tuple(zip(points, points[1:] + points[:1], strict=True))
     turns = tuple(finite._cross(points[i-1], p, points[(i+1) % len(points)]) for i, p in enumerate(points))
     if (len(set(points)) != len(points) or any(not t for t in turns)
@@ -38,16 +41,26 @@ def _topology(points, guard_sq):
             or not any(a[0] != b[0] and a[1] != b[1] for a, b in edges)
             or any(finite._point_segment_sq(a, b, b) <= exact._MIN_FEATURE**2 for a, b in edges)):
         raise WorkbenchError(TOPOLOGY, "须为无重复、无平直退化接点且有斜边的简单凹外环。")
-    pairs = tuple((edges[i], edges[j]) for i, j in combinations(range(len(edges)), 2)
+    pairs = tuple((i, j) for i, j in combinations(range(len(edges)), 2)
                   if j-i not in (1, len(edges)-1))
-    if any(finite._intersects(*a, *b) for a, b in pairs):
+    if any(finite._intersects(*edges[i], *edges[j]) for i, j in pairs):
         raise WorkbenchError(TOPOLOGY, "原外环自交、接触或重叠。")
     # In each frame the closed protected-edge capsules only intersect their
     # incident neighbours. Convex capsules, adjacent intersection and
     # positive non-neighbour separation give the single cycle of their union
     # regardless of where the example scan rows happen to land.
-    if any(finite._segment_distance_sq(*a, *b) <= guard_sq for a, b in pairs):
-        raise WorkbenchError("POCKET_CLEARANCE", "整段原边之间有过窄净空或相切，不按抽样行跳过。")
+    for i, j in pairs:
+        gap_sq = finite._segment_distance_sq(*edges[i], *edges[j])
+        if gap_sq <= guard_sq:
+            if line_witness is None:
+                raise WorkbenchError("POCKET_CLEARANCE", "整段原边之间有过窄净空或相切，不按抽样行跳过。")
+            ids, frame, diameter_sq = line_witness
+            relation = "<" if gap_sq < diameter_sq else "=" if gap_sq == diameter_sq else ">"
+            reason = (f"首个未通过的有限边对（{frame}）：第 {i+1} 条原 LINE {ids[i]} 与第 {j+1} 条原 LINE {ids[j]}。"
+                      f"有限净距平方 {relation} 声明刀径平方（精确比较）；不按抽样行跳过。")
+            if gap_sq > diameter_sq:
+                reason += "仅表示本次保守余量未获证明，不判定区域可达或不可达。"
+            raise WorkbenchError("POCKET_CLEARANCE", reason)
     return edges, tuple(1 if t > 0 else -1 for t in turns), len(pairs)
 
 
@@ -220,7 +233,7 @@ def _prove_circle(points, circles, cutter_radius):
 def preview(entities, ordered, params):
     ring = original._directed_ring(entities, ordered)
     drawing = tuple(tuple(map(F, a)) for a, _ in ring)
-    return _preview(entities[0], entities, drawing, params)
+    return _preview(entities[0], entities, drawing, params, line_ids=tuple(e.id for e in entities))
 
 
 def preview_polyline_circle(entities, params):
@@ -233,7 +246,7 @@ def preview_polyline_circle(entities, params):
     return _preview(border, [border], drawing, params, circle=circles[0])
 
 
-def _preview(outer, fingerprint_entities, drawing, params, *, circle=None):
+def _preview(outer, fingerprint_entities, drawing, params, *, circle=None, line_ids=None):
     origin, stock = tuple(map(F, params["work_origin_mm"])), tuple(map(F, params["stock_bounds_mm"]))
     ideal = tuple(finite._delta(p, origin) for p in drawing)
     radius, spacing = F(params["tool_diameter_mm"])/2, F(params["stepover_mm"])
@@ -246,7 +259,13 @@ def _preview(outer, fingerprint_entities, drawing, params, *, circle=None):
     anchor_frames = _frames(anchors)
     if anchor_frames[1] != ideal or not all(_within_stock(q, stock) for line in anchor_frames for q in line):
         raise WorkbenchError("OUT_OF_BOUNDS", "整个原外环须在精确、实际和来回工件毛坯框内。")
-    checks = tuple(_topology(points, (2*guard+exact._MIN_FEATURE)**2) for points in anchor_frames)
+    guard_sq = (2*guard+exact._MIN_FEATURE)**2
+    if line_ids is None:
+        checks = tuple(_topology(points, guard_sq) for points in anchor_frames)
+    else:
+        diameter_sq = (2*radius)**2
+        checks = tuple(_topology(points, guard_sq, line_witness=(line_ids, frame, diameter_sq))
+                       for points, frame in zip(anchor_frames, _LINE_CLEARANCE_FRAMES, strict=True))
     boundaries = tuple(row[0] for row in checks)
     if any(row[1] != checks[0][1] for row in checks):
         raise WorkbenchError(PRECISION, "原转点在实际／来回工件坐标改变。")

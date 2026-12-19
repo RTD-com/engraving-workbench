@@ -19,6 +19,12 @@ _COMB = ((0., 0.), (105., 4.), (103., 61.), (84., 61.), (79., 30.), (68., 30.),
          (63., 66.), (47., 66.), (43., 42.), (31., 45.), (26., 65.), (1., 61.))
 
 
+def _throat(width, drawing_y=0.):
+    p = ((0., 0.), (20., 0.), (20., 9.), (40., 9.), (40., 0.), (60., 0.),
+         (60., 25.), (40., 25.), (40., 9.+width), (20., 9.+width), (20., 25.), (0., 25.))
+    return tuple((x+y/8, y+drawing_y) for x, y in p)
+
+
 def _edges(vertices):
     return zip(vertices, vertices[1:] + vertices[:1], strict=True)
 
@@ -53,15 +59,18 @@ class MultispanLineRegionTests(unittest.TestCase):
         setup = declare(cam.parameters(spec), "multispan-native")
         return dict(edges=edges, spec=spec | {"mode": mode}, setup=setup, **self.c.guard())
 
-    def refuse(self, args, code, tool=_TOOL, *, both=True):
+    def refuse(self, args, code, tool=_TOOL, *, both=True, message_parts=()):
         before = self.state()
         failure = self.tool(tool, args, error=True)
         self.assertEqual(failure["code"], code, failure)
         self.assertTrue({"steps", "model_hash", "scan_spans", "scan_rows", "scan_witness_hash"}.isdisjoint(failure))
+        for part in message_parts:
+            self.assertIn(part, failure["message"])
         if both:
             with self.assertRaises(WorkbenchError) as problem:
                 getattr(self.c, tool)(**args)
             self.assertEqual(problem.exception.code, code)
+            self.assertEqual(str(problem.exception), failure["message"])
         self.assertEqual(self.state(), before)
 
     def _pages(self, args):
@@ -167,14 +176,38 @@ class MultispanLineRegionTests(unittest.TestCase):
                 self.refuse(args | {"offset": 1, "model_hash": "0"*64}, "PREVIEW_MISMATCH")
 
     def test_unsampled_narrow_and_tangent_nonadjacent_edges_reject_before_any_row(self):
-        for width in (4., 4.000001):
+        # The first failed pair at 3.875 is not the globally closest pair.
+        for width, first, relation in ((3.875, (1, 8), "<"), (4., (2, 8), "="), (4.000001, (2, 8), ">")):
             with self.subTest(width=width):
                 self.c = Commands()
-                p = ((0., 0.), (20., 0.), (20., 9.), (40., 9.), (40., 0.), (60., 0.),
-                     (60., 25.), (40., 25.), (40., 9.+width), (20., 9.+width), (20., 25.), (0., 25.))
-                args = self.request(self.native(tuple((x+y/8, y) for x, y in p)), stepover_mm=4.)
+                edges = self.native(_throat(width))
+                args = self.request(edges, stepover_mm=4.)
+                parts = ("首个未通过的有限边对（实际工件坐标）",
+                         *(f"第 {i+1} 条原 LINE {edges[i]['entity_id']}" for i in first),
+                         f"有限净距平方 {relation} 声明刀径平方（精确比较）")
+                if relation == ">":
+                    parts += ("保守余量未获证明", "不判定区域可达或不可达")
                 with patch.object(pocket_multispan, "_row", side_effect=AssertionError("pair check skipped")):
-                    self.refuse(args | {"limit": 1}, "POCKET_CLEARANCE")
+                    self.refuse(args | {"limit": 1}, "POCKET_CLEARANCE", message_parts=parts)
+
+    def test_clearance_failure_names_the_first_failing_representation(self):
+        datum = (0., 8.16)
+        vertices = _throat(4.125, 510.)
+        diameter = float.fromhex("0x1.07fff791c76a3p+2")
+        y0, y1 = vertices[2][1], vertices[8][1]
+        exact_gap = F(y1)-F(y0)
+        represented_gap = F(y1-datum[1])-F(y0-datum[1])
+        guard = F(diameter)+2*F(pocket_multispan.pocket._CLEARANCE_MM)+pocket_multispan.exact._MIN_FEATURE
+        # The one-ULP wider represented gap passes; the exact work gap is retained by drawing roundtrip.
+        self.assertLessEqual(exact_gap, guard)
+        self.assertGreater(represented_gap, guard)
+        edges = self.native(vertices)
+        args = self.request(edges, datum, tool_diameter_mm=diameter, stock_bounds_mm=[-140., -32., 140., 600.])
+        parts = ("首个未通过的有限边对（回映图纸后的精确工件坐标）",
+                 f"第 3 条原 LINE {edges[2]['entity_id']}", f"第 9 条原 LINE {edges[8]['entity_id']}",
+                 "有限净距平方 > 声明刀径平方（精确比较）", "保守余量未获证明")
+        with patch.object(pocket_multispan, "_row", side_effect=AssertionError("pair check skipped")):
+            self.refuse(args | {"limit": 1}, "POCKET_CLEARANCE", message_parts=parts)
 
     def test_original_chain_role_topology_input_schema_and_budget_fail_closed(self):
         args = self.request(self.native(_FORK))
