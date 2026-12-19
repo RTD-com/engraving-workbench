@@ -16,3 +16,5 @@
 格式与属性依据 Autodesk 的 [DXF INSERT](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-28FA4CFB-9D5E-4880-9F11-36C97578252F.htm)、[DXF BLOCK](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-66D32572-005A-4E23-8B8B-8726E8C14302.htm) 和 [块对象属性](https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-25E9F20C-D146-426C-8815-37DF48D2D33F.htm)。可复现步骤在[平移图块测试](../tests/test_dxf_translated_blocks.py)。
 
 [图块四孔板离线案例](block-plate-acceptance.md)验证图块导入后孔位、补偿、报表，以及重复孔的拒绝。
+
+[旋转图块四孔板示例](rotated-block-plate-acceptance.md)核对四种朝向的偏置孔位与离线刀补。
