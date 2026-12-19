@@ -111,22 +111,24 @@ def make_server(workspace: Path) -> MCPServer:
     def preflight_dxf(path: str, source_unit: Literal["mm", "cm", "m", "in", "ft"] | None = None,
                       preserve_layer_state: StrictBool = False,
                       spline_tolerance_mm: PositiveFiniteFloat | None = None,
-                      ellipse_tolerance_mm: PositiveFiniteFloat | None = None) -> dict[str, Any]:
-        """预检 DXF，不换工程、不写文件。可显式给毫米容差，检查支持的三次样条或完整平面椭圆折线近似。"""
+                      ellipse_tolerance_mm: PositiveFiniteFloat | None = None,
+                      ellipse_arc_tolerance_mm: PositiveFiniteFloat | None = None) -> dict[str, Any]:
+        """预检 DXF，不换工程、不写文件。可显式给毫米容差，检查三次样条、平面完整椭圆或开放椭圆弧的折线近似。"""
         return call("preflight_dxf", path=path, source_unit=source_unit,
                     preserve_layer_state=preserve_layer_state, spline_tolerance_mm=spline_tolerance_mm,
-                    ellipse_tolerance_mm=ellipse_tolerance_mm)
+                    ellipse_tolerance_mm=ellipse_tolerance_mm, ellipse_arc_tolerance_mm=ellipse_arc_tolerance_mm)
 
     @server.tool(structured_output=True)
     def import_dxf(path: str, document_id: str, expected_revision: int, source_unit: str | None = None,
                    preserve_layer_state: StrictBool = False,
                    spline_tolerance_mm: PositiveFiniteFloat | None = None,
-                   ellipse_tolerance_mm: PositiveFiniteFloat | None = None) -> dict[str, Any]:
-        """导入二维 DXF。无单位时指定来源单位；样条或完整平面椭圆近似需分别显式给毫米容差。"""
+                   ellipse_tolerance_mm: PositiveFiniteFloat | None = None,
+                   ellipse_arc_tolerance_mm: PositiveFiniteFloat | None = None) -> dict[str, Any]:
+        """导入二维 DXF。无单位时指定来源单位；样条、完整椭圆和开放椭圆弧的近似各自需要显式毫米容差。"""
         return call("import_dxf", path=path, document_id=document_id,
                     expected_revision=expected_revision, source_unit=source_unit,
                     preserve_layer_state=preserve_layer_state, spline_tolerance_mm=spline_tolerance_mm,
-                    ellipse_tolerance_mm=ellipse_tolerance_mm)
+                    ellipse_tolerance_mm=ellipse_tolerance_mm, ellipse_arc_tolerance_mm=ellipse_arc_tolerance_mm)
 
     @server.tool(structured_output=True)
     def open_project(path: str, document_id: str, expected_revision: int) -> dict[str, Any]:
