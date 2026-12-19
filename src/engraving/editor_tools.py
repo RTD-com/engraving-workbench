@@ -4,13 +4,13 @@ from math import dist, isfinite
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFontComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QCheckBox, QComboBox, QDialogButtonBox, QFontComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QPlainTextEdit, QPushButton, QSpinBox, QWidget,
 )
 
-from .document import WorkbenchError
+from .document import CONTOUR_ROLES, WorkbenchError
 from .drawing_tools import DrawingTools
-from .geometry import Polyline, Vertex, geometry_from_dict
+from .geometry import MAX_EDIT_VERTICES, Polyline, Vertex, geometry_from_dict
 from .segments import is_closed, segments_of
 
 
@@ -35,12 +35,18 @@ class EditorTools:
         self.window._action(draw, "沿圆弧布字", self.add_arc_text)
         contours = edit.addMenu("轮廓")
         for title, callback in (
-            ("拼接", self.join), ("闭合", self.close), ("断口检查", self.inspect), ("编辑节点", self.edit_node),
+            ("拼接", self.join), ("闭合", self.close), ("断口检查", self.inspect), ("设置加工角色…", self.set_roles), ("编辑节点", self.edit_node),
             ("打断", self.break_path), ("分解", self.explode), ("修剪", lambda: self.cut(False)),
             ("延伸", lambda: self.cut(True)), ("圆角", lambda: self.corner(True)),
             ("倒角", lambda: self.corner(False)), ("偏移", self.offset), ("布尔运算", self.boolean),
         ):
             self.window._action(contours, title, callback)
+        numeric = self.window._action(edit, "数值编辑对象…", self.edit_geometry)
+        groups = edit.addMenu("分组")
+        self.window._action(groups, "将选区成组…", self.create_group)
+        self.window._action(groups, "选择分组…", lambda: self.group_action("选择分组"))
+        self.window._action(groups, "重命名分组…", lambda: self.group_action("重命名分组"))
+        self.window._action(groups, "解散分组…", lambda: self.group_action("解散分组"))
         layers = edit.addMenu("图层")
         self.window._action(layers, "新建图层", self.add_layer)
         self.window._action(layers, "图层属性", self.edit_layer)
@@ -50,10 +56,10 @@ class EditorTools:
         self.window._action(transform, "水平等净距", lambda: self.distribute("x"))
         self.window._action(transform, "垂直等净距", lambda: self.distribute("y"))
         self.window._action(view, "两点距离", self.distance)
-        self.window._action(view, "测量轮廓", self.measure)
+        self.window._action(view, "测量轮廓", self.measure, switch=False)
         self.window._action(view, "设置并检查工件框", self.layout_frame)
-        self.window._action(view, "清除工件框", lambda: self.window.canvas.set_layout_frame())
-        return [arc, continuous]
+        self.window._action(view, "清除工件框", lambda: self.window.canvas.set_layout_frame(), switch=False)
+        return [arc, continuous, numeric]
 
     def _selection(self, minimum=1, maximum=None):
         selected = list(self.commands.document.selection)
@@ -64,14 +70,17 @@ class EditorTools:
             return []
         return selected
 
-    def _show(self, title, configure, *, preview=False, fit_preview=False):
+    def _show(self, title, configure, *, preview=False, fit_preview=False, preview_required=False):
         widgets = self.window._command_form(title)
         if widgets is None:
             return
         dialog, layout, form = widgets
         action = configure(dialog, form, self.commands.guard())
+        if preview_required:
+            dialog._repair_reset = action.clear
         self.window._command_buttons(dialog, layout, lambda: action(False),
-                                     preview=(lambda: action(True)) if preview else None, fit_preview=fit_preview)
+                                     preview=(lambda: action(True)) if preview else None, fit_preview=fit_preview,
+                                     preview_required=preview_required)
         dialog.open()
 
     @staticmethod
@@ -142,49 +151,178 @@ class EditorTools:
                                                             **guard)
         self._show("正多边形", configure)
 
+    @staticmethod
+    def _polyline_fields(form, initial=(), is_closed=False):
+        instructions = QLabel("每行输入 X, Y, 凸度。坐标单位为毫米，直段可省略凸度。"
+                              "正负凸度分别表示逆时针和顺时针圆弧。")
+        instructions.setWordWrap(True)
+        form.addRow(instructions)
+        editor = QPlainTextEdit(objectName="polylineVertices")
+        editor.setAccessibleName("多段线顶点")
+        editor.setPlaceholderText("0, 0\n20, 0, 0.25\n20, 10")
+        editor.setTabChangesFocus(True)
+        editor.setPlainText("\n".join(", ".join(str(value) for value in vertex) for vertex in initial))
+        form.addRow(editor)
+        closed = QCheckBox("闭合")
+        closed.setChecked(is_closed)
+        closed.setToolTip("闭合时末顶点的凸度用于从末点返回起点的段。")
+        form.addRow(closed)
+
+        def read(limit=None):
+            vertices = []
+            for row, line in enumerate(editor.toPlainText().splitlines(), start=1):
+                line = line.strip().replace("，", ",")
+                if not line:
+                    continue
+                if limit is not None and len(vertices) >= limit:
+                    raise WorkbenchError("INVALID_ARGUMENT", f"数值编辑最多支持 {limit:,} 个顶点。")
+                tokens = line.split(",") if "," in line else line.split()
+                try:
+                    values = [float(value) for value in tokens]
+                except ValueError as error:
+                    raise WorkbenchError("INVALID_ARGUMENT", f"第 {row} 行含无效数字。") from error
+                if len(values) not in (2, 3) or not all(map(isfinite, values)):
+                    raise WorkbenchError("INVALID_ARGUMENT", f"第 {row} 行需要 X、Y 和可选的有限凸度。")
+                vertices.append(values)
+            return {"vertices": vertices, "closed": closed.isChecked()}
+
+        return read
+
     def add_precise_polyline(self):
         def configure(dialog, form, guard):
             dialog.setMinimumWidth(430)
-            instructions = QLabel("每行输入 X, Y, 凸度。坐标单位为毫米，直段可省略凸度。"
-                                  "正负凸度分别表示逆时针和顺时针圆弧。")
-            instructions.setWordWrap(True)
-            form.addRow(instructions)
-            editor = QPlainTextEdit(objectName="polylineVertices")
-            editor.setAccessibleName("多段线顶点")
-            editor.setPlaceholderText("0, 0\n20, 0, 0.25\n20, 10")
-            editor.setTabChangesFocus(True)
-            form.addRow(editor)
-            editor.textChanged.connect(self.window.canvas.set_preview)
-            closed = QCheckBox("闭合")
-            closed.setToolTip("闭合时末顶点的凸度用于从末点返回起点的段。")
-            form.addRow(closed)
+            read = self._polyline_fields(form)
 
             def apply(preview):
-                vertices = []
-                for row, line in enumerate(editor.toPlainText().splitlines(), start=1):
-                    line = line.strip().replace("，", ",")
-                    if not line:
-                        continue
-                    tokens = line.split(",") if "," in line else line.split()
-                    try:
-                        values = [float(value) for value in tokens]
-                    except ValueError as error:
-                        raise WorkbenchError("INVALID_ARGUMENT", f"第 {row} 行含无效数字。") from error
-                    if len(values) not in (2, 3) or not all(map(isfinite, values)):
-                        raise WorkbenchError("INVALID_ARGUMENT", f"第 {row} 行需要 X、Y 和可选的有限凸度。")
-                    vertices.append(values)
-                return self.commands.create_polyline(vertices, closed.isChecked(), layer=self.window.active_layer(),
-                                                     preview=preview, **guard)
-
+                payload = read()
+                return self.commands.create_polyline(payload["vertices"], payload["closed"],
+                                                     layer=self.window.active_layer(), preview=preview, **guard)
             return apply
 
         self._show("精确多段线", configure, preview=True, fit_preview=True)
 
+    def edit_geometry(self):
+        selected = self._selection(1, 1)
+        if not selected:
+            return
+        entity_id, = selected
+        entity = self.commands.get_entity(self.commands.document.id, entity_id)
+        kind = entity["type"]
+        if kind == "BEZIERPATH":
+            self.window.status.setText("暂不支持 Bézier 节点的数值编辑。")
+            return
+        if kind == "POLYLINE" and len(entity["vertices"]) > MAX_EDIT_VERTICES:
+            self.window.status.setText(f"对象超过 {MAX_EDIT_VERTICES:,} 个顶点，请使用节点编辑。")
+            return
+
+        def configure(dialog, form, guard):
+            if kind == "POLYLINE":
+                dialog.setMinimumWidth(430)
+                read = self._polyline_fields(form, entity["vertices"], entity["closed"])
+                read_payload = lambda: read(MAX_EDIT_VERTICES)
+            elif kind == "LINE":
+                fields = {key: self._point(dialog, form, guard, caption, entity[key])
+                          for key, caption in (("start", "起点"), ("end", "终点"))}
+            else:
+                fields = {"center": self._point(dialog, form, guard, "圆心", entity["center"])}
+                numeric = [("radius", "半径 (mm)")]
+                if kind == "ARC":
+                    form.addRow(QLabel("沿逆时针从起始角到终止角，允许跨 0°。"))
+                    numeric += [("start_angle", "起始角 (°)"), ("end_angle", "终止角 (°)")]
+                for key, caption in numeric:
+                    field = self._line(form, caption, entity[key])
+                    fields[key] = lambda field=field: float(field.text())
+
+            if kind != "POLYLINE":
+                read_payload = lambda: {key: value() for key, value in fields.items()}
+
+            def apply(preview):
+                payload = read_payload()
+                return self.commands.edit_entity_geometry(entity_id, {"type": kind, **payload},
+                                                          preview=preview, **guard)
+            return apply
+
+        self._show("数值编辑对象", configure, preview=True, fit_preview=True)
+
+    def _group_picker(self, form, caption, *, allow_root=False):
+        groups = self.commands.document.drawing.groups
+        parents = {row.id: row for row in groups}
+        options = [("（顶层）", None)] if allow_root else []
+        def short(name):
+            return name if len(name) <= 16 else name[:15] + "…"
+
+        for index, group in enumerate(groups, 1):
+            parent = parents.get(group.parent_id)
+            context = f" · 父组 {short(parent.name)}" if parent else ""
+            options.append((f"{index}. {short(group.name)} · {len(group.entity_ids)} 个直接成员{context}", group.id))
+        picker = self._choice(form, caption, options)
+        picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        picker.setMinimumContentsLength(16)
+        for index, (_, key) in enumerate(options):
+            if key is not None:
+                group = parents[key]
+                note = f"{group.name} · {group.id}"
+                if group.parent_id is not None:
+                    note += f" · 父组 {group.parent_id}"
+                picker.setItemData(index, note, Qt.ItemDataRole.ToolTipRole)
+        return picker, parents
+
+    def create_group(self):
+        members = self._selection()
+        if not members:
+            return
+
+        def configure(_dialog, form, guard):
+            name = self._line(form, "分组名", "新分组")
+            parent, _ = self._group_picker(form, "父组", allow_root=True)
+            form.addRow(QLabel("只加入未归组的选中对象，不改几何。"))
+
+            def apply(_preview):
+                self.commands.create_drawing_group(name.text().strip(), members, parent_id=parent.currentData(),
+                                                   **guard)
+                return {"notice": f"已成组 · {len(members)} 个对象"}
+            return apply
+
+        self._show("将选区成组", configure)
+
+    def group_action(self, title):
+        if not self.commands.document.drawing.groups:
+            self.window.status.setText("当前工程没有分组。")
+            return
+
+        def configure(_dialog, form, guard):
+            picker, groups = self._group_picker(form, "分组")
+            if title == "重命名分组":
+                name = self._line(form, "分组名")
+                def refill():
+                    name.setText(groups[picker.currentData()].name)
+                picker.currentIndexChanged.connect(refill)
+                refill()
+
+                def apply(_preview):
+                    result = self.commands.rename_drawing_group(picker.currentData(), name.text().strip(), **guard)
+                    return {"notice": "已重命名分组" if result["changed"] else "分组名未变化"}
+                return apply
+            if title == "选择分组":
+                form.addRow(QLabel("选中该组和子组中可见的对象，不修改工程。"))
+                def apply(_preview):
+                    result = self.commands.select_drawing_group(picker.currentData(), **guard)
+                    return {"notice": f"已选择 {result['selected_count']} 个对象，跳过 "
+                                      f"{result['hidden_count']} 个隐藏对象"}
+                return apply
+            form.addRow(QLabel("只解散这一组，不删图形；保留子组并接到原父组。"))
+
+            def apply(_preview):
+                result = self.commands.ungroup_drawing_group(picker.currentData(), **guard)
+                return {"notice": f"已解散分组 · 释放 {result['released_count']} 个直接成员"}
+            return apply
+
+        self._show(title, configure)
+
     def draw_polyline(self, closed):
         window = self.window
-        if window._operation_form is not None:
+        if not window._switch_command():
             return
-        window.canvas.cancel_pick()
         guard = self.commands.guard()
         layer = window.active_layer()
         window._pick_guard = guard
@@ -226,13 +364,41 @@ class EditorTools:
 
         pick_again()
 
+    def _repair_action(self, make_spec, guard):
+        token = None
+
+        def clear():
+            nonlocal token
+            token = None
+
+        def invoke(preview):
+            nonlocal token
+            spec = make_spec()
+            if preview:
+                result = self.commands.preview_contour_repair(spec, **guard)
+                token = result["confirmation_token"]
+                return result
+            if token is None:
+                raise WorkbenchError("PREVIEW_MISMATCH", "先预览并确认。")
+            return self.commands.confirm_contour_repair(spec, token, **guard)
+
+        invoke.clear = clear
+        return invoke
+
     def join(self):
-        selected = self._selection()
-        if selected:
-            self.window.parameters("拼接", [("端点容差", 0.01)],
-                                   lambda values, guard, **options: self.commands.join_contours(
-                                       selected, values[0], **guard, **options
-                                   ), preview=True)
+        selected = self._selection(2)
+        if not selected:
+            return
+
+        def configure(_dialog, form, guard):
+            tolerance = self._line(form, "端点容差 (mm)", 0.01)
+            close = QCheckBox("明确允许形成闭合轮廓")
+            form.addRow(close)
+            return self._repair_action(lambda: {
+                "operation": "join", "entity_ids": selected,
+                "tolerance_mm": float(tolerance.text()), "allow_close": close.isChecked(),
+            }, guard)
+        self._show("拼接", configure, preview=True, preview_required=True)
 
     def close(self):
         selected = self._selection(1, 1)
@@ -246,13 +412,69 @@ class EditorTools:
         selected = list(self.commands.document.selection or self.window.canvas.items_by_id)
         try:
             result = self.commands.inspect_contours(self.commands.document.id, selected)
-            marked = [row["point_mm"] for row in result["branches"] + result["unpaired_endpoints"]]
-            marked.extend(point for gap in result["gaps"] for point in gap["points_mm"])
-            self.window.canvas.mark_positions(marked)
-            self.window.status.setText(f"{len(result['open_entity_ids'])} 个开放轮廓 · "
-                                       f"{len(result['gaps'])} 处近端断口 · {len(result['branches'])} 个分叉端点")
         except WorkbenchError as error:
             self.window.show_error(error)
+            return
+        widgets = self.window._command_form("轮廓诊断")
+        if widgets is None:
+            return
+        dialog, layout, form = widgets
+        dialog.resize(620, 410)
+        dialog._diagnostic_marks = True
+        dialog.preview_hidden.connect(lambda: self.window._clear_form_preview(dialog))
+        labels = {"gap": "断口", "duplicate": "重复", "overlap": "重叠", "intersection": "相交或接触",
+                  "coincident_endpoint": "重合端点", "degenerate": "退化段"}
+        issues = result["issues"]
+        totals = "、".join(f"{labels[key]} {count}" for key, count in result["issue_counts"].items())
+        form.addRow(QLabel(totals or "指定线弧范围内未发现所检查的问题。"))
+        if result["unlisted_issue_count"]:
+            form.addRow(QLabel(f"另有 {result['unlisted_issue_count']} 处未逐条列出，请缩小选区。"))
+        rows = QListWidget()
+        rows.setObjectName("contourIssues")
+        for row in issues:
+            where = " / ".join(f"{entity_id} 第 {index} 段"
+                               for entity_id, index in zip(row["entity_ids"], row["segments"]))
+            points = " → ".join(f"({x:.6g}, {y:.6g})" for x, y in row["points_mm"])
+            item = QListWidgetItem(f"{labels[row['kind']]} · {points} mm · {where}")
+            item.setToolTip(where)
+            rows.addItem(item)
+        layout.addWidget(rows)
+
+        def mark(index):
+            if self.window._form_is_current(dialog):
+                points = issues[index]["points_mm"] if 0 <= index < len(issues) else [
+                    point for issue in issues for point in issue["points_mm"]]
+                self.window.canvas.mark_positions(points)
+
+        rows.currentRowChanged.connect(mark)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        mark(-1)
+        dialog.open()
+
+    def set_roles(self):
+        selected = self._selection()
+        if not selected:
+            return
+        labels = dict(zip(CONTOUR_ROLES, ("沿线", "区域", "外框", "忽略")))
+
+        def configure(_dialog, form, guard):
+            old = dict(self.commands.document.drawing.contour_roles)
+            previous = "、".join(f"{labels.get(role, '未分配')} {sum(old.get(e) == role for e in selected)}"
+                               for role in (None, *CONTOUR_ROLES) if any(old.get(e) == role for e in selected))
+            form.addRow("选区原角色", QLabel(previous))
+            role = self._choice(form, "指定角色", [("先选择角色", ""), *[(label, key) for key, label in labels.items()],
+                                                      ("清除角色", None)])
+
+            def apply(_preview):
+                if role.currentData() == "":
+                    raise WorkbenchError("INVALID_ARGUMENT", "请选择一种角色或明确清除。")
+                return self.commands.set_contour_roles(
+                    [{"entity_id": e, "role": role.currentData()} for e in selected], **guard)
+            return apply
+
+        self._show("设置轮廓加工角色", configure)
 
     def edit_node(self):
         selected = self._selection(1, 1)
@@ -294,12 +516,16 @@ class EditorTools:
         doc = self.commands.document.id
         for index, key in enumerate(selected, 1):
             entity = self.commands.get_entity(doc, key)
-            label = {"LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线"}[entity["type"]]
+            label = {"LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线",
+                     "BEZIERPATH": "Bézier 路径"}[entity["type"]]
             yield f"{index} · {label} · {entity['layer']}", key
 
     def cut(self, extend):
         selected = self._selection(2)
         if not selected:
+            return
+        if any(self.commands.get_entity(self.commands.document.id, key)["type"] == "BEZIERPATH" for key in selected):
+            self.window.status.setText("暂不支持用 Bézier 路径修剪或延伸。")
             return
 
         def configure(dialog, form, guard):
@@ -345,15 +571,20 @@ class EditorTools:
             else:
                 position = self._point(dialog, form, guard, "移除段内一点", ("", ""))
 
-            def apply(preview):
+            def args():
                 key = target.currentData()
-                edges = [candidate for candidate in selected if candidate != key]
-                if extend:
-                    return self.commands.extend_contour(key, edges, endpoint.currentData(), preview=preview, **guard)
-                return self.commands.trim_contour(key, edges, position(), preview=preview, **guard)
+                return key, [candidate for candidate in selected if candidate != key]
 
-            return apply
-        self._show("延伸" if extend else "修剪", configure, preview=True)
+            if extend:
+                return lambda preview: self.commands.extend_contour(
+                    *args(), endpoint.currentData(), preview=preview, **guard)
+
+            def spec():
+                target_id, edges = args()
+                return dict(operation="trim", entity_id=target_id, boundary_ids=edges, point_mm=position())
+
+            return self._repair_action(spec, guard)
+        self._show("延伸" if extend else "修剪", configure, preview=True, preview_required=not extend)
 
     def corner(self, rounded):
         selected = self._selection(1, 2)
@@ -396,12 +627,13 @@ class EditorTools:
             keep = QCheckBox("保留原件")
             keep.setChecked(True)
             form.addRow(keep)
-            return lambda preview: self.commands.offset_contours(
-                selected, float(distance.text()), side.currentData(), join=join.currentData(),
-                side_point_mm=picked() if side.currentData() == "point" else None, keep_original=keep.isChecked(),
-                preview=preview, **guard
-            )
-        self._show("偏移", configure, preview=True)
+            return self._repair_action(lambda: {
+                "operation": "offset", "entity_ids": selected, "distance_mm": float(distance.text()),
+                "side": side.currentData(), "join": join.currentData(),
+                "side_point_mm": picked() if side.currentData() == "point" else None,
+                "keep_original": keep.isChecked(),
+            }, guard)
+        self._show("偏移", configure, preview=True, preview_required=True)
 
     def boolean(self):
         selected = self._selection(2)
@@ -417,7 +649,6 @@ class EditorTools:
                 item.setData(Qt.ItemDataRole.UserRole, key)
                 item.setCheckState(Qt.CheckState.Checked if index == 0 else Qt.CheckState.Unchecked)
             form.addRow("勾选主体（其余为工具）", objects)
-            objects.itemChanged.connect(lambda _: self.window.canvas.set_preview())
             keep = QCheckBox("保留原件")
             keep.setChecked(True)
             form.addRow(keep)

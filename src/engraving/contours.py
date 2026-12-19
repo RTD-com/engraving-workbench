@@ -18,12 +18,13 @@ def require_segments(geometry: Geometry) -> tuple[Segment, ...]:
     return result
 
 
-def endpoint_links(paths: Sequence[Sequence[Segment]], tolerance: float):
+def endpoint_links(paths: Sequence[Sequence[Segment]], tolerance: float, *, max_links: int | None = None):
     """Index ends within the user tolerance, keeping ambiguous matches visible."""
     ends = {(index, side): position for index, path in enumerate(paths)
             for side, position in enumerate((path[0].start, path[-1].end))}
     links = {key: [] for key in ends}
     cells = defaultdict(list)
+    link_count = 0
     for key, position in ends.items():
         x, y = position
         if tolerance == 0 or max(abs(x), abs(y)) > tolerance * 1e15:
@@ -38,6 +39,9 @@ def endpoint_links(paths: Sequence[Sequence[Segment]], tolerance: float):
                 if key[0] == other[0] and len(path) == 1 and path[0].arc is None:
                     continue
                 if dist(ends[other], position) <= tolerance:
+                    link_count += 1
+                    if max_links is not None and link_count > max_links:
+                        raise ValueError("端点过于密集，无法完整列出关系，请缩小选区或容差。")
                     links[key].append(other)
                     links[other].append(key)
         cells[cell].append(key)

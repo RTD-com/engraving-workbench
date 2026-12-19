@@ -7,4 +7,4 @@
 3. 用当前预览哈希导出 `.cam-audit.json`，再独立读取。检查按原顺序的直线和真圆弧、每段相接；孔内两段半圆长度合计 6π mm，凸外框的圆角补偿长度等于原多边形周长加 4π mm。从报告里的真圆弧计算轴向极值，不仅看路径节点。
 4. 保存工序和工程再重开，离线预览保持一致。新 R12 DXF 用毫米回读仍是绘图坐标，不是工件坐标：外框闭合，孔原心 (40,30)、Ø10。用 Ø10 刀具重试圆孔补偿应返回 `OFFSET_COLLAPSE` 并指向孔；预览不新增工序、文件或改写原图。
 
-将 tests 加入 PYTHONPATH 后运行 `python -m unittest -v test_oval_part_roundtrip.OvalPartRoundTripTests test_bridge.BridgeTests.test_oval_panel_through_desktop_stdio`。审核 JSON 与 R12 都不是上机程序，没有验证实际切削精度。
+自动验收命令在[测试清单 044](jdpaint-test-ledger.md)。审核 JSON 与 R12 都不是上机程序，没有验证实际切削精度。

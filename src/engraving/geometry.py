@@ -2,9 +2,11 @@
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from math import atan, atan2, cos, degrees, hypot, isfinite, radians, sin
+from math import atan, atan2, copysign, cos, degrees, hypot, isfinite, radians, sin, sqrt
 
 type Point = tuple[float, float]
+MAX_EDIT_VERTICES = 10_000
+MAX_BEZIER_POINTS = 4096
 _CARDINAL_DIRECTIONS = {0.0: (1, 0), 90.0: (0, 1), 180.0: (-1, 0), 270.0: (0, -1), 360.0: (1, 0)}
 
 
@@ -72,7 +74,18 @@ class Polyline:
             yield self.vertices[-1], self.vertices[0]
 
 
-type Geometry = Line | Circle | Arc | Polyline
+@dataclass(frozen=True, slots=True)
+class BezierPath:
+    """Open sequence of cubic spans. Consecutive spans share an exact anchor."""
+
+    points: tuple[Point, ...]
+
+    def spans(self):
+        for start in range(0, len(self.points) - 1, 3):
+            yield self.points[start:start + 4]
+
+
+type Geometry = Line | Circle | Arc | Polyline | BezierPath
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +152,35 @@ def bulge_span(first: Vertex, second: Vertex) -> ArcSpan | None:
                    degrees(atan2(first.y - cy, first.x - cx)), degrees(4 * atan(bulge)))
 
 
+def _cubic_axis_extrema(values: tuple[float, ...]):
+    yield values[0]
+    yield values[-1]
+    differences = tuple(b - a for a, b in zip(values, values[1:]))
+    if not all(map(isfinite, differences)):
+        scale = max(map(abs, values))
+        differences = tuple(b / scale - a / scale for a, b in zip(values, values[1:]))
+    scale = max(map(abs, differences))
+    if not scale:
+        return
+    first, middle, last = (value / scale for value in differences)
+    a, b, c = first - 2 * middle + last, 2 * (middle - first), first
+    roots = ()
+    if not a:
+        if b:
+            roots = (-c / b,)
+    else:
+        discriminant = b * b - 4 * a * c
+        if discriminant >= 0:
+            q = -(b + copysign(sqrt(discriminant), b)) / 2
+            roots = (q / a, c / q) if q else (-b / (2 * a),)
+    for t in roots:
+        if 0 < t < 1:
+            row = values
+            for _ in range(3):
+                row = tuple((1 - t) * left + t * right for left, right in zip(row, row[1:]))
+            yield row[0]
+
+
 def bounds_of(geometry: Geometry) -> Bounds:
     match geometry:
         case Line(start, end):
@@ -155,6 +197,12 @@ def bounds_of(geometry: Geometry) -> Bounds:
                 span = bulge_span(first, second)
                 if span is not None:
                     points.extend(span.at(a) for a in (0, 90, 180, 270) if span.includes(a))
+        case BezierPath():
+            xs, ys = [], []
+            for span in geometry.spans():
+                xs.extend(_cubic_axis_extrema(tuple(p[0] for p in span)))
+                ys.extend(_cubic_axis_extrema(tuple(p[1] for p in span)))
+            return Bounds(min(xs), min(ys), max(xs), max(ys))
     xs, ys = zip(*points)
     return Bounds(min(xs), min(ys), max(xs), max(ys))
 
@@ -189,6 +237,8 @@ def _map_similarity(geometry: Geometry, map_point: Callable[[Point], Point], *,
         case Polyline(vertices, closed):
             sign = -1 if reflected else 1
             return Polyline(tuple(Vertex(*mapped(v.xy), sign * v.bulge) for v in vertices), closed)
+        case BezierPath(points):
+            return make_bezier_path(tuple(mapped(p) for p in points))
 
 
 def translate(geometry: Geometry, delta: Point) -> Geometry:
@@ -250,6 +300,8 @@ def geometry_dict(geometry: Geometry) -> dict:
             return {"center": list(center), "radius": radius, "start_angle": start, "end_angle": end}
         case Polyline(vertices, closed):
             return {"vertices": [[v.x, v.y, v.bulge] for v in vertices], "closed": closed}
+        case BezierPath(points):
+            return {"points": [list(p) for p in points], "closed": False}
 
 
 def make_polyline(vertices: object, closed: bool) -> Polyline:
@@ -266,6 +318,15 @@ def make_polyline(vertices: object, closed: bool) -> Polyline:
     return Polyline(tuple(points), closed)
 
 
+def make_bezier_path(points: object) -> BezierPath:
+    if not isinstance(points, (list, tuple)) or not 4 <= len(points) <= MAX_BEZIER_POINTS or len(points) % 3 != 1:
+        raise ValueError("三次 Bézier 路径需要 3n+1 个有序坐标，并在相邻段之间共享节点。")
+    path = BezierPath(tuple(point(row) for row in points))
+    if path.points[0] == path.points[-1] or any(p[0] == p[-1] for p in path.spans()):
+        raise ValueError("本版本的开放 Bézier 路径不接受首尾或连续节点重合。")
+    return path
+
+
 def geometry_from_dict(kind: str, fields: dict) -> Geometry:
     match kind:
         case "LINE":
@@ -277,6 +338,10 @@ def geometry_from_dict(kind: str, fields: dict) -> Geometry:
                        number(fields["start_angle"]), number(fields["end_angle"]))
         case "POLYLINE":
             return make_polyline(fields["vertices"], fields["closed"])
+        case "BEZIERPATH":
+            if fields["closed"] is not False:
+                raise ValueError("本版本只支持开放 Bézier 路径。")
+            return make_bezier_path(fields["points"])
         case _:
             raise ValueError(f"不支持的工程对象类型 {kind}。")
 
@@ -286,3 +351,51 @@ def validate_extents(geometry: Geometry) -> None:
     for coordinate in bounds.as_dict().values():
         number(coordinate)
 
+
+
+def replacement_geometry(original: Geometry, fields: dict) -> Geometry:
+    """Check a complete numeric edit without changing the entity's geometric type."""
+    if not isinstance(fields, dict):
+        raise ValueError("需要完整的几何参数。")
+    kind = geometry_type(original)
+    if isinstance(original, BezierPath):
+        raise ValueError("暂不支持 Bézier 节点的数值编辑。")
+    keys = {"LINE": {"start", "end"}, "CIRCLE": {"center", "radius"},
+            "ARC": {"center", "radius", "start_angle", "end_angle"}, "POLYLINE": {"vertices", "closed"}}
+    if set(fields) != {"type", *keys[kind]} or fields.get("type") != kind:
+        raise ValueError("参数必须完整，并且不能改变对象类型。")
+    if kind == "POLYLINE":
+        vertices = fields["vertices"]
+        if not isinstance(vertices, (list, tuple)) or len(vertices) > MAX_EDIT_VERTICES:
+            raise ValueError(f"数值编辑最多支持 {MAX_EDIT_VERTICES:,} 个顶点。")
+    edited = geometry_from_dict(kind, fields)
+    match edited:
+        case Line(start, end):
+            if start == end:
+                raise ValueError("直线起点和终点不能重合。")
+        case Arc() | Circle():
+            radius = edited.radius
+            for coordinate in edited.center:
+                if not number(coordinate - radius) < coordinate < number(coordinate + radius):
+                    raise ValueError("圆或圆弧在当前坐标精度下退化。")
+            if isinstance(edited, Arc):
+                difference = number(edited.end_angle - edited.start_angle)
+                if not 0 < abs(difference) <= 360:
+                    raise ValueError("圆弧需要非零角差，绝对值不得超过 360°。")
+                span = arc_span(edited)
+                if abs(difference) < 360 and span.at(span.start) == span.at(span.start + span.sweep):
+                    raise ValueError("圆弧端点在当前坐标精度下重合。")
+        case Polyline(vertices, closed):
+            if closed and len(vertices) == 2 and not (vertices[0].bulge or vertices[1].bulge):
+                raise ValueError("闭合轮廓不能仅由来回重合的两条直边组成。")
+            for first, second in edited.segments():
+                if first.xy == second.xy:
+                    raise ValueError("相邻多段线顶点不能重合；闭合时无需重复首点。")
+                if first.bulge:
+                    span = bulge_span(first, second)
+                    if span is None:
+                        raise ValueError("圆弧凸度过小，无法保留为弧。")
+                    point(span.center)
+                    positive_radius(span.radius)
+    validate_extents(edited)
+    return edited

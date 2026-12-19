@@ -119,8 +119,11 @@ class CamAuditTests(unittest.TestCase):
             (dict(limit=65), "INVALID_ARGUMENT"), (dict(limit=0), "INVALID_ARGUMENT"),
             (dict(plan_hash="z" * 64), "INVALID_ARGUMENT"), (dict(plan_hash="0" * 64), "PREVIEW_MISMATCH"),
             (dict(spec=SPEC | {"depth_mm": 2}), "PREVIEW_MISMATCH"),
-            (dict(spec=SPEC | {"mode": "drill_points"}), "AUDIT_UNSUPPORTED"),
-            (dict(spec=SPEC | {"mode": "round_pocket", "stepover_mm": 2}), "AUDIT_UNSUPPORTED"),
+            # Drill and round-pocket audits now exist, but a profile and hole
+            # together are not a valid target selection for either one.
+            (dict(spec=SPEC | {"mode": "drill_points"}), "DRILL_CIRCLE_REQUIRED"),
+            (dict(spec=SPEC | {"mode": "round_pocket", "stepover_mm": 2}), "ROUND_POCKET_SELECTION"),
+            (dict(spec=SPEC | {"mode": "annular_pocket", "stepover_mm": 2}), "AUDIT_UNSUPPORTED"),
             (dict(expected_revision=c.document.revision - 1), "STALE_DOCUMENT"),
         ):
             with self.subTest(fields=fields):

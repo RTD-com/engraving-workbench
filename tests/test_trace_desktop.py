@@ -144,6 +144,7 @@ class TraceDesktopTests(unittest.TestCase):
         self.assertEqual(loaded["image_size"], [3000, 2700])
         self.assertTrue(self.window.trace_panel.roi_button.isEnabled())
         self.window.trace_panel._restart(roi=(0, 0, 180, 125))
+        # Windows CI can spend several seconds decoding the original 8.1 MP image.
         review = self.await_state(self.window.trace.job.id, "review", timeout=15.0)
         self.assertEqual([p["closed"] for p in review["paths"]], [True])
 

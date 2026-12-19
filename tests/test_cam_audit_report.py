@@ -86,7 +86,8 @@ class CamAuditReportTests(unittest.TestCase):
             ({"expected_revision": initial["revision"] - 1}, "STALE_DOCUMENT"),
             ({"plan_hash": "0" * 64}, "PREVIEW_MISMATCH"),
             ({"plan_hash": "short"}, "INVALID_ARGUMENT"),
-            ({"spec": SPEC | {"mode": "drill_points"}}, "AUDIT_UNSUPPORTED"),
+            ({"spec": SPEC | {"mode": "drill_points"}}, "DRILL_CIRCLE_REQUIRED"),
+            ({"spec": SPEC | {"mode": "annular_pocket", "stepover_mm": 2}}, "AUDIT_UNSUPPORTED"),
             ({"output_path": "round-panel.json"}, "INVALID_FILE"),
             ({"output_path": "../outside.cam-audit.json"}, "PATH_OUTSIDE_WORKSPACE"),
         ):
@@ -95,6 +96,23 @@ class CamAuditReportTests(unittest.TestCase):
             self.assertEqual(exc.exception.code, reason)
             self.assertEqual(self.c.get_document(), initial)
             self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_circle_only_report_never_silently_filters_a_mixed_selection(self):
+        initial = self.c.get_document()
+        outer, circle = self.ids
+        for spec, reason in (
+            (SPEC | {"mode": "drill_points", "tool_diameter_mm": 10}, "DRILL_CIRCLE_REQUIRED"),
+            (SPEC | {"mode": "round_pocket", "stepover_mm": 2}, "ROUND_POCKET_SELECTION"),
+        ):
+            # A valid hash for the circle would mask a dropped outer profile.
+            preview = self.c.cam_preview(entity_ids=[circle], spec=spec, **self.c.guard())
+            for ids in ([outer, circle], [circle, outer]):
+                with self.subTest(mode=spec["mode"], circle_first=ids[0] == circle):
+                    with self.assertRaises(WorkbenchError) as exc:
+                        self.export(entity_ids=ids, spec=spec, plan_hash=preview["plan_hash"])
+                    self.assertEqual(exc.exception.code, reason)
+                    self.assertEqual(self.c.get_document(), initial)
+                    self.assertEqual(list(self.root.iterdir()), [])
 
     def test_row_and_byte_limits_and_failed_write_leave_no_target_or_temp_file(self):
         for subject, value, code in (

@@ -3,15 +3,18 @@
 from decimal import Decimal, ROUND_CEILING
 from fractions import Fraction
 from hashlib import sha256
-import json
 from itertools import combinations
 from math import dist, hypot, inf
+import json
 
-from . import pocket
 from .document import Entity, WorkbenchError
+from . import (
+    pocket, pocket_convex_island, pocket_cutout_islands, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island,
+    pocket_slanted, pocket_slanted_islands, pocket_u_island,
+)
 from .geometry import (
-    Arc, Circle, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point, translate,
-    validate_extents,
+    Arc, ArcSpan, BezierPath, Circle, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point,
+    translate, validate_extents,
 )
 from .regions import (
     _bounds, _overlapping_pairs, _ring, _signed_area, offset_contour,
@@ -22,6 +25,12 @@ MAX_SEGMENTS = 1000
 MAX_DEPTH_LEVELS = 100
 MAX_PATHS = 2_000
 MAX_OUTPUT_SEGMENTS = 20_000
+POCKET_MODES = ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket",
+                "convex_pocket", "notched_pocket", "corner_pocket", pocket_cutout_islands.MODE, pocket_nested.MODE, pocket_slanted.MODE, pocket_slanted_islands.MODE)
+MODES = ("on_line", "closed_profile", *POCKET_MODES, "drill_points")
+OFFLINE_ISLAND_RECIPE_MODES = (*pocket_rectangular_island.OFFLINE_MODES, pocket_convex_island.MODE,
+                               pocket_l_island.MODE, pocket_l_perimeter.MODE, pocket_l_perimeter.PAIR_MODE,
+                               pocket_mixed_islands.MODE, pocket_u_island.MODE)
 
 
 def canonical_digest(data: object) -> str:
@@ -49,15 +58,16 @@ def _box(value):
     return left, bottom, right, top
 
 
-def parameters(spec: dict) -> dict:
+def parameters(spec: dict, *, allow_offline_recipe=False) -> dict:
     if not isinstance(spec, dict):
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数必须是对象。")
     required = {"mode", "tool_diameter_mm", "depth_mm", "max_stepdown_mm", "safety_z_mm", "stock_bounds_mm"}
-    if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm", "direction", "start_near_mm"}:
+    if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm", "direction", "start_near_mm", "window_ids"}:
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数缺失或包含未知字段。")
     mode = spec["mode"]
-    if mode not in ("on_line", "closed_profile", "pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket", "drill_points"):
-        raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓、矩形、圆形、凸多边形、同心圆环或偏心圆岛口袋和圆心钻孔。")
+    offline_island = allow_offline_recipe and mode in OFFLINE_ISLAND_RECIPE_MODES
+    if mode not in MODES and not offline_island:
+        raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓、不同外框的口袋和圆心钻孔。")
     compensation = spec.get("compensation", "auto" if mode == "closed_profile" else "none")
     if compensation not in ("auto", "inside", "outside", "none") or (mode != "closed_profile" and compensation != "none"):
         raise WorkbenchError("INVALID_ARGUMENT", "只有闭环轮廓支持显式补偿；口袋自动保留外框和岛。")
@@ -72,9 +82,9 @@ def parameters(spec: dict) -> dict:
     if not EPSILON < safe_z <= 1_000_000:
         raise WorkbenchError("INVALID_SAFE_Z", "安全平面必须高于毛坯顶面 Z=0。")
     result = dict(mode=mode, compensation=compensation, tool_diameter_mm=diameter, depth_mm=depth, max_stepdown_mm=step,
-                  safety_z_mm=safe_z, stock_bounds_mm=list(_box(spec["stock_bounds_mm"])),
-                  work_origin_mm=list(origin))
-    if mode in ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket"):
+                safety_z_mm=safe_z, stock_bounds_mm=list(_box(spec["stock_bounds_mm"])),
+                work_origin_mm=list(origin))
+    if mode in POCKET_MODES or offline_island:
         try:
             stepover = number(spec.get("stepover_mm"))
         except (ValueError, OverflowError) as exc:
@@ -98,7 +108,22 @@ def parameters(spec: dict) -> dict:
             result["start_near_mm"] = list(point(spec["start_near_mm"]))
         except (ValueError, OverflowError) as exc:
             raise WorkbenchError("INVALID_START_HINT", "起点参考需要有限的工件坐标 [X, Y]（毫米）。") from exc
+    if mode == pocket_nested.MODE:
+        result["window_ids"] = pocket_nested.window_ids(spec.get("window_ids"))
+    elif "window_ids" in spec:
+        raise WorkbenchError("POCKET_WINDOW_SELECTION", "只有显式嵌套口袋模式接受回开圆 ID。")
     return result
+
+
+def preview_segments(geometry) -> tuple[Segment, ...]:
+    """Share the stored path order between preview motions and offline audit rows."""
+    if isinstance(geometry, Arc):
+        span = arc_span(geometry)
+        if span.sweep == 360:
+            first, middle = span.at(span.start), span.at(span.start + 180)
+            return (Segment(first, middle, ArcSpan(span.center, span.radius, span.start, 180)),
+                    Segment(middle, first, ArcSpan(span.center, span.radius, span.start + 180, 180)))
+    return segments_of(geometry)
 
 
 def _orient_closed_profile(geometry, direction: str):
@@ -189,7 +214,7 @@ def _require_edges(identifier, geometry):
     message = f"对象 {identifier} 没有有效路径。"
     try:
         validate_extents(geometry)
-        edges = segments_of(geometry)
+        edges = preview_segments(geometry)
         if edges and all(_usable_edge(edge) for edge in edges):
             return edges
     except (ValueError, OverflowError) as exc:
@@ -210,77 +235,6 @@ def _drill_targets(entities: list[Entity]) -> list[Entity]:
     if _has_duplicate_centers(entity.geometry.center for entity in ordered):
         raise WorkbenchError("DRILL_DUPLICATE_CENTER", "钻孔目标不能共享圆心。")
     return ordered
-
-
-def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
-    if mode not in ("on_line", "closed_profile", "pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket", "drill_points"):
-        raise WorkbenchError("INVALID_ARGUMENT", "未知刀路模式。")
-    if not entities or len({e.id for e in entities}) != len(entities):
-        raise WorkbenchError("INVALID_ARGUMENT", "请选择非空且不重复的对象。")
-    if len(entities) > MAX_SEGMENTS or sum(_segment_count(e.geometry) for e in entities) > MAX_SEGMENTS:
-        raise WorkbenchError("TOO_COMPLEX", f"一次预览最多支持 {MAX_SEGMENTS} 个几何段。")
-    if mode == "drill_points":
-        return {"units": "mm", "contours": [
-            {"entity_id": entity.id, "closed": True, "nesting_depth": None, "role": "drill_target",
-             "center_mm": list(entity.geometry.center), "diameter_mm": entity.geometry.radius * 2}
-            for entity in _drill_targets(entities)
-        ]}
-    if mode == "convex_pocket":
-        boundary, _, _ = pocket.identify_convex(entities)
-        return {"units": "mm", "contours": [
-            {"entity_id": boundary.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
-        ]}
-    if mode in ("annular_pocket", "eccentric_pocket"):
-        identify = pocket.identify_annular if mode == "annular_pocket" else pocket.identify_eccentric
-        boundary, island = identify(entities)
-        return {"units": "mm", "contours": [
-            {"entity_id": boundary.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
-            {"entity_id": island.id, "closed": True, "nesting_depth": 1, "role": "pocket_island"},
-        ]}
-    if mode == "round_pocket":
-        boundary = pocket.identify_round(entities)
-        return {"units": "mm", "contours": [
-            {"entity_id": boundary.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
-        ]}
-    if mode == "pocket_raster":
-        border, islands = pocket.identify(entities)
-        contours = [
-            {"entity_id": border.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
-        ]
-        for island in islands:
-            contours.append({"entity_id": island.id, "closed": True,
-                             "nesting_depth": 1, "role": "pocket_island"})
-        return {"units": "mm", "contours": contours}
-    shapes = [(e.id, e.geometry) for e in entities]
-    for identifier, geometry in shapes:
-        edges = _require_edges(identifier, geometry)
-        if mode == "closed_profile":
-            if not is_closed(geometry):
-                raise WorkbenchError("OPEN_CONTOUR", f"对象 {identifier} 不是闭合轮廓。")
-            try:
-                _ring(geometry)
-            except ValueError as exc:
-                for i, j in _overlapping_pairs(tuple(map(_bounds, edges))):
-                    u, v = edges[i], edges[j]
-                    if same_support(u, v) and (point_on_segment(v, u.at(0.5))
-                                                or point_on_segment(u, v.at(0.5))):
-                        raise WorkbenchError("DUPLICATE_EDGE", f"对象 {identifier} 有重叠边。") from exc
-                raise WorkbenchError("SELF_INTERSECTION", f"对象 {identifier} 自交或退化。") from exc
-    depths = _relations(shapes) if mode == "closed_profile" else [None] * len(shapes)
-    return {"units": "mm", "contours": [
-        {"entity_id": identifier, "closed": is_closed(geometry), "nesting_depth": depth,
-         "role": ("centerline" if depth is None else "outer" if depth % 2 == 0 else "hole")}
-        for (identifier, geometry), depth in zip(shapes, depths)
-    ]}
-
-
-def _cutter_bounds(identifier, geometry, stock_bounds):
-    bb = bounds_of(geometry)
-    left, bottom, right, top = stock_bounds
-    if (bb.min_x < left - EPSILON or bb.min_y < bottom - EPSILON
-            or bb.max_x > right + EPSILON or bb.max_y > top + EPSILON):
-        raise WorkbenchError("OUT_OF_BOUNDS", f"对象 {identifier} 的刀心超出毛坯检查范围。")
-    return bb
 
 
 def _drill_footprint_bounds(footprint):
@@ -321,63 +275,175 @@ def _drill_paths(entities, spec):
         if origin != (0, 0):
             _drill_footprint_bounds(drawing_footprint)
         details = {"entity_id": entity.id, "closed": True, "nesting_depth": None, "role": "drill_target"}
-        coords.append((details, footprint, "none", bb, ()))
-    if _has_duplicate_centers(footprint.center for _, footprint, _, _, _ in coords):
+        coords.append((details, footprint, "none", bb))
+    if _has_duplicate_centers(footprint.center for _, footprint, _, _ in coords):
         raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标精度不足，钻孔圆心重合。")
     return coords
 
 
-def _contour_paths(entities, spec):
-    mode = spec["mode"]
-    contour_rows = inspect(entities, mode)["contours"]
-    xy_offset = tuple(-v for v in spec["work_origin_mm"])
-    coords = []
-    for entity, row in zip(entities, contour_rows):
-        try:
-            geom = translate(entity.geometry, xy_offset)
-        except (ValueError, OverflowError) as exc:
-            raise WorkbenchError("DEGENERATE_GEOMETRY", f"对象 {entity.id} 的工件坐标超出可表示范围。") from exc
-        edges = _require_edges(entity.id, geom)
-        side = spec["compensation"]
-        if side == "auto":
-            side = "outside" if row["role"] == "outer" else "inside"
-        if side != "none":
+def inspect(entities: list[Entity], mode: str = "closed_profile", *, window_ids=None) -> dict:
+    if mode not in MODES:
+        raise WorkbenchError("INVALID_ARGUMENT", "未知刀路模式。")
+    if not entities or len({e.id for e in entities}) != len(entities):
+        raise WorkbenchError("INVALID_ARGUMENT", "请选择非空且不重复的对象。")
+    if len(entities) > MAX_SEGMENTS or sum(_segment_count(e.geometry) for e in entities) > MAX_SEGMENTS:
+        raise WorkbenchError("TOO_COMPLEX", f"一次预览最多支持 {MAX_SEGMENTS} 个几何段。")
+    if window_ids is not None and mode != pocket_nested.MODE:
+        raise WorkbenchError("POCKET_WINDOW_SELECTION", "只有显式嵌套口袋模式接受回开圆 ID。")
+    if mode == "drill_points":
+        return {"units": "mm", "contours": [
+            {"entity_id": e.id, "closed": True, "nesting_depth": None,
+             "role": "drill_target", "center_mm": list(e.geometry.center),
+             "diameter_mm": e.geometry.radius * 2}
+            for e in _drill_targets(entities)
+        ]}
+    if mode == pocket_slanted_islands.MODE:
+        border, islands, _, _, _ = pocket_slanted_islands.identify(entities)
+        return {"units": "mm", "contours": [
+            {"entity_id": border.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
+            *({"entity_id": island.id, "closed": True, "nesting_depth": 1, "role": "pocket_island"}
+              for island in islands),
+        ]}
+    if mode == pocket_slanted.MODE:
+        border, _, _, _ = pocket_slanted.identify(entities)
+        return {"units": "mm", "contours": [
+            {"entity_id": border.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
+        ]}
+    if mode == pocket_nested.MODE:
+        border, islands, windows = pocket_nested.identify(entities, window_ids)
+        return {"units": "mm", "contours": [
+            {"entity_id": border.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
+            *({"entity_id": island.id, "closed": True, "nesting_depth": 1, "role": "pocket_island"}
+              for island in islands),
+            *({"entity_id": window.id, "closed": True, "nesting_depth": 2, "role": "pocket_window",
+               "parent_island_id": parent.id} for parent, window in windows),
+        ]}
+    if mode == pocket_cutout_islands.MODE:
+        border, islands, _, _ = pocket_cutout_islands.identify(entities)
+        return {"units": "mm", "contours": [
+            {"entity_id": border.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
+            *({"entity_id": island.id, "closed": True, "nesting_depth": 1, "role": "pocket_island"}
+              for island in islands),
+        ]}
+    if mode in ("convex_pocket", "notched_pocket", "corner_pocket"):
+        identify = {"convex_pocket": pocket.identify_convex, "notched_pocket": pocket.identify_notched,
+                    "corner_pocket": pocket.identify_corner}[mode]
+        boundary, _, _ = identify(entities)
+        return {"units": "mm", "contours": [
+            {"entity_id": boundary.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
+        ]}
+    if mode in ("annular_pocket", "eccentric_pocket"):
+        identify = pocket.identify_annular if mode == "annular_pocket" else pocket.identify_eccentric
+        boundary, island = identify(entities)
+        return {"units": "mm", "contours": [
+            {"entity_id": boundary.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
+            {"entity_id": island.id, "closed": True, "nesting_depth": 1, "role": "pocket_island"},
+        ]}
+    if mode == "round_pocket":
+        boundary = pocket.identify_round(entities)
+        return {"units": "mm", "contours": [
+            {"entity_id": boundary.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
+        ]}
+    if mode == "pocket_raster":
+        border, islands = pocket.identify(entities)
+        return {"units": "mm", "contours": [
+            {"entity_id": border.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
+            *({"entity_id": island.id, "closed": True, "nesting_depth": 1, "role": "pocket_island"}
+              for island in islands),
+        ]}
+    shapes = [(e.id, e.geometry) for e in entities]
+    for identifier, geometry in shapes:
+        edges = _require_edges(identifier, geometry)
+        if mode == "closed_profile":
+            if not is_closed(geometry):
+                raise WorkbenchError("OPEN_CONTOUR", f"对象 {identifier} 不是闭合轮廓。")
             try:
-                result = offset_contour(geom, distance_mm=spec["tool_diameter_mm"] / 2, side=side, join="round")
-                if len(result) != 1:
-                    raise ValueError("补偿产生多个不连通边界。")
-                geom = result[0]
-                edges = _require_edges(entity.id, geom)
-                _ring(geom)
-            except (ValueError, WorkbenchError) as exc:
-                raise WorkbenchError("OFFSET_COLLAPSE", f"对象 {entity.id} 无法生成单一补偿轮廓。{exc}") from exc
-        if "direction" in spec:
-            geom = _orient_closed_profile(geom, spec["direction"])
-        if "start_near_mm" in spec:
-            geom = _start_closed_profile(geom, tuple(map(Fraction, spec["start_near_mm"])))
-        if "direction" in spec or "start_near_mm" in spec:
-            edges = _require_edges(entity.id, geom)
-        bb = _cutter_bounds(entity.id, geom, spec["stock_bounds_mm"])
-        coords.append((row, geom, side, bb, edges))
-    if mode == "closed_profile":
-        try:
-            new_depths = _relations([(row["entity_id"], geom) for row, geom, _, _, _ in coords], output=True)
-        except ValueError as exc:
-            raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标中的轮廓已退化。") from exc
-        if new_depths != [row["nesting_depth"] for row in contour_rows]:
-            raise WorkbenchError("OFFSET_COLLAPSE", "补偿后轮廓包含关系发生变化。")
-        coords.sort(key=lambda item: -(item[0]["nesting_depth"] or 0))
-    return coords
+                _ring(geometry)
+            except ValueError as exc:
+                for i, j in _overlapping_pairs(tuple(map(_bounds, edges))):
+                    u, v = edges[i], edges[j]
+                    if same_support(u, v) and (point_on_segment(v, u.at(0.5))
+                                                or point_on_segment(u, v.at(0.5))):
+                        raise WorkbenchError("DUPLICATE_EDGE", f"对象 {identifier} 有重叠边。") from exc
+                raise WorkbenchError("SELF_INTERSECTION", f"对象 {identifier} 自交或退化。") from exc
+    depths = _relations(shapes) if mode == "closed_profile" else [None] * len(shapes)
+    return {"units": "mm", "contours": [
+        {"entity_id": identifier, "closed": is_closed(geometry), "nesting_depth": depth,
+         "role": ("centerline" if depth is None else "outer" if depth % 2 == 0 else "hole")}
+        for (identifier, geometry), depth in zip(shapes, depths)
+    ]}
 
 
 def preview(entities: list[Entity], spec: dict) -> dict:
+    if any(isinstance(e.geometry, BezierPath) for e in entities):
+        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "原生 Bézier 目前仅用于设计图，不生成刀路。")
     spec = parameters(spec)
     mode = spec["mode"]
-    drilling = mode == "drill_points"
     verification = "cutter_center_xy_bounds_only"
-    if drilling:
+    if mode == "drill_points":
         verification = "analytic_2d_drill_footprint_bounds"
         coords = _drill_paths(entities, spec)
+    elif mode == pocket_slanted_islands.MODE:
+        border, islands, lines = pocket_slanted_islands.raster_lines(
+            entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]),
+            spec["stock_bounds_mm"])
+        verification = pocket_slanted_islands.VERIFICATION
+        island_ids = [island.id for island in islands]
+        coords = [
+            ({"entity_id": border.id, "island_entity_ids": island_ids, "scan_row": row, "closed": False,
+              "nesting_depth": None, "role": "pocket_scan"}, line, "keep_island", bounds_of(line))
+            for row, line in lines
+        ]
+    elif mode == pocket_slanted.MODE:
+        border, lines = pocket_slanted.raster_lines(
+            entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]),
+            spec["stock_bounds_mm"])
+        verification = pocket_slanted.VERIFICATION
+        coords = [
+            ({"entity_id": border.id, "scan_row": row, "closed": False,
+              "nesting_depth": 0, "role": "pocket_scan"}, line, "inside", bounds_of(line))
+            for row, line in lines
+        ]
+    elif mode == pocket_nested.MODE:
+        border, islands, outside, inside = pocket_nested.raster_lines(
+            entities, spec["window_ids"], spec["tool_diameter_mm"] / 2, spec["stepover_mm"],
+            tuple(spec["work_origin_mm"]), spec["stock_bounds_mm"])
+        verification = pocket_nested.VERIFICATION
+        island_ids = [island.id for island in islands]
+        coords = [
+            ({"entity_id": border.id, "region_id": border.id, "role": "pocket_scan",
+              "nesting_depth": 0, "scan_row": row, "closed": False, "island_entity_ids": island_ids},
+             line, "keep_island", bounds_of(line)) for row, line in outside
+        ]
+        for parent, window, runs in inside:
+            coords.extend(
+                ({"entity_id": window.id, "region_id": window.id, "parent_island_id": parent.id,
+                  "role": "pocket_window_scan", "nesting_depth": 2, "scan_row": row, "closed": False},
+                 line, "inside", bounds_of(line)) for row, line in runs
+            )
+    elif mode == pocket_cutout_islands.MODE:
+        border, islands, lines = pocket_cutout_islands.raster_lines(
+            entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]),
+            spec["stock_bounds_mm"])
+        verification = pocket_cutout_islands.VERIFICATION
+        island_ids = [island.id for island in islands]
+        coords = [
+            ({"entity_id": border.id, "island_entity_ids": island_ids, "scan_row": row, "closed": False,
+              "nesting_depth": None, "role": "pocket_scan"}, line, "keep_island", bounds_of(line))
+            for row, line in lines
+        ]
+    elif mode in ("notched_pocket", "corner_pocket"):
+        identify = pocket.identify_notched if mode == "notched_pocket" else pocket.identify_corner
+        border, outer, notch = identify(entities)
+        lines = pocket.cutout_raster_lines(outer, notch, spec["tool_diameter_mm"] / 2,
+                                          spec["stepover_mm"], tuple(spec["work_origin_mm"]),
+                                          spec["stock_bounds_mm"])
+        verification = f"analytic_2d_{mode}_clearance"
+        coords = [
+            ({"entity_id": border.id, "scan_row": row, "closed": False,
+              "nesting_depth": None, "role": "pocket_scan"}, line, "inside", bounds_of(line))
+            for row, line in lines
+        ]
     elif mode == "convex_pocket":
         border, points, planes = pocket.identify_convex(entities)
         ax, ay = border.geometry.vertices[0].xy
@@ -388,12 +454,11 @@ def preview(entities: list[Entity], spec: dict) -> dict:
                     bottom - EPSILON <= y + sy <= top + EPSILON) for x, y in points):
             raise WorkbenchError("OUT_OF_BOUNDS", "凸多边形口袋外框超出毛坯检查范围。")
         lines = pocket.convex_raster_lines(points, planes, spec["tool_diameter_mm"] / 2,
-                                          spec["stepover_mm"], (sx, sy), (ox, oy), (ax, ay))
+                                          spec["stepover_mm"], (sx, sy), origin=(ox, oy), anchor=(ax, ay))
         verification = "analytic_2d_convex_pocket_clearance"
         coords = [
             ({"entity_id": border.id, "scan_row": row, "closed": False,
-              "nesting_depth": None, "role": "pocket_scan"}, line, "inside", bounds_of(line),
-             _require_edges(border.id, line))
+              "nesting_depth": None, "role": "pocket_scan"}, line, "inside", bounds_of(line))
             for row, line in lines
         ]
     elif mode in ("round_pocket", "annular_pocket", "eccentric_pocket"):
@@ -409,20 +474,26 @@ def preview(entities: list[Entity], spec: dict) -> dict:
         footprint, lines = pocket.round_raster_lines(
             border, spec["tool_diameter_mm"] / 2, spec["stepover_mm"],
             tuple(spec["work_origin_mm"]), island=island)
-        x, y = footprint.center
+        box = bounds_of(footprint)
         left, bottom, right, top = spec["stock_bounds_mm"]
-        if min(x - left, y - bottom, right - x, top - y) + EPSILON < footprint.radius:
+        if island is None:
+            # Center-to-edge subtraction avoids losing a sub-ULP overhang
+            # when the outline's bounding box is rounded at a far origin.
+            x, y = footprint.center
+            outside = min(x - left, y - bottom, right - x, top - y) + EPSILON < footprint.radius
+        else:
+            outside = (box.min_x < left - EPSILON or box.min_y < bottom - EPSILON
+                       or box.max_x > right + EPSILON or box.max_y > top + EPSILON)
+        if outside:
             raise WorkbenchError("OUT_OF_BOUNDS", "圆形口袋外框超出毛坯检查范围。")
         coords = [
             ({"entity_id": border.id, **fields, "scan_row": row, "closed": False,
-              "nesting_depth": None, "role": "pocket_scan"}, line, "keep_island" if island else "inside", bounds_of(line),
-             _require_edges(border.id, line))
+              "nesting_depth": None, "role": "pocket_scan"}, line, "keep_island" if island is not None else "inside", bounds_of(line))
             for row, line in lines
         ]
     elif mode == "pocket_raster":
-        border, islands, lines = pocket.raster_lines(
-            entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]),
-        )
+        border, islands, lines = pocket.raster_lines(entities, spec["tool_diameter_mm"] / 2,
+                                                   spec["stepover_mm"], tuple(spec["work_origin_mm"]))
         if len(islands) > 1:
             verification = "analytic_2d_multiple_circle_island_clearance"
             island_fields = {"island_entity_ids": [island.id for island in islands]}
@@ -432,53 +503,200 @@ def preview(entities: list[Entity], spec: dict) -> dict:
         else:
             verification = "analytic_2d_rectangular_clearance"
             island_fields = {}
-        side = "keep_island" if islands else "inside"
-        coords = []
-        for row, line in lines:
-            details = {"entity_id": border.id, **island_fields, "scan_row": row,
-                       "closed": False, "nesting_depth": None, "role": "pocket_scan"}
-            edges = _require_edges(border.id, line)
-            bb = _cutter_bounds(border.id, line, spec["stock_bounds_mm"])
-            coords.append((details, line, side, bb, edges))
+        coords = [
+            ({"entity_id": border.id, **island_fields, "scan_row": row,
+              "closed": False, "nesting_depth": None, "role": "pocket_scan"},
+             line, "keep_island" if islands else "inside", bounds_of(line))
+            for row, line in lines
+        ]
     else:
-        coords = _contour_paths(entities, spec)
+        contour_rows = inspect(entities, mode)["contours"]
+        xy_offset = tuple(-v for v in spec["work_origin_mm"])
+        coords = []
+        for entity, row in zip(entities, contour_rows):
+            try:
+                geom = translate(entity.geometry, xy_offset)
+            except (ValueError, OverflowError) as exc:
+                raise WorkbenchError("DEGENERATE_GEOMETRY", f"对象 {entity.id} 的工件坐标超出可表示范围。") from exc
+            _require_edges(entity.id, geom)
+            side = spec["compensation"]
+            if side == "auto":
+                side = "outside" if row["role"] == "outer" else "inside"
+            if side != "none":
+                try:
+                    result = offset_contour(geom, distance_mm=spec["tool_diameter_mm"] / 2, side=side, join="round")
+                    if len(result) != 1:
+                        raise ValueError("补偿产生多个不连通边界。")
+                    geom = result[0]
+                    _require_edges(entity.id, geom)
+                    _ring(geom)
+                except (ValueError, WorkbenchError) as exc:
+                    raise WorkbenchError("OFFSET_COLLAPSE", f"对象 {entity.id} 无法生成单一补偿轮廓。{exc}") from exc
+            coords.append((row, geom, side, bounds_of(geom)))
+        if mode == "closed_profile":
+            try:
+                new_depths = _relations([(row["entity_id"], geom) for row, geom, _, _ in coords], output=True)
+            except ValueError as exc:
+                raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标中的轮廓已退化。") from exc
+            if new_depths != [row["nesting_depth"] for row in contour_rows]:
+                raise WorkbenchError("OFFSET_COLLAPSE", "补偿后轮廓包含关系发生变化。")
+            coords.sort(key=lambda item: -(item[0]["nesting_depth"] or 0))
+            direction = spec.get("direction")
+            hint = spec.get("start_near_mm")
+            if direction is not None or hint is not None:
+                near = tuple(map(Fraction, hint)) if hint is not None else None
+                for index, (row, geom, side, _) in enumerate(coords):
+                    if direction is not None:
+                        geom = _orient_closed_profile(geom, direction)
+                    if near is not None:
+                        geom = _start_closed_profile(geom, near)
+                    coords[index] = row, geom, side, bounds_of(geom)
 
-    depth = Decimal(str(spec["depth_mm"]))
-    step = Decimal(str(spec["max_stepdown_mm"]))
-    level_count = int((depth / step).to_integral_value(rounding=ROUND_CEILING))
-    if (level_count > MAX_DEPTH_LEVELS or len(coords) * level_count > MAX_PATHS
-            or sum(len(edges) for _, _, _, _, edges in coords) * level_count > MAX_OUTPUT_SEGMENTS):
+    return _finish_preview(coords, spec, verification)
+
+
+def preview_rectangular_island_recipe(entities: list[Entity], spec: dict) -> dict:
+    """Build only an explicit offline rectangular-island recipe; not a saved CAM mode."""
+    spec = parameters(spec, allow_offline_recipe=True)
+    args = entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]), spec["stock_bounds_mm"]
+    if spec["mode"] == pocket_rectangular_island.MODE:
+        border, island, lines = pocket_rectangular_island.raster_lines(*args)
+        island_ids, verification = [island.id], pocket_rectangular_island.VERIFICATION
+    elif spec["mode"] == pocket_rectangular_island.PAIR_MODE:
+        border, islands, lines = pocket_rectangular_island.raster_pair_lines(*args)
+        island_ids, verification = [island.id for island in islands], pocket_rectangular_island.PAIR_VERIFICATION
+    else:
+        raise WorkbenchError("INVALID_ARGUMENT", "该试算仅接受明确的矩形保留岛模式。")
+    return _island_recipe_preview(spec, border, island_ids, lines, verification)
+
+
+def preview_convex_linear_island_recipe(entities: list[Entity], spec: dict) -> dict:
+    """Explicit preview only; do not add this mode to ordinary saved CAM."""
+    spec = parameters(spec, allow_offline_recipe=True)
+    if spec["mode"] != pocket_convex_island.MODE:
+        raise WorkbenchError("INVALID_ARGUMENT", "该试算仅接受明确的凸直边保留岛模式。")
+    border, island, lines = pocket_convex_island.raster_lines(
+        entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"],
+        tuple(spec["work_origin_mm"]), spec["stock_bounds_mm"],
+    )
+    return _island_recipe_preview(spec, border, [island.id], lines, pocket_convex_island.VERIFICATION)
+
+
+def preview_orthogonal_l_island_recipe(entities: list[Entity], spec: dict) -> dict:
+    """Try one native L keepout in an explicit offline recipe only."""
+    spec = parameters(spec, allow_offline_recipe=True)
+    if spec["mode"] != pocket_l_island.MODE:
+        raise WorkbenchError("INVALID_ARGUMENT", "该试算仅接受明确的正交 L 保留岛模式。")
+    border, island, lines = pocket_l_island.raster_lines(
+        entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"],
+        tuple(spec["work_origin_mm"]), spec["stock_bounds_mm"],
+    )
+    return _island_recipe_preview(spec, border, [island.id], lines, pocket_l_island.VERIFICATION)
+
+
+def preview_orthogonal_u_island_recipe(entities: list[Entity], spec: dict) -> dict:
+    """Try one explicit U keepout without adding the mode to ordinary CAM."""
+    spec = parameters(spec, allow_offline_recipe=True)
+    if spec["mode"] != pocket_u_island.MODE:
+        raise WorkbenchError("INVALID_ARGUMENT", "该试算仅接受明确的正交 U 保留岛模式。")
+    border, island, lines = pocket_u_island.raster_lines(
+        entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"],
+        tuple(spec["work_origin_mm"]), spec["stock_bounds_mm"],
+    )
+    return _island_recipe_preview(spec, border, [island.id], lines, pocket_u_island.VERIFICATION)
+
+
+def preview_orthogonal_l_perimeter_recipe(entities: list[Entity], spec: dict) -> dict:
+    """Try a native L rim and explicitly selected rectangles only as an offline recipe."""
+    spec = parameters(spec, allow_offline_recipe=True)
+    args = entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"], tuple(spec["work_origin_mm"]), spec["stock_bounds_mm"]
+    if spec["mode"] == pocket_l_perimeter.MODE:
+        rim, island, lines = pocket_l_perimeter.raster_lines(*args)
+        ids, verification = [island.id], pocket_l_perimeter.VERIFICATION
+    elif spec["mode"] == pocket_l_perimeter.PAIR_MODE:
+        rim, islands, lines = pocket_l_perimeter.raster_pair_lines(*args)
+        ids, verification = [island.id for island in islands], pocket_l_perimeter.PAIR_VERIFICATION
+    else:
+        raise WorkbenchError("INVALID_ARGUMENT", "该试算仅接受明确的正交 L 外框与矩形岛模式。")
+    return _island_recipe_preview(spec, rim, ids, lines, verification)
+
+
+def preview_mixed_linear_islands_recipe(entities: list[Entity], spec: dict) -> dict:
+    """Try one native rectangle and one real orthogonal L only as an explicit offline recipe."""
+    spec = parameters(spec, allow_offline_recipe=True)
+    if spec["mode"] != pocket_mixed_islands.MODE:
+        raise WorkbenchError("INVALID_ARGUMENT", "该试算仅接受明确的矩形与正交 L 混合保留岛模式。")
+    geometry, lines = pocket_mixed_islands.raster_lines(
+        entities, spec["tool_diameter_mm"] / 2, spec["stepover_mm"],
+        tuple(spec["work_origin_mm"]), spec["stock_bounds_mm"],
+    )
+    ids = [island.id for island in geometry.islands]
+    return _island_recipe_preview(spec, geometry.rim, ids, lines, pocket_mixed_islands.VERIFICATION) | {
+        "rectangular_island_id": ids[geometry.rectangle_index],
+        "orthogonal_l_island_id": ids[1-geometry.rectangle_index],
+        "concavity_scan_verified": True, "two_sided_island_scan_verified_ids": ids,
+    }
+
+
+def _island_recipe_preview(spec, border, island_ids, lines, verification):
+    coords = [
+        ({"entity_id": border.id, "island_entity_ids": island_ids, "scan_row": row, "closed": False,
+          "nesting_depth": None, "role": "pocket_scan"}, line, "keep_island", bounds_of(line))
+        for row, line in lines
+    ]
+    return _finish_preview(coords, spec, verification)
+
+
+def _finish_preview(coords, spec, verification, *, depths=None):
+    mode = spec["mode"]
+    left, bottom, right, top = spec["stock_bounds_mm"]
+    paths_with_edges = []
+    for row, geom, side, bb in coords:
+        edges = () if mode == "drill_points" else _require_edges(row["entity_id"], geom)
+        paths_with_edges.append((row, geom, side, bb, edges))
+        if mode != "drill_points" and (bb.min_x < left - EPSILON or bb.min_y < bottom - EPSILON
+                                      or bb.max_x > right + EPSILON or bb.max_y > top + EPSILON):
+            raise WorkbenchError("OUT_OF_BOUNDS", f"对象 {row['entity_id']} 的刀心超出毛坯检查范围。")
+
+    if depths is None:
+        depth = Decimal(str(spec["depth_mm"]))
+        step = Decimal(str(spec["max_stepdown_mm"]))
+        level_count = int((depth / step).to_integral_value(rounding=ROUND_CEILING))
+    else:
+        level_count = len(depths)
+    if (not 1 <= level_count <= MAX_DEPTH_LEVELS or len(coords) * level_count > MAX_PATHS
+            or sum(len(edges) if mode != "drill_points" else _segment_count(geom)
+                   for _, geom, _, _, edges in paths_with_edges) * level_count > MAX_OUTPUT_SEGMENTS):
         raise WorkbenchError("TOO_COMPLEX", "离线预览超出层数、路径数或输出段数上限。")
 
     safe_z = spec["safety_z_mm"]
     levels = []
     last_xy = None
-    for index in range(1, level_count + 1):
-        z = -float(min(depth, step * index))
+    if depths is None:
+        depths = (-float(min(depth, step * index)) for index in range(1, level_count + 1))
+    for z in depths:
         paths = []
-        for row, geom, side, bb, edges in coords:
+        for row, geom, side, bb, edges in paths_with_edges:
+            drilling = mode == "drill_points"
             if drilling:
-                start = end = geom.center
-                draw_fields = {"drill_xy_mm": list(start), "footprint": serialized_shape(geom)}
+                start = end = list(geom.center)
+                draw_fields = {"drill_xy_mm": start, "footprint": serialized_shape(geom)}
             else:
-                start = edges[0].start
-                if row["closed"] and isinstance(geom, Arc):
-                    # A full-turn ARC retains its own start angle when exported in the preview.
-                    span = arc_span(geom)
-                    start = span.at(span.start)
-                end = start if row["closed"] else edges[-1].end
+                start = list(edges[0].start)
+                end = start if row["closed"] else list(edges[-1].end)
                 draw_fields = {"centerline": serialized_shape(geom)}
             motions = []
             if last_xy is not None and last_xy != start:
                 motions.append({"kind": "travel", "from_mm": [*last_xy, safe_z], "to_mm": [*start, safe_z]})
-            motions.append({"kind": "drill" if drilling else "approach",
-                            "from_mm": [*start, safe_z], "to_mm": [*start, z]})
-            if not drilling:
-                motions.append({"kind": "cut", "z_mm": z})
-            motions.append({"kind": "retract", "from_mm": [*end, z], "to_mm": [*end, safe_z]})
+            motions.extend((
+                {"kind": "drill" if drilling else "approach", "from_mm": [*start, safe_z], "to_mm": [*start, z]},
+                *(() if drilling else ({"kind": "cut", "z_mm": z},)),
+                {"kind": "retract", "from_mm": [*end, z], "to_mm": [*end, safe_z]},
+            ))
             paths.append({**row, "side": side, **draw_fields,
                           "bounds_mm": bb.as_dict(), "motions": motions})
             last_xy = end
         levels.append({"z_mm": z, "paths": paths})
     return {"schema_version": 1, "scope": "offline_preview_only", "units": "mm",
-            "verification": verification, "parameters": spec, "levels": levels}
+            "verification": verification,
+            "parameters": spec, "levels": levels}

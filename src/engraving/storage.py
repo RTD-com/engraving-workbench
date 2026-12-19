@@ -2,27 +2,47 @@
 
 from collections import Counter
 from contextlib import contextmanager
-from hashlib import sha256
+from dataclasses import replace
+from hashlib import file_digest, sha256
+from io import StringIO
 import json
+from math import isfinite, tau
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import NamedTuple
 from uuid import uuid4
 
 import ezdxf
 from ezdxf import units
-from ezdxf.lldxf.const import DXFError
+from ezdxf.filemanagement import dxf_stream_info
+from ezdxf.lldxf.const import DXFError, POLYLINE_CLOSED, POLYLINE_GENERATE_LINETYPE_PATTERN
 
-from .document import CamOperation, Drawing, Entity, Layer, WorkbenchError
-from .dxf_ellipse import MAX_FILE_ELLIPSE_VERTICES, checked_ellipse_tolerance, ellipse_polyline
+from .document import (
+    MAX_PROJECT_METADATA_ROWS, PROJECT_UNITS, CamOperation, Drawing, DrawingGroup, DrawingSource,
+    Entity, KeepoutReliefOperation, LReliefOperation, Layer, ReliefOperation, SavedMixedRecipePairPlan,
+    RoughBallReliefOperation, TwoToolReliefOperation, WorkbenchError, validate_project_metadata,
+)
+from . import capsule_contour_plan, convex_line_contour_plan, engraving_recipe_pair_preset, mixed_recipe_pair_plan, rectangle_contour_plan, split_convex_recipe_pair_plan
+from . import r12_source_index, r12_trace_plan
+from .height_grid import read_grid_rows
+from .machining_setup import check_shared_identities, normalize as normalize_machining_setup
+from .dxf_blocks import (
+    BLOCK_TYPES, MAX_BLOCK_ENTITIES, MAX_BLOCK_POLYLINE_VERTICES, MAX_EXPANDED_ENTITIES,
+    MAX_EXPANDED_VERTICES, MAX_MODELSPACE_ENTITIES, BlockPlacement, block_definition,
+)
+from .dxf_ellipse import (
+    MAX_FILE_ELLIPSE_VERTICES, checked_ellipse_tolerance, ellipse_arc_polyline, ellipse_parameters, ellipse_polyline,
+)
 from .dxf_spline import MAX_FILE_SPLINE_VERTICES, checked_tolerance, cubic_polyline
 from .geometry import (
-    Arc, Circle, Line, Polyline, Vertex, geometry_from_dict, number,
+    Arc, BezierPath, Circle, Geometry, Line, Polyline, Vertex, arc_span, bulge_span, geometry_from_dict, number,
     positive_radius, validate_extents,
 )
 
 UNIT_CODES = {"mm": 4, "cm": 5, "m": 6, "in": 1, "ft": 2}
 PLANAR_TYPES = {"LINE", "CIRCLE", "ARC", "POLYLINE", "LWPOLYLINE"}
+_R12_PLANAR_POLYLINE_FLAGS = POLYLINE_CLOSED | POLYLINE_GENERATE_LINETYPE_PATTERN
 
 
 def _input_file(path: Path, suffix: str) -> None:
@@ -54,13 +74,88 @@ def _scale(document, source_unit: str | None) -> float:
         raise WorkbenchError("UNIT_REQUIRED", "无法换算 DXF 标注的单位。") from error
 
 
-def _xy(vector, scale: float) -> tuple[float, float]:
-    if abs(vector.z) > 1e-9:
+def _mapped_xy(x, y, scale: float, placement: BlockPlacement | None) -> tuple[float, float]:
+    if placement is None:
+        return number(x * scale), number(y * scale)
+    return placement.xy_mm(x, y, scale)
+
+
+def _xy(vector, scale: float, placement: BlockPlacement | None = None, *, exact_plane: bool = False) -> tuple[float, float]:
+    bound = 0 if exact_plane or placement is not None else 1e-9
+    if abs(number(vector.z)) > bound:
         raise ValueError("含非零 Z 坐标。")
-    return (number(vector.x * scale), number(vector.y * scale))
+    return _mapped_xy(vector.x, vector.y, scale, placement)
 
 
-def _geometry(entity, scale: float, tolerance: float | None, remaining: int):
+def _check_block_geometry(geometry: Geometry, *, scaled: bool) -> None:
+    def radius_collapsed(center, radius) -> bool:
+        # A nonzero radius must have a distinct extent in both XY directions.
+        return any(not number(c - radius) < c < number(c + radius) for c in center)
+
+    collapsed = False
+    if isinstance(geometry, Line):
+        collapsed = geometry.start == geometry.end
+    elif isinstance(geometry, Polyline):
+        for a, b in geometry.segments():
+            if a.xy == b.xy:
+                collapsed = True
+                break
+            if a.bulge:
+                span = bulge_span(a, b)
+                if (span is None or not 0 < abs(span.sweep) < 360
+                        or radius_collapsed(span.center, span.radius)
+                        or span.at(span.start) == span.at(span.start + span.sweep)):
+                    collapsed = True
+                    break
+    else:
+        collapsed = radius_collapsed(geometry.center, geometry.radius)
+        if isinstance(geometry, Arc):
+            span = arc_span(geometry)
+            sweep = number(span.sweep)
+            # Preserve the existing explicitly zero-sweep, unscaled ARC.
+            # A previously nonzero arc may never collapse during placement.
+            collapsed = (collapsed or (scaled and sweep == 0)
+                         or (0 < sweep < 360 and span.at(span.start) == span.at(span.start + sweep)))
+    if collapsed:
+        raise ValueError("图块展开后的线段、凸度圆弧、圆或圆弧无法按当前坐标精度表示，几何退化。")
+
+
+def _check_r12_geometry(geometry: Geometry) -> None:
+    """Refuse circular geometry the workbench cannot render as supplied."""
+    if isinstance(geometry, (Circle, Arc)):
+        r = geometry.radius
+        number(2 * r)
+        if any(not number(c - r) < c < number(c + r) for c in geometry.center):
+            raise ValueError("圆或圆弧在原坐标的精度下无法表示。")
+        if isinstance(geometry, Arc):
+            difference = abs(number(geometry.end_angle - geometry.start_angle))
+            if not 0 < difference <= 360:
+                raise ValueError("圆弧需要非零角差，且不能超过一周。")
+            span = arc_span(geometry)
+            if difference != 360 and span.at(span.start) == span.at(span.start + span.sweep):
+                raise ValueError("圆弧端点在原坐标的精度下重合。")
+    elif isinstance(geometry, Polyline):
+        # Only an actual outgoing segment uses a bulge; retain an open last vertex unchanged.
+        for index, (a, b) in enumerate(geometry.segments(), 1):
+            if not a.bulge:
+                continue
+            span = bulge_span(a, b)
+            if span is None or not 0 < abs(span.sweep) < 360:
+                raise ValueError(f"第 {index} 段凸度对应的圆弧无法表示。")
+            try:
+                radius = positive_radius(span.radius)
+                number(2 * radius)
+                if span.at(span.start) == span.at(span.start + span.sweep):
+                    raise ValueError("凸度圆弧端点重合。")
+                for c in span.center:
+                    number(c - radius)
+                    number(c + radius)
+            except ValueError as error:
+                raise ValueError(f"第 {index} 段凸度对应的圆弧无法表示。") from error
+
+
+def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, ellipse_arc: bool,
+              placement: BlockPlacement | None = None, exact_r12: bool = False):
     kind = entity.dxftype()
     if entity.dxf.hasattr("true_color"):
         raise ValueError("含 R12 无法保留的真彩色。")
@@ -71,22 +166,34 @@ def _geometry(entity, scale: float, tolerance: float | None, remaining: int):
 
     match kind:
         case "LINE":
-            geometry = Line(_xy(entity.dxf.start, scale), _xy(entity.dxf.end, scale))
-        case "CIRCLE":
-            geometry = Circle(_xy(entity.dxf.center, scale), positive_radius(entity.dxf.radius * scale))
-        case "ARC":
-            geometry = Arc(_xy(entity.dxf.center, scale), positive_radius(entity.dxf.radius * scale),
-                           number(entity.dxf.start_angle), number(entity.dxf.end_angle))
+            geometry = Line(_xy(entity.dxf.start, scale, placement, exact_plane=exact_r12),
+                            _xy(entity.dxf.end, scale, placement, exact_plane=exact_r12))
+        case "CIRCLE" | "ARC":
+            center = _xy(entity.dxf.center, scale, placement, exact_plane=exact_r12)
+            radius = entity.dxf.radius
+            radius = (positive_radius(radius * scale) if placement is None
+                      else placement.radius_mm(radius, scale))
+            if kind == "CIRCLE":
+                geometry = Circle(center, radius)
+            else:
+                start, end = entity.dxf.start_angle, entity.dxf.end_angle
+                angles = placement.arc_angles(start, end) if placement is not None else (number(start), number(end))
+                geometry = Arc(center, radius, *angles)
         case "POLYLINE":
             if not entity.is_2d_polyline or entity.dxf.flags & 6:
                 raise ValueError("需要普通二维多段线。")
             if entity.dxf.elevation.z or entity.dxf.default_start_width or entity.dxf.default_end_width:
                 raise ValueError("多段线包含标高或线宽。")
+            if exact_r12 and (entity.dxf.flags & ~_R12_PLANAR_POLYLINE_FLAGS or entity.dxf.get("smooth_type", 0)):
+                raise ValueError("R12 多段线包含网格、曲面拟合或不支持的标志。")
             vertices = []
-            for vertex in entity.vertices:
+            for index, vertex in enumerate(entity.vertices, 1):
+                if exact_r12 and vertex.dxf.flags:
+                    raise ValueError(f"第 {index} 个 R12 顶点含拟合、网格或不支持的标志。")
                 if vertex.dxf.start_width or vertex.dxf.end_width:
-                    raise ValueError("顶点包含线宽。")
-                vertices.append(Vertex(*_xy(vertex.dxf.location, scale), number(vertex.dxf.bulge)))
+                    raise ValueError(f"第 {index} 个顶点包含线宽。")
+                vertices.append(Vertex(*_xy(vertex.dxf.location, scale, exact_plane=exact_r12),
+                                       number(vertex.dxf.bulge)))
             geometry = Polyline(tuple(vertices), entity.is_closed)
         case "LWPOLYLINE":
             if entity.dxf.elevation or entity.dxf.const_width:
@@ -95,29 +202,69 @@ def _geometry(entity, scale: float, tolerance: float | None, remaining: int):
             for x, y, start, end, bulge in entity.get_points("xyseb"):
                 if start or end:
                     raise ValueError("顶点包含线宽。")
-                vertices.append(Vertex(number(x * scale), number(y * scale), number(bulge)))
+                vertices.append(Vertex(*_mapped_xy(x, y, scale, placement), number(bulge)))
             geometry = Polyline(tuple(vertices), entity.closed)
         case "SPLINE" if tolerance is not None:
             geometry = cubic_polyline(entity, scale, tolerance, remaining)
         case "ELLIPSE" if tolerance is not None:
-            geometry = ellipse_polyline(entity, scale, tolerance, remaining)
+            convert = ellipse_arc_polyline if ellipse_arc else ellipse_polyline
+            geometry = convert(entity, scale, tolerance, remaining)
         case _:
             raise ValueError("首版未实现该实体。")
     if isinstance(geometry, Polyline) and len(geometry.vertices) < 2:
         raise ValueError("多段线缺少顶点。")
+    if exact_r12:
+        _check_r12_geometry(geometry)
     validate_extents(geometry)
+    if placement is not None:
+        # Translation and rigid rotation can lose detail too, even at unit scale.
+        _check_block_geometry(geometry, scaled=placement.xy_scale != 1)
     return geometry
 
 
 @contextmanager
-def _dxf_input(path: Path):
-    _input_file(path, ".dxf")
+def _dxf_input(path: Path, *, errors: str = "surrogateescape", snapshot: bytes | None = None):
+    if snapshot is None:
+        _input_file(path, ".dxf")
     try:
-        yield ezdxf.readfile(path)
+        if snapshot is None:
+            yield ezdxf.readfile(path, errors=errors)
+        else:
+            # Evidence checks are limited to text DXF. Decode the same immutable
+            # bytes that were fingerprinted; do not let ezdxf reopen the path.
+            if b"\x00" in snapshot:
+                raise WorkbenchError("INVALID_FILE", "证据预检仅支持文本 DXF。")
+            info = dxf_stream_info(StringIO(snapshot.decode("latin1"), newline=None))
+            yield ezdxf.read(StringIO(snapshot.decode(info.encoding, errors=errors), newline=None))
     except WorkbenchError:
         raise
-    except (DXFError, OSError, ValueError, UnicodeError, TypeError, OverflowError) as error:
+    except (DXFError, OSError, ValueError, UnicodeError, TypeError, OverflowError, StopIteration) as error:
         raise WorkbenchError("INVALID_FILE", f"无法读取 DXF 文件 {path.name}。") from error
+
+
+def dxf_source_sha256(path: Path, *, max_bytes: int | None = None) -> str:
+    """Fingerprint the source without rewriting it or loading a second copy in memory."""
+    try:
+        _input_file(path, ".dxf")
+        with path.open("rb") as stream:
+            if max_bytes is None:
+                return file_digest(stream, "sha256").hexdigest()
+            digest = sha256()
+            while chunk := stream.read(min(256 * 1024, max_bytes + 1)):
+                max_bytes -= len(chunk)
+                if max_bytes < 0:
+                    break
+                digest.update(chunk)
+            else:
+                return digest.hexdigest()
+    except (OSError, WorkbenchError) as error:
+        raise WorkbenchError("DXF_SOURCE_CHANGED", "无法核对 DXF 源文件，请重新预检。") from error
+    raise WorkbenchError("DXF_SOURCE_CHANGED", "DXF 源文件超过预检字节上限，请重新预检。")
+
+
+def require_dxf_source(path: Path, expected_sha256: str, *, max_bytes: int | None = None) -> None:
+    if dxf_source_sha256(path, max_bytes=max_bytes) != expected_sha256:
+        raise WorkbenchError("DXF_SOURCE_CHANGED", "DXF 源文件已变化，请重新预检。")
 
 
 def _dxf_layers(source) -> dict[str, Layer]:
@@ -127,15 +274,98 @@ def _dxf_layers(source) -> dict[str, Layer]:
     ) for layer in source.layers}
 
 
-def _dxf_checks(source, layers, scale, preserve_layer_state, tolerances):
+class _DxfEntity(NamedTuple):
+    geometry: Geometry
+    layer: str
+    color: int
+
+
+class _DxfChecked(NamedTuple):
+    entities: tuple[_DxfEntity, ...]
+    block_name: str | None = None
+    insert_mm: tuple[float, float] | None = None
+    rotation_deg: int = 0
+    scale_factor: float = 1.0
+
+
+def _block_layer(source, layers, name: str) -> Layer:
+    layer = layers.get(name.casefold())
+    if layer is None or name not in source.layers:
+        raise ValueError("图块引用了没有定义的图层。")
+    if not layer.visible or layer.locked:
+        raise ValueError("图块引用或块内对象的图层隐藏、冻结或锁定。")
+    dxf = source.layers.get(layer.name).dxf
+    if dxf.hasattr("true_color") or dxf.hasattr("color_name"):
+        raise ValueError("图块图层含 R12 无法保留的颜色。")
+    return layer
+
+
+def _expand_block(source, layers, item, scale, remaining_entities, remaining_vertices, *,
+                  allow_quarter_turn_blocks, allow_uniform_scale_blocks):
+    block, placement = block_definition(source, item, scale, allow_quarter_turn_blocks=allow_quarter_turn_blocks,
+                                        allow_uniform_scale_blocks=allow_uniform_scale_blocks)
+    if not 1 <= len(block) <= min(MAX_BLOCK_ENTITIES, remaining_entities):
+        raise ValueError("图块为空或展开实体数超出单块、整图上限。")
+    if (item.dxf.get("invisible", 0) or item.dxf.hasattr("true_color")
+            or item.dxf.hasattr("color_name") or item.dxf.hasattr("transparency")):
+        raise ValueError("图块引用包含隐藏状态、真彩色或透明度。")
+    insertion = _block_layer(source, layers, item.dxf.layer)
+    parent_color = _display_color(item.dxf.color)
+    if parent_color == 0:
+        raise ValueError("顶层图块引用的 BYBLOCK 色号无法可靠展开。")
+    inherited_color = insertion.color if parent_color == 256 else parent_color
+    result = []
+    cost = 0
+    for child in block:
+        kind = child.dxftype()
+        if kind not in BLOCK_TYPES:
+            raise ValueError(f"图块中包含不支持的 {kind}，不展开部分内容。")
+        if (child.dxf.get("invisible", 0) or child.dxf.hasattr("color_name")
+                or child.dxf.hasattr("transparency") or child.has_extension_dict):
+            raise ValueError("块内对象包含隐藏状态、扩展显示属性或透明度。")
+        src_layer = _block_layer(source, layers, child.dxf.layer)
+        layer = insertion if src_layer.name == "0" else src_layer
+        child_cost = len(child) if kind == "LWPOLYLINE" else 2 if kind == "LINE" else 1
+        if child_cost > MAX_BLOCK_POLYLINE_VERTICES or cost + child_cost > remaining_vertices:
+            raise ValueError("图块多段线或整图展开顶点超出上限。")
+        geometry = _geometry(child, scale, None, 0, ellipse_arc=False, placement=placement,
+                             exact_r12=source.dxfversion == "AC1009")
+        color = _display_color(child.dxf.color)
+        result.append(_DxfEntity(geometry, layer.name, inherited_color if color == 0 else color))
+        cost += child_cost
+    return _DxfChecked(tuple(result), block.name, _xy(item.dxf.insert, scale),
+                       placement.rotation_deg, float(placement.xy_scale)), cost
+
+
+def _dxf_checks(source, layers, scale, preserve_layer_state, tolerances,
+                flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks):
     """Yield one accounted result per modelspace entity for both preflight and import."""
     remaining = {"SPLINE": MAX_FILE_SPLINE_VERTICES, "ELLIPSE": MAX_FILE_ELLIPSE_VERTICES}
-    for item in source.modelspace():
+    modelspace = source.modelspace()
+    exact_r12 = source.dxfversion == "AC1009"
+    if flatten_translated_blocks and len(modelspace) > MAX_MODELSPACE_ENTITIES:
+        raise WorkbenchError("DXF_BLOCK_LIMIT", "源模型空间对象数超出图块展开预检上限。")
+    block_entities = MAX_EXPANDED_ENTITIES
+    block_vertices = MAX_EXPANDED_VERTICES
+    for item in modelspace:
         kind = item.dxftype()
         layer_name = "0"
         try:
             layer_name = getattr(item.dxf, "layer", "0")
-            tolerance = tolerances.get(kind)
+            if kind == "INSERT" and flatten_translated_blocks:
+                checked = None
+                if scale is not None:
+                    checked, cost = _expand_block(
+                        source, layers, item, scale, block_entities, block_vertices,
+                        allow_quarter_turn_blocks=allow_quarter_turn_blocks,
+                        allow_uniform_scale_blocks=allow_uniform_scale_blocks)
+                    block_entities -= len(checked.entities)
+                    block_vertices -= cost
+                yield kind, layer_name, None, checked
+                continue
+            ellipse_arc = (kind == "ELLIPSE" and tolerances["ELLIPSE_ARC"] is not None
+                           and ellipse_parameters(item) != (0, tau))
+            tolerance = tolerances.get("ELLIPSE_ARC" if ellipse_arc else kind)
             if kind not in PLANAR_TYPES and tolerance is None:
                 yield kind, layer_name, ("UNSUPPORTED_TYPE", "不在工作台支持的二维实体范围。"), None
                 continue
@@ -143,35 +373,103 @@ def _dxf_checks(source, layers, scale, preserve_layer_state, tolerances):
             if item.dxf.get("invisible", 0) or (not preserve_layer_state and not layer.visible):
                 raise ValueError("含隐藏或冻结的轮廓。")
             color = _display_color(item.dxf.color)
-            checked = (_geometry(item, scale, tolerance, remaining.get(kind, 0)), color) if scale is not None else None
-            if checked is not None and tolerance is not None:
-                remaining[kind] -= len(checked[0].vertices)
+            checked = None
+            if scale is not None:
+                geometry = _geometry(item, scale, tolerance, remaining.get(kind, 0), ellipse_arc=ellipse_arc,
+                                     exact_r12=exact_r12)
+                checked = _DxfChecked((_DxfEntity(geometry, layer_name, color),))
+                if tolerance is not None:
+                    remaining[kind] -= len(geometry.vertices)
         except (DXFError, TypeError, ValueError, OverflowError) as error:
             yield kind, layer_name, ("NOT_IMPORTABLE", str(error)), None
         else:
             yield kind, layer_name, None, checked
 
 
+def _validate_block_options(flatten_translated_blocks: bool, allow_quarter_turn_blocks: bool,
+                            allow_uniform_scale_blocks: bool) -> None:
+    if any(type(flag) is not bool for flag in (
+            flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks)):
+        raise WorkbenchError("INVALID_ARGUMENT", "图块展开、直角旋转和等比缩放选项必须为布尔值。")
+    if (allow_quarter_turn_blocks or allow_uniform_scale_blocks) and not flatten_translated_blocks:
+        raise WorkbenchError("INVALID_ARGUMENT", "启用图块直角旋转或等比缩放前需显式启用图块展开。")
+
+def _r12_paperspace_count(source) -> int:
+    # R12 ENTITIES contains modelspace and its single paper layout.
+    return len(source.entities) - len(source.modelspace()) if source.dxfversion == "AC1009" else 0
+
+
 def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False,
-             spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None) -> Drawing:
+             spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None,
+             ellipse_arc_tolerance_mm: float | None = None,
+             flatten_translated_blocks: bool = False,
+             allow_quarter_turn_blocks: bool = False,
+             allow_uniform_scale_blocks: bool = False,
+             track_r12_source_ordinals: bool = False) -> Drawing:
+    _validate_block_options(flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks)
     tolerances = {"SPLINE": checked_tolerance(spline_tolerance_mm),
-                  "ELLIPSE": checked_ellipse_tolerance(ellipse_tolerance_mm)}
-    with _dxf_input(path) as source:
+                  "ELLIPSE": checked_ellipse_tolerance(ellipse_tolerance_mm),
+                  "ELLIPSE_ARC": checked_ellipse_tolerance(ellipse_arc_tolerance_mm, arc=True)}
+    if type(track_r12_source_ordinals) is not bool:
+        raise WorkbenchError("INVALID_ARGUMENT", "记录原 R12 序号需要布尔值。")
+    snapshot = None
+    if track_r12_source_ordinals:
+        if (source_unit != "mm" or flatten_translated_blocks or any(t is not None for t in tolerances.values())):
+            raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "原序核对须明确毫米，不接受图块展开或近似。")
+        _input_file(path, ".dxf")
+        try:
+            with path.open("rb") as stream:
+                snapshot = stream.read(r12_source_index.MAX_BYTES + 1)
+        except OSError as error:
+            raise WorkbenchError("INVALID_FILE", "无法读取原 R12 字节。") from error
+        if len(snapshot) > r12_source_index.MAX_BYTES:
+            raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "原序核对的文本 DXF 超过 32 MiB。")
+    with _dxf_input(path, snapshot=snapshot) as source:
+        inventory = None
+        if snapshot is not None:
+            if source.dxfversion != "AC1009" or source.header.get("$INSUNITS", 0):
+                raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "仅为明确毫米、无单位声明的原生 R12 建立原序。")
+            inventory = r12_source_index.native_inventory(snapshot)
+            space = source.modelspace()
+            if len(inventory) != len(space) or any(
+                kind != item.dxftype() or (handle is not None and handle != (item.dxf.get("handle") or "").upper())
+                for (kind, handle), item in zip(inventory, space)
+            ):
+                raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "原始模型实体和解析序列不一一对应。")
         scale = _scale(source, source_unit)
         layers = _dxf_layers(source)
+        if count := _r12_paperspace_count(source):
+            raise WorkbenchError("UNSUPPORTED_GEOMETRY", f"R12 图纸空间有 {count} 个对象；不会只导入模型空间。")
         entities = []
-        omissions = set()
-        for kind, layer_name, issue, checked in _dxf_checks(source, layers, scale, preserve_layer_state, tolerances):
+        origins = []
+        checks = _dxf_checks(source, layers, scale, preserve_layer_state, tolerances,
+                             flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks)
+        for index, (kind, layer_name, issue, checked) in enumerate(checks, 1):
             if issue is not None:
-                code, detail = issue
-                omissions.add(kind if code == "UNSUPPORTED_TYPE" else f"{kind}（{detail}）")
-            else:
-                geometry, color = checked
-                entities.append(Entity(uuid4().hex, geometry, layer_name, color))
-        if omissions:
-            names = "、".join(sorted(omissions))
-            raise WorkbenchError("UNSUPPORTED_GEOMETRY", f"无法按 R12 覆盖范围导入 {names}。")
-        return Drawing(tuple(layers.values()), tuple(entities))
+                _, detail = issue
+                raise WorkbenchError("UNSUPPORTED_GEOMETRY",
+                                     f"模型空间 #{index} {kind[:80]} · {layer_name[:255]}：{detail[:256]}")
+            if inventory is not None and (index > len(inventory) or kind != inventory[index - 1][0]
+                                          or checked is None or len(checked.entities) != 1):
+                raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "原始实体并非一对一导入。")
+            for row in checked.entities:
+                entity = Entity(uuid4().hex, row.geometry, row.layer, row.color)
+                entities.append(entity)
+                if inventory is not None:
+                    origins.append(r12_source_index.Origin(index, entity.id, kind,
+                                                          r12_source_index.geometry_sha(row.geometry)))
+        header = source.header.get("$INSUNITS", 0)
+        code = header or UNIT_CODES[source_unit.lower()]
+        label = next((name for name, value in UNIT_CODES.items() if value == code), f"dxf-{code}")
+        drawing = Drawing(tuple(layers.values()), tuple(entities)).with_import_source(
+            "dxf", label, "header" if header else "explicit", (scale, 0.0, 0.0, 0.0, scale, 0.0))
+        if inventory is not None:
+            if len(origins) != len(inventory):
+                raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "导入未保留全部原始实体。")
+            provenance = r12_source_index.R12SourceIndex(drawing.sources[0].id, sha256(snapshot).hexdigest(), tuple(origins))
+            drawing = replace(drawing, r12_source_index=provenance)
+            validate_project_metadata(drawing)
+        return drawing
 
 
 _DXF_GROUP_LIMIT = 32
@@ -187,10 +485,16 @@ def _count_group(groups: Counter, key: str) -> int:
 
 
 def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state: bool = False,
-                  spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None) -> dict:
+                  spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None,
+                  ellipse_arc_tolerance_mm: float | None = None,
+                  flatten_translated_blocks: bool = False,
+                  allow_quarter_turn_blocks: bool = False,
+                  allow_uniform_scale_blocks: bool = False) -> dict:
     """Inspect a snapshot of ordinary DXF modelspace; do not construct or save a workbench drawing."""
+    _validate_block_options(flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks)
     tolerances = {"SPLINE": checked_tolerance(spline_tolerance_mm),
-                  "ELLIPSE": checked_ellipse_tolerance(ellipse_tolerance_mm)}
+                  "ELLIPSE": checked_ellipse_tolerance(ellipse_tolerance_mm),
+                  "ELLIPSE_ARC": checked_ellipse_tolerance(ellipse_arc_tolerance_mm, arc=True)}
     with _dxf_input(path) as source:
         header = source.header.get("$INSUNITS", 0)
         unit_error = None
@@ -203,12 +507,16 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
         kinds, occupied = Counter(), Counter()
         count = accepted = rejected = unchecked = unlisted_kinds = unlisted_layers = 0
         issues = []
+        output_entity_count = 0
+        blocks = {"count": 0, "entity_count": 0, "examples": [], "unlisted_count": 0}
         approximations = {
             kind: {"output_type": "POLYLINE", "tolerance_mm": tolerance,
                    "count": 0, "vertex_count": 0, "examples": [], "unlisted_count": 0}
             for kind, tolerance in tolerances.items() if tolerance is not None
         }
-        for kind, layer, issue, checked in _dxf_checks(source, layers, scale, preserve_layer_state, tolerances):
+        for kind, layer, issue, checked in _dxf_checks(
+                source, layers, scale, preserve_layer_state, tolerances,
+                flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks):
             count += 1
             unlisted_kinds += _count_group(kinds, kind)
             unlisted_layers += _count_group(occupied, layer.casefold())
@@ -221,9 +529,25 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
                 unchecked += 1
             else:
                 accepted += 1
-                if kind in approximations:
-                    summary = approximations[kind]
-                    vertex_count = len(checked[0].vertices)
+                output_entity_count += len(checked.entities)
+                if kind == "INSERT":
+                    blocks["count"] += 1
+                    blocks["entity_count"] += len(checked.entities)
+                    if len(blocks["examples"]) < _DXF_ISSUE_LIMIT:
+                        example = {"modelspace_index": count, "layer": layer[:255],
+                                   "entity_count": len(checked.entities), "block_name": checked.block_name[:255],
+                                   "insert_mm": list(checked.insert_mm)}
+                        if allow_quarter_turn_blocks:
+                            example["rotation_deg"] = checked.rotation_deg
+                        if allow_uniform_scale_blocks:
+                            example["scale_factor"] = checked.scale_factor
+                        blocks["examples"].append(example)
+                    else:
+                        blocks["unlisted_count"] += 1
+                approx_kind = "ELLIPSE_ARC" if kind == "ELLIPSE" and not checked.entities[0].geometry.closed else kind
+                if approx_kind in approximations:
+                    summary = approximations[approx_kind]
+                    vertex_count = len(checked.entities[0].geometry.vertices)
                     summary["count"] += 1
                     summary["vertex_count"] += vertex_count
                     if len(summary["examples"]) < _DXF_ISSUE_LIMIT:
@@ -231,9 +555,10 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
                                                     "vertex_count": vertex_count})
                     else:
                         summary["unlisted_count"] += 1
+        paperspace_count = _r12_paperspace_count(source)
         result = {
             "dxf_version": source.dxfversion,
-            "ready_to_import": unit_error is None and rejected == 0,
+            "ready_to_import": unit_error is None and rejected == 0 and not paperspace_count,
             "preserve_layer_state": preserve_layer_state,
             "units": {"header_code": header if type(header) is int else None,
                       "source": ("header" if header else "explicit") if unit_error is None else None,
@@ -251,16 +576,139 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
             "issues": issues, "unlisted_issue_count": rejected - len(issues),
         }
         result.update({f"{kind.lower()}_approximation": data for kind, data in approximations.items()})
+        if source.dxfversion == "AC1009":
+            result["paperspace_count"] = paperspace_count
+        if flatten_translated_blocks:
+            result.update(translated_blocks=blocks, output_entity_count=output_entity_count)
         return result
+
+
+_METADATA_FIELDS = {"schema_version", "units", "layers", "entities", "cam_operations", "groups", "sources"}
+_HEIGHT_FIELDS = _METADATA_FIELDS | {"height_grids"}
+_ROLE_FIELDS = _HEIGHT_FIELDS | {"contour_roles"}
+_RECIPE_PAIR_DRAFT_FIELDS = _ROLE_FIELDS | {"recipe_pair_draft"}
+_MAX_PROJECT_FILE_BYTES = 128 * 1024 * 1024
+_GROUP_FIELDS = {"id", "name", "parent_id", "entity_ids"}
+_SOURCE_FIELDS = {"id", "kind", "source_unit", "unit_basis", "to_project_mm", "entity_ids"}
+
+
+def _unique_project_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("工程 JSON 含重复字段。")
+        result[key] = value
+    return result
+
+
+def _require_fields(row, fields) -> None:
+    if not isinstance(row, dict) or row.keys() != fields:
+        raise ValueError("工程记录字段缺失或含未知字段。")
+
+
+def _metadata_rows(rows, fields):
+    if type(rows) is not list or len(rows) > MAX_PROJECT_METADATA_ROWS:
+        raise ValueError("工程分组或来源列表无效。")
+    for row in rows:
+        _require_fields(row, fields)
+        if type(row["entity_ids"]) is not list:
+            raise ValueError("实体成员须为列表。")
+        yield row, tuple(row["entity_ids"])
+
+
+def _project_metadata(data: dict) -> tuple[tuple[DrawingGroup, ...], tuple[DrawingSource, ...]]:
+    groups = tuple(DrawingGroup(row["id"], row["name"], members, row["parent_id"])
+                   for row, members in _metadata_rows(data["groups"], _GROUP_FIELDS))
+    sources = []
+    for row, members in _metadata_rows(data["sources"], _SOURCE_FIELDS):
+        if type(row["to_project_mm"]) is not list or len(row["to_project_mm"]) != 6:
+            raise ValueError("来源坐标变换需要六个有限数。")
+        sources.append(DrawingSource(row["id"], row["kind"], row["source_unit"], row["unit_basis"],
+                                     tuple(map(number, row["to_project_mm"])), members))
+    return groups, tuple(sources)
 
 
 def read_project(path: Path) -> Drawing:
     _input_file(path, ".cad.json")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        with path.open("rb") as source:
+            if os.fstat(source.fileno()).st_size > _MAX_PROJECT_FILE_BYTES:
+                raise WorkbenchError("PROJECT_FILE_LIMIT", "工作台工程文件超过 128 MiB。")
+            raw = source.read(_MAX_PROJECT_FILE_BYTES + 1)
+        if len(raw) > _MAX_PROJECT_FILE_BYTES:
+            raise WorkbenchError("PROJECT_FILE_LIMIT", "工作台工程文件超过 128 MiB。")
+        nonrepresentable = False
+
+        def project_float(spelling):
+            nonlocal nonrepresentable
+            value = float(spelling)
+            digits = spelling.lower().partition("e")[0]
+            nonrepresentable |= not isfinite(value) or (value == 0 and any(ch in "123456789" for ch in digits))
+            return value
+
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
+                          parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
-        if type(version) is not int or version not in (1, 2, 3) or data["units"] != "mm":
+        index = trace = None
+        # Both envelopes retain the old strict design format; only v23 adds a declaration.
+        if type(version) is int and version in (22, 23):
+            envelope = version
+            version = data["schema_version"] = data.pop("design_schema_version")
+            if type(version) is not int or not 4 <= version <= 21 or nonrepresentable:
+                raise ValueError(f"v{envelope} 原序索引的设计版本或数值无效。")
+            index = r12_source_index.read_index(data.pop("r12_source_index"))
+            if envelope == 23:
+                record = data.pop("r12_trace_plan")
+                try:
+                    trace = r12_trace_plan.read(record)
+                except WorkbenchError as error:
+                    raise ValueError(str(error)) from error
+                r12_trace_plan.check_recorded_index(record, index)
+        elif "design_schema_version" in data or "r12_source_index" in data:
+            raise ValueError("原 R12 来源索引须使用工程格式 v22 或 v23。")
+        if "r12_trace_plan" in data:
+            raise ValueError("具名原序沿线声明须使用工程格式 v23。")
+        if type(version) is not int or not 1 <= version <= 21 or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
+        if version < 3 and "cam_operations" in data:
+            raise ValueError("保存的加工工序需要工程格式 v3。")
+        if version < 6 and "height_grids" in data:
+            raise ValueError("原生高度网格需要工程格式 v6。")
+        if version < 7 and "contour_roles" in data:
+            raise ValueError("轮廓角色需要工程格式 v7。")
+        if version >= 11 and nonrepresentable:
+            raise ValueError(f"工程格式 v{version} 只接受有限且可表示的数值，非零数不能舍成零。")
+        if version < 11 and "recipe_pair_draft" in data:
+            raise ValueError("离线配方草稿需要工程格式 v11。")
+        if version < 13 and "recipe_pair_plan" in data:
+            raise ValueError("工程已核离线方案需要工程格式 v13。")
+        if version < 14 and "capsule_contour_plan" in data:
+            raise ValueError("工程四件长圆离线方案需要工程格式 v14。")
+        if version < 18 and "convex_line_contour_plan" in data:
+            raise ValueError("工程斜边凸闭环离线方案需要工程格式 v18。")
+        if version < 19 and "split_convex_recipe_pair_plan" in data:
+            raise ValueError("沿线与斜凸原 LINE 已核方案需要工程格式 v19。")
+        if version < 21 and "rectangle_contour_plan" in data:
+            raise ValueError("四线矩形声明需要工程格式 v21。")
+        if version >= 4:
+            has_draft = version == 11 or version >= 12 and "recipe_pair_draft" in data
+            fields = (_RECIPE_PAIR_DRAFT_FIELDS if has_draft else _ROLE_FIELDS if version >= 7
+                      else _HEIGHT_FIELDS if version == 6 else _METADATA_FIELDS)
+            if version in (13, 15) or version in (14, 16, 17, 18, 19, 20, 21) and "recipe_pair_plan" in data:
+                fields = fields | {"recipe_pair_plan"}
+            if version == 14 or (version in (15, 16, 17, 18, 19, 20, 21) and "capsule_contour_plan" in data):
+                fields = fields | {"capsule_contour_plan"}
+            if version == 18 or (version >= 19 and "convex_line_contour_plan" in data):
+                fields = fields | {"convex_line_contour_plan"}
+            if version == 19 or (version >= 20 and "split_convex_recipe_pair_plan" in data):
+                fields = fields | {"split_convex_recipe_pair_plan"}
+            if version == 21:
+                fields = fields | {"rectangle_contour_plan"}
+            _require_fields(data, fields)
+            if type(data["layers"]) is not list or type(data["entities"]) is not list:
+                raise ValueError("工程图层和实体必须是列表。")
+        elif "groups" in data or "sources" in data:
+            raise ValueError("分组和来源需要工程格式 v4。")
         layers = []
         names = set()
         for row in data["layers"]:
@@ -271,7 +719,10 @@ def read_project(path: Path) -> Drawing:
             flags = {} if version == 1 else {field: row[field] for field in ("off", "frozen", "locked")}
             if any(type(value) is not bool for value in flags.values()):
                 raise ValueError("图层状态必须是布尔值。")
-            layers.append(Layer(name, _display_color(row["color"], layer=True), **flags))
+            layer = Layer(name, _display_color(row["color"], layer=True), **flags)
+            if version >= 4:
+                _require_fields(row, layer.as_dict().keys())
+            layers.append(layer)
         if "0" not in names:
             raise ValueError("工程缺少默认图层。")
         entities = []
@@ -283,39 +734,174 @@ def read_project(path: Path) -> Drawing:
             if not isinstance(layer, str) or layer.casefold() not in names:
                 raise ValueError("对象引用了缺失图层。")
             geometry = geometry_from_dict(row["type"], row)
+            if isinstance(geometry, BezierPath) and version < 5:
+                raise ValueError("原生 Bézier 路径需要工程格式 v5。")
             validate_extents(geometry)
-            entities.append(Entity(entity_id, geometry, layer, _display_color(row["color"])))
+            entity = Entity(entity_id, geometry, layer, _display_color(row["color"]))
+            if version >= 4:
+                _require_fields(row, entity.as_dict().keys())
+            entities.append(entity)
             identifiers.add(entity_id)
         operations = []
-        if version == 3:
+        if version >= 3:
             from .cam import parameters
+            from . import relief_job
             rows = data["cam_operations"]
             if not isinstance(rows, list) or len(rows) > 100:
                 raise ValueError("工序列表不可读或数量超限。")
             operation_ids, requests = set(), set()
             for row in rows:
+                if type(row) is not dict:
+                    raise ValueError("工序记录必须是 JSON 对象。")
                 oid, request = row["id"], row["request_id"]
-                refs = row["entity_ids"]
                 if (not isinstance(oid, str) or not 1 <= len(oid) <= 64 or oid in operation_ids
                         or not isinstance(request, str) or not 1 <= len(request) <= 128 or request in requests
-                        or not isinstance(refs, list) or not 1 <= len(refs) <= 1000
+                        or not _cam_hash(row["plan_hash"]) or not _cam_hash(row["source_hash"])):
+                    raise ValueError("工序标识或摘要无效。")
+                operation_ids.add(oid)
+                requests.add(request)
+                kind = row["kind"] if version >= 10 else relief_job.PLANAR
+                common = {"id", "request_id", "plan_hash", "source_hash", "parameters"}
+                if version >= 9:
+                    common.update(("enabled", "dependency_hash"))
+                if version >= 10:
+                    common.add("kind")
+                enabled = row["enabled"] if version >= 9 else True
+                dependency = row["dependency_hash"] if version >= 9 else None
+                _validate_cam_state(enabled, dependency)
+                if kind in (relief_job.KIND, relief_job.L_KIND, relief_job.KEEP_OUT_KIND, relief_job.TWO_TOOL_KIND,
+                            relief_job.ROUGH_BALL_KIND):
+                    is_l = kind == relief_job.L_KIND
+                    is_keepout = kind == relief_job.KEEP_OUT_KIND
+                    is_two_tool = kind == relief_job.TWO_TOOL_KIND
+                    is_rough_ball = kind == relief_job.ROUGH_BALL_KIND
+                    if is_rough_ball and (version < 20 or not request.strip()):
+                        raise ValueError("平底粗与球刀精离线复核需要工程格式 v20 和有效创建请求。")
+                    if is_l and version < 12:
+                        raise ValueError("L 形浮雕工序需要工程格式 v12。")
+                    if is_keepout and (version < 16 or not request.strip()):
+                        raise ValueError("矩形保留框工序需要工程格式 v16 和有效创建请求。")
+                    if is_two_tool and (version < 17 or not request.strip()):
+                        raise ValueError("双刀离线复核需要工程格式 v17 和有效创建请求。")
+                    fields = common | {"grid_id", "request_hash"}
+                    extra = {"corner_cutout_work_mm"} if is_l else {"keepout_work_mm"} if is_keepout else set()
+                    _require_fields(row, fields | extra)
+                    relief_job.require_grid_id(row["grid_id"])
+                    if not _cam_hash(dependency) or not _cam_hash(row["request_hash"]):
+                        raise ValueError("浮雕工序须含有效配置和创建请求摘要。")
+                    try:
+                        normalize_settings = (relief_job.rough_ball_settings_json if is_rough_ball else
+                                              relief_job.two_tool_settings_json if is_two_tool else relief_job.settings_json)
+                        settings_json = normalize_settings(row["parameters"])
+                        if is_l:
+                            corner = relief_job.normalize_l_corner(row["parameters"], row["corner_cutout_work_mm"])
+                        if is_keepout:
+                            if type(row["keepout_work_mm"]) is not list:
+                                raise ValueError("矩形保留框必须是四个工件毫米数值。")
+                            keepout = relief_job.normalize_keepout(row["parameters"], row["keepout_work_mm"])
+                    except WorkbenchError as error:
+                        raise ValueError(str(error)) from error
+                    args = (oid, request, row["plan_hash"], row["source_hash"], row["grid_id"],
+                            settings_json, dependency, row["request_hash"], enabled)
+                    if is_l:
+                        operations.append(LReliefOperation(*args, corner_cutout_work_mm=corner))
+                    elif is_keepout:
+                        operations.append(KeepoutReliefOperation(*args, keepout_work_mm=keepout))
+                    elif is_rough_ball:
+                        operations.append(RoughBallReliefOperation(*args))
+                    elif is_two_tool:
+                        operations.append(TwoToolReliefOperation(*args))
+                    else:
+                        operations.append(ReliefOperation(*args))
+                    continue
+                if kind != relief_job.PLANAR:
+                    raise ValueError("未知加工工序类型。")
+                if version >= 4:
+                    fields = common | {"entity_ids"}
+                    if version >= 8:
+                        fields.add("machining_setup")
+                    _require_fields(row, fields)
+                elif {"machining_setup", "enabled", "dependency_hash", "grid_id", "request_hash", "kind"} & row.keys():
+                    raise ValueError("此历史工程版本不支持工序设置或依赖状态。")
+                refs = row["entity_ids"]
+                if (not isinstance(refs, list) or not 1 <= len(refs) <= 1000
                         or any(not isinstance(item, str) or not item for item in refs)
-                        or len(set(refs)) != len(refs)
-                        or any(not isinstance(row[k], str) or len(row[k]) != 64
-                               or any(c not in "0123456789abcdef" for c in row[k])
-                               for k in ("plan_hash", "source_hash"))):
-                    raise ValueError("工序标识或引用无效。")
+                        or len(set(refs)) != len(refs)):
+                    raise ValueError("工序对象引用无效。")
                 try:
                     settings = parameters(row["parameters"])
                 except WorkbenchError as error:
                     raise ValueError(str(error)) from error
+                setup_json = None
+                if version >= 8 and row["machining_setup"] is not None:
+                    setup = normalize_machining_setup(row["machining_setup"], settings)
+                    setup_json = json.dumps(setup, sort_keys=True, allow_nan=False)
                 operations.append(CamOperation(oid, request, row["plan_hash"], row["source_hash"],
-                                               tuple(refs), json.dumps(settings, sort_keys=True)))
-                operation_ids.add(oid)
-                requests.add(request)
-        return Drawing(tuple(layers), tuple(entities), tuple(operations))
-    except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError) as error:
+                                               tuple(refs), json.dumps(settings, sort_keys=True),
+                                               setup_json, enabled, dependency))
+        if version >= 8:
+            check_shared_identities(json.loads(row.machining_setup_json) for row in operations
+                                    if isinstance(row, CamOperation) and row.machining_setup_json is not None)
+        groups, sources = _project_metadata(data) if version >= 4 else ((), ())
+        grid_rows = data["height_grids"] if version >= 6 else []
+        grids = () if version < 6 or (version >= 7 and grid_rows == []) else read_grid_rows(grid_rows)
+        roles = []
+        if version >= 7:
+            rows = data["contour_roles"]
+            if type(rows) is not list or len(rows) > MAX_PROJECT_METADATA_ROWS:
+                raise ValueError("轮廓角色列表无效或超限。")
+            for row in rows:
+                _require_fields(row, {"entity_id", "role"})
+                roles.append((row["entity_id"], row["role"]))
+        draft = None
+        if version == 12 and not any(isinstance(row, LReliefOperation) for row in operations):
+            raise ValueError("工程格式 v12 须有至少一道 L 形浮雕工序。")
+        if version == 16 and not any(isinstance(row, KeepoutReliefOperation) for row in operations):
+            raise ValueError("工程格式 v16 须有至少一道矩形保留框浮雕工序。")
+        if version == 17 and not any(isinstance(row, TwoToolReliefOperation) for row in operations):
+            raise ValueError("工程格式 v17 须有至少一项双刀离线复核。")
+        if version == 20 and not any(isinstance(row, RoughBallReliefOperation) for row in operations):
+            raise ValueError("工程格式 v20 须有至少一项平底粗与球刀精离线复核。")
+        if "recipe_pair_draft" in data:
+            try:
+                draft = engraving_recipe_pair_preset.read_project_draft(data["recipe_pair_draft"])
+            except WorkbenchError as error:
+                raise ValueError(str(error)) from error
+        plan = capsule = convex = split_pair = rectangle = None
+        try:
+            if version == 15 or (version in (16, 17, 18, 19, 20, 21) and type(data.get("recipe_pair_plan")) is dict
+                                 and "variant" in data["recipe_pair_plan"]):
+                plan = mixed_recipe_pair_plan.read(data["recipe_pair_plan"])
+            elif "recipe_pair_plan" in data:
+                plan = engraving_recipe_pair_preset.read_project_plan(data["recipe_pair_plan"])
+            if version == 14 or (version in (15, 16, 17, 18, 19, 20, 21) and "capsule_contour_plan" in data):
+                capsule = capsule_contour_plan.read(data["capsule_contour_plan"])
+            if "convex_line_contour_plan" in data:
+                convex = convex_line_contour_plan.read(data["convex_line_contour_plan"])
+            if version == 19 or (version >= 20 and "split_convex_recipe_pair_plan" in data):
+                split_pair = split_convex_recipe_pair_plan.read(data["split_convex_recipe_pair_plan"])
+            if version == 21:
+                rectangle = rectangle_contour_plan.read(data["rectangle_contour_plan"])
+        except WorkbenchError as error:
+            raise ValueError(str(error)) from error
+        drawing = Drawing(tuple(layers), tuple(entities), tuple(operations), groups, sources, grids, tuple(roles),
+                          recipe_pair_draft=draft, recipe_pair_plan=plan, capsule_contour_plan=capsule,
+                          convex_line_contour_plan=convex, split_convex_recipe_pair_plan=split_pair,
+                          rectangle_contour_plan=rectangle, r12_source_index=index, r12_trace_plan=trace)
+        validate_project_metadata(drawing)
+        return drawing
+    except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError, RecursionError) as error:
         raise WorkbenchError("INVALID_FILE", f"无法打开工程 {path.name}。{error}") from error
+
+
+def _install_new_file(source, destination, *, directory_fd=None) -> None:
+    """Atomically publish without replacing any existing directory entry."""
+    if os.name == "nt":
+        os.rename(source, destination)  # Windows rename refuses an existing target.
+    elif directory_fd is None:
+        os.link(source, destination)
+    else:
+        os.link(source, destination, src_dir_fd=directory_fd, dst_dir_fd=directory_fd, follow_symlinks=False)
 
 
 def _atomic_write(path: Path, write, *, encoding: str = "utf-8", newline: str = "",
@@ -336,10 +922,8 @@ def _atomic_write(path: Path, write, *, encoding: str = "utf-8", newline: str = 
         size = temporary.stat().st_size
         if overwrite:
             os.replace(temporary, path)
-        elif os.name == "nt":
-            os.rename(temporary, path)
         else:
-            os.link(temporary, path)
+            _install_new_file(temporary, path)
         return size
     except FileExistsError as error:
         raise WorkbenchError("OUTPUT_EXISTS", f"目标已存在，请选择新文件名。{path.name}") from error
@@ -376,57 +960,274 @@ def write_cam_audit_json(report: dict, path: Path) -> dict:
     return {"filename": path.name, "bytes_written": size, "sha256": sha256(raw).hexdigest()}
 
 
+PART_MEASUREMENT_REPORT_SUFFIX = ".part-measurements.json"
+MAX_PART_MEASUREMENT_REPORT_BYTES = 256 * 1024
+_WINDOWS_DEVICE_STEMS = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+    f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "123456789¹²³"
+}
+
+
+def validate_part_measurement_report_filename(path: Path) -> None:
+    name = path.name
+    stem = name[:-len(PART_MEASUREMENT_REPORT_SUFFIX)]
+    if (not name.endswith(PART_MEASUREMENT_REPORT_SUFFIX) or not stem.strip(". ")
+            or any(ord(c) < 32 or c in '<>:"/\\|?*' for c in name)
+            or name.split(".", 1)[0].rstrip(" ").upper() in _WINDOWS_DEVICE_STEMS):
+        raise WorkbenchError("INVALID_FILE", "请用普通文件名，扩展名须为小写 .part-measurements.json。")
+
+
+def write_part_measurement_report(report: dict, path: Path) -> dict:
+    validate_part_measurement_report_filename(path)
+    try:
+        payload = json.dumps(report, ensure_ascii=False, allow_nan=False, sort_keys=True,
+                             separators=(",", ":")) + "\n"
+        raw = payload.encode("utf-8")
+    except (ValueError, UnicodeError) as error:
+        raise WorkbenchError("INVALID_MEASUREMENTS", "量测记录包含无法保存的文字或数字。") from error
+    if len(raw) > MAX_PART_MEASUREMENT_REPORT_BYTES:
+        raise WorkbenchError("MEASUREMENT_REPORT_LIMIT", "量测记录超过 256 KiB，未写入。")
+
+    def verify(temporary):
+        if temporary.read_bytes() != raw:
+            raise WorkbenchError("IO_ERROR", "量测记录落盘内容与预期不符。")
+
+    size = _atomic_write(path, lambda stream: stream.write(payload), verify=verify)
+    return {"filename": path.name, "bytes_written": size, "sha256": sha256(raw).hexdigest()}
+
+
+def write_capsule_review_svg(review: dict, target: Path, workspace: Path) -> Path:
+    """Persist an internal static plaque review, without following a destination link."""
+    name = target.name
+    stem = name[:-4]
+    if (target.suffix.lower() != ".svg" or not stem.strip(". ")
+            or any(ord(c) < 32 or c in '<>:"/\\|?*' for c in name)
+            or name.split(".", 1)[0].rstrip(" ").upper() in _WINDOWS_DEVICE_STEMS):
+        raise WorkbenchError("INVALID_FILE", "审图文件须用普通文件名，扩展名为 .svg。")
+    try:
+        root = workspace.resolve(strict=True)
+        parent = (root / target).parent.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise WorkbenchError("IO_ERROR", "请选择工作区内一个已存在的目录。") from error
+    if not parent.is_relative_to(root):
+        raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "只能另存到当前工作区内。")
+    path = parent / name
+    if path.is_symlink():
+        raise WorkbenchError("OUTPUT_EXISTS", "目标已是链接，请使用新的审图文件名。")
+    if review.get("scope") != "offline_capsule_layer_review_only" or review.get("svg_media_type") != "image/svg+xml":
+        raise WorkbenchError("INVALID_FILE", "结果不是木牌双阶段离线审图。")
+    payload = review["svg"]
+    raw = payload.encode("utf-8")
+
+    def verify(temporary):
+        if temporary.read_bytes() != raw:
+            raise WorkbenchError("IO_ERROR", "审图临时文件与预期不符。")
+        if parent.resolve(strict=True) != parent:
+            raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "目标目录已变化，请重新选择。")
+
+    _atomic_write(path, lambda stream: stream.write(payload), verify=verify)
+    return path
+
+
+def _cam_hash(value) -> bool:
+    return type(value) is str and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _validate_cam_state(enabled, dependency) -> None:
+    if type(enabled) is not bool:
+        raise ValueError("工序启用状态必须是布尔值。")
+    if dependency is not None and not _cam_hash(dependency):
+        raise ValueError("工序依赖摘要必须是有效哈希或 null（未知）。")
+
+
 def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> int:
     if not path.name.lower().endswith(".cad.json"):
         raise WorkbenchError("INVALID_FILE", "工程文件名应以 .cad.json 结尾。")
-    data = {"schema_version": 2, "units": "mm",
-            "layers": [layer.as_dict() for layer in drawing.layers],
+    try:
+        validate_project_metadata(drawing)
+        for operation in drawing.cam_operations:
+            _validate_cam_state(operation.enabled, operation.dependency_hash)
+        draft = None if drawing.recipe_pair_draft is None else engraving_recipe_pair_preset.project_draft_row(
+            drawing.recipe_pair_draft,
+        )
+        saved_plan = drawing.recipe_pair_plan
+        mixed = type(saved_plan) is SavedMixedRecipePairPlan
+        plan = (mixed_recipe_pair_plan.entry(saved_plan) if mixed else
+                engraving_recipe_pair_preset.project_plan_row(saved_plan) if saved_plan is not None else None)
+        capsule = None if drawing.capsule_contour_plan is None else capsule_contour_plan.entry(drawing.capsule_contour_plan)
+        convex = (None if drawing.convex_line_contour_plan is None else
+                  convex_line_contour_plan.entry(drawing.convex_line_contour_plan))
+        split_pair = (None if drawing.split_convex_recipe_pair_plan is None else
+                      split_convex_recipe_pair_plan.entry(drawing.split_convex_recipe_pair_plan))
+        rectangle = (None if drawing.rectangle_contour_plan is None else
+                     rectangle_contour_plan.entry(drawing.rectangle_contour_plan))
+        trace = None if drawing.r12_trace_plan is None else r12_trace_plan.entry(drawing.r12_trace_plan)
+        if trace is not None:
+            r12_trace_plan.check_recorded_index(trace, drawing.r12_source_index)
+    except (WorkbenchError, TypeError, ValueError, OverflowError, RecursionError) as error:
+        raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
+    has_beziers = any(isinstance(item.geometry, BezierPath) for item in drawing.entities)
+    has_grids = bool(drawing.height_grids)
+    has_roles = bool(drawing.contour_roles)
+    has_setup = any(isinstance(row, CamOperation) and row.machining_setup_json is not None for row in drawing.cam_operations)
+    has_relief = any(isinstance(row, ReliefOperation) for row in drawing.cam_operations)
+    has_l_relief = any(isinstance(row, LReliefOperation) for row in drawing.cam_operations)
+    has_keepout_relief = any(isinstance(row, KeepoutReliefOperation) for row in drawing.cam_operations)
+    has_two_tool_relief = any(isinstance(row, TwoToolReliefOperation) for row in drawing.cam_operations)
+    has_rough_ball_relief = any(isinstance(row, RoughBallReliefOperation) for row in drawing.cam_operations)
+    has_cam_state = any(not operation.enabled or operation.dependency_hash is not None for operation in drawing.cam_operations)
+    metadata = (rectangle is not None or split_pair is not None or convex is not None or capsule is not None or plan is not None or draft is not None
+                or has_relief or has_cam_state or has_setup or has_roles or has_grids
+                or has_beziers or bool(drawing.groups or drawing.sources))
+    version = (21 if rectangle is not None else 20 if has_rough_ball_relief else 19 if split_pair is not None else 18 if convex is not None
+               else 17 if has_two_tool_relief else 16 if has_keepout_relief
+               else 15 if mixed else 14 if capsule is not None else 13 if plan is not None
+               else 12 if has_l_relief else 11 if draft is not None else 10 if has_relief
+               else 9 if has_cam_state else 8 if has_setup
+               else 7 if has_roles else 6 if has_grids else 5 if has_beziers
+               else 4 if metadata else 3 if drawing.cam_operations else 2)
+    data = {"schema_version": version,
+            "units": PROJECT_UNITS, "layers": [layer.as_dict() for layer in drawing.layers],
             "entities": [item.as_dict() for item in drawing.entities]}
 
-    if drawing.cam_operations:
-        data["schema_version"] = 3
-        data["cam_operations"] = [
-            {"id": o.id, "request_id": o.request_id, "plan_hash": o.plan_hash, "source_hash": o.source_hash,
-             "entity_ids": list(o.entity_ids), "parameters": json.loads(o.settings_json)}
-            for o in drawing.cam_operations
-        ]
+    if draft is not None:
+        data["recipe_pair_draft"] = draft
+    if plan is not None:
+        data["recipe_pair_plan"] = plan
+    if capsule is not None:
+        data["capsule_contour_plan"] = capsule
+    if convex is not None:
+        data["convex_line_contour_plan"] = convex
+    if split_pair is not None:
+        data["split_convex_recipe_pair_plan"] = split_pair
+    if rectangle is not None:
+        data["rectangle_contour_plan"] = rectangle
+    if metadata:
+        data["groups"] = [group.as_dict() for group in drawing.groups]
+        data["sources"] = [source.as_dict() for source in drawing.sources]
+    if version >= 6:
+        data["height_grids"] = [grid.as_project_row() for grid in drawing.height_grids]
+    if version >= 7:
+        data["contour_roles"] = [{"entity_id": entity_id, "role": role}
+                                 for entity_id, role in drawing.contour_roles]
+
+    if metadata or drawing.cam_operations:
+        rows = []
+        for operation in drawing.cam_operations:
+            parameters = json.loads(operation.settings_json)
+            row = {"id": operation.id, "request_id": operation.request_id, "plan_hash": operation.plan_hash,
+                   "source_hash": operation.source_hash, "parameters": parameters}
+            if version >= 9:
+                row.update(enabled=operation.enabled, dependency_hash=operation.dependency_hash)
+            if version >= 10:
+                from . import relief_job
+                row["kind"] = relief_job.kind_of(operation) if isinstance(operation, ReliefOperation) else relief_job.PLANAR
+            if isinstance(operation, ReliefOperation):
+                try:
+                    relief_job.require_grid_id(operation.grid_id)
+                    if isinstance(operation, (TwoToolReliefOperation, RoughBallReliefOperation)) and (
+                            type(operation.request_id) is not str or not operation.request_id.strip()):
+                        raise ValueError("双刀离线复核须含有效创建请求。")
+                    if not all(_cam_hash(value) for value in (operation.dependency_hash, operation.request_hash,
+                                                              operation.plan_hash, operation.source_hash)):
+                        raise ValueError("浮雕工序摘要无效。")
+                    normalize_settings = (relief_job.normalized_rough_ball_settings
+                                          if isinstance(operation, RoughBallReliefOperation)
+                                          else relief_job.normalized_two_tool_settings
+                                          if isinstance(operation, TwoToolReliefOperation) else relief_job.normalized_settings)
+                    row.update(grid_id=operation.grid_id, request_hash=operation.request_hash,
+                               parameters=normalize_settings(parameters))
+                    if isinstance(operation, LReliefOperation):
+                        row["corner_cutout_work_mm"] = relief_job.normalize_l_corner(
+                            row["parameters"], operation.corner_cutout_work_mm)
+                    elif isinstance(operation, KeepoutReliefOperation):
+                        row["keepout_work_mm"] = relief_job.normalize_keepout(
+                            row["parameters"], operation.keepout_work_mm)
+                except (WorkbenchError, ValueError, TypeError, OverflowError) as error:
+                    raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
+                rows.append(row)
+                continue
+            row["entity_ids"] = list(operation.entity_ids)
+            if version >= 8:
+                row["machining_setup"] = None
+                if operation.machining_setup_json is not None:
+                    try:
+                        row["machining_setup"] = normalize_machining_setup(
+                            json.loads(operation.machining_setup_json), parameters)
+                    except (KeyError, TypeError, ValueError, OverflowError) as error:
+                        raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
+            rows.append(row)
+        if has_setup:
+            try:
+                check_shared_identities(row["machining_setup"] for row in rows if row.get("machining_setup") is not None)
+            except ValueError as error:
+                raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
+        data["cam_operations"] = rows
+
+    if drawing.r12_source_index is not None:
+        data.update(schema_version=22, design_schema_version=version, r12_source_index=drawing.r12_source_index.wire())
+        if trace is not None:
+            data.update(schema_version=23, r12_trace_plan=trace)
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)
         stream.write("\n")
 
-    return _atomic_write(path, write, overwrite=overwrite)
+    def bounded(temporary):
+        if temporary.stat().st_size > _MAX_PROJECT_FILE_BYTES:
+            raise WorkbenchError("PROJECT_FILE_LIMIT", "工作台工程文件超过 128 MiB，未覆盖目标。")
+
+    return _atomic_write(path, write, verify=bounded, overwrite=overwrite)
+
+
+def _r12_target(drawing: Drawing):
+    if drawing.height_grids:
+        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 不保存高度网格。请另存工作台工程，或明确只导出指定二维图层。")
+    if any(isinstance(item.geometry, BezierPath) for item in drawing.entities):
+        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 导出暂不支持原生 Bézier，不会静默转换或丢弃。")
+    target = ezdxf.new("R12")
+    target.encoding = "gbk"
+    target.header["$DWGCODEPAGE"] = "ANSI_936"
+    for layer in drawing.layers:
+        record = target.layers.get(layer.name) if layer.name in target.layers else target.layers.new(layer.name)
+        record.color = layer.color
+        if layer.off:
+            record.off()
+        if layer.frozen:
+            record.freeze()
+        if layer.locked:
+            record.lock()
+    space = target.modelspace()
+    for item in drawing.entities:
+        attrs = {"layer": item.layer, "color": item.color}
+        match item.geometry:
+            case Line(start, end):
+                space.add_line(start, end, dxfattribs=attrs)
+            case Circle(center, radius):
+                space.add_circle(center, radius, dxfattribs=attrs)
+            case Arc(center, radius, start, end):
+                space.add_arc(center, radius, start, end, dxfattribs=attrs)
+            case Polyline(vertices, closed):
+                space.add_polyline2d([(v.x, v.y, v.bulge) for v in vertices], format="xyb",
+                                      close=closed, dxfattribs=attrs)
+    return target
+
+
+def _r12_bytes(drawing: Drawing) -> bytes:
+    """Use the normal R12 writer without touching the filesystem."""
+    try:
+        target = _r12_target(drawing)
+        stream = StringIO(newline="\r\n")
+        target.write(stream)
+        return stream.getvalue().encode(target.encoding)
+    except (DXFError, UnicodeError, ValueError) as error:
+        raise WorkbenchError("IO_ERROR", f"无法编码 R12 DXF。{error}") from error
 
 
 def export_dxf(drawing: Drawing, path: Path) -> int:
     if path.suffix.lower() != ".dxf":
         raise WorkbenchError("INVALID_FILE", "导出文件名应以 .dxf 结尾。")
     try:
-        target = ezdxf.new("R12")
-        target.encoding = "gbk"
-        target.header["$DWGCODEPAGE"] = "ANSI_936"
-        for layer in drawing.layers:
-            record = target.layers.get(layer.name) if layer.name in target.layers else target.layers.new(layer.name)
-            record.color = layer.color
-            if layer.off:
-                record.off()
-            if layer.frozen:
-                record.freeze()
-            if layer.locked:
-                record.lock()
-        space = target.modelspace()
-        for item in drawing.entities:
-            attrs = {"layer": item.layer, "color": item.color}
-            match item.geometry:
-                case Line(start, end):
-                    space.add_line(start, end, dxfattribs=attrs)
-                case Circle(center, radius):
-                    space.add_circle(center, radius, dxfattribs=attrs)
-                case Arc(center, radius, start, end):
-                    space.add_arc(center, radius, start, end, dxfattribs=attrs)
-                case Polyline(vertices, closed):
-                    space.add_polyline2d([(v.x, v.y, v.bulge) for v in vertices], format="xyb",
-                                          close=closed, dxfattribs=attrs)
+        target = _r12_target(drawing)
         return _atomic_write(path, target.write, encoding=target.encoding, newline="\r\n",
                              verify=lambda temporary: _verify_dxf(drawing, temporary))
     except (DXFError, UnicodeError, ValueError) as error:

@@ -57,6 +57,39 @@ class ReliefMeasureTests(unittest.TestCase):
                 self.assertAlmostEqual(closed["top_area_mm2"], fsum(area_parts))
                 output.unlink()
 
+    def test_corner_peak_and_interior_peak_keep_distinct_triangle_weights_and_ignore_z_translation(self):
+        # Two separated peaks: the height-12 interior peak meets six triangles,
+        # but the height-4 top-right corner meets only one. In this 4×3 grid a
+        # bilinear average would give the corner too much volume.
+        original = png(((0, 0, 0, 85), (0, 255, 0, 0), (0, 0, 0, 0)))
+        self.path.write_bytes(original)
+        c = self.c
+        c.create_line((0, 0), (1, 1), **c.guard())
+        before = c.guard(), c.document.drawing, c.document.selection
+        half_cell = 3 * 5 / 2
+        steeps = (5 + 2 * sqrt(1 + (12/3)**2) + 2 * sqrt(1 + (12/5)**2)
+                  + 2 * sqrt(1 + (12/3)**2 + (12/5)**2) + sqrt(1 + (4/3)**2 + (4/5)**2))
+        expected_area = half_cell * steeps
+        expected_volume = 9 * 10 * 2.5 + half_cell * (6*12+4) / 3
+        for z in (0., 892_554.625, -671_836.25):
+            with self.subTest(z=z):
+                args = dict(path=self.path.name, width_mm=9, height_mm=10, z_min_mm=z, z_max_mm=z+12)
+                opened = c.call_local("relief_measure", args, self.root)
+                closed = c.call_local("relief_measure", args | {"base_z_mm": z-2.5}, self.root)
+                self.assertEqual((opened["surface"], opened["base_z_mm"], opened["volume_mm3"]),
+                                 ("open", None, None))
+                self.assertEqual((closed["surface"], closed["base_z_mm"], closed["volume_mm3"]),
+                                 ("closed", z-2.5, expected_volume))
+                self.assertEqual(opened["top_z_range_mm"], [z, z+12])
+                self.assertEqual(closed["top_z_range_mm"], [z, z+12])
+                self.assertEqual(opened["bounds_mm"], {"min": [0, 0, z], "max": [9, 10, z+12]})
+                self.assertEqual(closed["bounds_mm"], {"min": [0, 0, z-2.5], "max": [9, 10, z+12]})
+                self.assertAlmostEqual(opened["top_area_mm2"], expected_area)
+                self.assertEqual(opened["top_area_mm2"], closed["top_area_mm2"])
+                self.assertEqual(set(self.root.iterdir()), {self.path})
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(before, (c.guard(), c.document.drawing, c.document.selection))
+
     def test_bad_base_path_and_source_do_not_write(self):
         c = self.c
         before = (c.guard(), c.document.drawing)

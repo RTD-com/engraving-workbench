@@ -59,14 +59,14 @@ class PocketTests(unittest.TestCase):
         settings = {**SETTINGS, "work_origin_mm": [1e12, 0],
                     "stock_bounds_mm": [-1e12 - 5, -5, -1e12 + 65, 45]}
         for selection in ([border], [border, self.island]):
-            with self.subTest(island_count=len(selection) - 1):
+            with self.subTest(island_count=len(selection)-1):
                 self.error(selection, settings, "DEGENERATE_GEOMETRY")
 
     def test_rejects_rounded_scan_spacing_above_stepover(self):
         settings = {**SETTINGS, "work_origin_mm": [0, 1e12], "stepover_mm": 3.6,
                     "stock_bounds_mm": [-5, -1e12 - 5, 65, -1e12 + 45]}
         for selection in ([self.border], [self.border, self.island]):
-            with self.subTest(island_count=len(selection) - 1):
+            with self.subTest(island_count=len(selection)-1):
                 self.error(selection, settings, "DEGENERATE_GEOMETRY")
 
     def test_rejects_plain_pocket_extent_lost_in_work_coordinates(self):
@@ -228,16 +228,14 @@ class PocketTests(unittest.TestCase):
         for islands in ([], [self.island], [self.island, second]):
             with self.subTest(count=len(islands)):
                 snapshot = c.get_document()
-                ids = sorted(islands)
-                result = c.cam_inspect([*reversed(ids), self.border], mode="pocket_raster", **c.guard())
-                self.assertEqual([(row["entity_id"], row["nesting_depth"], row["role"])
-                                  for row in result["contours"]],
-                                 [(self.border, 0, "pocket_boundary")]
-                                 + [(island, 1, "pocket_island") for island in ids])
+                result = c.cam_inspect([*reversed(islands), self.border], mode="pocket_raster", **c.guard())
+                self.assertEqual([(r["entity_id"], r["nesting_depth"], r["role"]) for r in result["contours"]],
+                                 [(self.border, 0, "pocket_boundary")] +
+                                 [(island, 1, "pocket_island") for island in sorted(islands)])
                 self.assertEqual(c.get_document(), snapshot)
-        with self.assertRaises(WorkbenchError) as error:
+        with self.assertRaises(WorkbenchError) as issue:
             c.cam_inspect([second], mode="pocket_raster", **c.guard())
-        self.assertEqual(error.exception.code, "POCKET_SELECTION")
+        self.assertEqual(issue.exception.code, "POCKET_SELECTION")
 
     def test_two_islands_split_the_same_scan_and_reload(self):
         c = self.commands
@@ -286,7 +284,8 @@ class PocketTests(unittest.TestCase):
         c = self.commands
         border = c.create_polyline([(0, 0), (56, 0), (56, 24), (0, 24)],
                                    True, **c.guard())["entity_id"]
-        # The island edges are 3.999999 mm apart, with the tightest gap between scan rows.
+        # The narrowest gap is between scan rows. At a large translation,
+        # rounding the two centers apart must not remove the rejection.
         first = c.create_circle((20.000002, 11.3661), 6.000005, **c.guard())["entity_id"]
         second = c.create_circle((34.000006, 11.3661), 4, **c.guard())["entity_id"]
         for origin_x in (0, -(2 ** 35)):

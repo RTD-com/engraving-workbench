@@ -96,6 +96,60 @@ class ReliefSolidTests(unittest.TestCase):
         self.assertEqual(self.input.read_bytes(), original)
         self.assertEqual((c.get_document(), c.document.drawing), before)
 
+    def test_nonsquare_mesh_seals_without_changing_the_open_top_and_bounds_base_by_interior_minimum(self):
+        c = Commands()
+        content = png(((31, 17, 100, 7), (8, 13, 3, 53), (29, 21, 13, 121)))
+        self.input.write_bytes(content)
+        before = c.guard(), c.document.drawing
+        args = {"path": self.input.name, **SCALE, "width_mm": 45.75, "height_mm": 31.25}
+        unsealed = self.root / "open.obj"
+        visible = c.call_local("relief_export_obj", args | {"output_path": unsealed.name}, self.root)
+        self.assertEqual((visible["surface"], visible["vertex_count"], visible["triangle_count"]), ("open", 12, 12))
+        top_vertices, top_faces = read_mesh(unsealed)
+        self.assertEqual(min(top_vertices, key=lambda v: v[2]), (30.5, 15.625, 3))
+
+        base = 2.999999
+        for too_high in (nextafter(base, inf), 3.25):
+            with self.subTest(base_z_mm=too_high):
+                with self.assertRaises(WorkbenchError) as error:
+                    c.call_local("relief_export_obj", args | {"output_path": self.output.name, "base_z_mm": too_high},
+                                 self.root)
+                self.assertEqual(error.exception.code, "INVALID_RELIEF_BASE")
+                self.assertEqual(set(self.root.iterdir()), {self.input, unsealed})
+        sealed = c.call_local("relief_export_obj", args | {"output_path": self.output.name, "base_z_mm": base},
+                              self.root)
+        self.assertEqual((sealed["surface"], sealed["vertex_count"], sealed["triangle_count"]), ("closed", 23, 42))
+        vertices, faces = read_mesh(self.output)
+        self.assertEqual((vertices[:12], faces[:12]), (top_vertices, top_faces))
+        perimeter = {(x, y) for x, y, _ in top_vertices if x in (0, 45.75) or y in (0, 31.25)}
+        self.assertEqual({(x, y) for x, y, z in vertices[12:-1] if z == base}, perimeter)
+        self.assertEqual(vertices[-1], (22.875, 15.625, base))
+        self.assertEqual(len(set(vertices)), 23)
+
+        edges, base_faces, wall_faces = defaultdict(list), 0, 0
+        for indices in faces:
+            a, b, d = [vertices[i-1] for i in indices]
+            if any(z == base for _, _, z in (a, b, d)):
+                ab, ad = ([x-y for x, y in zip(p, a, strict=True)] for p in (b, d))
+                nx, ny, nz = cross(ab, ad)
+                if all(z == base for _, _, z in (a, b, d)):
+                    self.assertLess(nz, 0)
+                    base_faces += 1
+                else:
+                    self.assertEqual(nz, 0)
+                    self.assertGreater(nx*(a[0]-22.875)+ny*(a[1]-15.625), 0)
+                    self.assertTrue(any(len({p[axis] for p in (a, b, d)}) == 1
+                                        and a[axis] in bounds
+                                        for axis, bounds in enumerate(((0, 45.75), (0, 31.25)))))
+                    wall_faces += 1
+            for start, end in zip(indices, (*indices[1:], indices[0]), strict=True):
+                edges[tuple(sorted((start, end)))].append((start, end))
+        self.assertEqual((base_faces, wall_faces), (10, 20))
+        self.assertTrue(all(len(pair) == 2 and pair[0] == pair[1][::-1] for pair in edges.values()))
+        self.assertEqual(self.input.read_bytes(), content)
+        self.assertEqual((c.guard(), c.document.drawing), before)
+        self.assertEqual(set(self.root.iterdir()), {self.input, unsealed, self.output})
+
     def test_invalid_base_destination_and_open_compatibility(self):
         c = Commands()
         args = {"path": self.input.name, "output_path": self.output.name, **SCALE}
