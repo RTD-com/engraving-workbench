@@ -196,21 +196,25 @@ class Commands:
 
     def preflight_dxf(self, path: Path | str, source_unit: str | None = None, *,
                       preserve_layer_state: bool = False, spline_tolerance_mm: float | None = None,
-                      ellipse_tolerance_mm: float | None = None) -> dict:
+                      ellipse_tolerance_mm: float | None = None,
+                      ellipse_arc_tolerance_mm: float | None = None) -> dict:
         if type(preserve_layer_state) is not bool:
             raise WorkbenchError("INVALID_ARGUMENT", "保留图层状态需要布尔值。")
         return storage.preflight_dxf(Path(path), source_unit, preserve_layer_state=preserve_layer_state,
-                                     spline_tolerance_mm=spline_tolerance_mm, ellipse_tolerance_mm=ellipse_tolerance_mm)
+                                     spline_tolerance_mm=spline_tolerance_mm, ellipse_tolerance_mm=ellipse_tolerance_mm,
+                                     ellipse_arc_tolerance_mm=ellipse_arc_tolerance_mm)
 
     def import_dxf(self, path: Path | str, *, document_id: str, expected_revision: int,
                    source_unit: str | None = None, preserve_layer_state: bool = False,
-                   spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None) -> dict:
+                   spline_tolerance_mm: float | None = None, ellipse_tolerance_mm: float | None = None,
+                   ellipse_arc_tolerance_mm: float | None = None) -> dict:
         self._replace_guard(document_id, expected_revision)
         if type(preserve_layer_state) is not bool:
             raise WorkbenchError("INVALID_ARGUMENT", "保留图层状态需要布尔值。")
         source = Path(path).resolve()
         drawing = storage.read_dxf(source, source_unit, preserve_layer_state=preserve_layer_state,
-                                   spline_tolerance_mm=spline_tolerance_mm, ellipse_tolerance_mm=ellipse_tolerance_mm)
+                                   spline_tolerance_mm=spline_tolerance_mm, ellipse_tolerance_mm=ellipse_tolerance_mm,
+                                   ellipse_arc_tolerance_mm=ellipse_arc_tolerance_mm)
         self.document = Document(drawing, source_path=source)
         self._changed()
         return self.get_document()
