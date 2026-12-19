@@ -81,6 +81,8 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 ## 离线二维加工预览
 
+[旋转图块四孔板示例](docs/rotated-block-plate-acceptance.md)覆盖偏置孔位、三层刀路、审核报告和图纸回读。
+
 [图块四孔板验收示例](docs/block-plate-acceptance.md)说明如何从重复插入的孔块核对补偿、审核报告与原图坐标。
 
 [椭圆带孔工件验收示例](docs/oval-part-acceptance.md)展示从绘图坐标到工件坐标的换算、预览核查和 R12 回读。
