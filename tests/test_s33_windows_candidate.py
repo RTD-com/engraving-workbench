@@ -17,6 +17,7 @@ import test_s33_install_candidate as base
 
 
 SCRIPT = base.SCRIPT.with_name("windows_candidate.py")
+QT_MODULES = ("PySide6/QtCore.pyd", "PySide6/QtGui.pyd", "PySide6/QtWidgets.pyd")
 spec = spec_from_file_location("test_windows_workbench_candidate", SCRIPT)
 windows = module_from_spec(spec)
 sys.modules[spec.name] = windows
@@ -67,7 +68,7 @@ class WindowsCandidateTests(unittest.TestCase):
         site = path / "Lib" / "site-packages"
         site.mkdir(parents=True)
         (site / "PySide6").mkdir()
-        for local in (path / "python.exe", path / "python312.dll", site / "PySide6" / "QtCore.pyd"):
+        for local in (path / "python.exe", path / "python312.dll", *(site / name for name in QT_MODULES)):
             local.write_bytes(x64_pe())  # No runnable executable is supplied or invoked.
         (path / "python312._pth").write_bytes(b"python312.zip\r\n.\r\n\r\n# import site\r\n")
         with ZipFile(path / "python312.zip", "w") as stdlib:
@@ -164,6 +165,42 @@ class WindowsCandidateTests(unittest.TestCase):
         original = native.read_bytes()
         native.write_bytes(original[:-1] + bytes((10,)))
         self.windows_cli("check-runtime", bundle=package, runtime=runtime, error="RUNTIME_FILE_MISMATCH")
+
+    def test_desktop_qt_presence_and_architecture_checked_before_activation(self):
+        old, latest = self.bundle("9.2.2"), self.bundle("9.2.3")
+        self.windows_cli("init")
+        old_runtime = self.runtime("现用", old[2])
+        self.assertEqual(self.windows_cli("install", bundle=old, runtime=old_runtime)["active"], "9.2.2")
+
+        def install_files():
+            return {path.relative_to(self.root): path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+
+        active_files = install_files()
+        for component in ("PySide6/QtGui.pyd", "PySide6/QtWidgets.pyd"):
+            for fault, code in (("missing", "INVALID_RUNTIME_MANIFEST"), ("arm64", "INVALID_RUNTIME_ABI")):
+                with self.subTest(component=component, fault=fault):
+                    rt, manifest, _ = self.runtime(f"{Path(component).stem}-{fault}", latest[2])
+                    path = rt / "Lib/site-packages" / component
+                    if fault == "missing":
+                        path.unlink()
+                    else:
+                        path.write_bytes(x64_pe(0xAA64))
+                    # The changed inventory is independently consistent, including all pins.
+                    evidence = independent_venv_manifest(rt, latest[2], manifest)
+                    rejected = self.windows_cli("check-runtime", bundle=latest, runtime=evidence, error=code)
+                    self.assertEqual(self.windows_cli("install", bundle=latest, runtime=evidence, error=code), rejected)
+                    if fault != "missing":
+                        self.assertIn(component, rejected["message"])
+                    self.assertEqual(install_files(), active_files)
+                    self.assertFalse((self.root / "versions" / "9.2.3").exists())
+                    status = self.windows_cli("status")
+                    self.assertEqual((status["active"], status["active_verified"]), ("9.2.2", True))
+
+        complete = self.runtime("齐备", latest[2])
+        check = self.windows_cli("check-runtime", bundle=latest, runtime=complete)
+        self.assertEqual(check["status"], "runtime_verified")
+        self.assertEqual(check["dependency_count"], len(latest[2].splitlines()))
+        self.assertEqual(self.windows_cli("install", bundle=latest, runtime=complete)["active"], "9.2.3")
 
     def test_stdlib_cannot_supply_application_and_runtime_paths_cannot_overlap_workspace(self):
         package = self.bundle("10.4.7")

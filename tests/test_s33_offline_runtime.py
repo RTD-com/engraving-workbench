@@ -91,7 +91,8 @@ class OfflineRuntimeTests(unittest.TestCase):
               f"{info}/WHEEL": f"Wheel-Version: 1.0\nRoot-Is-Purelib: {'false' if 'win_amd64' in tag else 'true'}\nTag: {field_tag or tag}\n".encode(),
               f"{stem}/__init__.py": b"raise AssertionError('wheel source must not execute during construction')\n"}
         if key == "pyside6":
-            py[f"{data}/platlib/PySide6/QtCore.pyd"] = base.x64_pe()
+            for member in base.QT_MODULES:
+                py[f"{data}/platlib/{member}"] = base.x64_pe()
         if key == "attrs":
             py[f"{data}/purelib/attrs_optional.py"] = b"Only unpacked into site-packages.\n"
         if key == "pywin32":
@@ -166,7 +167,7 @@ class OfflineRuntimeTests(unittest.TestCase):
         self.assertEqual(proof["runtime_sha256"], one["runtime_sha256"])
         site = runtime / "Lib/site-packages"
         records = list(csv.reader(StringIO((site / "pyside6-6.12.0.dist-info/RECORD").read_text())))
-        self.assertIn("PySide6/QtCore.pyd", {item[0] for item in records})
+        self.assertTrue(set(base.QT_MODULES) <= {item[0] for item in records})
         self.assertFalse(any(".data/" in row[0] or row[0].startswith("../") for row in records))
         self.assertTrue((site / "attrs_optional.py").exists())
         self.assertFalse(any(path.name in ("pywin32_postinstall.py", "PyWin32.chm") for path in runtime.rglob("*")))

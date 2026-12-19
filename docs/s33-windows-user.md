@@ -32,6 +32,7 @@ $runtime = @{ Runtime = $runtimeFolder; RuntimeManifest = $runtimeManifestFile; 
 ```
 
 - `Init` 只做一次，接管已有内容不属于初始化。`Status` 只检查候选版本和活动指针，不声明已备齐运行环境；`CheckRuntime` 不安装或启动。`Install` 同时核对新候选和对应的运行环境才切换活动版本，失败保留旧版本。
+- `CheckRuntime` 和 `Install` 均核对 `Lib/site-packages/PySide6/` 的 `QtCore.pyd`、`QtGui.pyd`、`QtWidgets.pyd`，三项必须在清单中且为 Windows x64。若缺失或架构不符，使用原锁文件重新准备完整的便携环境，不要跳过核对。静态核对通过不等于原生 Qt 成功启动。
 - `Launch` 每次重新核对活动候选和指定的运行环境，用该运行环境的绝对 Python 路径和活动版本的固定模块源启动，禁止从工作区或环境变量加载其他 Python 代码。用 `-I -S -B` 禁用环境注入、隐式站点执行和程序目录的字节码缓存。显式传递独立工作区，真正从桌面打开图纸；不自动改图或操作设备。进程结束传回其真实退出码；退出非零不是已经成功完成原生验证。
 
 ## 启动后可选练习

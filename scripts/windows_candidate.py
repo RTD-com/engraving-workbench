@@ -38,7 +38,12 @@ SITE = "Lib/site-packages"
 PYTHON = "python.exe"
 PTH = "python312._pth"
 STDLIB = "python312.zip"
-REQUIRED_RUNTIME = {PYTHON, "python312.dll", PTH, STDLIB, f"{SITE}/PySide6/QtCore.pyd"}
+# The desktop unconditionally imports all three PySide6 modules at startup.
+REQUIRED_X64_RUNTIME = (
+    PYTHON, "python312.dll",
+    f"{SITE}/PySide6/QtCore.pyd", f"{SITE}/PySide6/QtGui.pyd", f"{SITE}/PySide6/QtWidgets.pyd",
+)
+REQUIRED_RUNTIME = {*REQUIRED_X64_RUNTIME, PTH, STDLIB}
 ROOT_FILE = re.compile(r"(?i)(?:pythonw?\.exe|python3(?:12)?\.dll|python312\._pth|python312\.zip|license\.txt|"
                        r"[a-zA-Z_][a-zA-Z_0-9]*\.pyd|vcruntime[0-9_]*\.dll|lib(?:crypto|ssl)-[a-zA-Z_0-9-]+\.dll|"
                        r"sqlite3\.dll|libffi-[0-9]+\.dll)")
@@ -213,7 +218,7 @@ def _verify_pywin32(directory, files):
 
 
 def _python_layout(directory, files, lock):
-    for name in (PYTHON, "python312.dll", f"{SITE}/PySide6/QtCore.pyd"):
+    for name in REQUIRED_X64_RUNTIME:
         _need(_windows_x64(_known_bytes(directory, files, name, 32 * 1024**2)), "INVALID_RUNTIME_ABI",
               f"运行环境必须使用 Windows x64 的 CPython 3.12 布局：{name}。")
     ph = _known_bytes(directory, files, PTH, 1024)
