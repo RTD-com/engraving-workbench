@@ -2,15 +2,21 @@
 
 import asyncio
 from dataclasses import replace
+from fractions import Fraction as F
+from hashlib import sha256
 import json
 from math import inf, nextafter
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import ezdxf
 from mcp.server.mcpserver.exceptions import ToolError
 
 from engraving import cam, planar_playback, r12_trace_probe
+from engraving.commands import Commands
 from engraving.document import WorkbenchError
 from engraving.local_ipc import LocalCommandServer
 from engraving.mcp_bridge import make_server
@@ -99,6 +105,88 @@ class R12TracePointProbeTests(unittest.TestCase):
                              "supports_export", "writes_files"):
                     self.assertIs(got[flag], False)
                 self.assertEqual(h.state(), before)
+
+    def test_exact_half_tangent_and_adjacent_points_on_reopened_original_arc(self):
+        center = (10.5, 9.5)
+        for origin, start, axis in (((0., 0.), 0, 1), ((712_315.25, -330_012.125), 60, 0),
+                                    ((-621_105.25, 431_002.125), 150, 1)):
+            with self.subTest(start=start, origin=origin), TemporaryDirectory() as directory:
+                root, c = Path(directory), Commands()
+                source = root / "synthetic-arc.dxf"
+                dxf = ezdxf.new("R12")
+                for _ in range(2):
+                    drawing_center = tuple(a + b for a, b in zip(center, origin, strict=True))
+                    dxf.modelspace().add_arc(drawing_center, 1., start, start + 30)
+                dxf.saveas(source)
+                c.import_dxf(source, source_unit="mm", track_r12_source_ordinals=True, **c.guard())
+                header = c.inspect_r12_source_index(**c.guard())
+                indices = {"source_id": header["source_id"], "source_sha256": sha256(source.read_bytes()).hexdigest()}
+                original, twin = c.inspect_r12_source_index(ordinals=[1, 2], **indices, **c.guard())["rows"]
+                self.assertEqual(original["geometry_sha256"], twin["geometry_sha256"])
+                self.assertNotEqual(original["original_id"], twin["original_id"])
+                key = original["original_id"]
+                c.set_contour_roles([{"entity_id": key, "role": "on_line"},
+                                     {"entity_id": twin["original_id"], "role": "ignore"}], **c.guard())
+                spec = dict(mode="on_line", compensation="none", work_origin_mm=list(origin),
+                            stock_bounds_mm=[0., 0., 20., 16.], tool_diameter_mm=2., depth_mm=1.25,
+                            max_stepdown_mm=.75, safety_z_mm=3.)
+                setup = {
+                    "units": "mm",
+                    "stock": {"stock_id": "sample-stock", "bounds_work_mm": spec["stock_bounds_mm"], "thickness_mm": 6.},
+                    "tool": {"tool_id": "sample-flat", "kind": "flat_end", "diameter_mm": 2.},
+                    "frame": {"frame_id": "sample-frame", "origin_drawing_xy_mm": list(origin),
+                              "xy_axes": "drawing_xy_aligned", "z_zero": "stock_top"},
+                    "sources": dict.fromkeys(("stock", "tool", "frame", *spec), "operator_confirmed"),
+                }
+                args = indices | c.guard() | dict(ordinals=[1], spec=spec, setup=setup, intent="trace")
+                trial = c.preview_r12_trace_toolpath(**args)
+                plan = c.confirm_project_r12_trace_plan(name="圆弧木饰边缘", model_hash=trial["model_hash"],
+                                                       confirmed=True, **args)["plan"]
+                old = c.read_project_r12_trace_plan(**archive.ProjectR12TraceTests.rights(plan, c))["review_hash"]
+                path = root / "trace.cad.json"
+                c.save_project_as(path, **c.guard())
+                raw = path.read_bytes()
+                self.assertEqual(json.loads(raw)["schema_version"], 23)
+                source.unlink()
+                c.open_project(path, **c.guard())
+                rights = archive.ProjectR12TraceTests.rights(plan, c)
+                now = c.read_project_r12_trace_plan(**rights)
+                tangent = center[axis] + 1.
+                points = []
+                for x in (nextafter(tangent, -inf), tangent, nextafter(tangent, inf)):
+                    xy = list(center)
+                    xy[axis] = x
+                    points.append(xy)
+                # The radial projection lies outside the arc, and the nearer
+                # endpoint's component in the sample direction is exactly 1/2.
+                # Thus the analytic squared distances are 1 + h² - h.
+                radial = [F(xy[axis]) - F(center[axis]) for xy in points]
+                distances = [1 + h*h - h for h in radial]
+                self.assertLess(distances[0], 1)
+                self.assertEqual(distances[1], 1)
+                self.assertGreater(distances[2], 1)
+                doc = c.document
+                before = doc.drawing, doc.selection, doc.selection_epoch, tuple(doc._history), c.guard()
+                with self.assertRaises(WorkbenchError) as stale:
+                    c.inspect_project_r12_trace_plan_points(**rights, review_hash=old, points_work_xy_mm=points)
+                self.assertEqual(stale.exception.code, "PREVIEW_MISMATCH")
+                report = c.inspect_project_r12_trace_plan_points(**rights, review_hash=now["review_hash"],
+                                                                points_work_xy_mm=points)
+                cuts = [step for step in now["steps"] if step["motion"] == "cut"]
+                self.assertEqual([(step["entity_id"], step["start_angle_deg"], step["sweep_deg"], step["radius_mm"])
+                                  for step in cuts], [(key, start, 30., 1.)] * 2)
+                self.assertEqual(report["cut_actions"], [step | {"ordinal": 1, "original_type": "ARC"} for step in cuts])
+                for i, expected_z in enumerate((-.75, -1.25)):
+                    rows = report["frames"][i+1]["samples"]
+                    self.assertEqual([(p["status"], p["z_mm"], p["first_contact_action_index"],
+                                       p["last_lowering_action_index"]) for p in rows],
+                                     [("lowered", expected_z, cuts[0]["index"], cuts[i]["index"])] * 2
+                                     + [("unreached", 0., None, None)])
+                self.assertFalse(report["coverage_verified"] or report["physical_verified"] or report["machine_ready"])
+                self.assertIs(c.document, doc)
+                self.assertEqual((doc.drawing, doc.selection, doc.selection_epoch, tuple(doc._history), c.guard()), before)
+                self.assertEqual(path.read_bytes(), raw)
+                self.assertEqual(set(root.iterdir()), {path})
 
     def test_requires_exact_current_record_review_points_and_source(self):
         h, _, rights, old, now = self.plan()
