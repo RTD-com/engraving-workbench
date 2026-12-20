@@ -18,6 +18,7 @@ PLAIN_ROUND_MODE = "round_pocket"
 CIRCLE_ISLAND_VERIFICATION = "analytic_2d_circle_island_clearance"
 TWO_ISLAND_VERIFICATION = "analytic_2d_multiple_circle_island_clearance"
 CIRCLE_ISLAND_REPORT_VERSION = 2
+TWO_ISLAND_REPORT_VERSION = 3
 DRILL_SWEEP_BASIS = "ideal_circular_xy_drill_footprint"
 SCAN_AUDIT_MODES = (*CUTOUT_AUDIT_MODES, PLAIN_RECTANGLE_MODE, PLAIN_ROUND_MODE)
 AUDIT_MODES = ("on_line", "closed_profile", *SCAN_AUDIT_MODES, DRILL_MODE)
@@ -460,9 +461,10 @@ def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
     }
 
 
-def audit_report(preview: dict, *, circle_island: CircleIslandEvidence | None = None) -> dict:
+def audit_report(preview: dict, *, circle_island: CircleIslandEvidence | None = None,
+                 two_islands: TwoCircleIslandsEvidence | None = None) -> dict:
     """Collect a complete, bounded offline report from one verified plan."""
-    _check_audit_mode(preview, circle_island)
+    _check_audit_mode(preview, circle_island, two_islands=two_islands)
     params = preview["parameters"]
     levels = []
     row_count = 0
@@ -471,7 +473,8 @@ def audit_report(preview: dict, *, circle_island: CircleIslandEvidence | None = 
         paths = []
         for path_index in range(len(level["paths"])):
             audit = _audit_path(preview, level_index, path_index, 0, None,
-                                budget=MAX_REPORT_ROWS - row_count, circle_island=circle_island)
+                                budget=MAX_REPORT_ROWS - row_count,
+                                circle_island=circle_island, two_islands=two_islands)
             rows = audit["rows"]
             if previous is not None and previous != rows[0]["start_mm"]:
                 raise WorkbenchError("AUDIT_DISCONTINUITY", "预览各路径端点未连续，不自动添加连接段。")
@@ -483,6 +486,8 @@ def audit_report(preview: dict, *, circle_island: CircleIslandEvidence | None = 
             )}
             if circle_island is not None:
                 archived.update({k: audit[k] for k in ("scan_row", "island_entity_id", "island_clearance")})
+            elif two_islands is not None:
+                archived.update({k: audit[k] for k in ("scan_row", "island_entity_ids", "island_clearances")})
             paths.append(archived)
         levels.append({"level_index": level_index, "z_mm": level["z_mm"], "paths": paths})
     report = {
@@ -499,6 +504,18 @@ def audit_report(preview: dict, *, circle_island: CircleIslandEvidence | None = 
             "boundary_drawing_bounds_mm": list(circle_island.drawing_bounds),
             "island_center_drawing_mm": list(circle_island.drawing_center),
             "island_radius_mm": circle_island.radius_mm,
+            **{k: params[k] for k in ("tool_diameter_mm", "stepover_mm", "stock_bounds_mm", "safety_z_mm")},
+        }
+    elif two_islands is not None:
+        report["schema_version"] = TWO_ISLAND_REPORT_VERSION
+        report["two_circle_islands_setup"] = {
+            "boundary_entity_id": two_islands.boundary_id,
+            "boundary_drawing_bounds_mm": list(two_islands.circles[0].drawing_bounds),
+            "islands": [
+                {"island_entity_id": circle.island_id,
+                 "island_center_drawing_mm": list(circle.drawing_center), "island_radius_mm": circle.radius_mm}
+                for circle in two_islands.circles
+            ],
             **{k: params[k] for k in ("tool_diameter_mm", "stepover_mm", "stock_bounds_mm", "safety_z_mm")},
         }
     return report

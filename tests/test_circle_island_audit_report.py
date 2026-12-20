@@ -89,9 +89,8 @@ async def exercise_circle_island_archive(test, request, workspace):
     await refuses("AUDIT_REPORT_SHA_MISMATCH", "cam_verify_audit_json", path=archive.name, expected_sha256="0" * 64)
     await refuses("OUTPUT_EXISTS", "cam_export_audit_json", output_path=archive.name, **bound)
     dual = args | {"entity_ids": ids}
-    dual_preview = await ok("cam_preview", **dual)
-    await refuses("AUDIT_UNSUPPORTED", "cam_export_audit_json", output_path="dual.cam-audit.json",
-                  **dual, plan_hash=dual_preview["plan_hash"])
+    await refuses("PREVIEW_MISMATCH", "cam_export_audit_json", output_path="dual.cam-audit.json",
+                  **dual, plan_hash=plan["plan_hash"])
     test.assertEqual(await ok("get_document"), doc)
     moved = await ok("move_entities", entity_ids=[ids[0]], delta_mm=[1, 0], **guard(doc))
     await refuses("STALE_DOCUMENT", "cam_export_audit_json", output_path="old.cam-audit.json", **bound)
