@@ -27,6 +27,8 @@ py -3.12 -m venv .venv
 
 开发草稿的 [S33 候选包与每用户版本保护](docs/s33-install-candidate.md)可离线构建、核对完整 SHA-256 和逐文件清单，然后在与工作区分开的安装根中登记或复核版本。[Windows 普通用户手册](docs/s33-windows-user.md)说明如何核对便携 Python/Qt、安装、启动、回滚或撤用。可从独立核对的官方 CPython 和全套锁定 wheel [制作便携环境](docs/s33-offline-runtime.md)，不联网、不执行包内代码。[固定 Windows x64 来源清单与制作状态](docs/s33-pinned-windows-sources.md)逐件列明官方原档案；固定 40 份官方原件已在 Linux 通过完整静态制作与独立读回；Windows 普通用户操作、可见窗口启动仍待本地验证。便携环境清单须包含 x64 的 `QtCore.pyd`、`QtGui.pyd` 和 `QtWidgets.pyd`。升级失败保留活动版本，撤用保留用户文件。程序回滚不会转换工程；[升级前保留旧版能打开的工程副本](docs/s33-windows-user.md#升级前保留可回退的工程)。Windows 原生验证仍留本地，不替代现有 Wheel 发布。
 
+Windows 已装 CPython 3.12.0 x64 的用户可[就地核对管理解释器](docs/s33-existing-manager.md)，无需重装。识别单个程序不等于验证整套安装。
+
 S33 候选 ZIP 不附练习指南、DXF 或手册。请在交付时注明的同一公开源码提交查看 `docs/s33-windows-user.md` 的[启动后可选练习](docs/s33-windows-user.md#启动后可选练习)，不要从候选 ZIP 里找这些文件。
 
 使用滚轮缩放、中键拖动平移、左键点选或框选。`F` 适合窗口，`Ctrl+A` 全选，`Esc` 清空选区。右侧显示全图或选区的精确毫米外框。直线、圆和矩形采用参数表单。
