@@ -24,7 +24,6 @@ SOURCE = "jdp-plate.jdp"
 TAIL = "jdp-plate-tail.jdp"
 UNKNOWN = "jdp-plate-unknown.jdp"
 BASELINE = "jdp-plate-prior.cad.json"
-GEOMETRY_PROJECT = "jdp-plate-geometry.cad.json"
 PROJECT = "jdp-plate.cad.json"
 AUDIT = "jdp-plate.cam-audit.json"
 OUTPUT = "jdp-plate-r12.dxf"
@@ -185,18 +184,8 @@ async def exercise_jdp_plate(test, request, workspace):
     test.assertFalse(line["closed"])
     test.assertEqual(line["vertices"], [[*xy, 0] for xy in MARK])
 
-    ids_and_spec = dict(entity_ids=[frame_id, *hole_ids], spec=SPEC)
-    direct_preview = await ok("cam_preview", **ids_and_spec, **guard(doc))
-    # On this revision, direct JDP's integer zero bulges become floating-point
-    # zero after the project reload. Normalize before saving an operation;
-    # preview geometry itself must be identical on both sides.
-    source_project = await ok("save_project_as", path=GEOMETRY_PROJECT, **guard(doc))
-    originals[GEOMETRY_PROJECT] = (workspace / GEOMETRY_PROJECT).read_bytes()
-    doc = await ok("open_project", path=GEOMETRY_PROJECT, **guard(source_project))
-    doc_id = doc["document_id"]
-    params = ids_and_spec | guard(doc)
+    params = dict(entity_ids=[frame_id, *hole_ids], spec=SPEC, **guard(doc))
     preview = await ok("cam_preview", **params)
-    test.assertEqual(preview["levels"], direct_preview["levels"])
     ready = params | {"plan_hash": preview["plan_hash"]}
     receipt = await ok("cam_export_audit_json", output_path=AUDIT, **ready)
     originals[AUDIT] = (workspace / AUDIT).read_bytes()
@@ -229,6 +218,16 @@ async def exercise_jdp_plate(test, request, workspace):
         test.assertEqual([tuple(v.dxf.location) for v in entity.vertices], [(*xy, 0) for xy in points])
     test.assertEqual([(c.dxftype(), tuple(c.dxf.center), c.dxf.radius, c.dxf.layer) for c in (a, b)],
                      [("CIRCLE", (*xy, 0), radius, "HOLES") for xy, radius in HOLES])
+    # A legitimate geometric edit must still invalidate the operation.
+    identity = {"operation_id": saved["operation_id"], "document_id": reopened["document_id"]}
+    await ok("move_entities", entity_ids=[hole_ids[0]], delta_mm=[1, 0], **guard(reopened))
+    changed = await ok("cam_get", **identity)
+    test.assertTrue(changed["stale"])
+    test.assertIsNone(changed["preview"])
+    await ok("undo", **guard(await ok("get_document")))
+    restored = await ok("cam_get", **identity)
+    test.assertFalse(restored["stale"])
+    test.assertEqual(restored["preview"]["levels"], preview["levels"])
     untouched()
 
 
