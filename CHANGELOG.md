@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增只读四段开放线稿双源（JDP 与毫米 R12 DXF）对照命令与 MCP 工具 `compare_jdp_dxf_extended_open_chain`（`106`），核对四段段序、长短真弧、原始接缝及整链反向，按 `expected_jdp_sha256`/`expected_dxf_sha256` 校验并拒绝隐藏/冻结图层（新增 `require_visible_layer` 可选校验）、单位冲突、同端点反弧与链接（测试包含 `741513d` 跨换行符夹具修复）。
+
 - 新增只读四段线稿离线报告逐层对照命令与 MCP 工具 `verify_extended_trace_offline_audit`（`105`），按可信报告 SHA-256 与指定工件原点逐层核对当前四段开放线稿与 v1 `on_line` 离线审核 JSON，识别末层尾段偏移、同外框换弧、错原点与读取期间篡改，并提取 `_checked_extended_mixed_trace` 复用校验逻辑。
 
 - 新增只读四段真弧混合线稿深度复核命令与 MCP 工具 `inspect_extended_mixed_trace_depth_profile`（`104`），在开放“直线—真圆弧—直线”基础上支持附加一段直线并保留三个原始接头与真弧参数，正反方向均按累计真弧长度计算，同时扩展 `_inspect_checked_chain` 供后续链式检查复用。
