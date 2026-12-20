@@ -182,6 +182,26 @@ def _read_path(path, path_index, mode, z, previous, safe_z, where):
     return previous, safe_z, scan
 
 
+def _check_cutout_scan(scans, mode: str, label: str) -> None:
+    """Check raster structure without guessing the opening from an absent outline."""
+    prior_y = None
+    row = -1
+    for i, ((x1, y), (x2, _)) in enumerate(scans):
+        where = f"{label}.paths[{i}]"
+        if y != prior_y:
+            _require(prior_y is None or y > prior_y, where, "凹口扫描行的 Y 必须递增。")
+            row += 1
+            first = i
+        else:
+            _require(mode == "notched_pocket" and i == first + 1, where,
+                     "L 形每行只能有一段，U 形每行最多两段。")
+            prior_end = scans[i - 1][1][0]
+            _require(prior_end < x1 if row % 2 == 0 else prior_end > x1, where,
+                     "同一行的凹口切段须按扫描方向分离。")
+        _require((x1 < x2) == (row % 2 == 0), where, "凹口扫描方向必须逐行交替。")
+        prior_y = y
+
+
 def validate_report(report) -> dict:
     """Validate version 1 structure and internal consistency, not authenticity."""
     _fields(report, "schema_version scope units document_id revision plan_hash mode work_origin_mm row_count levels", "报告")
@@ -247,6 +267,8 @@ def validate_report(report) -> dict:
             entries.append(entry)
             path_count += 1
         if signature is None:
+            if mode in CUTOUT_AUDIT_MODES:
+                _check_cutout_scan([entry[-1] for entry in entries], mode, label)
             signature = entries
         _require(entries == signature, label, "切段坐标、方向或顺序与第一层不一致。" if scanning
                  else "路径顺序、角色或圆弧与第一层不一致。")
