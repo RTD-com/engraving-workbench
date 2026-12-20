@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增只读双真弧开放线稿（真弧—直线—真弧）深度复核命令与 MCP 工具 `inspect_two_arc_trace_depth_profile`（`109`），保留两处真弧参数与接头，保守证明支持圆盘分离及桥段外离；提取 `_validate_arc_segment` 并扩展 `_inspect_checked_chain` 的 `source_arcs` 参数。
+
 - 新增只读四段线稿原图到离线审核贯通核对命令与 MCP 工具 `verify_extended_trace_source_handoff`（`108`），联合校验双源（JDP、毫米 R12 DXF）、当前工程对象与已存 v1 离线审核 JSON 的平面几何、预期层深及读取期间快照一致性，防止各自合格却混用工程（保留 `34bb662` 工件坐标折回校验）。
 
 - 新增只读四段离线报告逐层深度核对命令与 MCP 工具 `verify_extended_trace_offline_depth_schedule`（`107`），在完成四段几何对照后按独立给定的终深与单层上限逐层核对报告深度（测试包含 `34bb662` 工件坐标折回回归），不将同终深同层数的不同方案混为一谈。
@@ -150,6 +152,8 @@
 - 顶部工具栏采用磨砂样式；原左侧工具移入两个悬停下拉，保留主菜单与右侧属性面板。
 
 ### 修复
+
+- 修复双真弧线稿在工件坐标平移舍入时未重查桥段与支持圆盘净距的问题（`109`，合并自 `db6e0a2`）：当原图合法但按非零 `work_origin_mm` 平移舍入后点距或支持圆间隙不足时，此前可能放行；现同时在图纸与工件坐标下执行 `_prove_topology` 复查，不合规时以 `工件坐标：…` 拒绝。
 
 - 修复四段线稿离线报告核对在远原点平移舍入时未重查工件坐标拓扑的问题（`105`，合并自 `34bb662`）：此前 `verify_extended_trace_offline_audit` 仅按图纸坐标调用 `_checked_extended_mixed_trace`，现同时传入 `expected_work_origin_mm`，在工件坐标下末段折回或重叠时拒绝放行。
 
