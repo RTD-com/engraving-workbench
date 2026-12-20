@@ -38,6 +38,10 @@ SITE = "Lib/site-packages"
 PYTHON = "python.exe"
 PTH = "python312._pth"
 STDLIB = "python312.zip"
+# Optional inert catalog: exact bytes from the publisher's x64 3.12.10 embed ZIP.
+# It is inventoried data, not a signature verifier or trust anchor.
+CATALOG = "python.cat"
+CATALOG_SEAL = (574231, "5d85439736ae088d9680b391e2bca55ca7e9cc5b41a12ebe8e2f554506c7e72e")
 # The desktop unconditionally imports all three PySide6 modules at startup.
 REQUIRED_X64_RUNTIME = (
     PYTHON, "python312.dll",
@@ -93,7 +97,7 @@ def _file_allowed(path):
         return False
     if "/" not in path:
         # Do not allow an alternate Python configuration, stdlib override, or bootstrap script in cwd.
-        return ROOT_FILE.fullmatch(path) is not None and not path.casefold().startswith("engraving.")
+        return path == CATALOG or (ROOT_FILE.fullmatch(path) is not None and not path.casefold().startswith("engraving."))
     return (path.startswith(SITE + "/") and not path.casefold().endswith((".pyc", ".pyo", "._pth"))
             and not re.match(r"Lib/site-packages/engraving(?:[./-]|$)", path, re.IGNORECASE))
 
@@ -113,6 +117,9 @@ def _runtime_manifest(raw, lock):
               "INVALID_RUNTIME_MANIFEST", "清单包含未批准的运行环境路径、长度或散列。")
         name = row["path"]
         _need(name.casefold() not in aliases, "INVALID_RUNTIME_MANIFEST", "运行环境清单重复或含 Windows 名称混淆。")
+        if name == CATALOG:
+            _need((row["bytes"], row["sha256"]) == CATALOG_SEAL, "UNKNOWN_PYTHON_CATALOG",
+                  "仅可保留已登记的 CPython 官方附带目录文件，不据此认证运行环境。")
         aliases.add(name.casefold())
         files[name] = row["bytes"], row["sha256"]
         total += row["bytes"]

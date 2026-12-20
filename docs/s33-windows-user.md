@@ -13,6 +13,8 @@
 
 受信的便携环境应由本地制作者从另行核对过的 Python 和离线依赖材料准备，核对所有具体文件后通过独立渠道交付完整清单摘要。不能用未知运行环境自己随附的摘要代替来源核对。清单为 UTF-8 JSON，字段为 `schema: 1`、`platform: {"os":"windows","architecture":"x64","python":"3.12"}`、`lock_sha256`（准确 `requirements.lock` 原字节 SHA-256）及按路径排序的 `files`（每项有小写 SHA-256、字节数和相对路径：`{"path":"…","bytes":…,"sha256":"…"}`）。目录包括根部便携 `python.exe`、`python312.dll`、`python312.zip`、`python312._pth` 和 `Lib/site-packages` 中的依赖。隔离 `._pth` 只启用 `python312.zip` 和 `.`，不能启用 `import site`；第三方包由入口用已核验的固定路径显式提供。包名与版本以实际 `.dist-info/METADATA` 逐项匹配锁文件；任何多余文件、链接、别名、被改动的字节、错误架构、旧虚拟环境或同名应用都拒绝。
 
+固定输入版本的[来源清单、管理解释器独立摘要及当前阻碍](s33-pinned-windows-sources.md)另见制作记录。若没有成功读回的运行环境和最终清单，不要继续到 `CheckRuntime` 或安装。
+
 ## 正常安装和启动
 
 在受信源码副本打开 PowerShell。下列变量由你填成真实普通绝对路径与对应的独立摘要；不要照抄变量名当文件名。先核对候选和运行环境，再建立管理状态、安装和启动：

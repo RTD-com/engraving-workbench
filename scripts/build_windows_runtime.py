@@ -48,6 +48,7 @@ EMBED = re.compile(r"python-(3\.12\.(?:0|[1-9][0-9]{0,2}))-(?:embed|embeddable)-
 WHEEL_PART = re.compile(r"[A-Za-z0-9_.]+")
 TAG_PART = re.compile(r"[a-z0-9_]+")
 RECORD_HASH = re.compile(r"(sha256|sha384|sha512)=([A-Za-z0-9_-]{43,86})")
+CATALOG_EMBED = ("python-3.12.10-embed-amd64.zip", "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3")
 PY312_MAGIC = (3531).to_bytes(2, "little") + b"\r\n"
 WHEEL_NATIVE = {".dll", ".pyd", ".exe"}
 PYWIN_VERSION = "312"
@@ -469,8 +470,13 @@ def _embed(source, expected, stage):
         need({windows.PYTHON, "python312.dll", "python3.dll", windows.STDLIB, windows.PTH, "LICENSE.txt"} <= files.keys()
              and len(files) <= 96 and all("/" not in path and windows._file_allowed(path) for path in files),
              "INVALID_EMBED_LAYOUT", "不是受支持的普通 CPython Windows x64 embeddable 布局。")
+        if windows.CATALOG in files:
+            need((source.name, expected) == CATALOG_EMBED and files[windows.CATALOG].file_size == windows.CATALOG_SEAL[0],
+                 "UNKNOWN_PYTHON_CATALOG", "附带 python.cat 的原档案名称、整体摘要或成员长度未登记。")
         for name, entry in sorted(files.items()):
-            _file_bytes(archive, entry, stage, f"runtime/{name}", native=Path(name).suffix.lower() in WHEEL_NATIVE)
+            computed = _file_bytes(archive, entry, stage, f"runtime/{name}", native=Path(name).suffix.lower() in WHEEL_NATIVE)
+            if name == windows.CATALOG:
+                need(computed.hexdigest() == windows.CATALOG_SEAL[1], "UNKNOWN_PYTHON_CATALOG", "python.cat 实际字节未登记。")
         _stdlib(stage.root / "runtime" / windows.STDLIB)
     return witness
 

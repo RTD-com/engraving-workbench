@@ -2,6 +2,8 @@
 
 这个工具为 [Windows 普通用户入口](s33-windows-user.md)制作候选运行环境。给定已经独立核对来源的 CPython 和 wheel，它验证并复制数据，不联网、不安装 pip、不执行或导入任何输入代码，不运行目标 Windows，也不制作发布安装包。保留之前的程序版本、项目和缓存。
 
+固定版本的[逐件下载来源及核验清单](s33-pinned-windows-sources.md)列出已实测的静态构建边界；当前不能发放该组合的运行环境。
+
 ## 准备可信输入
 
 1. 准备与候选程序一起交付的 [S33 源码包](s33-install-candidate.md)和独立取得的整包 SHA-256。程序包里的实际 `requirements.lock` 决定所需发行包和版本。
@@ -26,4 +28,4 @@ $tool = Join-Path (Get-Location).Path 'scripts\build_windows_runtime.py'
 - Wheel 按 [PyPA 二进制发行规范](https://packaging.python.org/en/latest/specifications/binary-distribution-format/)和 [兼容标签](https://packaging.python.org/en/latest/specifications/platform-compatibility-tags/)核对实际 `WHEEL`、`METADATA` 与覆盖全部普通文件的 `RECORD`。只接受适用 CPython 3.12 的 Win x64 CPython ABI、可兼容 abi3 或明确兼容的纯 Python；核对 PE 架构，检查归档长度、文件数、压缩比、重名、目录边界、大小写/设备名和每成员内容。只在明确受支持的范围展开 `purelib` 与 `platlib` 到程序的同一私有依赖目录，按实际安装相对路径重写 RECORD。不会生成脚本包装器、写脚本/头文件/系统目录或执行 post-install。其它布局、签名旁文件、入口注入或不明 .pth 拒绝。
 - 用已知固定 Windows 目标检查受支持的数字版本范围、`Requires-Python`、依赖闭包、平台条件和实际请求的 extras；不会安装仅在其它平台或未请求 extras 生效的依赖。无条件依赖缺项、有效范围不符、直接 URL 或确实影响选择但无法证明的条件会拒绝。不是通用 pip 或完整的所有 PEP 表达式求值器；不会自动切换版本或用网上文件填补缺口。
 - 仅按 PyWin32 **b312** 上游的 [固定路径声明](https://github.com/mhammond/pywin32/blob/b312/pywin32.pth)、[便携 DLL 查找](https://github.com/mhammond/pywin32/blob/b312/win32/Lib/pywin32_bootstrap.py)和[声明的数据/脚本布局](https://github.com/mhammond/pywin32/blob/b312/setup.py)做受限适配。两份独立 post-install/test 脚本和外置 CHM 如出现，先验证 RECORD，再不部署；只放行指定的数据子树进入私有 site-packages。真正启动时由既有隔离入口固定追加已核验的 Win32 子目录，并保持包内 DLL 目录句柄，不执行 `.pth` 或归档的 bootstrap，也不注册系统组件。其它 PyWin32 形态拒绝。
-- 有意不在云端获取、执行或声称适配实际 CPython/Qt/PyWin32 wheel。开发回归用不可运行的合成字节模拟完整锁、工作台候选、标签、运行环境读回、晚期冲突和失败。原生 Qt 平台插件、Windows IPC/PyWin32、目标机器 UCRT、升级/恢复/撤用和设备验证全部留本地。先让两版普通用户实测成功，再谈正式发布。
+- 开发回归用不可运行的合成字节模拟完整锁、工作台候选、标签、运行环境读回、晚期冲突和失败。对固定来源另在云端下载并静态核验，既不执行也不声称已适配整套真实 Windows 环境。原生 Qt 平台插件、Windows IPC/PyWin32、目标机器 UCRT、升级/恢复/撤用和设备验证全部留本地。先让两版普通用户实测成功，再谈正式发布。
