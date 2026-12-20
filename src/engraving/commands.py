@@ -62,7 +62,8 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "create_capsule_outline", "create_capsule_mounting_plate", "check_capsule_mounting_clearance", "move_capsule_mounting_holes",
     "resize_capsule_mounting_outline", "preview_capsule_plate_engrave_then_profile",
     "preview_capsule_plate_multiline_then_profile", "preview_capsule_plate_polyline_then_profile",
-    "preview_capsule_plate_semicircle_then_profile", "preview_capsule_plate_line_arc_then_profile", "move_entities", "undo", "redo",
+    "preview_capsule_plate_semicircle_then_profile", "preview_capsule_plate_line_arc_then_profile",
+    "preview_capsule_plate_by_role_layers", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours",
@@ -1328,6 +1329,24 @@ class Commands:
             "stages": [{"kind": "engraving_line_and_semicircle", "preview": first},
                        {"kind": "holes_and_outer_profile", "preview": second}],
         }
+
+    def preview_capsule_plate_by_role_layers(
+        self, *, document_id: str, expected_revision: int, role_layers: dict, work_origin_mm, stock_bounds_mm,
+        safety_z_mm: float, minimum_wall_mm: float, minimum_mark_clearance_mm: float,
+        minimum_between_marks_mm: float, engraving: dict, profile: dict,
+    ) -> dict:
+        from .capsule_layer_workflow import resolve_capsule_roles
+
+        doc = self._write_guard(document_id, expected_revision)
+        ids, evidence = resolve_capsule_roles(doc.drawing, role_layers)
+        preview = self.preview_capsule_plate_line_arc_then_profile(
+            document_id=document_id, expected_revision=expected_revision, **ids, work_origin_mm=work_origin_mm,
+            stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm, minimum_wall_mm=minimum_wall_mm,
+            minimum_mark_clearance_mm=minimum_mark_clearance_mm, minimum_between_marks_mm=minimum_between_marks_mm,
+            engraving=engraving, profile=profile,
+        )
+        self._write_guard(document_id, expected_revision)
+        return {**preview, "role_resolution": "explicit_layers_of_current_drawing", "roles": evidence}
 
     def verify_capsule_semicircle_handoff(
         self, *, workspace: Path, document_id: str, expected_revision: int, outline_entity_id: str,

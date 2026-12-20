@@ -14,6 +14,7 @@ from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
 from .jdp_dxf_compare import MAX_COMPARE_TOLERANCE_MM, MAX_DXF_COMPARE_LAYER, MIN_COMPARE_TOLERANCE_MM
+from .capsule_layer_workflow import MAX_ROLE_LAYER_NAME
 from .jdp_rounded_evidence import MAX_PATH_CHARS as REFERENCE_MAX_PATH_CHARS
 from .line_depth_profile import MAX_DEPTH_ANCHORS, MAX_DEPTH_SAMPLES, MAX_GEOMETRY_MM
 from .segments import EPSILON
@@ -145,6 +146,15 @@ class CapsuleCamStageInput(BaseModel):
     tool_diameter_mm: PositiveFiniteFloat
     depth_mm: PositiveFiniteFloat
     max_stepdown_mm: PositiveFiniteFloat
+
+
+class CapsuleRoleLayersInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    outline: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ROLE_LAYER_NAME)]
+    holes: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ROLE_LAYER_NAME)]
+    line: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ROLE_LAYER_NAME)]
+    arc: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ROLE_LAYER_NAME)]
 
 
 class CapsuleAuditFileInput(BaseModel):
@@ -776,6 +786,24 @@ def make_server(workspace: Path) -> MCPServer:
         return call("preview_capsule_plate_line_arc_then_profile", document_id=document_id,
                     expected_revision=expected_revision, outline_entity_id=outline_entity_id,
                     hole_entity_ids=hole_entity_ids, line_entity_id=line_entity_id, arc_entity_id=arc_entity_id,
+                    work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+                    minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    minimum_between_marks_mm=minimum_between_marks_mm,
+                    engraving=engraving.model_dump(), profile=profile.model_dump())
+
+    @server.strict_tool
+    def preview_capsule_plate_by_role_layers(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        role_layers: CapsuleRoleLayersInput,
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, minimum_between_marks_mm: PositiveFiniteFloat,
+        engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+    ) -> dict[str, Any]:
+        """按当前图纸四个指定图层只读识别外框、双孔和两条刻纹，使用同一离线预览。"""
+        return call("preview_capsule_plate_by_role_layers", document_id=document_id,
+                    expected_revision=expected_revision, role_layers=role_layers.model_dump(),
                     work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
                     minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
                     minimum_between_marks_mm=minimum_between_marks_mm,
