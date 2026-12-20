@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增只读整段理论槽宽验收命令与 MCP 工具 `check_mixed_trace_v_groove_width_span`（`101`），利用分段线性宽度极值由区间端点与内部深度锚点核对整段理想槽宽，输出最窄、最宽和最大绝对偏差见证点，区分明确超差、数值边界和零深无切入，不改设计、不出设备程序。
+
 - 新增只读设计槽宽逐点允差核对命令与 MCP 工具 `check_mixed_trace_v_groove_width_targets`（`100`），基于现有深度锚点与理想锥体参数核对指定位置的目标槽宽与容差，区分 `within`、`outside`、`numeric_boundary` 与零深 `no_penetration`（含 `36d492f` 下降斜坡边界用例），不改设计、不验收实切。
 
 - 新增只读按目标槽宽反算理想深度命令与 MCP 工具 `inspect_mixed_trace_v_groove_target_width`（`099`），沿直弧混合剖面由目标截面宽度和理想锥体参数反算候选深度锚点并正算复核（校验 8 ULP 数值边界与可分辨性），不保存文件、不修改图纸、不推断实际切削。
