@@ -116,7 +116,9 @@ async def exercise_circle_island_audit(test, request, workspace):
     dual = query | {"entity_ids": [other_id, border_id, island_id]}
     dual_plan = await ok("cam_preview", **dual)
     test.assertEqual(dual_plan["verification"], "analytic_2d_multiple_circle_island_clearance")
-    await rejects("AUDIT_UNSUPPORTED", "cam_audit", **dual, plan_hash=dual_plan["plan_hash"], **opts)
+    double_page = await ok("cam_audit", **dual, plan_hash=dual_plan["plan_hash"], **opts)
+    test.assertNotIn("island_clearance", double_page)
+    test.assertEqual(double_page["island_entity_ids"], sorted([island_id, other_id]))
     await rejects("AUDIT_UNSUPPORTED", "cam_export_audit_json", **dual, plan_hash=dual_plan["plan_hash"],
                   output_path="unsupported.cam-audit.json")
     test.assertEqual(await ok("get_document"), before)
