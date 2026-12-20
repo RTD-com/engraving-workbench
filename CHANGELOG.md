@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增只读开放真圆弧变深剖面命令与 MCP 工具 `inspect_arc_engraving_depth_profile`（`094`），按真实弧长插值深度并保留分段圆弧参数，区分跨零短弧与共端点长弧，拒绝零/整/多周、极短端点、整圆、带弧折线及过期版本。
+
 - 新增只读开放折线转角变深剖面命令与 MCP 工具 `inspect_polyline_engraving_depth_profile`（`093`），按累计长度插值深度并保留所有原始转角分段边界；复用 `_depth_at` 剩余权重插值修复，拒绝过近锚点、回折、自交、非相邻接触、闭合和弧段。
 
 - 新增只读单条直线变深剖面命令与 MCP 工具 `inspect_line_engraving_depth_profile`（`092`），按源直线起终点、工件原点与用户锚点分段线性插值深度，不修改图纸、工序或输出机床指令。
