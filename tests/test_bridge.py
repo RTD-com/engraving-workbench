@@ -419,6 +419,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_mixed_depth_review_through_desktop_stdio(self):
+        from functools import partial
+        from test_mixed_depth_review import exercise_mixed_depth_review
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_mixed_depth_review(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_jdp_rounded_cam_roundtrip_through_two_desktops(self):
         from functools import partial
         from test_jdp_rounded_cam_roundtrip import exercise_roundtrip
