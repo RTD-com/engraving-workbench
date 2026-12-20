@@ -603,6 +603,17 @@ def make_server(workspace: Path) -> MCPServer:
                     height_mm=height_mm, radius_mm=radius_mm, document_id=document_id,
                     expected_revision=expected_revision, layer=layer, preview=preview)
 
+    @server.strict_tool
+    def create_capsule_outline(
+        lower_left_mm: TracePixelPoint, width_mm: PositiveFiniteFloat, height_mm: PositiveFiniteFloat,
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        layer: StrictStr = "0", preview: StrictBool = False,
+    ) -> dict[str, Any]:
+        """创建轴向长圆，宽高为毫米，短边决定两端真半圆；preview 不写工程。"""
+        return call("create_capsule_outline", lower_left_mm=lower_left_mm, width_mm=width_mm,
+                    height_mm=height_mm, document_id=document_id, expected_revision=expected_revision,
+                    layer=layer, preview=preview)
+
     @server.tool(structured_output=True)
     def create_polyline(vertices_mm: list[list[float]], document_id: str,
                         expected_revision: int, closed: bool = False, layer: str = "0",
