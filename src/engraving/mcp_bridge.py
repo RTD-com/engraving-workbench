@@ -627,6 +627,19 @@ def make_server(workspace: Path) -> MCPServer:
                     document_id=document_id, expected_revision=expected_revision,
                     outline_layer=outline_layer, hole_layer=hole_layer, preview=preview)
 
+    @server.strict_tool
+    def check_capsule_mounting_clearance(
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        minimum_wall_mm: PositiveFiniteFloat,
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只读复核当前长圆内的两个圆孔，分别检查外壁及孔间净距。"""
+        return call("check_capsule_mounting_clearance", outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, minimum_wall_mm=minimum_wall_mm,
+                    document_id=document_id, expected_revision=expected_revision)
+
     @server.tool(structured_output=True)
     def create_polyline(vertices_mm: list[list[float]], document_id: str,
                         expected_revision: int, closed: bool = False, layer: str = "0",
