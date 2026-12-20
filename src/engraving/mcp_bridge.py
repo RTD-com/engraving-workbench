@@ -7,12 +7,15 @@ from typing import Annotated, Any, Literal
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 from PySide6.QtCore import QCoreApplication
 
 from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT
 from .local_ipc import request_tool
+from .part_measurements import (
+    MAX_ENTITY_ID_LENGTH, MAX_LENGTH_MM, MAX_MEASUREMENT_CHECKS, MAX_TOLERANCE_MM, MIN_LENGTH_MM, MeasurementKind,
+)
 from .precision import AlignMode, SnapKind
 from .relief import MAX_BATCH_LEVELS
 
@@ -71,6 +74,17 @@ class CamPreviewInput(BaseModel):
     safety_z_mm: Annotated[StrictFloat, Field(gt=0)]
     stock_bounds_mm: Annotated[Position, Field(min_length=4, max_length=4)]
     work_origin_mm: TracePixelPoint = Field(default_factory=lambda: [0.0, 0.0])
+
+
+class PartMeasurementInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    check_id: Annotated[StrictStr, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")]
+    kind: MeasurementKind
+    entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                          Field(min_length=1, max_length=2)]
+    tolerance_mm: Annotated[StrictFloat, Field(ge=MIN_LENGTH_MM, le=MAX_TOLERANCE_MM)]
+    observed_mm: Annotated[StrictFloat, Field(ge=MIN_LENGTH_MM, le=MAX_LENGTH_MM)] | None = None
 
 
 class WorkbenchMCPServer(MCPServer):
@@ -427,6 +441,15 @@ def make_server(workspace: Path) -> MCPServer:
         """以完整 ID 顺序重排已保存的离线工序，不改变刀路几何。"""
         return call("cam_reorder", operation_ids=operation_ids, document_id=document_id,
                     expected_revision=expected_revision)
+
+    @server.strict_tool
+    def check_part_measurements(
+        document_id: StrictStr, expected_revision: NonNegativeInt, units: Literal["mm"],
+        checks: Annotated[list[PartMeasurementInput], Field(max_length=MAX_MEASUREMENT_CHECKS)],
+    ) -> dict[str, Any]:
+        """只读将图纸矩形宽高、圆径或圆心距与手填实测毫米值比较；留空标未量测，不证明实物合格。"""
+        return call("check_part_measurements", document_id=document_id, expected_revision=expected_revision,
+                    units=units, checks=[row.model_dump() for row in checks])
 
     @server.strict_tool
     def cam_delete(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
