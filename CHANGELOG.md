@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增只读四段线稿离线报告逐层对照命令与 MCP 工具 `verify_extended_trace_offline_audit`（`105`），按可信报告 SHA-256 与指定工件原点逐层核对当前四段开放线稿与 v1 `on_line` 离线审核 JSON，识别末层尾段偏移、同外框换弧、错原点与读取期间篡改，并提取 `_checked_extended_mixed_trace` 复用校验逻辑。
+
 - 新增只读四段真弧混合线稿深度复核命令与 MCP 工具 `inspect_extended_mixed_trace_depth_profile`（`104`），在开放“直线—真圆弧—直线”基础上支持附加一段直线并保留三个原始接头与真弧参数，正反方向均按累计真弧长度计算，同时扩展 `_inspect_checked_chain` 供后续链式检查复用。
 
 - 新增多线稿槽宽验收方案另存与重开复核命令及 MCP 工具 `save_mixed_trace_v_groove_width_plan`、`inspect_saved_mixed_trace_v_groove_width_plan`（`103`），按稳定对象 ID 与有序几何 SHA-256 绑定多条直弧线稿验收标准；不覆盖既有文件、不改工程，几何/凸度改动、错摘要、坏 JSON、非法路径或读取期间变动整批拒绝。
@@ -142,6 +144,8 @@
 - 顶部工具栏采用磨砂样式；原左侧工具移入两个悬停下拉，保留主菜单与右侧属性面板。
 
 ### 修复
+
+- 修复四段线稿离线报告核对在远原点平移舍入时未重查工件坐标拓扑的问题（`105`，合并自 `34bb662`）：此前 `verify_extended_trace_offline_audit` 仅按图纸坐标调用 `_checked_extended_mixed_trace`，现同时传入 `expected_work_origin_mm`，在工件坐标下末段折回或重叠时拒绝放行。
 
 - 修复四段线稿在远原点平移舍入时未重查工件坐标拓扑的问题（`104`，合并自 `34bb662`）：当原图末段略微转折合法、但按非零 `work_origin_mm` 平移舍入后末段折回或重叠时，此前可能放行；现同时对图纸坐标与工件坐标复查点距、非相邻段与支持圆间隙，不合规时以 `工件坐标：…` 拒绝。
 
