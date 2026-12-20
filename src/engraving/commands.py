@@ -42,6 +42,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
     "verify_extended_trace_offline_audit", "compare_jdp_dxf_extended_open_chain",
     "verify_extended_trace_offline_depth_schedule",
+    "verify_extended_trace_source_handoff",
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
@@ -381,6 +382,29 @@ class Commands:
             expected_work_origin_mm=expected_work_origin_mm,
         )
         return verify_depth_schedule(verified, expected)
+
+    def verify_extended_trace_source_handoff(
+        self, *, workspace: Path, document_id: str, expected_revision: int, entity_id: str,
+        jdp_path: str, dxf_path: str, jdp_layer: str, dxf_layer: str, dxf_source_unit: str,
+        expected_jdp_sha256: str, expected_dxf_sha256: str, audit_path: str, expected_audit_sha256: str,
+        expected_work_origin_mm, expected_final_depth_mm: float, expected_max_stepdown_mm: float,
+    ) -> dict:
+        from .extended_trace_handoff import verify_extended_trace_handoff
+
+        if type(entity_id) is not str or not 1 <= len(entity_id) <= part_measurements.MAX_ENTITY_ID_LENGTH:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一个稳定的四段线稿对象 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        entity, = self._entities(doc, [entity_id])
+        result = verify_extended_trace_handoff(
+            workspace, geometry=entity.geometry, entity_id=entity_id,
+            jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+            dxf_source_unit=dxf_source_unit, expected_jdp_sha256=expected_jdp_sha256,
+            expected_dxf_sha256=expected_dxf_sha256, audit_path=audit_path, expected_audit_sha256=expected_audit_sha256,
+            expected_work_origin_mm=expected_work_origin_mm, expected_final_depth_mm=expected_final_depth_mm,
+            expected_max_stepdown_mm=expected_max_stepdown_mm,
+        )
+        self._write_guard(document_id, expected_revision)
+        return {"document_id": doc.id, "revision": doc.revision, **result}
 
     def import_jdp(self, path: Path | str, *, document_id: str, expected_revision: int,
                    source_unit: str | None = None) -> dict:

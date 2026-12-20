@@ -1,5 +1,6 @@
 """Read-only source comparison of one four-segment, one-arc open 2D chain."""
 
+from dataclasses import dataclass
 from hashlib import sha256
 from math import degrees, dist, isfinite, radians, ulp
 from pathlib import Path
@@ -12,7 +13,7 @@ from .geometry import ArcSpan
 from .jdp import _read_selected_composite
 from .jdp_dxf_compare import _ARC_GUARD_DEG, _arc_deviations, _read_r12_shape, _validate_args
 from .jdp_dxf_open_chain import _Edge
-from .jdp_rounded_evidence import MAX_SOURCE_BYTES, _snapshot, _workspace_path
+from .jdp_rounded_evidence import MAX_SOURCE_BYTES, _Snapshot, _snapshot, _workspace_path
 
 
 XY_TOLERANCE_MM = 1e-5
@@ -140,10 +141,26 @@ def _segment(a: _Edge, b: _Edge, i: int, reverse: bool) -> dict:
             "dxf_endpoints_mm":[list(b.start),list(b.end)]}
 
 
-def compare_jdp_dxf_extended_open_chain(
+@dataclass(frozen=True, slots=True)
+class _ExtendedSourceEvidence:
+    jdp: tuple[_Edge, ...]
+    dxf: tuple[_Edge, ...]
+    snapshots: tuple[_Snapshot, _Snapshot]
+    report: dict
+
+    def check_current(self, workspace: Path) -> None:
+        for image in self.snapshots:
+            try:
+                _plain_source(workspace, image.original)
+                image.check_current(workspace)
+            except WorkbenchError as error:
+                raise WorkbenchError("REFERENCE_FILE_CHANGED", "对照期间来源文件或路径发生改变。") from error
+
+
+def _compare_extended_sources(
     workspace: Path, *, jdp_path: str, dxf_path: str, jdp_layer: str, dxf_layer: str, dxf_source_unit: str,
     expected_jdp_sha256: str, expected_dxf_sha256: str,
-) -> dict:
+) -> _ExtendedSourceEvidence:
     _validate_args(jdp_layer,dxf_layer,XY_TOLERANCE_MM,dxf_source_unit)
     if dxf_source_unit != "mm":
         raise WorkbenchError("UNIT_REQUIRED", "必须明确核实 R12 DXF 来源单位为毫米。")
@@ -168,13 +185,7 @@ def compare_jdp_dxf_extended_open_chain(
     if bad_joint is not None:
         suspects.append(bad_joint)
     first = min(suspects,default=None)
-    for image in (j_file,d_file):
-        try:
-            _plain_source(workspace,image.original)
-            image.check_current(workspace)
-        except WorkbenchError as error:
-            raise WorkbenchError("REFERENCE_FILE_CHANGED", "对照期间来源文件或路径发生改变。") from error
-    return {
+    report = {
         "scope":"selected_four_segment_open_chain_sources_only","units":"mm","jdp_version":"0x5021",
         "jdp_layer":jdp_layer,"dxf_layer":dxf_layer,"dxf_source_unit_evidence":units,
         "direction_reference":"jdp_raw_segment_order","dxf_reversed":reverse,
@@ -189,3 +200,17 @@ def compare_jdp_dxf_extended_open_chain(
             None if first is None else rows[first-1]["dxf_source_segment"],
         "segments":rows,
     }
+    return _ExtendedSourceEvidence(jdp, dxf, (j_file, d_file), report)
+
+
+def compare_jdp_dxf_extended_open_chain(
+    workspace: Path, *, jdp_path: str, dxf_path: str, jdp_layer: str, dxf_layer: str, dxf_source_unit: str,
+    expected_jdp_sha256: str, expected_dxf_sha256: str,
+) -> dict:
+    evidence = _compare_extended_sources(
+        workspace, jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+        dxf_source_unit=dxf_source_unit, expected_jdp_sha256=expected_jdp_sha256,
+        expected_dxf_sha256=expected_dxf_sha256,
+    )
+    evidence.check_current(workspace.resolve())
+    return evidence.report
