@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增多线稿槽宽验收方案另存与重开复核命令及 MCP 工具 `save_mixed_trace_v_groove_width_plan`、`inspect_saved_mixed_trace_v_groove_width_plan`（`103`），按稳定对象 ID 与有序几何 SHA-256 绑定多条直弧线稿验收标准；不覆盖既有文件、不改工程，几何/凸度改动、错摘要、坏 JSON、非法路径或读取期间变动整批拒绝。
+
 - 新增只读多线稿理论槽宽批量核对命令与 MCP 工具 `check_mixed_trace_v_groove_width_batch`（`102`），在同一工程内按顺序验收最多 8 条独立直弧线稿并保留逐条结果；任一输入无效或重复对象整批拒绝而不产出部分结果。
 
 - 新增只读整段理论槽宽验收命令与 MCP 工具 `check_mixed_trace_v_groove_width_span`（`101`），利用分段线性宽度极值由区间端点与内部深度锚点核对整段理想槽宽，输出最窄、最宽和最大绝对偏差见证点，区分明确超差、数值边界和零深无切入，不改设计、不出设备程序。
