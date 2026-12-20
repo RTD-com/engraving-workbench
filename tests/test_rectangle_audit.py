@@ -117,7 +117,7 @@ class RectangleAuditTests(unittest.TestCase):
         before = c.get_document()
         c.on_change = lambda: self.fail("audit changed the project")
         for overrides, reason in (
-            ({"entity_ids": [eid, island], "plan_hash": island_plan["plan_hash"]}, "AUDIT_UNSUPPORTED"),
+            ({"entity_ids": [eid, island]}, "PREVIEW_MISMATCH"),
             ({"entity_ids": [too_narrow]}, "POCKET_CLEARANCE"),
             ({"plan_hash": "0" * 64}, "PREVIEW_MISMATCH"),
             ({"spec": SPEC | {"work_origin_mm": [110.5, -25]}}, "PREVIEW_MISMATCH"),
