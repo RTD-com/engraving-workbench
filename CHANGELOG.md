@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增只读开放描线三段对照命令与 MCP 工具 `compare_jdp_dxf_open_line_arc_chain`（`088`），按 JDP 顺序对照“直线—真圆弧—直线”，支持整链反向、保留原始端点与接头差并报告首次超差段，同时覆盖拟合多段线（`smooth_type`）拒绝边界。
+
 - 新增只读圆角样件刀路绑定核对命令与 MCP 工具 `verify_rounded_reference_toolpath`（`087`），按双源（JDP、R12 DXF）原始几何与 Ø4 顺时针外补偿固定设置逐层复算既有离线审核 JSON（三层 24 切段、30 动作），不重跑 CAM 也不写输入文件，同时保留主线跨层圆弧自洽性校验。
 
 - 新增只读圆角样件证据预检命令与 MCP 工具 `inspect_rounded_reference_evidence`（`086`），绑定同一次读取的字节核对 100×60 mm R5 样件清单与双源（JDP、R12 文本 DXF）的 SHA-256 及原始几何，来源身份和机器验收字段固定保持未验证/未评估。
@@ -110,6 +112,8 @@
 - 顶部工具栏采用磨砂样式；原左侧工具移入两个悬停下拉，保留主菜单与右侧属性面板。
 
 ### 修复
+
+- 修正第 088 项 Windows 桌面 stdio 联测中错误导入测试辅助函数的问题（`088.1`），改为从 `test_jdp_dxf_open_chain` 导入 `exercise_open_chain`。
 
 - 在 Windows（CPython 3.12）下，`inspect_rounded_reference_evidence` 跨路径 `stat` 与文件句柄 `fstat` 对比 `st_ctime_ns` 时，因两种接口时间语义不同（创建时间与 NTFS 更改时间）而误报 `REFERENCE_FILE_CHANGED`（`086.1`）。现跨接口比对改为 `st_birthtime_ns`，并在各自接口前后继续校验完整元数据；句柄或路径真实变化仍拒绝。
 

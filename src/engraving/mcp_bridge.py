@@ -221,6 +221,19 @@ def make_server(workspace: Path) -> MCPServer:
                     dxf_layer=dxf_layer, tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit)
 
     @server.strict_tool
+    def compare_jdp_dxf_open_line_arc_chain(
+        jdp_path: StrictStr, dxf_path: StrictStr,
+        jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        dxf_layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_DXF_COMPARE_LAYER)],
+        tolerance_mm: Annotated[StrictFloat, Field(ge=MIN_COMPARE_TOLERANCE_MM, le=MAX_COMPARE_TOLERANCE_MM,
+                                                   allow_inf_nan=False)],
+        dxf_source_unit: Literal["mm"] | None = None,
+    ) -> dict[str, Any]:
+        """只读对照单条开放直线—真圆弧—直线，报告整链方向和首次超差段。"""
+        return call("compare_jdp_dxf_open_line_arc_chain", jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer,
+                    dxf_layer=dxf_layer, tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit)
+
+    @server.strict_tool
     def inspect_rounded_reference_evidence(
         path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
     ) -> dict[str, Any]:
