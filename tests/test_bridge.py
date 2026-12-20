@@ -307,6 +307,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_jdp_dxf_rounded_rectangle_comparison_through_desktop_stdio(self):
+        from functools import partial
+        from test_jdp_dxf_rectangle import exercise_rounded_rectangle_comparison
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_rounded_rectangle_comparison(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_layered_plate_through_desktop_stdio(self):
         from functools import partial
         from test_ai_2d_roundtrip import exercise_plate

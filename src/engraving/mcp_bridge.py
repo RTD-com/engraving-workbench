@@ -207,6 +207,19 @@ def make_server(workspace: Path) -> MCPServer:
                     dxf_layer=dxf_layer, tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit)
 
     @server.strict_tool
+    def compare_jdp_dxf_rounded_rectangle(
+        jdp_path: StrictStr, dxf_path: StrictStr,
+        jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        dxf_layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_DXF_COMPARE_LAYER)],
+        tolerance_mm: Annotated[StrictFloat, Field(ge=MIN_COMPARE_TOLERANCE_MM, le=MAX_COMPARE_TOLERANCE_MM,
+                                                   allow_inf_nan=False)],
+        dxf_source_unit: Literal["mm"] | None = None,
+    ) -> dict[str, Any]:
+        """只读对照单个轴对齐圆角矩形闭环，逐段报告保守毫米偏差上界。"""
+        return call("compare_jdp_dxf_rounded_rectangle", jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer,
+                    dxf_layer=dxf_layer, tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit)
+
+    @server.strict_tool
     def import_jdp(path: str, document_id: str, expected_revision: StrictInt,
                    source_unit: Literal["mm"] | None = None) -> dict[str, Any]:
         """只读导入支持的 JDPaint 5.21 二维 0x5021 工程。"""
