@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增只读圆角样件证据预检命令与 MCP 工具 `inspect_rounded_reference_evidence`（`086`），绑定同一次读取的字节核对 100×60 mm R5 样件清单与双源（JDP、R12 文本 DXF）的 SHA-256 及原始几何，来源身份和机器验收字段固定保持未验证/未评估。
+
 - 增加合成圆角木件（100×60 mm、R5）双源（JDP 与 R12 DXF）离线刀路往返验收（`085`），在双工作区复核 Ø4 顺时针外补偿、三层 30 动作审核回读与保存重开一致性。
 
 - 新增只读圆角矩形闭环对照命令与 MCP 工具 `compare_jdp_dxf_rounded_rectangle`（`src/engraving/jdp_dxf_rectangle.py`），逐边逐角比较 JDP 原始复合记录与 R12 DXF 闭合多段线，不吸附接头也不改工程。
@@ -106,6 +108,8 @@
 - 顶部工具栏采用磨砂样式；原左侧工具移入两个悬停下拉，保留主菜单与右侧属性面板。
 
 ### 修复
+
+- 在 Windows（CPython 3.12）下，`inspect_rounded_reference_evidence` 跨路径 `stat` 与文件句柄 `fstat` 对比 `st_ctime_ns` 时，因两种接口时间语义不同（创建时间与 NTFS 更改时间）而误报 `REFERENCE_FILE_CHANGED`（`086.1`）。现跨接口比对改为 `st_birthtime_ns`，并在各自接口前后继续校验完整元数据；句柄或路径真实变化仍拒绝。
 
 - 导入 JDP `0x5021` 圆角矩形闭环做离线外补偿时，单精度弧角舍入导致本应相切的正交接头无法闭合而触发 `OFFSET_COLLAPSE`（`085`）。现新增 `_exact_cardinal_outline`，仅在八段闭环角度编码相邻直角、四弧同半径同向且源直线精确吻合端点与切向时按精确直角表示导入几何，不放宽 CAM 容差，084 对照仍读取原始数据。
 
