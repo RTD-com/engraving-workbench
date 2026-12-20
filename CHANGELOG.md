@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增离线深度配方另存与重开核对命令及 MCP 工具 `save_mixed_trace_depth_recipe`、`inspect_saved_mixed_trace_depth_recipe`（`097`），按稳定对象 ID 与有序 XY/凸度 SHA-256 绑定直弧线稿、工件原点和深度锚点；不覆盖既有文件、不改工程，拒绝同外框换弧、移位、旧会话、错摘要与读取期间篡改。
+
 - 新增只读直弧深度离线审图命令与 MCP 工具 `render_mixed_trace_engraving_depth_review`（`096`），在同一份内存静态 SVG 中呈现平面真弧（保留长短弧与 ±90°/+270° 极值）和累计深度剖面，拒绝极浅/不可分辨弧、自交、过期版本及输出路径注入。
 
 - 新增只读直弧混合变深剖面命令与 MCP 工具 `inspect_mixed_trace_engraving_depth_profile`（`095`），沿单条开放“直线—真圆弧—直线”累计长度插值深度并保留两个原始接头与正负真弧参数，拒绝额外交点、相切、近接头锚点、闭合及过期版本。
