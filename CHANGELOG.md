@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增只读双真弧开放线稿双源（JDP 与毫米 R12 DXF）对照命令与 MCP 工具 `compare_jdp_dxf_two_arc_open_chain`（`110`），逐段核对两个真弧与中间直段及原始接缝，仅在整链方向唯一通过时报告匹配，复用 `jdp_dxf_extended_chain` 的 `_read_directed_composite`、`_recognize_raw_chain` 与 `_check_sources_current`。
+
 - 新增只读双真弧开放线稿（真弧—直线—真弧）深度复核命令与 MCP 工具 `inspect_two_arc_trace_depth_profile`（`109`），保留两处真弧参数与接头，保守证明支持圆盘分离及桥段外离；提取 `_validate_arc_segment` 并扩展 `_inspect_checked_chain` 的 `source_arcs` 参数。
 
 - 新增只读四段线稿原图到离线审核贯通核对命令与 MCP 工具 `verify_extended_trace_source_handoff`（`108`），联合校验双源（JDP、毫米 R12 DXF）、当前工程对象与已存 v1 离线审核 JSON 的平面几何、预期层深及读取期间快照一致性，防止各自合格却混用工程（保留 `34bb662` 工件坐标折回校验）。
