@@ -184,6 +184,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_notched_pocket_roundtrip_through_desktop_stdio(self):
+        from functools import partial
+        from test_notched_pocket_roundtrip import exercise_notched_roundtrip
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_notched_roundtrip(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_stdio_trace_uses_desktop_job_and_selected_layers(self):
         async def exercise():
             async with self.trace_bridge() as (client, workspace, initial):
