@@ -53,7 +53,7 @@ MCP 提供 `cam_inspect`、`cam_preview`、`cam_audit`、`cam_export_audit_json`
 
 ### 逐段核查刀路（MCP，只读）
 
-先用 `cam_preview` 获取 `plan_hash`。调用 `cam_audit` 时，传入**相同的** `entity_ids`、`spec`、`document_id` 和 `expected_revision`，加上该哈希，以及从 **0** 起的 `level_index`（深度层）和 `path_index`（该层按预览排列的路径，不是输入对象顺序）。支持固定深度的 `closed_profile`、`on_line`、`notched_pocket` 和 `corner_pocket`；无岛矩形与等刀径钻孔见下文的分项核查。翻页时保持这些字段不变，用 `next_offset` 传入下一页的 `offset`，为 `null` 即此路径读完。默认每页 32 行、最多 64 行；层、路径或偏移越界返回 `AUDIT_RANGE`，版本或预览不匹配时重新获取预览并从第 0 行开始。
+先用 `cam_preview` 获取 `plan_hash`。调用 `cam_audit` 时，传入**相同的** `entity_ids`、`spec`、`document_id` 和 `expected_revision`，加上该哈希，以及从 **0** 起的 `level_index`（深度层）和 `path_index`（该层按预览排列的路径，不是输入对象顺序）。支持固定深度的 `closed_profile`、`on_line`、`notched_pocket` 和 `corner_pocket`；无岛矩形、无岛圆形和等刀径钻孔见下文的分项核查。翻页时保持这些字段不变，用 `next_offset` 传入下一页的 `offset`，为 `null` 即此路径读完。默认每页 32 行、最多 64 行；层、路径或偏移越界返回 `AUDIT_RANGE`，版本或预览不匹配时重新获取预览并从第 0 行开始。
 
 每行 `start_mm`、`end_mm` 是工件坐标 XYZ；真圆弧附带 `center_mm`、`radius_mm`、`sweep_deg`，从 +Z 看，正角逆时针、负角顺时针。保留现有顺序、起点和分层，不把弧拆成折线，也不添加原预览没有的起始动作。`cut_length_mm` 为该条路径全部切削段的解析长度，不含 `travel`（空移）、`approach`（下刀）、`retract`（提刀）。出现不连续时返回 `AUDIT_DISCONTINUITY`，不会自动补线。
 
@@ -84,6 +84,12 @@ MCP 和 CLI 的预览使用 `"mode": "pocket_raster"`，并提供 `"stepover_mm"
 例如，圆心为 (30, 20) mm，工件原点为 (10, 5) mm，圆直径 20 mm，刀径 4 mm，最大步距 3 mm。每层有 6 条交替换向的水平弦线，端点到工件圆心 (20, 15) mm 的距离均小于 8 mm。紫色虚线表示预览安全平面上的空移。
 
 多选、选中非圆对象、刀具补偿后余量不足、外框超出毛坯或扫描超过 250 行时会拒绝预览。工件坐标或图纸坐标的舍入导致圆心失真、扫描行重合、超步距或刀具余量不足时返回 `DEGENERATE_GEOMETRY`。预览仅核对二维几何，不能证明材料已完全清除。
+
+### 无岛圆形逐段核查（070）
+
+只选一个圆，先用 `cam_preview` 取得 `analytic_2d_round_pocket_clearance` 的预览哈希，再用相同选择、工件原点、刀具参数和工程版本调用 `cam_audit`。按 `level_index`、`path_index` 和 `next_offset` 分页。每道给出 `scan_row`、一条横向切段、上下刀及必要的虚拟安全面空移；弦长会随距离圆心的高度变化，不按矩形的等长行处理。等圆心或偏心圆岛、错误哈希或不连续动作均拒绝。不会写入图纸或工序，也暂不能另存审核 JSON。
+
+自制例：图纸圆心 (30,20)、Ø20、工件原点 (10,5)、毛坯框 [−10,−10,50,40]，Ø4、步距上限 3、安全 Z=6、深度 2.5、单层上限 1 mm。三层各 6 道，工件坐标各切段中点 X=20；Y 升序，靠圆心的切段更长，刀心端点距工件圆心 (20,15) 略小于 8 mm。跨行、跨层只在虚拟安全面上空移；这是离线核查，不是清料或实切验证。
 
 ## 等直径圆心钻孔（仅离线）
 

@@ -167,6 +167,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_round_pocket_audit_through_desktop_stdio(self):
+        from functools import partial
+        from test_round_pocket_audit import exercise_round_pocket_audit
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, initial):
+                await exercise_round_pocket_audit(self, partial(self.bridge_ok, client), workspace, initial)
+
+        asyncio.run(exercise())
+
     def test_layered_plate_through_desktop_stdio(self):
         from functools import partial
         from test_ai_2d_roundtrip import exercise_plate

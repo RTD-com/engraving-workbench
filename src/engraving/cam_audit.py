@@ -11,10 +11,16 @@ MAX_REPORT_ROWS = 10_000
 CUTOUT_AUDIT_MODES = ("notched_pocket", "corner_pocket")
 DRILL_MODE = "drill_points"
 PLAIN_RECTANGLE_MODE = "pocket_raster"
+PLAIN_ROUND_MODE = "round_pocket"
 DRILL_SWEEP_BASIS = "ideal_circular_xy_drill_footprint"
 SCAN_AUDIT_MODES = (*CUTOUT_AUDIT_MODES, PLAIN_RECTANGLE_MODE)
 AUDIT_MODES = ("on_line", "closed_profile", *SCAN_AUDIT_MODES, DRILL_MODE)
+PAGE_AUDIT_MODES = (*AUDIT_MODES, PLAIN_ROUND_MODE)
 PREVALIDATED_REPORT_MODES = (*SCAN_AUDIT_MODES, DRILL_MODE)
+_SINGLE_OUTLINE_SCANS = {
+    PLAIN_RECTANGLE_MODE: ("矩形", "analytic_2d_rectangular_clearance"),
+    PLAIN_ROUND_MODE: ("圆形", "analytic_2d_round_pocket_clearance"),
+}
 
 
 def validate_plan_hash(plan_hash: str) -> None:
@@ -56,20 +62,21 @@ def _stock_sweep(bounds: dict, parameters: dict) -> dict:
     }
 
 
-def _check_audit_mode(preview: dict) -> None:
+def _check_audit_mode(preview: dict, supported_modes: tuple[str, ...]) -> None:
     mode = preview["parameters"]["mode"]
-    if mode not in AUDIT_MODES:
+    if mode not in supported_modes:
         raise WorkbenchError("AUDIT_UNSUPPORTED", "当前离线核查不支持此刀路模式。")
-    if mode == PLAIN_RECTANGLE_MODE:
+    if mode in _SINGLE_OUTLINE_SCANS:
+        label, verification = _SINGLE_OUTLINE_SCANS[mode]
         ids = preview.get("entity_ids")
-        if (preview.get("verification") != "analytic_2d_rectangular_clearance"
-                or type(ids) is not list or len(ids) != 1 or not ids[0] or type(ids[0]) is not str):
-            raise WorkbenchError("AUDIT_UNSUPPORTED", "矩形口袋核查仅支持明确选中的单个无岛矩形。")
+        if (preview.get("verification") != verification
+                or type(ids) is not list or len(ids) != 1 or type(ids[0]) is not str or not ids[0]):
+            raise WorkbenchError("AUDIT_UNSUPPORTED", f"{label}口袋核查仅支持明确选中的单个无岛{label}。")
 
 
 def audit_page(preview: dict, level_index: int, path_index: int, offset: int, limit: int) -> dict:
     """Select one depth and one path in the original execution order."""
-    _check_audit_mode(preview)
+    _check_audit_mode(preview, PAGE_AUDIT_MODES)
     return _audit_path(preview, level_index, path_index, offset, limit)
 
 
@@ -112,7 +119,8 @@ def _drill_sweep(preview: dict, level_index: int, path_index: int) -> dict:
     return drill_footprint_sweep(xy, params)
 
 
-def _check_rectangle_scan(preview: dict, level_index: int, path_index: int, segments) -> None:
+def _check_single_outline_scan(preview: dict, level_index: int, path_index: int, segments) -> None:
+    label, _ = _SINGLE_OUTLINE_SCANS[preview["parameters"]["mode"]]
     levels = preview["levels"]
     level = levels[level_index]
     path = level["paths"][path_index]
@@ -120,11 +128,11 @@ def _check_rectangle_scan(preview: dict, level_index: int, path_index: int, segm
             or path["role"] != "pocket_scan" or path["side"] != "inside" or path["closed"] is not False
             or "island_entity_id" in path or "island_entity_ids" in path
             or len(segments) != 1 or segments[0].arc is not None):
-        raise WorkbenchError("AUDIT_GEOMETRY", "无岛矩形扫描行必须是同一外框的单一直线。")
+        raise WorkbenchError("AUDIT_GEOMETRY", f"无岛{label}扫描行必须是同一外框的单一直线。")
     start, end = segments[0].start, segments[0].end
     if (start[1] != end[1] or start[0] == end[0]
             or (start[0] < end[0]) != (path_index % 2 == 0)):
-        raise WorkbenchError("AUDIT_GEOMETRY", "矩形扫描段不是同一行的横向交替切段。")
+        raise WorkbenchError("AUDIT_GEOMETRY", f"{label}扫描段不是同一行的横向交替切段。")
 
     safe, z = preview["parameters"]["safety_z_mm"], level["z_mm"]
     expected = []
@@ -144,7 +152,7 @@ def _check_rectangle_scan(preview: dict, level_index: int, path_index: int, segm
         {"kind": "retract", "from_mm": [*end, z], "to_mm": [*end, safe]},
     ))
     if path["motions"] != expected:
-        raise WorkbenchError("AUDIT_DISCONTINUITY", "矩形扫描行的空移、切削或退刀与预览不连续。")
+        raise WorkbenchError("AUDIT_DISCONTINUITY", f"{label}扫描行的空移、切削或退刀与预览不连续。")
 
 
 def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
@@ -171,8 +179,8 @@ def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
         total = len(segments) + len(motions) - 1  # replace the one cut marker with its geometry
         sweep = _stock_sweep(path["bounds_mm"], params)
         extra = {}
-        if params["mode"] == PLAIN_RECTANGLE_MODE:
-            _check_rectangle_scan(preview, level_index, path_index, segments)
+        if params["mode"] in _SINGLE_OUTLINE_SCANS:
+            _check_single_outline_scan(preview, level_index, path_index, segments)
             extra["scan_row"] = path["scan_row"]
     if budget is not None and total > budget:
         raise WorkbenchError("AUDIT_REPORT_LIMIT", f"审核报告最多支持 {MAX_REPORT_ROWS} 行，未保存部分结果。")
@@ -228,7 +236,7 @@ def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
 
 def audit_report(preview: dict) -> dict:
     """Collect a complete, bounded offline report from one verified plan."""
-    _check_audit_mode(preview)
+    _check_audit_mode(preview, AUDIT_MODES)
     params = preview["parameters"]
     levels = []
     row_count = 0
