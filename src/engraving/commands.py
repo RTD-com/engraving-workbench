@@ -710,14 +710,12 @@ class Commands:
                   plan_hash: str, level_index: int, path_index: int, *, offset: int = 0, limit: int = 32) -> dict:
         self._write_guard(document_id, expected_revision)
         cam_audit.validate_options(plan_hash, level_index, path_index, offset, limit)
-        result = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash,
-                                           supported_modes=cam_audit.PAGE_AUDIT_MODES)
+        result = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash)
         return cam_audit.audit_page(result, level_index, path_index, offset, limit)
 
-    def _bound_audit_preview(self, entity_ids, spec, document_id, expected_revision, plan_hash, *,
-                             supported_modes: tuple[str, ...]) -> dict:
+    def _bound_audit_preview(self, entity_ids, spec, document_id, expected_revision, plan_hash) -> dict:
         params = cam.parameters(spec)
-        if params["mode"] not in supported_modes:
+        if params["mode"] not in cam_audit.AUDIT_MODES:
             raise WorkbenchError("AUDIT_UNSUPPORTED", "当前核查入口不支持此刀路模式。")
         result = self.cam_preview(entity_ids, params, document_id, expected_revision)
         if result["plan_hash"] != plan_hash:
@@ -730,8 +728,7 @@ class Commands:
         cam_audit.validate_plan_hash(plan_hash)
         path = Path(output_path)
         storage.validate_cam_audit_filename(path)
-        preview = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash,
-                                            supported_modes=cam_audit.AUDIT_MODES)
+        preview = self._bound_audit_preview(entity_ids, spec, document_id, expected_revision, plan_hash)
         report = cam_audit.audit_report(preview)
         if report["mode"] in cam_audit.PREVALIDATED_REPORT_MODES:
             from .cam_audit_verify import validate_report
