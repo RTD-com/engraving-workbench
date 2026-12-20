@@ -43,6 +43,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
     "verify_extended_trace_offline_audit", "compare_jdp_dxf_extended_open_chain",
     "verify_extended_trace_offline_depth_schedule",
     "verify_extended_trace_source_handoff",
+    "compare_jdp_dxf_two_arc_open_chain",
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
@@ -322,6 +323,18 @@ class Commands:
         from .jdp_dxf_extended_chain import compare_jdp_dxf_extended_open_chain
 
         return compare_jdp_dxf_extended_open_chain(
+            workspace, jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+            dxf_source_unit=dxf_source_unit, expected_jdp_sha256=expected_jdp_sha256,
+            expected_dxf_sha256=expected_dxf_sha256,
+        )
+
+    def compare_jdp_dxf_two_arc_open_chain(
+        self, *, workspace: Path, jdp_path: str, dxf_path: str, jdp_layer: str, dxf_layer: str,
+        dxf_source_unit: str, expected_jdp_sha256: str, expected_dxf_sha256: str,
+    ) -> dict:
+        from .jdp_dxf_two_arc_chain import compare_jdp_dxf_two_arc_open_chain
+
+        return compare_jdp_dxf_two_arc_open_chain(
             workspace, jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer, dxf_layer=dxf_layer,
             dxf_source_unit=dxf_source_unit, expected_jdp_sha256=expected_jdp_sha256,
             expected_dxf_sha256=expected_dxf_sha256,
