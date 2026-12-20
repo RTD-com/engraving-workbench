@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增只读开放折线转角变深剖面命令与 MCP 工具 `inspect_polyline_engraving_depth_profile`（`093`），按累计长度插值深度并保留所有原始转角分段边界；复用 `_depth_at` 剩余权重插值修复，拒绝过近锚点、回折、自交、非相邻接触、闭合和弧段。
+
 - 新增只读单条直线变深剖面命令与 MCP 工具 `inspect_line_engraving_depth_profile`（`092`），按源直线起终点、工件原点与用户锚点分段线性插值深度，不修改图纸、工序或输出机床指令。
 
 - 新增只读开放描线源图绑定核对命令与 MCP 工具 `verify_open_chain_source_audit`（`091`），基于三份可信 SHA-256 逐层核对无补偿开放“直线—真圆弧—直线”离线审核 JSON 与双源（JDP、毫米 R12 DXF，允许 DXF 整链反向）的一致性，拒绝全层互补弧、移位、反向审核、非平面源及路径/摘要篡改。
