@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增只读双真弧原图与审核贯通串验命令与 MCP 工具 `verify_two_arc_trace_source_handoff`（`112`），联合绑定独立 JDP、毫米 R12 DXF、当前工程双真弧线稿和已存 v1 离线 XY/Z 审核并复核三份文件快照（保留 `db6e0a2` 工件坐标净距校验）。
+
 - 新增只读双真弧离线刀路与层深核对命令与 MCP 工具 `verify_two_arc_trace_offline_audit`（`111`），逐层核对开放“真弧—直线—真弧”中心线 v1 离线报告的平面几何、有向弧扫角及独立给定终深/单层上限，泛化 `extended_trace_audit` 与 `extended_trace_depth_schedule` 供 105/107/111 复用。
 
 - 新增只读双真弧开放线稿双源（JDP 与毫米 R12 DXF）对照命令与 MCP 工具 `compare_jdp_dxf_two_arc_open_chain`（`110`），逐段核对两个真弧与中间直段及原始接缝，仅在整链方向唯一通过时报告匹配，复用 `jdp_dxf_extended_chain` 的 `_read_directed_composite`、`_recognize_raw_chain` 与 `_check_sources_current`。
