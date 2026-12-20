@@ -13,17 +13,31 @@ LEFT = (10, 5)
 TOP = (25, 20)
 CENTER = (25, 5)
 RADIUS = 15
+CASES = {
+    "straight-control": (False, False),
+    "open-curve": (False, True),
+    "closed-curve": (True, True),
+}
+
+
+def expected_geometry(case):
+    closed, curved = CASES[case]
+    return {
+        "closed": closed,
+        "start_mm": RIGHT, "end_mm": RIGHT if closed else LEFT,
+        "last_explicit_point_mm": LEFT,
+        "checkpoint_mm": TOP if curved else CENTER,
+        "bounds_mm": (10, 5, 40, 20 if curved else 5),
+        "length_mm": (RADIUS * pi if curved else 30) + (30 if closed else 0),
+        "area_mm2": pi * RADIUS**2 / 2 if closed else None,
+    }
 
 
 def generate(destination: Path):
     # A fresh directory prevents replacing an earlier capture or another drawing.
     destination.mkdir()
     references = []
-    for case, closed, curved in (
-        ("straight-control", False, False),
-        ("open-curve", False, True),
-        ("closed-curve", True, True),
-    ):
+    for case, (closed, curved) in CASES.items():
         doc = ezdxf.new("R12")
         space = doc.modelspace()
         if curved:
@@ -37,13 +51,7 @@ def generate(destination: Path):
         doc.saveas(path)
         references.append({
             "case_id": case, "file": path.name, "sha256": sha256(path.read_bytes()).hexdigest(),
-            "closed": closed,
-            "start_mm": RIGHT, "end_mm": RIGHT if closed else LEFT,
-            "last_explicit_point_mm": LEFT,
-            "checkpoint_mm": TOP if curved else CENTER,
-            "bounds_mm": (10, 5, 40, 20 if curved else 5),
-            "length_mm": (RADIUS * pi if curved else 30) + (30 if closed else 0),
-            "area_mm2": pi * RADIUS**2 / 2 if closed else None,
+            **expected_geometry(case),
         })
 
     expected = {"schema_version": 1, "source": "synthetic_geometry_reference", "source_unit": "mm",
