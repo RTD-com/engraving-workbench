@@ -30,3 +30,13 @@ $env:QT_QPA_PLATFORM = "offscreen"
 ```
 
 第一项在测试中调用内部命令的 MCP 入口；第二项启动独立桌面和 MCP 进程运行同一份验收。三个报告分别记录各自的动作，不能拼成机床程序，也不证明实际走刀或成品精度。
+
+## 多工序设置预检（073）
+
+先读 `get_document`，把当前 `document_id` 和 `revision` 分别传给 `cam_check_setup` 的 `document_id`、`expected_revision`。旧版本或重开前的标识返回 `STALE_DOCUMENT`。预检最多完整返回 100 道已保存工序，以保存顺序的第一项为参照；不会自动重排或修改。每项含工序 ID、模式、以毫米计的设置、过期状态、差异与提示码。
+
+- 072 三项共用原点 [110,−25]、毛坯框 [−5,−5,115,75]、虚拟安全高度 Z=6 mm，`ready_for_offline_review` 为 true。加一个同设置、仅换 Ø2 刀和配套步距的圆袋，只提示 `TOOL_DIAMETER_DIFFERS`，不会阻止通过。
+- 给新圆袋用原点 [111,−25]、毛坯框 [−6,−5,115,75]、虚拟高度 Z=7 mm，分别报告 `WORK_ORIGIN_MISMATCH`、`STOCK_BOUNDS_MISMATCH`、`VIRTUAL_SAFETY_Z_MISMATCH`。比较已归一并保存的值，不替用户转换坐标或用容差掩盖不同设置。
+- 移动孔会标记对应工序过期，汇总含 `STALE_OPERATION`。空工程返回 `NO_SAVED_OPERATIONS`。有任一阻断码时 `ready_for_offline_review` 为 false；第一项过期也不改用别的参照。
+
+按上述 Windows 环境运行 `& $py -m unittest -v test_cam_setup.CamSetupTests test_bridge.BridgeTests.test_cam_setup_preflight_through_desktop_stdio`。有桌面窗口时，另存 072 样板后可从同一工作区的 MCP 重复调用，改孔、撤销并重开，核对过期标志和参照顺序。预检本身不重算刀路，不改选择、文档、撤销历史或文件；通过只代表设置与过期状态可供离线审核，不验证跨工序运动或上机安全。
