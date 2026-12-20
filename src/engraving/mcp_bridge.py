@@ -461,6 +461,14 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, units=units, checks=[row.model_dump() for row in checks])
 
     @server.strict_tool
+    def verify_part_measurement_report(
+        path: StrictStr,
+        expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")] | None = None,
+    ) -> dict[str, Any]:
+        """不打开原图，只读复算量测记录及可选可信 SHA-256；不证明实物已量测或合格。"""
+        return call("verify_part_measurement_report", path=path, expected_sha256=expected_sha256)
+
+    @server.strict_tool
     def cam_delete(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """删除一条已保存的离线预览工序；可撤销，不删除图形或文件。"""
         return call("cam_delete", operation_id=operation_id, document_id=document_id,
