@@ -40,6 +40,7 @@ def _sibling(name):
 
 windows = _sibling("windows_candidate")
 requirements = _sibling("runtime_requirements")
+qt_shared = _sibling("runtime_qt_shared")
 core = windows.core
 need = core.need
 
@@ -74,6 +75,9 @@ def _literal_member(name):
 
 def _aliases(name):
     return name.casefold(), name.upper()
+
+
+QT_SHARED_ALIASES = {key for path in qt_shared.MEMBERS for key in _aliases(path)}
 
 
 def _direct(name, suffix):
@@ -339,6 +343,23 @@ def _wheel_destination(name, info):
     return target
 
 
+def _qt_shared_member(source, expected, info, entry, target, native):
+    # _archive has already verified the whole ZIP by this exact name and SHA;
+    # its distribution/ABI and the complete original RECORD were also checked.
+    if target is None or qt_shared.WHEELS.get(info.key) != (source.name, expected):
+        return None
+    seal = qt_shared.MEMBERS.get(target)
+    if seal is None:
+        need(not any(alias in QT_SHARED_ALIASES for alias in _aliases(target)),
+             "OUTPUT_COLLISION", f"Qt 共享路径必须与已登记字面路径完全一致：{target}。")
+        return None
+    owners, size, _ = seal
+    need(info.key in owners and entry.filename == target and not native,
+         "OUTPUT_COLLISION", f"Qt 共享路径的原 wheel、原路径或类型未登记：{target}。")
+    need(entry.file_size == size, "QT_SHARED_MEMBER_MISMATCH", f"Qt 共享成员的原长度未登记：{target}。")
+    return seal
+
+
 def _out_hash(checksum):
     return urlsafe_b64encode(checksum.digest()).decode("ascii").rstrip("=")
 
@@ -350,6 +371,7 @@ class Staged:
         self.owned = {root: (core._directory(root), True)}
         self.spelling = {}
         self.files = {}
+        self.qt_owners = {}
         self.total = 0
 
     def _claim(self, relative, *, directory):
@@ -402,16 +424,54 @@ class Staged:
             stream.write(raw)
         self.record(relative, len(raw), new_hash("sha256", raw))
 
+    def shared_bytes(self, relative, size, digest):
+        # Only re-read our exact ordinary file, not an unowned predecessor
+        # with equal bytes or a path that aliases a first owner.
+        row = self.files.get(relative.removeprefix("runtime/"))
+        need(row is not None and (row["bytes"], row["sha256"]) == (size, digest)
+             and all(self.spelling.get(key) == (relative, False) for key in _aliases(relative)),
+             "OUTPUT_CHANGED", f"暂存的 Qt 共享文件或字面路径不符：{relative}。")
+        path = self.root / relative
+
+        def check_parents():
+            self.parent.check()
+            for pos in path.parents:
+                need(self.owned.get(pos) == (core._directory(pos), True),
+                     "OUTPUT_CHANGED", f"Qt 共享文件的受管父目录已变化：{relative}。")
+                if pos == self.root:
+                    break
+
+        check_parents()
+        before = path.lstat()
+        need(core._regular(before) and self.owned.get(path) == (core._identity(before), False),
+             "OUTPUT_CHANGED", f"Qt 共享文件不再是本次写入的普通文件：{relative}。")
+        raw, stamp = core._read(path, size)
+        check_parents()
+        need(core._stamp(before) == stamp == core._stamp(path.lstat())
+             and len(raw) == size and core.digest(raw) == digest,
+             "OUTPUT_CHANGED", f"Qt 共享文件的实际字节或身份已变化：{relative}。")
+        return raw
+
+    def confirm_qt_shares(self, proof):
+        for target, observed in self.qt_owners.items():
+            need(observed == set(qt_shared.MEMBERS[target][0]),
+                 "QT_SHARED_OWNERS_INCOMPLETE", f"Qt 共享文件缺少原登记 wheel 的独立读回：{target}。")
+            name = f"{windows.SITE}/{target}"
+            stamp = proof.stamps.get(name)
+            need(stamp is not None and self.owned.get(self.root / "runtime" / name) == (stamp[0], False),
+                 "OUTPUT_CHANGED", f"在产物读回时 Qt 共享文件的身份已变化：{target}。")
+
     def clean(self):
         for path, (identity, is_dir) in reversed(self.owned.items()):
             core._remove_owned(path, identity, directory=is_dir)
 
 
-def _file_bytes(archive, entry, stage, destination, *, record=None, native=False):
+def _file_bytes(archive, entry, stage, destination, *, record=None, native=False, same_as=None):
     raw_hash = new_hash("sha256")
     entry_hash = new_hash(record[0]) if record else None
     head = bytearray()
     remaining = entry.file_size
+    identical = same_as is None or len(same_as) == entry.file_size
 
     @contextmanager
     def output():
@@ -426,6 +486,9 @@ def _file_bytes(archive, entry, stage, destination, *, record=None, native=False
             raw = stream.read(min(remaining, CHUNK))
             need(raw, "INVALID_ARCHIVE", "ZIP 条目提前结束。")
             remaining -= len(raw)
+            if same_as is not None:
+                end = entry.file_size - remaining
+                identical = identical and raw == same_as[end - len(raw):end]
             raw_hash.update(raw)
             if entry_hash is not None:
                 entry_hash.update(raw)
@@ -436,6 +499,7 @@ def _file_bytes(archive, entry, stage, destination, *, record=None, native=False
         need(not stream.read(1), "ARCHIVE_LIMIT", "ZIP 展开超出声明长度。")
         need(not record or _out_hash(entry_hash) == record[1], "WHEEL_RECORD_MISMATCH",
              f"按 RECORD 独立读回散列失败：{entry.filename}。")
+        need(identical, "QT_SHARED_MEMBER_MISMATCH", f"各 Qt wheel 的实际共享字节不同：{entry.filename}。")
         need(not native or windows._windows_x64(head), "INVALID_RUNTIME_ABI", f"不是 Windows x64 原生组件：{entry.filename}。")
     if destination is not None:
         stage.record(destination, entry.file_size, raw_hash)
@@ -504,7 +568,22 @@ def _wheel(source, expected, info, python, stage):
             native = Path(name).suffix.lower() in WHEEL_NATIVE
             need(not native or any(tag.endswith("-win_amd64") and _compatible(tag) for tag in info.tags),
                  "INVALID_WHEEL_TAG", "通用纯 Python wheel 不可携带 Windows 原生模块。")
-            checksum = _file_bytes(archive, entry, stage, destination, record=recorded[name], native=native)
+            seal = _qt_shared_member(source, expected, info, entry, target, native)
+            prior = None
+            if seal is not None:
+                owners, size, digest = seal
+                observed = stage.qt_owners.get(target)
+                if observed is not None:
+                    need(info.key not in observed and observed < set(owners),
+                         "OUTPUT_COLLISION", f"Qt 共享路径有重复或额外的来源：{target}。")
+                    prior = stage.shared_bytes(destination, size, digest)
+            # Always independently stream this member and its own RECORD, even
+            # when the exact registered target already belongs to this stage.
+            checksum = _file_bytes(archive, entry, stage, None if prior is not None else destination,
+                                   record=recorded[name], native=native, same_as=prior)
+            if seal is not None:
+                need(checksum.hexdigest() == digest, "QT_SHARED_MEMBER_MISMATCH", f"Qt 共享成员的实际字节未登记：{target}。")
+                stage.qt_owners.setdefault(target, set()).add(info.key)
             if manual:
                 need(checksum.hexdigest() == FONTTOOLS_MANUAL[2], "UNKNOWN_FONTTOOLS_MANUAL", "ttx.1 的实际字节未登记。")
             if target is None:
@@ -606,6 +685,7 @@ def build_runtime(package, package_sha256, inputs, inputs_sha256, output):
         stage.generated(MANIFEST, raw)
         fingerprint = core.digest(raw)
         proof = windows.verify_runtime(stage.root / "runtime", stage.root / MANIFEST, fingerprint, lock)
+        stage.confirm_qt_shares(proof)
         for witness in witnesses:
             witness.check()
         final_inputs, input_stamp = core._read(path, core.MAX_META)
@@ -626,6 +706,7 @@ def build_runtime(package, package_sha256, inputs, inputs_sha256, output):
                  and {child.name for child in target.iterdir()} == {"runtime", MANIFEST},
                  "OUTPUT_CHANGED", "放置后不再是刚刚发布的受管目录。")
             proof = windows.verify_runtime(target / "runtime", target / MANIFEST, fingerprint, lock)
+            stage.confirm_qt_shares(proof)
             need(core._directory(target) == stage.owned[stage.root][0]
                  and {child.name for child in target.iterdir()} == {"runtime", MANIFEST},
                  "OUTPUT_CHANGED", "最终读回时受管目录已变化。")
