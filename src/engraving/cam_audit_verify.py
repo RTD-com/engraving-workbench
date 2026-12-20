@@ -632,7 +632,7 @@ def validate_report(report) -> dict:
     _require(type(levels) is list and levels, "报告", "缺少深度层。")
     rows, path_count = 0, 0
     signature = None
-    on_line_reference_arcs = []
+    reference_arcs = []
     previous, safe_z, prior_z = None, None, 0
     for level_index, level in enumerate(levels):
         label = f"levels[{level_index}]"
@@ -660,14 +660,7 @@ def validate_report(report) -> dict:
             else:
                 previous, safe_z, scan = _read_path(path, path_index, mode, z, previous, safe_z, where)
             identifier = path["entity_id"]
-            # Compare cut ordinals only. Later levels may start with a travel.
-            arcs = ()
-            if mode == "closed_profile":
-                cuts = (row for row in path["rows"] if row["motion"] == "cut")
-                arcs = tuple((i, row["start_mm"][:2], row["end_mm"][:2], row["center_mm"][:2],
-                              row["radius_mm"], row["sweep_deg"])
-                             for i, row in enumerate(cuts) if row["geometry"] == "arc")
-            entry = (identifier, path["role"], path["closed"], path["side"], arcs)
+            entry = (identifier, path["role"], path["closed"], path["side"])
             if scanning:
                 sweep = path["stock_sweep"]
                 current_stock = (tuple(sweep["stock_bounds_mm"]), sweep["cutter_radius_mm"])
@@ -703,12 +696,12 @@ def validate_report(report) -> dict:
                     _require(hole not in seen_holes, where, "同一深度层重复孔心。")
                     seen_holes.add(hole)
                     entry += (hole,)
-            if mode == "on_line":
+            if mode in ("on_line", "closed_profile"):
                 arcs = _arc_positions(path)
                 if level_index == 0:
-                    on_line_reference_arcs.append({i: geometry for i, (_, geometry) in arcs.items()})
-                elif path_index < len(on_line_reference_arcs):
-                    first = on_line_reference_arcs[path_index]
+                    reference_arcs.append({i: geometry for i, (_, geometry) in arcs.items()})
+                elif path_index < len(reference_arcs):
+                    first = reference_arcs[path_index]
                     for i, (row_index, geometry) in arcs.items():
                         _require(geometry == first.get(i), f"{where}.rows[{row_index}]",
                                  "圆弧的 XY 几何或方向与第一层不一致。")
@@ -725,7 +718,7 @@ def validate_report(report) -> dict:
                 _check_cutout_scan([entry[-1] for entry in entries], mode, label)
             signature = entries
         _require(entries == signature, label, "切段坐标、方向或顺序与第一层不一致。" if scanning else
-                 "孔心、图元或顺序与第一层不一致。" if drilling else "路径顺序、角色或圆弧与第一层不一致。")
+                 "孔心、图元或顺序与第一层不一致。" if drilling else "路径顺序或角色与第一层不一致。")
     _index(report["row_count"], rows, "报告动作计数")
     return {"schema_version": 1, "scope": report["scope"], "units": report["units"],
             "mode": mode, "plan_hash": report["plan_hash"], "row_count": rows,
