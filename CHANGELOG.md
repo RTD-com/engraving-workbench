@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增只读多线稿理论槽宽批量核对命令与 MCP 工具 `check_mixed_trace_v_groove_width_batch`（`102`），在同一工程内按顺序验收最多 8 条独立直弧线稿并保留逐条结果；任一输入无效或重复对象整批拒绝而不产出部分结果。
+
 - 新增只读整段理论槽宽验收命令与 MCP 工具 `check_mixed_trace_v_groove_width_span`（`101`），利用分段线性宽度极值由区间端点与内部深度锚点核对整段理想槽宽，输出最窄、最宽和最大绝对偏差见证点，区分明确超差、数值边界和零深无切入，不改设计、不出设备程序。
 
 - 新增只读设计槽宽逐点允差核对命令与 MCP 工具 `check_mixed_trace_v_groove_width_targets`（`100`），基于现有深度锚点与理想锥体参数核对指定位置的目标槽宽与容差，区分 `within`、`outside`、`numeric_boundary` 与零深 `no_penetration`（含 `36d492f` 下降斜坡边界用例），不改设计、不验收实切。
