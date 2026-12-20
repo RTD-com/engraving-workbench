@@ -86,7 +86,7 @@ class CamAuditReportTests(unittest.TestCase):
             ({"expected_revision": initial["revision"] - 1}, "STALE_DOCUMENT"),
             ({"plan_hash": "0" * 64}, "PREVIEW_MISMATCH"),
             ({"plan_hash": "short"}, "INVALID_ARGUMENT"),
-            ({"spec": SPEC | {"mode": "drill_points"}}, "AUDIT_UNSUPPORTED"),
+            ({"spec": SPEC | {"mode": "round_pocket", "stepover_mm": 2}}, "AUDIT_UNSUPPORTED"),
             ({"output_path": "round-panel.json"}, "INVALID_FILE"),
             ({"output_path": "../outside.cam-audit.json"}, "PATH_OUTSIDE_WORKSPACE"),
         ):

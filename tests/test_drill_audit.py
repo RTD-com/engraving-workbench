@@ -2,7 +2,6 @@
 
 import asyncio
 from copy import deepcopy
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -109,13 +108,12 @@ class DrillAuditTests(unittest.TestCase):
             self.assertEqual(page["stock_sweep"]["status"], "at_boundary")
             self.assertEqual(page["stock_sweep"]["edge_margins_mm"]["left"], 0)
 
-    def test_guard_unsupported_archive_and_bad_targets_leave_no_output(self):
+    def test_guard_bad_targets_leave_no_output(self):
         eid = self.set_up_hole()
         duplicate = self.set_up_hole()
         mismatch = self.c.create_circle([25, 10], 3, **self.c.guard())["entity_id"]
         args = {"entity_ids": [eid], "spec": SPEC, **self.c.guard()}
-        plan = self.c.cam_preview(**args)
-        args["plan_hash"] = plan["plan_hash"]
+        args["plan_hash"] = self.c.cam_preview(**args)["plan_hash"]
         before = self.c.get_document()
         self.c.on_change = lambda: self.fail("read-only drill audit modified the project")
         for overrides, code in (
@@ -131,20 +129,7 @@ class DrillAuditTests(unittest.TestCase):
             with self.subTest(code=code):
                 self.assert_refuses(code, self.c.cam_audit,
                                     **(args | dict(level_index=0, path_index=0) | overrides))
-        path = self.root / "drilling.cam-audit.json"
-        self.assert_refuses("AUDIT_UNSUPPORTED", self.c.cam_export_audit_json, path, **args)
-        self.assert_refuses("AUDIT_UNSUPPORTED", cam_audit.audit_report, plan)
         self.assertEqual(list(self.root.iterdir()), [])
-
-        forged = {"schema_version": 1, "scope": "offline_preview_only", "units": "mm",
-                  "document_id": args["document_id"], "revision": args["expected_revision"],
-                  "plan_hash": plan["plan_hash"], "mode": "drill_points",
-                  "work_origin_mm": SPEC["work_origin_mm"], "row_count": 2, "levels": []}
-        raw = json.dumps(forged).encode()
-        path.write_bytes(raw)
-        with self.assertRaisesRegex(WorkbenchError, "刀路模式"):
-            self.c.cam_verify_audit_json(path)
-        self.assertEqual(path.read_bytes(), raw)
         self.assertEqual(self.c.get_document(), before)
 
     def test_paging_rejects_unsafe_or_malformed_virtual_motions_instead_of_repairing(self):

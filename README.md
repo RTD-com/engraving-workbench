@@ -90,7 +90,7 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 [椭圆带孔工件验收示例](docs/oval-part-acceptance.md)展示从绘图坐标到工件坐标的换算、预览核查和 R12 回读。
 MCP `cam_audit` 的 `stock_sweep` 按理想圆刀的二维切削范围列出毛坯四边余量，负值表示越界。空移不参与计算，不能据此判断上机安全。
 
-MCP `cam_audit` 可逐段核对闭环、线上与 U/L 单凹口刀路的线段和屏幕预览动作；闭环及线上保留真圆弧。[等刀径孔可逐孔核查](docs/ai-cam-preview.md#逐孔核查066)，不导出钻孔报告。
+MCP `cam_audit` 可逐段核对闭环、线上与 U/L 单凹口刀路的线段和屏幕预览动作；闭环及线上保留真圆弧。[等刀径孔可逐孔核查](docs/ai-cam-preview.md#逐孔核查066)，[支持钻孔离线报告](docs/ai-cam-preview.md#钻孔离线审核文件067)。
 
 闭环起点参考可填工件坐标 X,Y，按距离选补偿后的既有节点。MCP 和 CLI 使用 `start_near_mm`，留空时省略此参数。
 
@@ -114,7 +114,7 @@ MCP 的 `cam_inspect` 可只读预检矩形口袋选区，先返回外框，再�
 
 保存两道以上工序后，可在「加工 → 调整工序顺序」中上移或下移工序，点「确定」后保存工程。MCP 可用 `cam_list` 读取列表和版本，再用 `cam_reorder` 提交全部工序的完整 ID。排序支持撤销和重做，保留各工序的刀路与过期状态。
 
-MCP `cam_export_audit_json` 可把同一份固定深度预览的完整核查保存为 [离线审核 JSON](docs/ai-cam-preview.md#保存离线审核报告)，不改工程，不输出机床指令。收到报告后，可用 `cam_verify_audit_json` 独立核查，不需要原工程。
+MCP `cam_export_audit_json` 可把同一份固定深度预览（含等刀径钻孔）的完整核查保存为 [离线审核 JSON](docs/ai-cam-preview.md#保存离线审核报告)，不改工程，不输出机床指令。收到报告后，可用 `cam_verify_audit_json` 独立核查，不需要原工程。
 
 ### 灰度浮雕高度预览
 
