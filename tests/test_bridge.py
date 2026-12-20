@@ -389,6 +389,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_polyline_depth_profile_through_desktop_stdio(self):
+        from functools import partial
+        from test_polyline_depth_profile import exercise_polyline_depth
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_polyline_depth(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_jdp_rounded_cam_roundtrip_through_two_desktops(self):
         from functools import partial
         from test_jdp_rounded_cam_roundtrip import exercise_roundtrip
