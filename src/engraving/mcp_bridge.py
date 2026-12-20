@@ -640,6 +640,21 @@ def make_server(workspace: Path) -> MCPServer:
                     hole_entity_ids=hole_entity_ids, minimum_wall_mm=minimum_wall_mm,
                     document_id=document_id, expected_revision=expected_revision)
 
+    @server.strict_tool
+    def move_capsule_mounting_holes(
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        target_centers_mm: Annotated[list[TracePixelPoint], Field(min_length=2, max_length=2)],
+        minimum_wall_mm: PositiveFiniteFloat, document_id: Annotated[StrictStr, Field(min_length=1)],
+        expected_revision: NonNegativeInt, preview: StrictBool = True,
+    ) -> dict[str, Any]:
+        """预览两个圆孔的绝对目标坐标；净壁厚足够且明确关闭预览才整笔移动。"""
+        return call("move_capsule_mounting_holes", outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, target_centers_mm=target_centers_mm,
+                    minimum_wall_mm=minimum_wall_mm, document_id=document_id,
+                    expected_revision=expected_revision, preview=preview)
+
     @server.tool(structured_output=True)
     def create_polyline(vertices_mm: list[list[float]], document_id: str,
                         expected_revision: int, closed: bool = False, layer: str = "0",
