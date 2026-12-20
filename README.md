@@ -81,7 +81,7 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 ## 离线二维加工预览
 
-[U 形单凹口](docs/ai-cam-preview.md#单矩形凹口的正交口袋060)与 [L 形角缺口](docs/ai-cam-preview.md#l-形角缺口袋063)可在桌面加工面板、MCP 或 CLI 分别预览。
+[U 形单凹口](docs/ai-cam-preview.md#单矩形凹口的正交口袋060)与 [L 形角缺口](docs/ai-cam-preview.md#l-形角缺口袋063)可在桌面加工面板、MCP 或 CLI 分别预览。[L 形 DXF 验收](docs/corner-pocket-acceptance.md)涵盖逐段核查、工程重开及 R12 原图回读。
 
 [旋转图块四孔板示例](docs/rotated-block-plate-acceptance.md)覆盖偏置孔位、三层刀路、审核报告和图纸回读。
 
