@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增只读 JDP 单图层阻塞定位命令与 MCP 工具 `inspect_jdp_layer_blockers`，按原文件确切图层名分页返回阻塞顶层对象的序号、父记录字节范围及首个问题，不读取未知载荷、不改变工程。
+
 - 新增只读量测记录独立回读命令与 MCP 工具 `verify_part_measurement_report`，可在空工作区无需原图复算 `.part-measurements.json` 的十进制差值、公差判定、汇总计数及可选可信 SHA-256。
 
 - 新增 `save_part_measurement_report` 命令与 MCP 工具，将当前工程与手填实测值的二维复核结果另存为确定性的版本 1 `.part-measurements.json`（含 `geometry_sha256`、256 KiB 上限、不覆盖同名文件、不改工程）。

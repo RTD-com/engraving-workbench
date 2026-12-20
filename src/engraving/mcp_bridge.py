@@ -12,6 +12,7 @@ from PySide6.QtCore import QCoreApplication
 
 from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT
+from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
 from .local_ipc import request_tool
 from .part_measurements import (
     MAX_ENTITY_ID_LENGTH, MAX_LENGTH_MM, MAX_MEASUREMENT_CHECKS, MAX_TOLERANCE_MM, MIN_LENGTH_MM, MeasurementKind,
@@ -168,6 +169,15 @@ def make_server(workspace: Path) -> MCPServer:
     def preflight_jdp(path: str, source_unit: Literal["mm"] | None = None) -> dict[str, Any]:
         """只读检查项目内 0x5021 JDP 的可读图形和导入阻塞，不改变当前工程。"""
         return call("preflight_jdp", path=path, source_unit=source_unit)
+
+    @server.strict_tool
+    def inspect_jdp_layer_blockers(
+        path: StrictStr, layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        offset: Annotated[StrictInt, Field(ge=0, le=JDP_BLOCKER_MAX_OFFSET)] = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=JDP_BLOCKER_MAX_PAGE)] = JDP_BLOCKER_DEFAULT_PAGE,
+    ) -> dict[str, Any]:
+        """只读分页定位指定原名 JDP 图层的阻塞顶层记录，不读未知内容、不导入。"""
+        return call("inspect_jdp_layer_blockers", path=path, layer=layer, offset=offset, limit=limit)
 
     @server.strict_tool
     def import_jdp(path: str, document_id: str, expected_revision: StrictInt,
