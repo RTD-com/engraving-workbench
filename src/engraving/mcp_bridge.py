@@ -661,6 +661,21 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_max_stepdown_mm=expected_max_stepdown_mm)
 
     @server.strict_tool
+    def resize_capsule_mounting_outline(
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        width_mm: PositiveFiniteFloat, height_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        preview: StrictBool = True,
+    ) -> dict[str, Any]:
+        """保留左下定位及两孔，预览水平长圆外形的新宽高；壁厚不足时不落图。"""
+        return call("resize_capsule_mounting_outline", outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, width_mm=width_mm, height_mm=height_mm,
+                    minimum_wall_mm=minimum_wall_mm, document_id=document_id,
+                    expected_revision=expected_revision, preview=preview)
+
+    @server.strict_tool
     def move_capsule_mounting_holes(
         outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
         hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
