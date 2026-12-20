@@ -115,6 +115,8 @@
 
 ### 修复
 
+- 沿线离线审核报告（v1 `on_line`）独立回读时未复算端点半径、带符号扫角和跨层圆弧几何一致性，圆心偏移、扫角符号反转或仅篡改单层互补弧可能通过 `cam_verify_audit_json`（`090`）。现新增 `_check_on_line_arc` 与 `_arc_positions`（数值误差上限 `1e-5 mm`，拒绝过粗或不可分辨圆弧），并逐层核对对应切段圆弧的 XY、半径与扫角；同时完整保留既有 `closed_profile` 圆弧与其它模式校验。
+
 - 修正第 088 项 Windows 桌面 stdio 联测中错误导入测试辅助函数的问题（`088.1`），改为从 `test_jdp_dxf_open_chain` 导入 `exercise_open_chain`。
 
 - 在 Windows（CPython 3.12）下，`inspect_rounded_reference_evidence` 跨路径 `stat` 与文件句柄 `fstat` 对比 `st_ctime_ns` 时，因两种接口时间语义不同（创建时间与 NTFS 更改时间）而误报 `REFERENCE_FILE_CHANGED`（`086.1`）。现跨接口比对改为 `st_birthtime_ns`，并在各自接口前后继续校验完整元数据；句柄或路径真实变化仍拒绝。
