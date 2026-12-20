@@ -139,6 +139,14 @@ class CamPreviewInput(BaseModel):
     work_origin_mm: TracePixelPoint = Field(default_factory=lambda: [0.0, 0.0])
 
 
+class CapsuleCamStageInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    tool_diameter_mm: PositiveFiniteFloat
+    depth_mm: PositiveFiniteFloat
+    max_stepdown_mm: PositiveFiniteFloat
+
+
 class PartMeasurementInput(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -659,6 +667,26 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
                     expected_tool_diameter_mm=expected_tool_diameter_mm, expected_final_depth_mm=expected_final_depth_mm,
                     expected_max_stepdown_mm=expected_max_stepdown_mm)
+
+    @server.strict_tool
+    def preview_capsule_plate_engrave_then_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        engraving_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+    ) -> dict[str, Any]:
+        """核对水平长圆木牌一条直刻线的净距；只读返回刻线、孔和外形的两组独立离线预览。"""
+        return call("preview_capsule_plate_engrave_then_profile", document_id=document_id,
+                    expected_revision=expected_revision, outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, engraving_entity_id=engraving_entity_id,
+                    work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+                    minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    engraving=engraving.model_dump(), profile=profile.model_dump())
 
     @server.strict_tool
     def resize_capsule_mounting_outline(
