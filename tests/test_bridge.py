@@ -347,6 +347,18 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_jdp_open_cam_roundtrip_through_two_desktops(self):
+        from functools import partial
+        from test_jdp_open_cam_roundtrip import exercise_open_cam_roundtrip
+
+        async def exercise():
+            async with self.desktop_bridge() as (jdp, ws_a, _):
+                async with self.desktop_bridge() as (dxf, ws_b, _):
+                    await exercise_open_cam_roundtrip(self, partial(self.bridge_reply, jdp), ws_a,
+                                                      partial(self.bridge_reply, dxf), ws_b)
+
+        asyncio.run(exercise())
+
     def test_jdp_rounded_cam_roundtrip_through_two_desktops(self):
         from functools import partial
         from test_jdp_rounded_cam_roundtrip import exercise_roundtrip
