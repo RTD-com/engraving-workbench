@@ -20,6 +20,7 @@ dist/
 
 # CAD jobs, installed programs, and credentials
 *.cad.json
+*.part-measurements.json
 *.dxf
 *.jdp
 *.dwg

@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增 `save_part_measurement_report` 命令与 MCP 工具，将当前工程与手填实测值的二维复核结果另存为确定性的版本 1 `.part-measurements.json`（含 `geometry_sha256`、256 KiB 上限、不覆盖同名文件、不改工程）。
+
 - 新增只读尺寸复核命令与 MCP 工具 `check_part_measurements`，按当前工程版本把图纸矩形宽高、圆径或两圆心距与手填实测毫米值按十进制精确比较并判别公差；留空标为未量测，不改图也不输出机床程序。
 
 - 矩形双圆岛口袋（`pocket_raster` 双岛）支持保存为版本 3 离线审核 JSON（`cam_export_audit_json`），独立回读时复算分段、两岛间距与四壁余量，SHA-256 不匹配直接拒绝；版本 1 和 2 读写不变。
