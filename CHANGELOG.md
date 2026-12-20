@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增轴向真半圆长圆轮廓绘制命令与 MCP 工具 `create_capsule_outline`（`113`），支持横向/纵向木牌轮廓及无副作用预览，校核真半圆与直段精度边界、锁定图层与等宽高拒绝（测试包含 `831d28b` 保留 Windows 桌面锁文件修复）。
+
 - 新增只读双真弧原图与审核贯通串验命令与 MCP 工具 `verify_two_arc_trace_source_handoff`（`112`），联合绑定独立 JDP、毫米 R12 DXF、当前工程双真弧线稿和已存 v1 离线 XY/Z 审核并复核三份文件快照（保留 `db6e0a2` 工件坐标净距校验）。
 
 - 新增只读双真弧离线刀路与层深核对命令与 MCP 工具 `verify_two_arc_trace_offline_audit`（`111`），逐层核对开放“真弧—直线—真弧”中心线 v1 离线报告的平面几何、有向弧扫角及独立给定终深/单层上限，泛化 `extended_trace_audit` 与 `extended_trace_depth_schedule` 供 105/107/111 复用。
