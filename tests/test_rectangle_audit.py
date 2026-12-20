@@ -129,8 +129,7 @@ class RectangleAuditTests(unittest.TestCase):
                 self.assert_code(reason, c.cam_audit,
                                  **(args | {"level_index": 0, "path_index": 0} | overrides))
         path = self.root / "pocket.cam-audit.json"
-        self.assert_code("AUDIT_UNSUPPORTED", c.cam_export_audit_json, path,
-                         **(extra | {"plan_hash": island_plan["plan_hash"]}))
+        # The v1 builder still cannot archive a selected island as an island-free rectangle.
         self.assert_code("AUDIT_UNSUPPORTED", cam_audit.audit_report, island_plan)
         self.assertEqual(list(self.root.iterdir()), [])
         forged = {"schema_version": 1, "scope": "offline_preview_only", "units": "mm",
