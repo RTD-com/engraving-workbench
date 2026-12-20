@@ -4,13 +4,15 @@ These are independent byte seals, not generic allowances for identical files.
 Consult docs/s33-pinned-windows-sources.md before changing the pins.
 """
 
+ESSENTIALS_CACHE_WHEEL = ("pyside6_essentials-6.12.0-cp310-abi3-win_amd64.whl",
+                          "c9a95102aa23c1f86516a30d5a9be37552d324eee7e567eb7508973f1218cb42")
+
 WHEELS = {
     "pyside6": ("pyside6-6.12.0-cp310-abi3-win_amd64.whl",
         "31a8d2893f2f28ab483b1534dde0438f27af6e234593de30425cb4729052d8f8"),
     "pyside6-addons": ("pyside6_addons-6.12.0-cp310-abi3-win_amd64.whl",
         "98d8d62010da6605344cee83e5c96fb846170a1f2d924523f10f5d92078b02b0"),
-    "pyside6-essentials": ("pyside6_essentials-6.12.0-cp310-abi3-win_amd64.whl",
-        "c9a95102aa23c1f86516a30d5a9be37552d324eee7e567eb7508973f1218cb42"),
+    "pyside6-essentials": ESSENTIALS_CACHE_WHEEL,
     "pyside6-pdf": ("pyside6_pdf-6.12.0.140-cp310-abi3-win_amd64.whl",
         "4971ba1a0ca15e7c29cfd808e9600aeb46b2305dad01456eb09fa3197166268e"),
     "pyside6-webengine": ("pyside6_webengine-6.12.0.140-cp310-abi3-win_amd64.whl",
@@ -158,4 +160,14 @@ MEMBERS = {
         "43513b7c03b76e56dbd6e7b5f7bd0892c49bde8a22cb9288118b2945a67197af"),
     "PySide6/py.typed": (ALL, 34,
         "c39d141de78f9a4e8e4224b0c77dfaf12a540adbc562ceeb984af634a6911da5"),
+}
+
+# Opaque 3.14 caches in the one exact Essentials Windows wheel, incompatible
+# with the 3.12 target. Ingestion may verify and discard; never stage or read
+# these paths as runtime files. Whole-wheel identity is ESSENTIALS_CACHE_WHEEL.
+ESSENTIALS_CACHE_DISCARDS = {
+    "PySide6/support/__pycache__/__init__.cpython-314.pyc": (296,
+        "f840662d279f525e4b76d2d95ab556a1cd24cfd21aefbbad4ad7991669d32ce8"),
+    "PySide6/support/__pycache__/deprecated.cpython-314.pyc": (252,
+        "55e210da190d524ceec7143df340692a08b31fcc48ef31ed10e89d0631af7cff"),
 }

@@ -133,7 +133,11 @@ def _central(stream, size):
     return count
 
 
-def _file_members(archive, count):
+def _pinned_essentials_cache(source, expected):
+    return (source.name, expected) == qt_shared.ESSENTIALS_CACHE_WHEEL
+
+
+def _file_members(archive, count, *, pinned_essentials_cache=False):
     infos = archive.infolist()
     need(len(infos) == count, "INVALID_ARCHIVE", "目录条数与实际 ZIP 不符。")
     files, explicit, aliases = {}, set(), (set(), set())
@@ -143,7 +147,10 @@ def _file_members(archive, count):
         name = entry.filename[:-1] if is_dir else entry.filename
         mode, attributes = stat.S_IFMT(entry.external_attr >> 16), entry.external_attr & 0xffff
         keys = _aliases(name)
-        need(entry.orig_filename == entry.filename and _literal_member(name)
+        # Only the pinned wheel input may carry these exact regular-file
+        # names for verification and discard; the runtime path rules stay strict.
+        cache = qt_shared.ESSENTIALS_CACHE_DISCARDS.get(name) if pinned_essentials_cache and not is_dir else None
+        need(entry.orig_filename == entry.filename and (_literal_member(name) or cache is not None)
              and all(key not in seen for key, seen in zip(keys, aliases, strict=True))
              and not (attributes & (0x400 | 0x8)) and mode in (0, stat.S_IFDIR if is_dir else stat.S_IFREG)
              and (is_dir or not attributes & 0x10)
@@ -156,6 +163,8 @@ def _file_members(archive, count):
              and 0 <= entry.compress_size <= MAX_ARCHIVE
              and size <= max(1024 * 1024, RATIO * entry.compress_size),
              "ARCHIVE_LIMIT", f"档案条目长度、压缩比或类型超限：{name}。")
+        if cache is not None:
+            need(size == cache[0], "QT_CACHE_MEMBER_MISMATCH", f"Qt 附带缓存的原长度未登记：{name}。")
         total += size
         need(total <= windows.MAX_TOTAL, "ARCHIVE_LIMIT", "档案展开字节数超限。")
         if is_dir:
@@ -167,6 +176,8 @@ def _file_members(archive, count):
     need(not (dirs & files.keys()) and explicit <= dirs
          and all(len({key(value) for value in all_entries}) == len(all_entries) for key in (str.casefold, str.upper)),
          "INVALID_ARCHIVE_MEMBER", "目录冲突、Windows 别名或无有效载荷的目录。")
+    need(not pinned_essentials_cache or qt_shared.ESSENTIALS_CACHE_DISCARDS.keys() <= files.keys(),
+         "QT_CACHE_MEMBER_MISMATCH", "固定 Qt Essentials 原档案未完整提供两项登记缓存。")
     return files, total
 
 
@@ -192,7 +203,8 @@ def _archive(source, expected):
         count = _central(stream, first.st_size)
         try:
             with ZipFile(stream) as zipped:
-                files, expanded = _file_members(zipped, count)
+                files, expanded = _file_members(zipped, count,
+                                               pinned_essentials_cache=_pinned_essentials_cache(source, expected))
                 yield zipped, files, expanded, witness
         except (BadZipFile, RuntimeError, struct.error, NotImplementedError, EOFError, zlib.error) as error:
             raise core.CandidateError("INVALID_ARCHIVE", f"不完整或不可验证的 ZIP：{source.name}。") from error
@@ -553,6 +565,7 @@ def _wheel(source, expected, info, python, stage):
         recorded, depends = _validate_wheel(archive, files, info, python)
         local, omitted = [], []
         record_name = info.info + "/RECORD"
+        cache_discards = qt_shared.ESSENTIALS_CACHE_DISCARDS if _pinned_essentials_cache(source, expected) else {}
         pywin_targets = set()
         for name, entry in sorted(files.items()):
             if name == record_name:
@@ -563,7 +576,10 @@ def _wheel(source, expected, info, python, stage):
             manual = (source.name, expected) == FONTTOOLS_WHEEL and name == FONTTOOLS_MANUAL[0]
             if manual:
                 need(entry.file_size == FONTTOOLS_MANUAL[1], "UNKNOWN_FONTTOOLS_MANUAL", "ttx.1 的原成员长度未登记。")
-            target = None if manual else _wheel_destination(name, info)
+            # Keep these opaque bytes in the original RECORD checks, but do
+            # not let this ingestion-only exception create any installed path.
+            cache = cache_discards.get(name)
+            target = None if manual or cache is not None else _wheel_destination(name, info)
             destination = None if target is None else f"runtime/{windows.SITE}/{target}"
             native = Path(name).suffix.lower() in WHEEL_NATIVE
             need(not native or any(tag.endswith("-win_amd64") and _compatible(tag) for tag in info.tags),
@@ -586,6 +602,8 @@ def _wheel(source, expected, info, python, stage):
                 stage.qt_owners.setdefault(target, set()).add(info.key)
             if manual:
                 need(checksum.hexdigest() == FONTTOOLS_MANUAL[2], "UNKNOWN_FONTTOOLS_MANUAL", "ttx.1 的实际字节未登记。")
+            if cache is not None:
+                need(checksum.hexdigest() == cache[1], "QT_CACHE_MEMBER_MISMATCH", f"Qt 附带缓存的实际字节未登记：{name}。")
             if target is None:
                 omitted.append(name)
             else:
@@ -723,7 +741,8 @@ def build_runtime(package, package_sha256, inputs, inputs_sha256, output):
                            "runtime_manifest": str(target / MANIFEST), "input_manifest_sha256": inputs_sha256,
                            "package_sha256": package_sha256, "python_version": python, "wheel_count": len(wheels),
                            "omitted_pywin32_files": skipped.get("pywin32", []),
-                           "omitted_fonttools_files": skipped.get("fonttools", [])}
+                           "omitted_fonttools_files": skipped.get("fonttools", []),
+                           "omitted_pyside6_essentials_caches": skipped.get("pyside6-essentials", [])}
 
 
 def main(argv=None):

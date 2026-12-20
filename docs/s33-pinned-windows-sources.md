@@ -1,12 +1,13 @@
 # S33 · 为固定锁准备 Windows x64 离线来源
 
-**状态：有可复核的输入，还没有一套可安装的运行环境。** 这份索引用来复现制作阶段，不是安装包或机器放行。针对公开源码 `9f2f267d36c0e850c08cfe9bff339cb464698e24` 的既有源码候选；不要把当前文档所在的提交重打包后当作原候选。
+**状态：固定原件的离线制作和独立静态读回已通过；Windows 普通用户安装、启动和关窗仍需本地验证。** 这份索引用来复现制作阶段，不是安装包或机器放行。针对公开源码 `9f2f267d36c0e850c08cfe9bff339cb464698e24` 的既有源码候选；不要把当前文档所在的提交重打包后当作原候选。
 
 | 对象 | 准确 SHA-256 |
 |---|---|
 | 该次 1.1.1 源码候选 ZIP | `cfd1bb022a767ed45a597a41a263c3bb9e45afbfa6f791e3ebf1fc30454930a2` |
 | 候选内 `requirements.lock`（原始 LF 字节） | `107206e067d229184f240cb37ce037c059d65f10034fef2f702b543297f99ef4` |
 | [制作输入 JSON（schema 1）](s33-inputs-win-amd64-py312.json) | `589de190d22b93c5e74d3dcb34e33d096683c0ddf1ed8b41f635eae89e655f9a` |
+| **输出** `runtime-manifest.json`（1,199,237 字节） | `4653591a2ac0a32fea56439ead24ab967f1ea160ae8a77241fdad62091ef480e` |
 
 索引内有一个 CPython ZIP 和锁中全部 39 份 wheel 的准确文件名及预期 SHA-256。40 个原档案合计 304,203,687 字节。把清单与**未改动**的档案置于同一独立输入目录；它不是输出目录中的逐文件 `runtime-manifest.json`。预期值应从独立可信发布信息或已核对的固定提交取得，不以待验文件随附的文本自证；锁文件、源档案、候选、输入索引、最终清单及管理 EXE 的摘要不可互换。锁有变化时不要沿用本表。
 
@@ -18,12 +19,14 @@
 ## 准备与复核
 
 1. 先从上表匹配版本和锁，取得固定的输入 JSON（原始 UTF-8、LF、不带 BOM）。下表每行列出准确的官方文件以及独立查询的 PyPI 发布元数据。核对元数据对应文件的 `filename`、非撤回状态、`size` 及 `digests.sha256`，再校验实际下载。仅下载原档案，不运行 pip、包内脚本、目标解释器或 Qt，不从别的平台补文件。这里比对了实际字节，并不表示 wheel 已获发布者签名或可运行。
-2. 在可信的制作环境，用当前修复后的源码工具对原候选运行[离线制作命令](s33-offline-runtime.md#离线制作与结果)。Windows 先按[管理入口条件](s33-windows-user.md#开始前准备)核对管理程序，再把独立目录的绝对路径分别填入 `--package`、`--inputs` 和 `--output`。输出必须尚不存在；不改动已有安装或工程。整理了来源也不能跳过构建器自己的 ZIP、wheel、架构、元数据和最终读回校验。
+2. 候选 ZIP 用交接时收到并校验通过的 1.1.1 原包；没有原包时，从[固定公开源码提交](https://github.com/RTD-com/engraving-workbench/tree/9f2f267d36c0e850c08cfe9bff339cb464698e24)取得独立干净的 LF 源码副本，依[候选构建步骤](s33-install-candidate.md#候选包与可信摘要)新建 ZIP 并核对上表。不要把当前修复后的提交重新打包成同名替代品，也不覆盖旧安装。之后在可信制作环境，用**当前修复后的工具**对这一原候选运行[离线制作命令](s33-offline-runtime.md#离线制作与结果)。Windows 先按[管理入口条件](s33-windows-user.md#开始前准备)核对管理程序。把候选、输入索引和新的独立输出目录用准确普通绝对路径分别传给 `--package`、`--inputs`、`--output`；不跳过 ZIP、wheel、架构、元数据或最终读回校验。
 3. **当前实际结果**：Linux 上确定使用全部未改动的上游档案，静态运行制作 CLI，未执行 Windows 代码。冻结工具首先报 `INVALID_EMBED_LAYOUT`，因为官方 ZIP 包含 `python.cat`；修复只在已登记的原 ZIP 上原样保留此文件，不解释其内容、不取代外部签名验证。随后实际报 `UNSUPPORTED_WHEEL_LAYOUT`，对应 `fonttools-4.68.0.data/data/share/man/man1/ttx.1`。此成员是外置 Unix 手册；只在已登记的原 wheel 上读完它并核对长度、SHA-256 和原 RECORD，随后不部署，也不写入重建的 RECORD。它不代表放行其它 `.data` 布局。
    处理这两处后，同一组原档案曾报 `OUTPUT_COLLISION`：`runtime/Lib/site-packages/PySide6/Qt3DAnimation.pyi`。静态逐包核对五个 Qt 包和 Shiboken 的整包摘要、各自 RECORD 及 4,021 个实际成员（不计 RECORD 自身）。确认 66 处重名都是同一字面路径和相同字节：62 个类型存根、3 个 Python 源文件、1 个类型标记；没有重名的 DLL、PYD 或 EXE。现只对[这 66 个固定成员](../scripts/runtime_qt_shared.py)逐份读回并验证原档案、完整所有者组、成员长度和摘要、各自 RECORD 以及一次写入的实际字节。不会采纳其它重名，也不执行包内 Python。
 
-   固定规则下，同一组未改动原档案实际通过 PySide6 和 Addons 的制作阶段，两者的 36 个同名成员已各读到这两个来源，但不代表五包的所有者组已完成。**当前全套制作的首个拒绝**是 `INVALID_ARCHIVE_MEMBER`，来自 `pyside6_essentials-6.12.0-cp310-abi3-win_amd64.whl` 内的 `PySide6/support/__pycache__/__init__.cpython-314.pyc` 和 `PySide6/support/__pycache__/deprecated.cpython-314.pyc`。原缓存路径规则未改；构建没有产生可发放的运行环境或最终清单。不要删改原件、伪造索引或手拼环境。
-4. 只有后续构建真实返回 `runtime_built` 且最终目录读回通过时，才能交付 `runtime/`、外置逐文件 `runtime-manifest.json` 及单独传递的最终清单 SHA-256，进入 `CheckRuntime`、安装与可见窗口复验。源码候选可单独 `VerifyPackage`；源码测试、Qt 离屏测试与上述静态校验都不代替普通用户的原生启动、关窗和升级/恢复。
+   随后 Essentials 的两个缓存曾触发 `INVALID_ARCHIVE_MEMBER`：`PySide6/support/__pycache__/__init__.cpython-314.pyc` 和 `PySide6/support/__pycache__/deprecated.cpython-314.pyc`。只对固定 `pyside6_essentials-6.12.0-cp310-abi3-win_amd64.whl` 的这两个准确文件，核对原档案、长度、独立 SHA-256 和原 RECORD 后不部署，不写入重建 RECORD 或运行环境清单。其余缓存、任意重打包、别名和运行时缓存仍拒绝。
+
+   **复验结果**：同一组 40 份未改动的原件，在两个独立新目录均真实返回 `runtime_built`，再经独立 CLI `check-runtime` 确认为 `runtime_verified`。两份输出清单逐字节一致，为上表所列摘要；准确锁定 39 个发行包，清单覆盖 7,287 个普通文件、共 815,147,952 字节（不含清单）。各原件和候选的摘要未变。全程仅做静态检查，不执行 Windows 程序、Qt 或 wheel 内的代码。
+4. 本地按同样步骤制作并核对该清单摘要，才把得到的 `runtime/`、外置 `runtime-manifest.json` 和**输出**摘要交给[普通用户入口](s33-windows-user.md#正常安装和启动)做 `CheckRuntime`。使用一个独立的新安装根、独立运行环境和独立练习工作区；不要覆盖旧 1.1.1 或已有项目。摘要或任何一步不一致，停止安装，保留原文件。真正的 PowerShell 操作、Windows 可见启动、关窗和升级/恢复仍需本地验证，不能从源码测试、Qt 离屏测试或上述静态通过推定。
 
 ### 准确的 Windows wheel 下载与元数据
 

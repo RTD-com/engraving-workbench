@@ -23,6 +23,8 @@ PAIR = ("pyside6", "pyside6-addons")
 ALL = ("pyside6", "pyside6-addons", "pyside6-essentials", "pyside6-pdf", "pyside6-webengine")
 STUB_BYTES = b"int_flag: int\n"
 SOURCE_BYTES = b"raise AssertionError('never execute wheel source in the builder')\n"
+CACHE_NAMES = sorted(qt.ESSENTIALS_CACHE_DISCARDS)
+CACHE_DATA = {CACHE_NAMES[0]: b"opaque cache fixture A", CACHE_NAMES[1]: b"opaque cache fixture B"}
 INDEX = offline.SCRIPT.parents[1] / "docs" / "s33-inputs-win-amd64-py312.json"
 
 
@@ -58,6 +60,14 @@ class PinnedQtEvidenceTests(unittest.TestCase):
                 rows = {name: (checksum, size) for name, checksum, size in
                         csv.reader(StringIO(archive.read(record).decode("utf-8"), newline=""))}
                 self.assertEqual(rows.keys(), active)
+                caches = {name for name in active if "__pycache__" in name.split("/") or name.endswith(".pyc")}
+                self.assertEqual(caches, set(CACHE_NAMES) if owner == "pyside6-essentials" else set())
+                for name in caches:
+                    raw = archive.read(name)
+                    self.assertEqual((len(raw), sha256(raw).hexdigest()), qt.ESSENTIALS_CACHE_DISCARDS[name])
+                    self.assertFalse(builder._literal_member(name))
+                    marker = urlsafe_b64encode(sha256(raw).digest()).decode().rstrip("=")
+                    self.assertEqual(rows[name], ("sha256=" + marker, str(len(raw))))
                 for name in active:
                     seen[name].append(owner)
                     if name in qt.MEMBERS:
@@ -230,6 +240,94 @@ class QtRuntimeTests(unittest.TestCase):
         # Failed cleanup does not unlink an unknown replacement.
         foreign, = self.parent.glob(".engraving-runtime-*/runtime/Lib/site-packages/" + STUB)
         self.assertEqual(foreign.read_bytes(), STUB_BYTES)
+
+    def cached_essentials(self, members=CACHE_DATA, **wheel_args):
+        self.part(None, "pyside6-essentials", extras=members, **wheel_args)
+
+    def build_cache_fixture(self, *, caches=CACHE_DATA, **args):
+        stamps = {name: (len(raw), sha256(raw).hexdigest()) for name, raw in caches.items()}
+        wheel = self.wheels["pyside6-essentials"]
+        seal = wheel.name, sha256(wheel.read_bytes()).hexdigest()
+        with patch.object(qt, "ESSENTIALS_CACHE_DISCARDS", stamps), patch.object(qt, "ESSENTIALS_CACHE_WHEEL", seal):
+            return self.perform_build(registered=PAIR + ("pyside6-essentials",), **args)
+
+    def test_cache_is_verified_and_absent_even_from_runtime_record(self):
+        self.prepare()
+        self.cached_essentials()
+        staged = []
+        original_open = builder.Staged.open
+
+        def observe(stage, name):
+            staged.append(name)
+            return original_open(stage, name)
+
+        with patch.object(builder.Staged, "open", observe):
+            result = self.build_cache_fixture()
+        self.assertEqual(result["omitted_pyside6_essentials_caches"], CACHE_NAMES)
+        self.assertFalse(any("__pycache__" in path.split("/") or path.endswith(".pyc") for path in staged))
+        runtime = Path(result["runtime"])
+        site = runtime / builder.windows.SITE
+        manifest = Path(result["runtime_manifest"])
+        record = site / "pyside6_essentials-6.12.0.dist-info/RECORD"
+        with record.open(encoding="utf-8", newline="") as stream:
+            paths = {row[0] for row in csv.reader(stream)}
+        self.assertFalse(paths & set(CACHE_NAMES))
+        self.assertIn("synth_pyside6_essentials/__init__.py", paths)
+        hashes = json.loads(manifest.read_bytes())["files"]
+        self.assertFalse(any(name["path"].endswith(".pyc") for name in hashes))
+        self.assertEqual(self.windows_cli("check-runtime", bundle=self.pkg,
+                               runtime=(runtime, manifest, result["runtime_sha256"]))["status"], "runtime_verified")
+        # Even an independently rehashed runtime with the precise cache path
+        # and bytes cannot adopt this ingestion-only exception.
+        unexpected = site / CACHE_NAMES[0]
+        unexpected.parent.mkdir(parents=True, exist_ok=True)
+        unexpected.write_bytes(CACHE_DATA[CACHE_NAMES[0]])
+        sealed = offline.base.independent_venv_manifest(runtime, self.pkg[2], manifest)
+        self.windows_cli("check-runtime", bundle=self.pkg, runtime=sealed, error="INVALID_RUNTIME_MANIFEST")
+
+    def test_unknown_repacked_or_wrong_tag_cache_cannot_be_ingested(self):
+        self.prepare()
+        self.part(None, "pyside6")
+        self.part(None, "pyside6-addons")
+        self.cached_essentials()
+        index = self.index(self.folder, self.embed, self.wheels)
+        self.build(self.pkg, index, self.out, status="refused", code="INVALID_ARCHIVE_MEMBER")
+        original = self.wheels["pyside6-essentials"]
+        wrong_name = original.with_name(original.name.replace("win_amd64", "win_arm64"))
+        wrong_name.write_bytes(original.read_bytes())
+        self.wheels["pyside6-essentials"] = wrong_name
+        self.build_cache_fixture(status="refused", code="INVALID_WHEEL_TAG")
+        self.cached_essentials(field_tag="cp311-abi3-win_amd64")
+        self.build_cache_fixture(status="refused", code="INVALID_WHEEL_METADATA")
+
+    def test_discard_needs_narrow_path_type_and_valid_container(self):
+        self.prepare()
+        path = CACHE_NAMES[0]
+        for alias in (path.replace("PySide6", "pyside6"), path.replace("314", "312"),
+                      "{data}/platlib/" + path, path.replace("__init__", "another")):
+            with self.subTest(alias=alias):
+                self.cached_essentials(CACHE_DATA | {alias: b"a different entry"})
+                self.build_cache_fixture(status="refused", code="INVALID_ARCHIVE_MEMBER")
+        self.cached_essentials(special=path)
+        self.build_cache_fixture(status="refused", code="INVALID_ARCHIVE_MEMBER")
+        self.cached_essentials()
+        artifact = self.wheels["pyside6-essentials"]
+        artifact.write_bytes(artifact.read_bytes()[:-1])
+        self.build_cache_fixture(status="refused", code="INVALID_ARCHIVE")
+
+    def test_discard_requires_both_members_actual_bytes_and_complete_original_record(self):
+        self.prepare()
+        path, other = CACHE_NAMES
+        for altered in ({other: CACHE_DATA[other]}, CACHE_DATA | {path: b"longer cache payload." * 3},
+                        CACHE_DATA | {path: b"?" * len(CACHE_DATA[path])}):
+            self.cached_essentials(altered)
+            self.build_cache_fixture(status="refused", code="QT_CACHE_MEMBER_MISMATCH")
+        self.cached_essentials(record_override=lambda rows: [row for row in rows if row[0] != path])
+        self.build_cache_fixture(status="refused", code="INVALID_WHEEL_RECORD")
+        self.cached_essentials(record_override=lambda rows: [
+            (name, "sha256=" + "A" * 43, size) if name == path else (name, hashed, size)
+            for name, hashed, size in rows])
+        self.build_cache_fixture(status="refused", code="WHEEL_RECORD_MISMATCH")
 
     def test_same_byte_replacement_after_place_cannot_attest_output(self):
         self.prepare()
