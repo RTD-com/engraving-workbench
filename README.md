@@ -81,6 +81,8 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 ## 离线二维加工预览
 
+单矩形凹口的无岛口袋可用 [MCP 或 CLI 单独预览](docs/ai-cam-preview.md#单矩形凹口的正交口袋060)，不影响原有加工模式。
+
 [旋转图块四孔板示例](docs/rotated-block-plate-acceptance.md)覆盖偏置孔位、三层刀路、审核报告和图纸回读。
 
 [图块四孔板验收示例](docs/block-plate-acceptance.md)说明如何从重复插入的孔块核对补偿、审核报告与原图坐标。

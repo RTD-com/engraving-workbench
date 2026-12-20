@@ -22,6 +22,9 @@ MAX_SEGMENTS = 1000
 MAX_DEPTH_LEVELS = 100
 MAX_PATHS = 2_000
 MAX_OUTPUT_SEGMENTS = 20_000
+POCKET_MODES = ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket",
+                "convex_pocket", "notched_pocket")
+MODES = ("on_line", "closed_profile", *POCKET_MODES, "drill_points")
 
 
 def canonical_digest(data: object) -> str:
@@ -56,8 +59,8 @@ def parameters(spec: dict) -> dict:
     if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm", "direction", "start_near_mm"}:
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数缺失或包含未知字段。")
     mode = spec["mode"]
-    if mode not in ("on_line", "closed_profile", "pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket", "drill_points"):
-        raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓、矩形、圆形、凸多边形、同心圆环或偏心圆岛口袋和圆心钻孔。")
+    if mode not in MODES:
+        raise WorkbenchError("INVALID_ARGUMENT", "支持线上走线、闭环轮廓、不同外框的口袋和圆心钻孔。")
     compensation = spec.get("compensation", "auto" if mode == "closed_profile" else "none")
     if compensation not in ("auto", "inside", "outside", "none") or (mode != "closed_profile" and compensation != "none"):
         raise WorkbenchError("INVALID_ARGUMENT", "只有闭环轮廓支持显式补偿；口袋自动保留外框和岛。")
@@ -74,7 +77,7 @@ def parameters(spec: dict) -> dict:
     result = dict(mode=mode, compensation=compensation, tool_diameter_mm=diameter, depth_mm=depth, max_stepdown_mm=step,
                   safety_z_mm=safe_z, stock_bounds_mm=list(_box(spec["stock_bounds_mm"])),
                   work_origin_mm=list(origin))
-    if mode in ("pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket"):
+    if mode in POCKET_MODES:
         try:
             stepover = number(spec.get("stepover_mm"))
         except (ValueError, OverflowError) as exc:
@@ -213,7 +216,7 @@ def _drill_targets(entities: list[Entity]) -> list[Entity]:
 
 
 def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
-    if mode not in ("on_line", "closed_profile", "pocket_raster", "round_pocket", "annular_pocket", "eccentric_pocket", "convex_pocket", "drill_points"):
+    if mode not in MODES:
         raise WorkbenchError("INVALID_ARGUMENT", "未知刀路模式。")
     if not entities or len({e.id for e in entities}) != len(entities):
         raise WorkbenchError("INVALID_ARGUMENT", "请选择非空且不重复的对象。")
@@ -225,8 +228,9 @@ def inspect(entities: list[Entity], mode: str = "closed_profile") -> dict:
              "center_mm": list(entity.geometry.center), "diameter_mm": entity.geometry.radius * 2}
             for entity in _drill_targets(entities)
         ]}
-    if mode == "convex_pocket":
-        boundary, _, _ = pocket.identify_convex(entities)
+    if mode in ("convex_pocket", "notched_pocket"):
+        identify = pocket.identify_convex if mode == "convex_pocket" else pocket.identify_notched
+        boundary, _, _ = identify(entities)
         return {"units": "mm", "contours": [
             {"entity_id": boundary.id, "closed": True, "nesting_depth": 0, "role": "pocket_boundary"},
         ]}
@@ -378,6 +382,18 @@ def preview(entities: list[Entity], spec: dict) -> dict:
     if drilling:
         verification = "analytic_2d_drill_footprint_bounds"
         coords = _drill_paths(entities, spec)
+    elif mode == "notched_pocket":
+        border, outer, notch = pocket.identify_notched(entities)
+        lines = pocket.notched_raster_lines(outer, notch, spec["tool_diameter_mm"] / 2,
+                                          spec["stepover_mm"], tuple(spec["work_origin_mm"]),
+                                          spec["stock_bounds_mm"])
+        verification = "analytic_2d_notched_pocket_clearance"
+        coords = [
+            ({"entity_id": border.id, "scan_row": row, "closed": False,
+              "nesting_depth": None, "role": "pocket_scan"}, line, "inside", bounds_of(line),
+             _require_edges(border.id, line))
+            for row, line in lines
+        ]
     elif mode == "convex_pocket":
         border, points, planes = pocket.identify_convex(entities)
         ax, ay = border.geometry.vertices[0].xy
