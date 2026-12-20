@@ -49,6 +49,9 @@ WHEEL_PART = re.compile(r"[A-Za-z0-9_.]+")
 TAG_PART = re.compile(r"[a-z0-9_]+")
 RECORD_HASH = re.compile(r"(sha256|sha384|sha512)=([A-Za-z0-9_-]{43,86})")
 CATALOG_EMBED = ("python-3.12.10-embed-amd64.zip", "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3")
+FONTTOOLS_WHEEL = ("fonttools-4.68.0-cp312-cp312-win_amd64.whl", "fedc183bdbc3fdbfbdca26e0e04566d089cbb404712509a4e824608e9304cc77")
+FONTTOOLS_MANUAL = ("fonttools-4.68.0.data/data/share/man/man1/ttx.1", 5601,
+                    "13bd45f6644d5a5b6d569ce59cfef0fdfaa443280f929879b3e02d55ad09b39d")
 PY312_MAGIC = (3531).to_bytes(2, "little") + b"\r\n"
 WHEEL_NATIVE = {".dll", ".pyd", ".exe"}
 PYWIN_VERSION = "312"
@@ -490,12 +493,20 @@ def _wheel(source, expected, info, python, stage):
         for name, entry in sorted(files.items()):
             if name == record_name:
                 continue
-            target = _wheel_destination(name, info)
+            # The sealed upstream wheel ships one non-runtime Unix manual.
+            # Read it through the same ZIP/RECORD path without placing it
+            # anywhere. Unregistered .data members still fail to map.
+            manual = (source.name, expected) == FONTTOOLS_WHEEL and name == FONTTOOLS_MANUAL[0]
+            if manual:
+                need(entry.file_size == FONTTOOLS_MANUAL[1], "UNKNOWN_FONTTOOLS_MANUAL", "ttx.1 的原成员长度未登记。")
+            target = None if manual else _wheel_destination(name, info)
             destination = None if target is None else f"runtime/{windows.SITE}/{target}"
             native = Path(name).suffix.lower() in WHEEL_NATIVE
             need(not native or any(tag.endswith("-win_amd64") and _compatible(tag) for tag in info.tags),
                  "INVALID_WHEEL_TAG", "通用纯 Python wheel 不可携带 Windows 原生模块。")
             checksum = _file_bytes(archive, entry, stage, destination, record=recorded[name], native=native)
+            if manual:
+                need(checksum.hexdigest() == FONTTOOLS_MANUAL[2], "UNKNOWN_FONTTOOLS_MANUAL", "ttx.1 的实际字节未登记。")
             if target is None:
                 omitted.append(name)
             else:
@@ -577,14 +588,15 @@ def build_runtime(package, package_sha256, inputs, inputs_sha256, output):
     published = False
     try:
         witnesses = [_embed(*embed, stage)]
-        metadata, skipped, expanded = {}, [], stage.total
+        metadata, skipped, expanded = {}, {}, stage.total
         for key, (source, fingerprint, info) in sorted(wheels.items()):
             report, size, witness, omitted = _wheel(source, fingerprint, info, python, stage)
             metadata[key] = report
             expanded += size
             need(expanded <= windows.MAX_TOTAL, "ARCHIVE_LIMIT", "全部展开材料超限。")
             witnesses.append(witness)
-            skipped.extend(omitted)
+            if omitted:
+                skipped[key] = omitted
         try:
             requirements.check_dependencies(pins, metadata, python)
         except ValueError as exc:
@@ -629,7 +641,8 @@ def build_runtime(package, package_sha256, inputs, inputs_sha256, output):
     return proof.info() | {"status": "runtime_built", "output": str(target), "runtime": str(target / "runtime"),
                            "runtime_manifest": str(target / MANIFEST), "input_manifest_sha256": inputs_sha256,
                            "package_sha256": package_sha256, "python_version": python, "wheel_count": len(wheels),
-                           "omitted_pywin32_files": skipped}
+                           "omitted_pywin32_files": skipped.get("pywin32", []),
+                           "omitted_fonttools_files": skipped.get("fonttools", [])}
 
 
 def main(argv=None):

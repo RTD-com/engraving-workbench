@@ -19,8 +19,8 @@
 
 1. 先从上表匹配版本和锁，取得固定的输入 JSON（原始 UTF-8、LF、不带 BOM）。下表每行列出准确的官方文件以及独立查询的 PyPI 发布元数据。核对元数据对应文件的 `filename`、非撤回状态、`size` 及 `digests.sha256`，再校验实际下载。仅下载原档案，不运行 pip、包内脚本、目标解释器或 Qt，不从别的平台补文件。这里比对了实际字节，并不表示 wheel 已获发布者签名或可运行。
 2. 在可信的制作环境，用当前修复后的源码工具对原候选运行[离线制作命令](s33-offline-runtime.md#离线制作与结果)。Windows 先按[管理入口条件](s33-windows-user.md#开始前准备)核对管理程序，再把独立目录的绝对路径分别填入 `--package`、`--inputs` 和 `--output`。输出必须尚不存在；不改动已有安装或工程。整理了来源也不能跳过构建器自己的 ZIP、wheel、架构、元数据和最终读回校验。
-3. **当前实际结果**：Linux 上以真实上游字节静态运行制作 CLI（未执行 Windows 代码）。冻结工具首先报 `INVALID_EMBED_LAYOUT`，因为官方 ZIP 包含 `python.cat`。现有修复只在已登记的原 ZIP 上逐字节保留这个附带数据，不解释其内容、不用它代替外部签名验证。修复后，同一组输入的实际首个拒绝变为 `UNSUPPORTED_WHEEL_LAYOUT`：`fonttools-4.68.0.data/data/share/man/man1/ttx.1`。构建没有产生可发放的运行环境或最终清单。不要删改原件、伪造索引或手拼运行环境来跳过此错误。
-   逐包只读检查还发现 Qt Essentials 载有两个 3.14 字节码缓存，同组 Qt 发行包中若干目标路径重叠。这是后续映射策略需单独复现的风险，不是全套 CLI 已执行到这些步骤。
+3. **当前实际结果**：Linux 上确定使用全部未改动的上游档案，静态运行制作 CLI，未执行 Windows 代码。冻结工具首先报 `INVALID_EMBED_LAYOUT`，因为官方 ZIP 包含 `python.cat`；修复只在已登记的原 ZIP 上原样保留此文件，不解释其内容、不取代外部签名验证。随后实际报 `UNSUPPORTED_WHEEL_LAYOUT`，对应 `fonttools-4.68.0.data/data/share/man/man1/ttx.1`。此成员是外置 Unix 手册；只在已登记的原 wheel 上读完它并核对长度、SHA-256 和原 RECORD，随后不部署，也不写入重建的 RECORD。它不代表放行其它 `.data` 布局。
+   处理这两处后，同一组原档案的**首个实际拒绝**变为 `OUTPUT_COLLISION`：`runtime/Lib/site-packages/PySide6/Qt3DAnimation.pyi`。逐包另行读回证实，PySide6 和 PySide6 Addons 的此成员都是 31,535 字节，实际 SHA-256 都为 `b08c03f7ab82328c6c6fbf9ad2106b06f77269e1e694f02b0482010b3fa0ca9a`，分别匹配自己的 RECORD；这不能说明其它冲突相同，也没有修改冲突拒绝规则。只读清点还见 Qt Essentials 载有两个 3.14 字节码缓存，不是此次全量 CLI 已验证到的阶段。构建没有产生可发放的运行环境或最终清单。不要删改原件、伪造索引或手拼环境。
 4. 只有后续构建真实返回 `runtime_built` 且最终目录读回通过时，才能交付 `runtime/`、外置逐文件 `runtime-manifest.json` 及单独传递的最终清单 SHA-256，进入 `CheckRuntime`、安装与可见窗口复验。源码候选可单独 `VerifyPackage`；源码测试、Qt 离屏测试与上述静态校验都不代替普通用户的原生启动、关窗和升级/恢复。
 
 ### 准确的 Windows wheel 下载与元数据

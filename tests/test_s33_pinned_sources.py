@@ -1,5 +1,6 @@
-"""Public pinned source recipe and bounded CPython catalog; no network or Windows execution."""
+"""S33 pinned source recipe and exact archive exceptions; no network or Windows execution."""
 
+import csv
 from hashlib import sha256
 import json
 import os
@@ -27,6 +28,7 @@ class SourceIndexTests(unittest.TestCase):
         pins = builder.core._pins(lines)
         version, python, wheels, _ = builder._inputs(RECIPE, INDEX_SHA, pins)
         self.assertEqual((version, python[0].name, python[1]), ("3.12.10", *builder.CATALOG_EMBED))
+        self.assertEqual((wheels["fonttools"][0].name, wheels["fonttools"][1]), builder.FONTTOOLS_WHEEL)
         self.assertEqual(len(wheels), len(lines))
         self.assertEqual(len(wheels), 39)
         doc = GUIDE.read_text(encoding="utf-8")
@@ -42,7 +44,7 @@ class SourceIndexTests(unittest.TestCase):
             self.assertIn(point, doc)
 
 
-class OptionalCatalogTests(unittest.TestCase):
+class SourceCompatibilityTests(unittest.TestCase):
     setUp = offline.OfflineRuntimeTests.setUp
     work_state = offline.OfflineRuntimeTests.work_state
     source = offline.OfflineRuntimeTests.source
@@ -123,6 +125,93 @@ class OptionalCatalogTests(unittest.TestCase):
         verified = self.windows_cli("check-runtime", bundle=pkg,
                                     runtime=(runtime, Path(result["runtime_manifest"]), result["runtime_sha256"]))
         self.assertEqual(verified["status"], "runtime_verified")
+
+    def test_same_name_repacked_fonttools_wheel_still_refuses_manual(self):
+        pkg = self.bundle("10.5.4")
+        folder, embed, wheels = self.artifacts(pkg)
+        path = builder.FONTTOOLS_MANUAL[0]
+        wheel = self.wheel(folder, "fonttools", "4.68.0", tag="cp312-cp312-win_amd64",
+                           members={path: b"synthetic manual with internally correct RECORD"})
+        self.assertEqual(wheel.name, builder.FONTTOOLS_WHEEL[0])
+        target = self.parent / "not produced"
+        index = self.index(folder, embed, wheels | {"fonttools": wheel})
+        result = self.build(pkg, index, target, status="refused", code="UNSUPPORTED_WHEEL_LAYOUT")
+        self.assertIn(path, result["message"])
+        self.assertFalse(target.exists())
+        self.assertFalse(list(self.parent.glob(".engraving-runtime-*")))
+
+    def test_registered_fonttools_manual_is_read_verified_then_omitted(self):
+        pkg = self.bundle("10.5.5")
+        folder, embed, wheels = self.artifacts(pkg)
+        path = builder.FONTTOOLS_MANUAL[0]
+        payload = b"synthetic non-runtime fonttools manual"
+        digest = sha256(payload).hexdigest()
+        target = self.parent / "verified runtime"
+
+        def build_one(members, *, seal=(path, len(payload), digest), record_override=None):
+            wheel = self.wheel(folder, "fonttools", "4.68.0", tag="cp312-cp312-win_amd64",
+                               members=members, record_override=record_override)
+            index = self.index(folder, embed, wheels | {"fonttools": wheel})
+            with patch.object(builder, "FONTTOOLS_WHEEL", (wheel.name, sha256(wheel.read_bytes()).hexdigest())), \
+                    patch.object(builder, "FONTTOOLS_MANUAL", seal):
+                return builder.build_runtime(pkg[0], pkg[1], *index, target)
+
+        for seal in ((path, len(payload) + 1, digest), (path, len(payload), "0" * 64)):
+            with self.subTest(seal=seal), self.assertRaises(builder.core.CandidateError) as exc:
+                build_one({path: payload}, seal=seal)
+            self.assertEqual(exc.exception.code, "UNKNOWN_FONTTOOLS_MANUAL")
+            self.assertFalse(target.exists())
+        with self.assertRaises(builder.core.CandidateError) as exc:
+            build_one({path: payload}, record_override=lambda rows: [
+                (name, "sha256=" + "A" * 43, size) if name == path else (name, hashed, size)
+                for name, hashed, size in rows])
+        self.assertEqual(exc.exception.code, "WHEEL_RECORD_MISMATCH")
+        self.assertFalse(target.exists())
+        with self.assertRaises(builder.core.CandidateError) as exc:
+            build_one({path: payload, path + ".other": b"not a registered member"})
+        self.assertEqual(exc.exception.code, "UNSUPPORTED_WHEEL_LAYOUT")
+        self.assertIn(path + ".other", str(exc.exception))
+        self.assertFalse(target.exists())
+        self.assertFalse(list(self.parent.glob(".engraving-runtime-*")))
+        result = build_one({path: payload})
+        self.assertEqual(result["status"], "runtime_built")
+        self.assertEqual(result["omitted_fonttools_files"], [path])
+        self.assertEqual(len(result["omitted_pywin32_files"]), 3)
+        runtime = Path(result["runtime"])
+        manifest = Path(result["runtime_manifest"])
+        site = runtime / builder.windows.SITE
+        record = site / "fonttools-4.68.0.dist-info" / "RECORD"
+        self.assertNotIn(b"/share/man/", record.read_bytes())
+        self.assertTrue((site / "synth_fonttools" / "__init__.py").is_file())
+        self.assertFalse((site / "fonttools-4.68.0.data").exists())
+        self.assertFalse(any(x["path"].endswith("/ttx.1") for x in json.loads(manifest.read_bytes())["files"]))
+        self.assertEqual(self.windows_cli("check-runtime", bundle=pkg,
+                                         runtime=(runtime, manifest, result["runtime_sha256"]))["status"], "runtime_verified")
+
+    @unittest.skipUnless(os.environ.get("ENGRAVING_S33_REFERENCE_FONTTOOLS"), "Optional official fonttools wheel not provided")
+    def test_actual_builder_and_verifier_with_official_fonttools_and_synthetic_other_wheels(self):
+        original = Path(os.environ["ENGRAVING_S33_REFERENCE_FONTTOOLS"])
+        self.assertEqual(original.name, builder.FONTTOOLS_WHEEL[0])
+        self.assertEqual(original.stat().st_size, 2533508)
+        self.assertEqual(sha256(original.read_bytes()).hexdigest(), builder.FONTTOOLS_WHEEL[1])
+        pkg = self.bundle("10.5.6")
+        folder, embed, wheels = self.artifacts(pkg)
+        wheel = folder / original.name
+        shutil.copyfile(original, wheel)
+        result = self.build(pkg, self.index(folder, embed, wheels | {"fonttools": wheel}), self.parent / "official fonttools")
+        self.assertEqual(result["omitted_fonttools_files"], [builder.FONTTOOLS_MANUAL[0]])
+        self.assertEqual(result["wheel_count"], len(wheels))
+        runtime = Path(result["runtime"])
+        manifest = Path(result["runtime_manifest"])
+        site = runtime / builder.windows.SITE
+        with (site / "fonttools-4.68.0.dist-info" / "RECORD").open(encoding="utf-8", newline="") as stream:
+            installed = {name for name, _, _ in csv.reader(stream)}
+        with offline.ZipFile(original) as archive:
+            upstream = {info.filename for info in archive.infolist() if not info.is_dir()}
+        self.assertEqual(installed, upstream - {builder.FONTTOOLS_MANUAL[0]})
+        self.assertFalse(any(x["path"].endswith("/ttx.1") for x in json.loads(manifest.read_bytes())["files"]))
+        self.assertEqual(self.windows_cli("check-runtime", bundle=pkg,
+                                         runtime=(runtime, manifest, result["runtime_sha256"]))["status"], "runtime_verified")
 
 
 if __name__ == "__main__":
