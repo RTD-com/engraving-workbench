@@ -19,6 +19,7 @@ from .geometry import (
     validate_extents,
 )
 from . import arc_constructions, cam, cam_audit, constructions, contours, drawing_curves, part_measurements, regions, storage
+from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
 ENTITY_PAGE_LIMIT = 100
 MAX_SAVED_CAM_OPERATIONS = 100
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
-FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
+FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "save_part_measurement_report",
@@ -250,6 +251,12 @@ class Commands:
         from .jdp import preflight_jdp
 
         return preflight_jdp(Path(path), source_unit)
+
+    def inspect_jdp_layer_blockers(self, path: Path | str, layer: str, *, offset: int = 0,
+                                   limit: int = JDP_BLOCKER_DEFAULT_PAGE) -> dict:
+        from .jdp import inspect_jdp_layer_blockers
+
+        return inspect_jdp_layer_blockers(Path(path), layer, offset=offset, limit=limit)
 
     def import_jdp(self, path: Path | str, *, document_id: str, expected_revision: int,
                    source_unit: str | None = None) -> dict:
