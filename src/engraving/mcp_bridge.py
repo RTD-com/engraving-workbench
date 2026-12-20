@@ -147,6 +147,13 @@ class CapsuleCamStageInput(BaseModel):
     max_stepdown_mm: PositiveFiniteFloat
 
 
+class CapsuleAuditFileInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)]
+    sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")]
+
+
 class PartMeasurementInput(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -750,6 +757,28 @@ def make_server(workspace: Path) -> MCPServer:
                     work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
                     minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
                     engraving=engraving.model_dump(), profile=profile.model_dump())
+
+    @server.strict_tool
+    def verify_capsule_semicircle_handoff(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        engraving_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+        engraving_report: CapsuleAuditFileInput, profile_report: CapsuleAuditFileInput,
+    ) -> dict[str, Any]:
+        """只读核对两份 v1 刻纹和轮廓审核是否与当前工程的两阶段预览完全对应。"""
+        return call("verify_capsule_semicircle_handoff", document_id=document_id,
+                    expected_revision=expected_revision, outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, engraving_entity_id=engraving_entity_id,
+                    work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm,
+                    minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    engraving=engraving.model_dump(), profile=profile.model_dump(),
+                    engraving_report=engraving_report.model_dump(), profile_report=profile_report.model_dump())
 
     @server.strict_tool
     def resize_capsule_mounting_outline(
