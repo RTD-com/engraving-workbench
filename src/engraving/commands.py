@@ -43,7 +43,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
     "verify_extended_trace_offline_audit", "compare_jdp_dxf_extended_open_chain",
     "verify_extended_trace_offline_depth_schedule",
     "verify_extended_trace_source_handoff",
-    "compare_jdp_dxf_two_arc_open_chain",
+    "compare_jdp_dxf_two_arc_open_chain", "verify_two_arc_trace_offline_audit",
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
@@ -396,6 +396,25 @@ class Commands:
             expected_work_origin_mm=expected_work_origin_mm,
         )
         return verify_depth_schedule(verified, expected)
+
+    def verify_two_arc_trace_offline_audit(
+        self, *, workspace: Path, document_id: str, expected_revision: int, entity_id: str,
+        audit_path: str, expected_audit_sha256: str, expected_work_origin_mm,
+        expected_final_depth_mm: float, expected_max_stepdown_mm: float,
+    ) -> dict:
+        from .two_arc_trace_audit import verify_two_arc_trace_audit
+
+        if type(entity_id) is not str or not 1 <= len(entity_id) <= part_measurements.MAX_ENTITY_ID_LENGTH:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一个开放双真弧线稿的稳定对象 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        entity, = self._entities(doc, [entity_id])
+        result = verify_two_arc_trace_audit(
+            workspace, geometry=entity.geometry, entity_id=entity_id, audit_path=audit_path,
+            expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
+            expected_final_depth_mm=expected_final_depth_mm, expected_max_stepdown_mm=expected_max_stepdown_mm,
+        )
+        self._write_guard(document_id, expected_revision)
+        return {"document_id": doc.id, "revision": doc.revision, **result}
 
     def verify_extended_trace_source_handoff(
         self, *, workspace: Path, document_id: str, expected_revision: int, entity_id: str,
