@@ -16,6 +16,7 @@ from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_M
 from .jdp_dxf_compare import MAX_COMPARE_TOLERANCE_MM, MAX_DXF_COMPARE_LAYER, MIN_COMPARE_TOLERANCE_MM
 from .jdp_rounded_evidence import MAX_PATH_CHARS as REFERENCE_MAX_PATH_CHARS
 from .line_depth_profile import MAX_DEPTH_ANCHORS, MAX_DEPTH_SAMPLES, MAX_GEOMETRY_MM
+from .segments import EPSILON
 from .local_ipc import request_tool
 from .mixed_v_groove_width import MAX_V_ANGLE_DEG, MIN_EFFECTIVE_DIAMETER_MM, MIN_V_ANGLE_DEG
 from .mixed_v_groove_width_batch import MAX_WIDTH_BATCH_CASES
@@ -352,6 +353,23 @@ def make_server(workspace: Path) -> MCPServer:
         return call("verify_extended_trace_offline_audit", document_id=document_id, expected_revision=expected_revision,
                     entity_id=entity_id, audit_path=audit_path, expected_audit_sha256=expected_audit_sha256,
                     expected_work_origin_mm=expected_work_origin_mm)
+
+    @server.strict_tool
+    def verify_extended_trace_offline_depth_schedule(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        audit_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        expected_audit_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        expected_final_depth_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+        expected_max_stepdown_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+    ) -> dict[str, Any]:
+        """先核对四段线稿几何，再按独立给定的终深及单层上限核对报告的每层深度；不执行。"""
+        return call("verify_extended_trace_offline_depth_schedule", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, audit_path=audit_path,
+                    expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
+                    expected_final_depth_mm=expected_final_depth_mm,
+                    expected_max_stepdown_mm=expected_max_stepdown_mm)
 
     @server.strict_tool
     def import_jdp(path: str, document_id: str, expected_revision: StrictInt,
