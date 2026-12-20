@@ -274,7 +274,8 @@ def _object(
 
 
 def _drawing(data: mmap.mmap, audit: _Preflight | None = None, *,
-             layer_blockers: _LayerBlockers | None = None) -> Drawing | dict:
+             layer_blockers: _LayerBlockers | None = None,
+             select_layer: str | None = None) -> Drawing | dict | Geometry:
     diagnostic = audit is not None or layer_blockers is not None
     size = len(data)
     if size < _HEADER_SIZE or data[:8] != b"JDPAINT\0":
@@ -313,6 +314,8 @@ def _drawing(data: mmap.mmap, audit: _Preflight | None = None, *,
         audit.declared_layer_count = layer_count
     layers: dict[str, Layer] = {}
     entities = []
+    selected_count = 0
+    selected_shape = None
     for _ in range(layer_count):
         layer_start = offset
         _, _, flags, _, meta_first, meta_second, color, index, _, raw_name, count = _read(
@@ -329,6 +332,8 @@ def _drawing(data: mmap.mmap, audit: _Preflight | None = None, *,
             offset += _LAYER.size
             continue
         selected = layer_blockers if layer_blockers is not None and name == layer_blockers.name else None
+        # Compare the recorded name before assigning a display label to an unnamed layer.
+        selected_source_name = select_layer is not None and name == select_layer
         name = name or f"图层{index}"
         key = name.casefold()
         if key in layers:
@@ -354,7 +359,10 @@ def _drawing(data: mmap.mmap, audit: _Preflight | None = None, *,
                     selected.record(object_index, offset, end, kind, error)
                 offset = end
             else:
-                if not diagnostic:
+                if selected_source_name:
+                    selected_count += 1
+                    selected_shape = entity.geometry
+                if not diagnostic and select_layer is None:
                     entities.append(entity)
                 readable += 1
         if audit is not None:
@@ -368,6 +376,10 @@ def _drawing(data: mmap.mmap, audit: _Preflight | None = None, *,
         return layer_blockers.result()
     if audit is not None:
         return audit.result()
+    if select_layer is not None:
+        if selected_count != 1:
+            raise WorkbenchError("COMPARE_ENTITY_COUNT", "JDP 指定图层必须恰有一个实体。")
+        return selected_shape
     layers.setdefault("0", Layer("0"))
     return Drawing(tuple(layers.values()), tuple(entities))
 
@@ -393,6 +405,11 @@ def _load(path: Path, source_unit: str | None, reader: Callable[[mmap.mmap], _T]
 def read_jdp(path: Path, source_unit: str | None = None) -> Drawing:
     """Read one supported millimetre JDP. Return a drawing only after full validation."""
     return _load(path, source_unit, _drawing)
+
+
+def _read_selected_geometry(path: Path, layer: str) -> Geometry:
+    """Strictly validate the full JDP and select one shape by original layer name."""
+    return _load(path, "mm", lambda data: _drawing(data, select_layer=layer))
 
 
 def preflight_jdp(path: Path, source_unit: str | None = None) -> dict:
