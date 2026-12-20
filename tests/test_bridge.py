@@ -124,6 +124,29 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_drill_audit_report_through_desktop_stdio(self):
+        from test_drill import SPEC
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, initial):
+                guard = {"document_id": initial["document_id"], "expected_revision": initial["revision"]}
+                hole = await self.bridge_ok(client, "create_circle", center_mm=[20, 15], radius_mm=2, **guard)
+                args = guard | {"expected_revision": hole["revision"], "entity_ids": [hole["entity_id"]],
+                                "spec": SPEC}
+                preview = await self.bridge_ok(client, "cam_preview", **args)
+                bound = args | {"plan_hash": preview["plan_hash"]}
+                path = "single-hole.cam-audit.json"
+                receipt = await self.bridge_ok(client, "cam_export_audit_json", output_path=path, **bound)
+                verified = await self.bridge_ok(client, "cam_verify_audit_json", path=path,
+                                                expected_sha256=receipt["sha256"])
+                self.assertEqual((verified["mode"], verified["row_count"], verified["sha256_matches"]),
+                                 ("drill_points", 6, True))
+                page = await self.bridge_ok(client, "cam_audit", **bound, level_index=2, path_index=0)
+                saved = json.loads((workspace / path).read_bytes())
+                self.assertEqual(saved["levels"][2]["paths"][0]["rows"], page["rows"])
+
+        asyncio.run(exercise())
+
     def test_layered_plate_through_desktop_stdio(self):
         from functools import partial
         from test_ai_2d_roundtrip import exercise_plate

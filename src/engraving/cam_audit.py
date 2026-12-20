@@ -9,8 +9,10 @@ from .segments import EPSILON, segments_of
 MAX_AUDIT_PAGE = 64
 MAX_REPORT_ROWS = 10_000
 CUTOUT_AUDIT_MODES = ("notched_pocket", "corner_pocket")
-AUDIT_MODES = ("on_line", "closed_profile") + CUTOUT_AUDIT_MODES
-PAGE_MODES = (*AUDIT_MODES, "drill_points")
+DRILL_MODE = "drill_points"
+DRILL_SWEEP_BASIS = "ideal_circular_xy_drill_footprint"
+AUDIT_MODES = ("on_line", "closed_profile", *CUTOUT_AUDIT_MODES, DRILL_MODE)
+PREVALIDATED_REPORT_MODES = (*CUTOUT_AUDIT_MODES, DRILL_MODE)
 
 
 def validate_plan_hash(plan_hash: str) -> None:
@@ -57,6 +59,12 @@ def audit_page(preview: dict, level_index: int, path_index: int, offset: int, li
     return _audit_path(preview, level_index, path_index, offset, limit)
 
 
+def drill_footprint_sweep(xy, parameters: dict) -> dict:
+    x, y = xy
+    sweep = _stock_sweep(dict(min_x=x, min_y=y, max_x=x, max_y=y), parameters)
+    return {**sweep, "basis": DRILL_SWEEP_BASIS}
+
+
 def _drill_sweep(preview: dict, level_index: int, path_index: int) -> dict:
     levels, params = preview["levels"], preview["parameters"]
     level = levels[level_index]
@@ -87,9 +95,7 @@ def _drill_sweep(preview: dict, level_index: int, path_index: int) -> dict:
     if path["motions"] != expected:
         raise WorkbenchError("AUDIT_DISCONTINUITY", "钻孔预览的空移、下刀或退刀与孔心及深度不连续。")
 
-    x, y = xy
-    sweep = _stock_sweep(dict(min_x=x, min_y=y, max_x=x, max_y=y), params)
-    return {**sweep, "basis": "ideal_circular_xy_drill_footprint"}
+    return drill_footprint_sweep(xy, params)
 
 
 def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
@@ -104,7 +110,7 @@ def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
     path = paths[path_index]
     z = level["z_mm"]
     params = preview["parameters"]
-    drilling = params["mode"] == "drill_points"
+    drilling = params["mode"] == DRILL_MODE
     motions = path["motions"]
     if drilling:
         sweep = _drill_sweep(preview, level_index, path_index)
