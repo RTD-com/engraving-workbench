@@ -58,7 +58,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_mixed_trace_v_groove_width", "inspect_mixed_trace_v_groove_target_width",
     "check_mixed_trace_v_groove_width_targets", "check_mixed_trace_v_groove_width_span",
     "check_mixed_trace_v_groove_width_batch",
-    "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "create_capsule_outline", "move_entities", "undo", "redo",
+    "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "create_capsule_outline", "create_capsule_mounting_plate", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
     "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours",
@@ -943,6 +943,41 @@ class Commands:
                                expected_revision: int, layer: str = "0", preview: bool = False) -> dict:
         return self._create(lambda: constructions.capsule_outline(lower_left_mm, width_mm, height_mm),
                             document_id, expected_revision, layer, preview=preview)
+
+    def create_capsule_mounting_plate(
+        self, lower_left_mm, width_mm, height_mm, hole_diameter_mm, minimum_wall_mm, *,
+        document_id: str, expected_revision: int, outline_layer: str = "0", hole_layer: str = "0",
+        preview: bool = False,
+    ) -> dict:
+        from .capsule_mounting_plate import mounting_plate
+
+        doc = self._write_guard(document_id, expected_revision)
+        outer = self._target_layer(doc, outline_layer)
+        holes = self._target_layer(doc, hole_layer)
+        if type(preview) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "预览选项需要布尔值。")
+        try:
+            result = mounting_plate(lower_left_mm, width_mm, height_mm, hole_diameter_mm, minimum_wall_mm)
+            geometries = (result.outline, *result.holes)
+            for geometry in geometries:
+                validate_extents(geometry)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+        targets = (outer.name, holes.name, holes.name)
+        details = result.wall_check()
+        if preview:
+            return {**self.get_document(), "wall_check": details, "preview": [
+                {"type": geometry_type(geometry), "layer": layer, "role": role, **geometry_dict(geometry)}
+                for geometry, layer, role in zip(geometries, targets, ("outline", "hole", "hole"), strict=True)
+            ]}
+        added = tuple(Entity(uuid4().hex, geometry, layer)
+                      for geometry, layer in zip(geometries, targets, strict=True))
+        ids = tuple(e.id for e in added)
+        doc.edit(replace(doc.drawing, entities=doc.drawing.entities + added))
+        doc.selection = ids
+        self._changed()
+        return {"document_id": doc.id, "revision": doc.revision, "entity_ids": list(ids),
+                "outline_id": ids[0], "hole_ids": list(ids[1:]), "wall_check": details}
 
     def create_polyline(self, vertices_mm, closed: bool = False, *, document_id: str,
                         expected_revision: int, layer: str = "0", preview: bool = False) -> dict:
