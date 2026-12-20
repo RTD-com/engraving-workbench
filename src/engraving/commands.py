@@ -18,7 +18,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contours, drawing_curves, regions, storage
+from . import arc_constructions, cam, cam_audit, constructions, contours, drawing_curves, part_measurements, regions, storage
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -33,7 +33,7 @@ MAX_SAVED_CAM_OPERATIONS = 100
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
 FILE_TOOLS = {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "cam_verify_audit_json", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 PUBLIC_TOOLS = FILE_TOOLS | {
-    "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds",
+    "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
@@ -324,6 +324,14 @@ class Commands:
         bounds = combined_bounds(item.geometry for item in entities)
         return {"document_id": doc.id, "revision": doc.revision, "units": "mm",
                 "count": len(entities), "bounds": bounds.as_dict() if bounds is not None else None}
+
+    def check_part_measurements(self, *, document_id: str, expected_revision: int,
+                                units: str, checks: list[dict]) -> dict:
+        if not isinstance(document_id, str) or not document_id:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要当前工程 ID。")
+        doc = self._write_guard(document_id, expected_revision)
+        report = part_measurements.compare(doc.drawing.entities, units, checks)
+        return {"document_id": doc.id, "revision": doc.revision, **report}
 
     def snap_point(self, document_id: str, point_mm, tolerance_mm, kinds=None) -> dict:
         doc = self._check(document_id)
