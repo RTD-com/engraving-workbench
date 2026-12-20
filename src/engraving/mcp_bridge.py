@@ -387,6 +387,23 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_max_stepdown_mm=expected_max_stepdown_mm)
 
     @server.strict_tool
+    def verify_two_arc_trace_offline_audit(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        audit_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        expected_audit_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        expected_final_depth_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+        expected_max_stepdown_mm: Annotated[StrictFloat, Field(gt=EPSILON, le=MAX_GEOMETRY_MM, allow_inf_nan=False)],
+    ) -> dict[str, Any]:
+        """只读核对开放双真弧线稿和已存 v1 中心线报告的每层形状及独立预期深度；不写文件、不执行。"""
+        return call("verify_two_arc_trace_offline_audit", document_id=document_id,
+                    expected_revision=expected_revision, entity_id=entity_id, audit_path=audit_path,
+                    expected_audit_sha256=expected_audit_sha256, expected_work_origin_mm=expected_work_origin_mm,
+                    expected_final_depth_mm=expected_final_depth_mm,
+                    expected_max_stepdown_mm=expected_max_stepdown_mm)
+
+    @server.strict_tool
     def verify_extended_trace_source_handoff(
         document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
         entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],

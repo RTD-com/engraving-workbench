@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增只读双真弧离线刀路与层深核对命令与 MCP 工具 `verify_two_arc_trace_offline_audit`（`111`），逐层核对开放“真弧—直线—真弧”中心线 v1 离线报告的平面几何、有向弧扫角及独立给定终深/单层上限，泛化 `extended_trace_audit` 与 `extended_trace_depth_schedule` 供 105/107/111 复用。
+
 - 新增只读双真弧开放线稿双源（JDP 与毫米 R12 DXF）对照命令与 MCP 工具 `compare_jdp_dxf_two_arc_open_chain`（`110`），逐段核对两个真弧与中间直段及原始接缝，仅在整链方向唯一通过时报告匹配，复用 `jdp_dxf_extended_chain` 的 `_read_directed_composite`、`_recognize_raw_chain` 与 `_check_sources_current`。
 
 - 新增只读双真弧开放线稿（真弧—直线—真弧）深度复核命令与 MCP 工具 `inspect_two_arc_trace_depth_profile`（`109`），保留两处真弧参数与接头，保守证明支持圆盘分离及桥段外离；提取 `_validate_arc_segment` 并扩展 `_inspect_checked_chain` 的 `source_arcs` 参数。
@@ -154,6 +156,8 @@
 - 顶部工具栏采用磨砂样式；原左侧工具移入两个悬停下拉，保留主菜单与右侧属性面板。
 
 ### 修复
+
+- 修复双真弧离线报告核对在工件坐标平移舍入时未重查桥段与支持圆盘净距的问题（`111`，合并自 `db6e0a2`）：此前 `verify_two_arc_trace_offline_audit` 仅按图纸坐标检查源几何，现传入 `expected_work_origin_mm`，平移后净距不足时即使报告摘要和层深正确也拒绝放行。
 
 - 修复双真弧线稿在工件坐标平移舍入时未重查桥段与支持圆盘净距的问题（`109`，合并自 `db6e0a2`）：当原图合法但按非零 `work_origin_mm` 平移舍入后点距或支持圆间隙不足时，此前可能放行；现同时在图纸与工件坐标下执行 `_prove_topology` 复查，不合规时以 `工件坐标：…` 拒绝。
 
