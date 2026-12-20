@@ -257,6 +257,16 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_part_measurement_report_through_desktop_stdio(self):
+        from functools import partial
+        from test_part_measurement_report import exercise_measurement_report
+
+        async def exercise():
+            async with self.desktop_bridge() as (client, workspace, _):
+                await exercise_measurement_report(self, partial(self.bridge_reply, client), workspace)
+
+        asyncio.run(exercise())
+
     def test_layered_plate_through_desktop_stdio(self):
         from functools import partial
         from test_ai_2d_roundtrip import exercise_plate
