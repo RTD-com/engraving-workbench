@@ -167,7 +167,7 @@ class RectangleAuditReportTests(unittest.TestCase):
         before = self.source.get_document()
         for bad, code in ((args | {"plan_hash": "0" * 64}, "PREVIEW_MISMATCH"),
                           (args | {"expected_revision": args["expected_revision"] - 1}, "STALE_DOCUMENT"),
-                          (self.args(with_island=True), "AUDIT_UNSUPPORTED")):
+                          (self.args(with_island=True) | {"plan_hash": args["plan_hash"]}, "PREVIEW_MISMATCH")):
             self.assert_code(code, self.source.cam_export_audit_json, self.path, **bad)
         for name, value, code in (
             ("engraving.cam_audit.MAX_REPORT_ROWS", 154, "AUDIT_REPORT_LIMIT"),
