@@ -42,7 +42,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
     "inspect_polyline_engraving_depth_profile", "inspect_arc_engraving_depth_profile",
-    "inspect_mixed_trace_engraving_depth_profile",
+    "inspect_mixed_trace_engraving_depth_profile", "render_mixed_trace_engraving_depth_review",
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
@@ -464,6 +464,18 @@ class Commands:
             entity.geometry, work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions,
         )
         return {"document_id": doc.id, "revision": doc.revision, "entity_id": entity.id, **result}
+
+    def render_mixed_trace_engraving_depth_review(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, anchors: list[dict], sample_fractions: list[float] | None = None,
+    ) -> dict:
+        from .mixed_depth_review import render_review
+
+        report = self.inspect_mixed_trace_engraving_depth_profile(
+            document_id=document_id, expected_revision=expected_revision, entity_id=entity_id,
+            work_origin_mm=work_origin_mm, anchors=anchors, sample_fractions=sample_fractions,
+        )
+        return render_review(report)
 
     def save_part_measurement_report(self, output_path: Path | str, *, document_id: str, expected_revision: int,
                                      units: str, checks: list[dict]) -> dict:
