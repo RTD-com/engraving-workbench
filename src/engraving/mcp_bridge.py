@@ -810,6 +810,26 @@ def make_server(workspace: Path) -> MCPServer:
                     engraving=engraving.model_dump(), profile=profile.model_dump())
 
     @server.strict_tool
+    def render_capsule_plate_layer_review(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        role_layers: CapsuleRoleLayersInput,
+        work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+        stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, minimum_wall_mm: PositiveFiniteFloat,
+        minimum_mark_clearance_mm: PositiveFiniteFloat, minimum_between_marks_mm: PositiveFiniteFloat,
+        engraving: CapsuleCamStageInput, profile: CapsuleCamStageInput,
+        engraving_level_index: NonNegativeInt, profile_level_index: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按图层选取木牌，返回同尺度双阶段的静态离线 SVG 审图；两个深度索引均从 0 起。不写文件。"""
+        return call("render_capsule_plate_layer_review", document_id=document_id, expected_revision=expected_revision,
+                    role_layers=role_layers.model_dump(), work_origin_mm=work_origin_mm, stock_bounds_mm=stock_bounds_mm,
+                    safety_z_mm=safety_z_mm, minimum_wall_mm=minimum_wall_mm,
+                    minimum_mark_clearance_mm=minimum_mark_clearance_mm,
+                    minimum_between_marks_mm=minimum_between_marks_mm,
+                    engraving=engraving.model_dump(), profile=profile.model_dump(),
+                    engraving_level_index=engraving_level_index, profile_level_index=profile_level_index)
+
+    @server.strict_tool
     def verify_capsule_semicircle_handoff(
         document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
         outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
