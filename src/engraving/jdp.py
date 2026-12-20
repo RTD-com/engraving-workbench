@@ -123,7 +123,8 @@ def _aci(color_ref: int, offset: int) -> int:
 class _Segment:
     start: Point
     end: Point
-    bulge: float = 0
+    # Match project vertices on reload so a straight segment keeps its CAM hash.
+    bulge: float = 0.0
 
 
 def _arc_values(data: mmap.mmap, offset: int, limit: int) -> tuple[float, ...]:
