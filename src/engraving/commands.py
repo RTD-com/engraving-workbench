@@ -45,7 +45,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_mixed_trace_engraving_depth_profile", "render_mixed_trace_engraving_depth_review",
     "save_mixed_trace_depth_recipe", "inspect_saved_mixed_trace_depth_recipe",
     "inspect_mixed_trace_v_groove_width", "inspect_mixed_trace_v_groove_target_width",
-    "check_mixed_trace_v_groove_width_targets",
+    "check_mixed_trace_v_groove_width_targets", "check_mixed_trace_v_groove_width_span",
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
@@ -519,6 +519,20 @@ class Commands:
             sample_fractions=[row["fraction"] for row in targets],
         )
         return check_widths(forward, targets)
+
+    def check_mixed_trace_v_groove_width_span(
+        self, *, document_id: str, expected_revision: int, entity_id: str,
+        work_origin_mm, anchors: list[dict], cone: dict, span: dict,
+    ) -> dict:
+        from .mixed_v_groove_width_span import check_span, width_span
+
+        request = width_span(span, cone)
+        forward = self.inspect_mixed_trace_v_groove_width(
+            document_id=document_id, expected_revision=expected_revision, entity_id=entity_id,
+            work_origin_mm=work_origin_mm, anchors=anchors, cone=cone,
+            sample_fractions=[request["start_fraction"], request["end_fraction"]],
+        )
+        return check_span(forward, request)
 
     def save_mixed_trace_depth_recipe(
         self, *, workspace: Path, output_path: str, document_id: str, expected_revision: int,
