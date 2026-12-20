@@ -33,13 +33,16 @@ class _Edge:
                      None if a is None else ArcSpan(a.center, a.radius, a.start + a.sweep, -a.sweep))
 
 
-def _read_dxf(path: Path, layer: str, unit: str | None) -> tuple[tuple[_Edge, ...], str]:
-    _input_file(path, ".dxf")
-    try:
-        with path.open("rb") as source:
-            data = source.read(_DXF_MAX_BYTES + 1)
-    except OSError as error:
-        raise WorkbenchError("INVALID_FILE", f"无法读取 DXF 文件 {path.name}。") from error
+def _read_dxf(path: Path, layer: str, unit: str | None, *,
+              snapshot: bytes | None = None) -> tuple[tuple[_Edge, ...], str]:
+    data = snapshot
+    if data is None:
+        _input_file(path, ".dxf")
+        try:
+            with path.open("rb") as source:
+                data = source.read(_DXF_MAX_BYTES + 1)
+        except OSError as error:
+            raise WorkbenchError("INVALID_FILE", f"无法读取 DXF 文件 {path.name}。") from error
     if len(data) > _DXF_MAX_BYTES:
         raise _bad("DXF", "开放线链对照限定 4 MiB 以内的文本 DXF。")
     try:
@@ -61,9 +64,9 @@ def _read_dxf(path: Path, layer: str, unit: str | None) -> tuple[tuple[_Edge, ..
     return tuple(edges), evidence
 
 
-def _read_jdp(path: Path, layer: str) -> tuple[_Edge, ...]:
+def _read_jdp(path: Path, layer: str, *, snapshot: bytes | None = None) -> tuple[_Edge, ...]:
     try:
-        shape = _read_selected_composite(path, layer)
+        shape = _read_selected_composite(path, layer, snapshot=snapshot)
     except WorkbenchError as error:
         if error.code == "COMPARE_ROUNDED_RECTANGLE":
             raise _bad("JDP", "须为单个开放复合线链。") from error
