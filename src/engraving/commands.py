@@ -1579,7 +1579,17 @@ class Commands:
 
     def inspect_relief_playback(self, operation_id: str, spec: dict, document_id: str,
                                expected_revision: int) -> dict:
-        return self._relief_playback_snapshot(operation_id, spec, document_id, expected_revision).summary()
+        return self._sampled_relief_summary(self._relief_playback_snapshot, operation_id, spec,
+                                            document_id, expected_revision)
+
+    def _sampled_relief_summary(self, solve, operation_id, spec, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        summary = solve(operation_id, spec, document_id, expected_revision).summary()
+        # The model is frozen; its response must still belong to the live drawing after projection.
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "浮雕名义样点摘要期间工程已变化。")
+        return summary
 
     def _relief_playback_explicit_points_snapshot(
             self, operation_id, spec, source_plan_hash, document_id, expected_revision, *,
@@ -1692,7 +1702,8 @@ class Commands:
 
     def inspect_relief_playback_l_boundary(self, operation_id: str, spec: dict, document_id: str,
                                            expected_revision: int) -> dict:
-        return self._relief_playback_l_boundary_snapshot(operation_id, spec, document_id, expected_revision).summary()
+        return self._sampled_relief_summary(self._relief_playback_l_boundary_snapshot, operation_id, spec,
+                                            document_id, expected_revision)
 
     def _relief_playback_keepout_snapshot(self, operation_id: str, spec: dict, document_id: str,
                                           expected_revision: int, *,
@@ -1925,7 +1936,7 @@ class Commands:
                                                                   document_id, expected_revision)
 
         return self._page_relief_playback(solve, operation_id, spec, frame_index, playback_hash, document_id,
-                                          expected_revision, offset, limit, check_projection=True,
+                                          expected_revision, offset, limit,
                                           projection_error="明确工件样点分页期间原工程已变化。")
 
     def read_relief_playback_l_boundary_frame(self, operation_id: str, spec: dict, frame_index: int, playback_hash: str,
@@ -1939,13 +1950,13 @@ class Commands:
             expected_revision: int, *, offset: int = 0, limit: int = 50) -> dict:
         return self._page_relief_playback(self._relief_playback_keepout_snapshot, operation_id, spec, frame_index,
                                           playback_hash, document_id, expected_revision, offset, limit,
-                                          check_projection=True)
+                                          projection_error="保留框名义样点分页期间工程已变化。")
 
     def _page_relief_playback(self, solve, operation_id, spec, frame_index, playback_hash,
-                              document_id, expected_revision, offset, limit, *, check_projection=False,
-                              projection_error="保留框名义样点分页期间工程已变化。"):
+                              document_id, expected_revision, offset, limit, *,
+                              projection_error="浮雕名义样点分页期间工程已变化。"):
         doc = self._write_guard(document_id, expected_revision)
-        drawing = doc.drawing if check_projection else None
+        drawing = doc.drawing
         if (type(frame_index) is not int or not 0 <= frame_index <= relief_process.MAX_LAYERS
                 or type(offset) is not int or not 0 <= offset <= relief_playback.MAX_POINTS
                 or type(limit) is not int or not 1 <= limit <= 100):
@@ -1957,8 +1968,7 @@ class Commands:
         if frame_index >= len(snapshot.frames) or offset > len(snapshot.frames[frame_index].points):
             raise WorkbenchError("INVALID_ARGUMENT", "帧序号或点偏移超出此播放模型。")
         page = snapshot.page(frame_index, offset, limit)
-        if check_projection and (self._write_guard(document_id, expected_revision) is not doc
-                                 or doc.drawing is not drawing):
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", projection_error)
         return page
 
