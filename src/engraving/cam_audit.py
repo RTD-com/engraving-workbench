@@ -10,10 +10,11 @@ MAX_AUDIT_PAGE = 64
 MAX_REPORT_ROWS = 10_000
 CUTOUT_AUDIT_MODES = ("notched_pocket", "corner_pocket")
 DRILL_MODE = "drill_points"
-PLAIN_RECTANGLE_PAGE_MODE = "pocket_raster"
+PLAIN_RECTANGLE_MODE = "pocket_raster"
 DRILL_SWEEP_BASIS = "ideal_circular_xy_drill_footprint"
-AUDIT_MODES = ("on_line", "closed_profile", *CUTOUT_AUDIT_MODES, DRILL_MODE)
-PREVALIDATED_REPORT_MODES = (*CUTOUT_AUDIT_MODES, DRILL_MODE)
+SCAN_AUDIT_MODES = (*CUTOUT_AUDIT_MODES, PLAIN_RECTANGLE_MODE)
+AUDIT_MODES = ("on_line", "closed_profile", *SCAN_AUDIT_MODES, DRILL_MODE)
+PREVALIDATED_REPORT_MODES = (*SCAN_AUDIT_MODES, DRILL_MODE)
 
 
 def validate_plan_hash(plan_hash: str) -> None:
@@ -55,12 +56,20 @@ def _stock_sweep(bounds: dict, parameters: dict) -> dict:
     }
 
 
+def _check_audit_mode(preview: dict) -> None:
+    mode = preview["parameters"]["mode"]
+    if mode not in AUDIT_MODES:
+        raise WorkbenchError("AUDIT_UNSUPPORTED", "当前离线核查不支持此刀路模式。")
+    if mode == PLAIN_RECTANGLE_MODE:
+        ids = preview.get("entity_ids")
+        if (preview.get("verification") != "analytic_2d_rectangular_clearance"
+                or type(ids) is not list or len(ids) != 1 or not ids[0] or type(ids[0]) is not str):
+            raise WorkbenchError("AUDIT_UNSUPPORTED", "矩形口袋核查仅支持明确选中的单个无岛矩形。")
+
+
 def audit_page(preview: dict, level_index: int, path_index: int, offset: int, limit: int) -> dict:
     """Select one depth and one path in the original execution order."""
-    if preview["parameters"]["mode"] == PLAIN_RECTANGLE_PAGE_MODE:
-        if (preview.get("verification") != "analytic_2d_rectangular_clearance"
-                or len(preview.get("entity_ids", ())) != 1):
-            raise WorkbenchError("AUDIT_UNSUPPORTED", "矩形口袋逐段核查仅支持明确选中的单个无岛矩形。")
+    _check_audit_mode(preview)
     return _audit_path(preview, level_index, path_index, offset, limit)
 
 
@@ -162,7 +171,7 @@ def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
         total = len(segments) + len(motions) - 1  # replace the one cut marker with its geometry
         sweep = _stock_sweep(path["bounds_mm"], params)
         extra = {}
-        if params["mode"] == PLAIN_RECTANGLE_PAGE_MODE:
+        if params["mode"] == PLAIN_RECTANGLE_MODE:
             _check_rectangle_scan(preview, level_index, path_index, segments)
             extra["scan_row"] = path["scan_row"]
     if budget is not None and total > budget:
@@ -219,9 +228,8 @@ def _audit_path(preview: dict, level_index: int, path_index: int, offset: int,
 
 def audit_report(preview: dict) -> dict:
     """Collect a complete, bounded offline report from one verified plan."""
+    _check_audit_mode(preview)
     params = preview["parameters"]
-    if params["mode"] not in AUDIT_MODES:
-        raise WorkbenchError("AUDIT_UNSUPPORTED", "当前离线审核文件不支持此刀路模式。")
     levels = []
     row_count = 0
     previous = None

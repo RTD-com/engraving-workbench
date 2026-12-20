@@ -114,7 +114,7 @@ MCP 的 `cam_inspect` 可只读预检矩形口袋选区，先返回外框，再�
 
 保存两道以上工序后，可在「加工 → 调整工序顺序」中上移或下移工序，点「确定」后保存工程。MCP 可用 `cam_list` 读取列表和版本，再用 `cam_reorder` 提交全部工序的完整 ID。排序支持撤销和重做，保留各工序的刀路与过期状态。
 
-MCP `cam_export_audit_json` 可把同一份固定深度预览（含等刀径钻孔）的完整核查保存为 [离线审核 JSON](docs/ai-cam-preview.md#保存离线审核报告)，不改工程，不输出机床指令。收到报告后，可用 `cam_verify_audit_json` 独立核查，不需要原工程。
+MCP `cam_export_audit_json` 可把同一份固定深度预览（含等刀径钻孔和无岛矩形口袋）的完整核查保存为 [离线审核 JSON](docs/ai-cam-preview.md#保存离线审核报告)，不改工程，不输出机床指令。收到报告后，可用 `cam_verify_audit_json` 独立核查，不需要原工程。
 
 ### 灰度浮雕高度预览
 
