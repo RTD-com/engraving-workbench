@@ -40,7 +40,7 @@ FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "pr
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
-    "verify_extended_trace_offline_audit",
+    "verify_extended_trace_offline_audit", "compare_jdp_dxf_extended_open_chain",
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
@@ -310,6 +310,18 @@ class Commands:
         return compare_jdp_dxf_open_line_arc_chain(
             Path(jdp_path), Path(dxf_path), jdp_layer=jdp_layer, dxf_layer=dxf_layer,
             tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit,
+        )
+
+    def compare_jdp_dxf_extended_open_chain(
+        self, *, workspace: Path, jdp_path: str, dxf_path: str, jdp_layer: str, dxf_layer: str,
+        dxf_source_unit: str, expected_jdp_sha256: str, expected_dxf_sha256: str,
+    ) -> dict:
+        from .jdp_dxf_extended_chain import compare_jdp_dxf_extended_open_chain
+
+        return compare_jdp_dxf_extended_open_chain(
+            workspace, jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer, dxf_layer=dxf_layer,
+            dxf_source_unit=dxf_source_unit, expected_jdp_sha256=expected_jdp_sha256,
+            expected_dxf_sha256=expected_dxf_sha256,
         )
 
     def inspect_rounded_reference_evidence(self, path: str, *, workspace: Path) -> dict:

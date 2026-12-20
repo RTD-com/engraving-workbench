@@ -341,7 +341,8 @@ def _object(
 def _drawing(data: mmap.mmap | bytes, audit: _Preflight | None = None, *,
              layer_blockers: _LayerBlockers | None = None,
              select_layer: str | None = None,
-             raw_composite: bool = False) -> Drawing | dict | _Composite | Geometry:
+             raw_composite: bool = False,
+             require_visible_composite_layer: bool = False) -> Drawing | dict | _Composite | Geometry:
     diagnostic = audit is not None or layer_blockers is not None
     size = len(data)
     if size < _HEADER_SIZE or data[:8] != b"JDPAINT\0":
@@ -400,6 +401,8 @@ def _drawing(data: mmap.mmap | bytes, audit: _Preflight | None = None, *,
         selected = layer_blockers if layer_blockers is not None and name == layer_blockers.name else None
         # Compare the recorded name before assigning a display label to an unnamed layer.
         selected_source_name = select_layer is not None and name == select_layer
+        if selected_source_name and require_visible_composite_layer and not flags & _VISIBLE:
+            raise WorkbenchError("COMPARE_HIDDEN_LAYER", "JDP 指定图层不可见。")
         name = name or f"图层{index}"
         key = name.casefold()
         if key in layers:
@@ -480,11 +483,14 @@ def _read_selected_geometry(path: Path, layer: str) -> Geometry:
     return _load(path, "mm", lambda data: _drawing(data, select_layer=layer))
 
 
-def _read_selected_composite(path: Path, layer: str, *, snapshot: bytes | None = None) -> _Composite:
+def _read_selected_composite(path: Path, layer: str, *, snapshot: bytes | None = None,
+                             require_visible_layer: bool = False) -> _Composite:
     """Strictly read all records, but return the chosen raw segment geometry before join normalization."""
-    if snapshot is not None:
-        return _drawing(snapshot, select_layer=layer, raw_composite=True)
-    return _load(path, "mm", lambda data: _drawing(data, select_layer=layer, raw_composite=True))
+    def parse(data):
+        return _drawing(data, select_layer=layer, raw_composite=True,
+                        require_visible_composite_layer=require_visible_layer)
+
+    return parse(snapshot) if snapshot is not None else _load(path, "mm", parse)
 
 
 def preflight_jdp(path: Path, source_unit: str | None = None) -> dict:

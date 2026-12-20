@@ -293,6 +293,21 @@ def make_server(workspace: Path) -> MCPServer:
                     dxf_layer=dxf_layer, tolerance_mm=tolerance_mm, dxf_source_unit=dxf_source_unit)
 
     @server.strict_tool
+    def compare_jdp_dxf_extended_open_chain(
+        jdp_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        dxf_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        dxf_layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_DXF_COMPARE_LAYER)],
+        dxf_source_unit: Literal["mm"],
+        expected_jdp_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_dxf_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+    ) -> dict[str, Any]:
+        """只读比较 JDP 与毫米 R12 的四段开放真弧线稿、原接缝和整链方向。"""
+        return call("compare_jdp_dxf_extended_open_chain", jdp_path=jdp_path, dxf_path=dxf_path, jdp_layer=jdp_layer,
+                    dxf_layer=dxf_layer, dxf_source_unit=dxf_source_unit, expected_jdp_sha256=expected_jdp_sha256,
+                    expected_dxf_sha256=expected_dxf_sha256)
+
+    @server.strict_tool
     def inspect_rounded_reference_evidence(
         path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
     ) -> dict[str, Any]:
