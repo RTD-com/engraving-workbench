@@ -41,6 +41,7 @@ FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "pr
 RAW_WORKSPACE_FILE_TOOLS = {
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
     "verify_extended_trace_offline_audit", "compare_jdp_dxf_extended_open_chain",
+    "verify_extended_trace_offline_depth_schedule",
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
@@ -364,6 +365,22 @@ class Commands:
         )
         self._write_guard(document_id, expected_revision)
         return {"document_id": doc.id, "revision": doc.revision, **result}
+
+    def verify_extended_trace_offline_depth_schedule(
+        self, *, workspace: Path, document_id: str, expected_revision: int, entity_id: str,
+        audit_path: str, expected_audit_sha256: str, expected_work_origin_mm,
+        expected_final_depth_mm: float, expected_max_stepdown_mm: float,
+    ) -> dict:
+        from .extended_trace_depth_schedule import expected_depth_schedule, verify_depth_schedule
+
+        self._write_guard(document_id, expected_revision)
+        expected = expected_depth_schedule(expected_final_depth_mm, expected_max_stepdown_mm)
+        verified = self.verify_extended_trace_offline_audit(
+            workspace=workspace, document_id=document_id, expected_revision=expected_revision, entity_id=entity_id,
+            audit_path=audit_path, expected_audit_sha256=expected_audit_sha256,
+            expected_work_origin_mm=expected_work_origin_mm,
+        )
+        return verify_depth_schedule(verified, expected)
 
     def import_jdp(self, path: Path | str, *, document_id: str, expected_revision: int,
                    source_unit: str | None = None) -> dict:
