@@ -90,7 +90,7 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 [椭圆带孔工件验收示例](docs/oval-part-acceptance.md)展示从绘图坐标到工件坐标的换算、预览核查和 R12 回读。
 MCP `cam_audit` 的 `stock_sweep` 按理想圆刀的二维切削范围列出毛坯四边余量，负值表示越界。空移不参与计算，不能据此判断上机安全。
 
-MCP `cam_audit` 可分页核对闭环和线上刀路的直线、圆弧和预览动作。
+MCP `cam_audit` 可逐段核对闭环、线上与 U/L 单凹口刀路的线段和屏幕预览动作；闭环及线上保留真圆弧。
 
 闭环起点参考可填工件坐标 X,Y，按距离选补偿后的既有节点。MCP 和 CLI 使用 `start_near_mm`，留空时省略此参数。
 
