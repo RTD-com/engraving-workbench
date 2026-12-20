@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增只读四段线稿原图到离线审核贯通核对命令与 MCP 工具 `verify_extended_trace_source_handoff`（`108`），联合校验双源（JDP、毫米 R12 DXF）、当前工程对象与已存 v1 离线审核 JSON 的平面几何、预期层深及读取期间快照一致性，防止各自合格却混用工程（保留 `34bb662` 工件坐标折回校验）。
+
 - 新增只读四段离线报告逐层深度核对命令与 MCP 工具 `verify_extended_trace_offline_depth_schedule`（`107`），在完成四段几何对照后按独立给定的终深与单层上限逐层核对报告深度（测试包含 `34bb662` 工件坐标折回回归），不将同终深同层数的不同方案混为一谈。
 
 - 新增只读四段开放线稿双源（JDP 与毫米 R12 DXF）对照命令与 MCP 工具 `compare_jdp_dxf_extended_open_chain`（`106`），核对四段段序、长短真弧、原始接缝及整链反向，按 `expected_jdp_sha256`/`expected_dxf_sha256` 校验并拒绝隐藏/冻结图层（新增 `require_visible_layer` 可选校验）、单位冲突、同端点反弧与链接（测试包含 `741513d` 跨换行符夹具修复）。
