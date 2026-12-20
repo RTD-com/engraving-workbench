@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 新增只读独立圆弧对照命令与 MCP 工具 `compare_jdp_dxf_arc`，使用整周对齐与保守毫米偏差上界区分跨零短弧和共端点互补长弧；复用 `_read_selected_geometry` 仅按 JDP 原文件图层名匹配（`083`）。
+
 - 新增只读基础图元对照命令与 MCP 工具 `compare_jdp_dxf_primitive`，按明确毫米公差比较 JDP `0x5021` 与 R12 DXF 中指定图层的一条直线或一个完整圆（直线允许反向，圆按圆心距加半径差），不修改源文件或工程。
 
 - 新增只读 JDP 单图层阻塞定位命令与 MCP 工具 `inspect_jdp_layer_blockers`，按原文件确切图层名分页返回阻塞顶层对象的序号、父记录字节范围及首个问题，不读取未知载荷、不改变工程。
