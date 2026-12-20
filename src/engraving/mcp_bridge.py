@@ -326,6 +326,19 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_dxf_sha256=expected_dxf_sha256, expected_audit_sha256=expected_audit_sha256)
 
     @server.strict_tool
+    def verify_extended_trace_offline_audit(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        audit_path: Annotated[StrictStr, Field(min_length=1, max_length=REFERENCE_MAX_PATH_CHARS)],
+        expected_audit_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        expected_work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)],
+    ) -> dict[str, Any]:
+        """核对已存离线 v1 报告、给定原点及当前四段线稿的每层几何；不写文件、不执行。"""
+        return call("verify_extended_trace_offline_audit", document_id=document_id, expected_revision=expected_revision,
+                    entity_id=entity_id, audit_path=audit_path, expected_audit_sha256=expected_audit_sha256,
+                    expected_work_origin_mm=expected_work_origin_mm)
+
+    @server.strict_tool
     def import_jdp(path: str, document_id: str, expected_revision: StrictInt,
                    source_unit: Literal["mm"] | None = None) -> dict[str, Any]:
         """只读导入支持的 JDPaint 5.21 二维 0x5021 工程。"""
