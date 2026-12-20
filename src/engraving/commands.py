@@ -46,6 +46,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "save_mixed_trace_depth_recipe", "inspect_saved_mixed_trace_depth_recipe",
     "inspect_mixed_trace_v_groove_width", "inspect_mixed_trace_v_groove_target_width",
     "check_mixed_trace_v_groove_width_targets", "check_mixed_trace_v_groove_width_span",
+    "check_mixed_trace_v_groove_width_batch",
     "create_line", "create_circle", "create_polyline", "create_rounded_rectangle", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
@@ -533,6 +534,22 @@ class Commands:
             sample_fractions=[request["start_fraction"], request["end_fraction"]],
         )
         return check_span(forward, request)
+
+    def check_mixed_trace_v_groove_width_batch(
+        self, *, document_id: str, expected_revision: int, work_origin_mm, cone: dict, cases: list[dict],
+    ) -> dict:
+        from .mixed_v_groove_width_batch import check_batch, width_cases
+
+        doc = self._write_guard(document_id, expected_revision)
+        validated = width_cases(cases, work_origin_mm, cone)
+
+        def evaluate(case: dict) -> dict:
+            return self.check_mixed_trace_v_groove_width_span(
+                document_id=doc.id, expected_revision=expected_revision, work_origin_mm=work_origin_mm,
+                cone=cone, **case,
+            )
+
+        return check_batch(validated, evaluate)
 
     def save_mixed_trace_depth_recipe(
         self, *, workspace: Path, output_path: str, document_id: str, expected_revision: int,
