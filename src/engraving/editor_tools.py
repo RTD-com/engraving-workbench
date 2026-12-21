@@ -50,9 +50,9 @@ class EditorTools:
         self.window._action(transform, "水平等净距", lambda: self.distribute("x"))
         self.window._action(transform, "垂直等净距", lambda: self.distribute("y"))
         self.window._action(view, "两点距离", self.distance)
-        self.window._action(view, "测量轮廓", self.measure)
+        self.window._action(view, "测量轮廓", self.measure, switch=False)
         self.window._action(view, "设置并检查工件框", self.layout_frame)
-        self.window._action(view, "清除工件框", lambda: self.window.canvas.set_layout_frame())
+        self.window._action(view, "清除工件框", lambda: self.window.canvas.set_layout_frame(), switch=False)
         return [arc, continuous]
 
     def _selection(self, minimum=1, maximum=None):
@@ -154,7 +154,6 @@ class EditorTools:
             editor.setPlaceholderText("0, 0\n20, 0, 0.25\n20, 10")
             editor.setTabChangesFocus(True)
             form.addRow(editor)
-            editor.textChanged.connect(self.window.canvas.set_preview)
             closed = QCheckBox("闭合")
             closed.setToolTip("闭合时末顶点的凸度用于从末点返回起点的段。")
             form.addRow(closed)
@@ -182,9 +181,8 @@ class EditorTools:
 
     def draw_polyline(self, closed):
         window = self.window
-        if window._operation_form is not None:
+        if not window._switch_command():
             return
-        window.canvas.cancel_pick()
         guard = self.commands.guard()
         layer = window.active_layer()
         window._pick_guard = guard
@@ -417,7 +415,6 @@ class EditorTools:
                 item.setData(Qt.ItemDataRole.UserRole, key)
                 item.setCheckState(Qt.CheckState.Checked if index == 0 else Qt.CheckState.Unchecked)
             form.addRow("勾选主体（其余为工具）", objects)
-            objects.itemChanged.connect(lambda _: self.window.canvas.set_preview())
             keep = QCheckBox("保留原件")
             keep.setChecked(True)
             form.addRow(keep)
