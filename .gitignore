@@ -23,6 +23,8 @@ dist/
 *.part-measurements.json
 *.dxf
 *.jdp
+*.[eE][nN][gG]
+*.npz
 *.dwg
 *.exe
 *.dll
