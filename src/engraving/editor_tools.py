@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 
 from .document import CONTOUR_ROLES, WorkbenchError
 from .drawing_tools import DrawingTools
-from .geometry import MAX_EDIT_VERTICES, Polyline, Vertex, geometry_from_dict
+from .geometry import MAX_EDIT_VERTICES, Polyline, Vertex, geometry_from_dict, geometry_type
 from .segments import is_closed, segments_of
 
 
@@ -36,7 +36,8 @@ class EditorTools:
         self.window._action(draw, "沿圆弧布字", self.add_arc_text)
         contours = edit.addMenu("轮廓")
         for title, callback in (
-            ("拼接", self.join), ("闭合", self.close), ("断口检查", self.inspect), ("设置加工角色…", self.set_roles), ("编辑节点", self.edit_node),
+            ("拼接", self.join), ("鼠标拼接…", self.mouse_join), ("闭合", self.close), ("断口检查", self.inspect),
+            ("设置加工角色…", self.set_roles), ("编辑节点", self.edit_node),
             ("打断", self.break_path), ("分解", self.explode), ("修剪", lambda: self.cut(False)),
             ("鼠标修剪…", self.mouse_trim), ("延伸", lambda: self.cut(True)), ("圆角", lambda: self.corner(True)),
             ("倒角", lambda: self.corner(False)), ("偏移", self.offset), ("布尔运算", self.boolean),
@@ -587,6 +588,109 @@ class EditorTools:
                 "tolerance_mm": float(tolerance.text()), "allow_close": close.isChecked(),
             }, guard)
         self._show("拼接", configure, preview=True, preview_required=True)
+
+    def mouse_join(self):
+        """Explicitly pick a set of open sources; S11 still decides whether it can be joined."""
+        window = self.window
+
+        def configure(dialog, form, guard):
+            sources = QListWidget(objectName="mouseJoinSources")
+            sources.setMinimumHeight(92)
+            form.addRow("待拼接原件", sources)
+            add = QPushButton("在画布添加曲线", objectName="mouseJoinAddSource")
+            remove = QPushButton("移除所选曲线", objectName="mouseJoinRemoveSource")
+            add.setAutoDefault(False)
+            remove.setAutoDefault(False)
+            remove.setEnabled(False)
+            form.addRow(add, remove)
+            guidance = QLabel("点不同的开放曲线；遇到分叉，只添加要接的支路。")
+            guidance.setWordWrap(True)
+            form.addRow(guidance)
+            tolerance = self._line(form, "端点容差 (mm)", 0.01)
+            tolerance.setObjectName("mouseJoinTolerance")
+            close = QCheckBox("明确允许形成闭合轮廓", objectName="mouseJoinAllowClose")
+            form.addRow(close)
+            drawing = self.commands.document.drawing
+            visible = frozenset(window.canvas.items_by_id)
+            entities = {item.id: (index, item) for index, item in enumerate(drawing.entities, 1)
+                        if item.id in visible}
+            layers = {layer.name.casefold(): layer for layer in drawing.layers}
+            labels = {"LINE": "直线", "ARC": "圆弧", "POLYLINE": "多段线"}
+
+            def ids():
+                return [sources.item(index).data(Qt.ItemDataRole.UserRole)
+                        for index in range(sources.count())]
+
+            def sources_changed():
+                window._clear_form_preview(dialog)
+                if error := dialog.findChild(QLabel, "error"):
+                    error.clear()
+
+            def remove_source():
+                if dialog.isVisible() and window._form_is_current(dialog):
+                    index = sources.currentRow()
+                    if index >= 0:
+                        sources.takeItem(index)
+                        sources_changed()
+
+            def choose():
+                if not dialog.isVisible() or not window._form_is_current(dialog):
+                    return
+                already = ids()
+
+                def current():
+                    return window._form_is_current(dialog) and ids() == already
+
+                def allowed(key, _point, _tolerance):
+                    if not current():
+                        return False
+                    _, entity = entities[key]
+                    layer = layers[entity.layer.casefold()]
+                    if not layer.visible or layer.locked:
+                        window.status.setText("图层已锁定或隐藏，不能用该对象拼接")
+                        return False
+                    if geometry_type(entity.geometry) not in labels or is_closed(entity.geometry):
+                        window.status.setText("请选择开放的直线、圆弧或多段线")
+                        return False
+                    if key in already:
+                        window.status.setText("不能重复添加同一条曲线")
+                        return False
+                    return True
+
+                def chosen(key):
+                    if not current():
+                        return
+                    index, entity = entities[key]
+                    row = QListWidgetItem(f"图元 {index} · {labels[geometry_type(entity.geometry)]} · {entity.layer}")
+                    row.setData(Qt.ItemDataRole.UserRole, key)
+                    sources.addItem(row)
+                    sources.setCurrentRow(sources.count() - 1)
+                    sources_changed()
+
+                def ambiguous():
+                    if current():
+                        window.status.setText("同时命中多个可见对象 · 请放大或改点无重叠的段内")
+
+                window._start_form_pick(
+                    dialog, guard, "单击一条待拼接的开放曲线 · 底栏取消拾取或 Esc", chosen,
+                    reference_ids=visible, reference_filter=allowed, reference_ambiguous=ambiguous,
+                    mouse_cancel=True,
+                )
+
+            sources.currentRowChanged.connect(lambda index: remove.setEnabled(index >= 0))
+            add.clicked.connect(choose)
+            remove.clicked.connect(remove_source)
+
+            def spec():
+                selected = ids()
+                if len(selected) < 2:
+                    raise WorkbenchError("INVALID_ARGUMENT", "请先在画布添加至少两条开放曲线。")
+                return {"operation": "join", "entity_ids": selected,
+                        "tolerance_mm": float(tolerance.text()), "allow_close": close.isChecked()}
+
+            return self._repair_action(spec, guard)
+
+        self._show("鼠标拼接", configure, preview=True, preview_required=True)
 
     def close(self):
         selected = self._selection(1, 1)

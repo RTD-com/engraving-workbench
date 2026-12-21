@@ -675,7 +675,8 @@ class WorkbenchWindow(QMainWindow):
             self.canvas.clear_command_preview()
             self.commands.select_entities([])
 
-    def _show_drawing_buttons(self, finish_caption=None):
+    def _show_drawing_buttons(self, finish_caption=None, *,
+                              cancel_caption="取消绘制", cancel_name="cancelCanvasDrawing"):
         # Give each draft its own controls. An old click must not act on a new picker.
         buttons = QWidget()
         row = QHBoxLayout(buttons)
@@ -693,7 +694,7 @@ class WorkbenchWindow(QMainWindow):
         if finish_caption is not None:
             finish = add(finish_caption, "finishCanvasDrawing", self.canvas.accept_pick)
             finish.setEnabled(False)
-        add("取消绘制", "cancelCanvasDrawing", self.canvas.cancel_pick)
+        add(cancel_caption, cancel_name, self.canvas.cancel_pick)
         self._drawing_buttons = buttons
         self._drawing_button_row.addWidget(buttons)
         return buttons, finish
@@ -1852,14 +1853,18 @@ class WorkbenchWindow(QMainWindow):
         self.canvas.cancel_pick()
 
     def _start_form_pick(self, dialog, guard, prompt, apply, *, reference_ids=None, reference_points=False,
-                         reference_filter=None, reference_ambiguous=None):
+                         reference_filter=None, reference_ambiguous=None, mouse_cancel=False):
         if not self._form_is_current(dialog) or self.canvas.picking:
             return
         if self.commands.guard() != guard:
             self._invalidate_form(dialog)
             return
 
+        controls = None
+
         def finished(value):
+            if controls is not None:
+                self._retire_drawing_buttons(controls)
             self._pick_guard = None
             if self._operation_form is not dialog:
                 return
@@ -1877,6 +1882,8 @@ class WorkbenchWindow(QMainWindow):
         dialog.hide()
         self._pick_guard = guard
         self.status.setText(prompt)
+        if mouse_cancel:
+            controls, _ = self._show_drawing_buttons(cancel_caption="取消拾取", cancel_name="cancelFormPick")
         self.canvas.begin_pick(finished, snap_query=(lambda point, tolerance: self.snap(guard, point, tolerance))
                                if reference_ids is None else None,
                                reference_ids=reference_ids, reference_points=reference_points,
