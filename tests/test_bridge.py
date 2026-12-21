@@ -18,6 +18,11 @@ from engraving.commands import Commands, PUBLIC_TOOLS
 from engraving.document import WorkbenchError
 
 
+# The MCP client filters inherited environment variables. Both children
+# must exercise this checkout even when another worktree is installed.
+BRIDGE_SOURCE = str(Path(__file__).resolve().parents[1] / "src")
+
+
 class BridgeTests(unittest.TestCase):
     @asynccontextmanager
     async def desktop_bridge(self):
@@ -26,12 +31,12 @@ class BridgeTests(unittest.TestCase):
             parameters = StdioServerParameters(
                 command=sys.executable,
                 args=["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", folder],
-                cwd=folder,
+                cwd=folder, env={"PYTHONPATH": BRIDGE_SOURCE},
             )
             async with Client(parameters, mode="legacy", read_timeout_seconds=30) as client:
                 process = subprocess.Popen(
                     [sys.executable, "-B", "-X", "utf8", "-m", "engraving.desktop", "--workspace", folder],
-                    cwd=folder, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+                    cwd=folder, env={**os.environ, "PYTHONPATH": BRIDGE_SOURCE, "QT_QPA_PLATFORM": "offscreen"},
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 )
                 try:
@@ -1098,7 +1103,7 @@ class BridgeTests(unittest.TestCase):
             parameters = StdioServerParameters(
                 command=sys.executable,
                 args=["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", folder],
-                cwd=folder,
+                cwd=folder, env={"PYTHONPATH": BRIDGE_SOURCE},
             )
             async with Client(parameters, mode="legacy", read_timeout_seconds=30) as client:
                 async def request(tool_name, /, **arguments):
@@ -1116,7 +1121,7 @@ class BridgeTests(unittest.TestCase):
                 self.assertEqual((await request("get_document"))["error"]["code"], "APP_OFFLINE")
                 process = subprocess.Popen(
                     [sys.executable, "-B", "-X", "utf8", "-m", "engraving.desktop", "--workspace", folder],
-                    cwd=folder, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+                    cwd=folder, env={**os.environ, "PYTHONPATH": BRIDGE_SOURCE, "QT_QPA_PLATFORM": "offscreen"},
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 )
                 try:
