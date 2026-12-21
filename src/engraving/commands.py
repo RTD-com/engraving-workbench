@@ -12,10 +12,10 @@ from uuid import uuid4
 
 from ezdxf.lldxf.validator import is_valid_layer_name
 
-from .document import CamOperation, Document, Drawing, Entity, Layer, WorkbenchError
+from .document import CamOperation, Document, Drawing, DrawingGroup, Entity, Layer, WorkbenchError
 from .geometry import (
     Arc, Circle, Geometry, Line, Polyline, Vertex, bounds_of, combined_bounds, geometry_dict, geometry_from_dict,
-    geometry_type, make_polyline, mirror, number, point, positive_radius, rotate, scale_uniform, translate,
+    geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
 from . import arc_constructions, cam, cam_audit, constructions, contours, drawing_curves, part_measurements, regions, storage
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from .trace_session import TraceSession
 
 ENTITY_PAGE_LIMIT = 100
+GROUP_MEMBER_LIMIT = 10_000
 MAX_SAVED_CAM_OPERATIONS = 100
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
 DUAL_FILE_TOOLS = {
@@ -53,6 +54,8 @@ FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
+    "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
+    "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
     "inspect_polyline_engraving_depth_profile", "inspect_arc_engraving_depth_profile",
     "inspect_mixed_trace_engraving_depth_profile", "inspect_extended_mixed_trace_depth_profile",
@@ -531,6 +534,106 @@ class Commands:
     def get_entity(self, document_id: str, entity_id: str) -> dict:
         doc = self._check(document_id)
         return self._entities(doc, [entity_id])[0].as_dict()
+
+    @staticmethod
+    def _drawing_group(doc: Document, group_id: str) -> DrawingGroup:
+        if not isinstance(group_id, str) or not group_id:
+            raise WorkbenchError("INVALID_ARGUMENT", "需要明确的分组 ID。")
+        for group in doc.drawing.groups:
+            if group.id == group_id:
+                return group
+        raise WorkbenchError("UNKNOWN_GROUP", "此分组已不在当前工程中。")
+
+    @staticmethod
+    def _group_page(doc: Document, total: int, offset: int, limit: int) -> dict:
+        if (type(offset) is not int or offset < 0 or type(limit) is not int
+                or not 1 <= limit <= ENTITY_PAGE_LIMIT):
+            raise WorkbenchError("INVALID_ARGUMENT", f"分页起点为非负整数，每页 1 至 {ENTITY_PAGE_LIMIT} 项。")
+        return {"document_id": doc.id, "revision": doc.revision, "offset": offset, "total": total,
+                "next_offset": offset + limit if offset + limit < total else None}
+
+    @staticmethod
+    def _group_summary(group: DrawingGroup) -> dict:
+        return {"id": group.id, "name": group.name, "parent_id": group.parent_id,
+                "member_count": len(group.entity_ids)}
+
+    def list_drawing_groups(self, document_id: str, expected_revision: int, *, offset=0, limit=50) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        groups = doc.drawing.groups
+        page = self._group_page(doc, len(groups), offset, limit)
+        return {**page, "groups": [self._group_summary(row) for row in groups[offset:offset + limit]]}
+
+    def get_drawing_group(self, group_id: str, *, document_id: str, expected_revision: int,
+                          offset=0, limit=50) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        group = self._drawing_group(doc, group_id)
+        page = self._group_page(doc, len(group.entity_ids), offset, limit)
+        return {**page, "group": self._group_summary(group), "entity_ids": list(group.entity_ids[offset:offset + limit])}
+
+    def create_drawing_group(self, name: str, entity_ids: list[str], *, document_id: str, expected_revision: int,
+                             parent_id: str | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        if not isinstance(entity_ids, (list, tuple)) or not 1 <= len(entity_ids) <= GROUP_MEMBER_LIMIT:
+            raise WorkbenchError("INVALID_ARGUMENT", f"每次成组需要 1 至 {GROUP_MEMBER_LIMIT:,} 个对象。")
+        entities = self._entities(doc, entity_ids)
+        if len(entities) != len(entity_ids):
+            raise WorkbenchError("INVALID_ARGUMENT", "组内对象 ID 不得重复。")
+        self._require_editable(doc, entities)
+        if parent_id is not None:
+            self._drawing_group(doc, parent_id)
+        member_ids = set(entity_ids)
+        groups = doc.drawing.groups
+        if any(member_ids.intersection(group.entity_ids) for group in groups):
+            raise WorkbenchError("ALREADY_GROUPED", "所选对象已有直接归属，请先解除原分组。")
+        group = DrawingGroup(uuid4().hex, name, tuple(entity_ids), parent_id)
+        doc.edit(replace(doc.drawing, groups=groups + (group,)))
+        self._changed()
+        return {**self.get_document(), "group": self._group_summary(group)}
+
+    def rename_drawing_group(self, group_id: str, name: str, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        group = self._drawing_group(doc, group_id)
+        changed = group.name != name
+        if changed:
+            group = replace(group, name=name)
+            doc.edit(replace(doc.drawing,
+                             groups=tuple(group if row.id == group_id else row for row in doc.drawing.groups)))
+            self._changed()
+        return {**self.get_document(), "group": self._group_summary(group), "changed": changed}
+
+    def select_drawing_group(self, group_id: str, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        group = self._drawing_group(doc, group_id)
+        children = {}
+        for row in doc.drawing.groups:
+            children.setdefault(row.parent_id, []).append(row)
+        todo, member_ids = [group], set()
+        while todo:
+            row = todo.pop()
+            member_ids.update(row.entity_ids)
+            todo.extend(children.get(row.id, ()))
+        visible_layers = {layer.name.casefold() for layer in doc.drawing.layers if layer.visible}
+        selection = [item.id for item in doc.drawing.entities
+                     if item.id in member_ids and item.layer.casefold() in visible_layers]
+        self.select_entities(selection)
+        return {"document_id": doc.id, "revision": doc.revision, "group_id": group_id,
+                "selected_count": len(selection), "hidden_count": len(member_ids) - len(selection)}
+
+    def ungroup_drawing_group(self, group_id: str, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        group = self._drawing_group(doc, group_id)
+        self._require_editable(doc, self._entities(doc, group.entity_ids))
+        rows, promoted = [], []
+        for row in doc.drawing.groups:
+            if row.id != group_id:
+                if row.parent_id == group_id:
+                    row = replace(row, parent_id=group.parent_id)
+                    promoted.append(row.id)
+                rows.append(row)
+        doc.edit(replace(doc.drawing, groups=tuple(rows)))
+        self._changed()
+        return {**self.get_document(), "group_id": group_id, "released_count": len(group.entity_ids),
+                "promoted_group_ids": promoted}
 
     @staticmethod
     def _require_editable(doc: Document, entities: list[Entity]) -> None:
@@ -2112,6 +2215,12 @@ class Commands:
 
     def close_contour(self, entity_id: str, *, document_id: str, expected_revision: int, preview=False) -> dict:
         return self._edit_one_path(entity_id, lambda geometry: (contours.close_path(geometry),),
+                                   document_id=document_id, expected_revision=expected_revision, preview=preview)
+
+    def edit_entity_geometry(self, entity_id: str, geometry: dict, *, document_id: str, expected_revision: int,
+                             preview: bool = True) -> dict:
+        """Edit only numeric geometry, preserving ID, style, sources and group membership."""
+        return self._edit_one_path(entity_id, lambda old: (replacement_geometry(old, geometry),),
                                    document_id=document_id, expected_revision=expected_revision, preview=preview)
 
     def edit_node(self, entity_id: str, operation: str, index: int, point_mm=None, *, document_id: str,

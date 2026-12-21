@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from math import atan, atan2, cos, degrees, hypot, isfinite, radians, sin
 
 type Point = tuple[float, float]
+MAX_EDIT_VERTICES = 10_000
 _CARDINAL_DIRECTIONS = {0.0: (1, 0), 90.0: (0, 1), 180.0: (-1, 0), 270.0: (0, -1), 360.0: (1, 0)}
 
 
@@ -286,3 +287,49 @@ def validate_extents(geometry: Geometry) -> None:
     for coordinate in bounds.as_dict().values():
         number(coordinate)
 
+
+
+def replacement_geometry(original: Geometry, fields: dict) -> Geometry:
+    """Check a complete numeric edit without changing the entity's geometric type."""
+    if not isinstance(fields, dict):
+        raise ValueError("需要完整的几何参数。")
+    kind = geometry_type(original)
+    keys = {"LINE": {"start", "end"}, "CIRCLE": {"center", "radius"},
+            "ARC": {"center", "radius", "start_angle", "end_angle"}, "POLYLINE": {"vertices", "closed"}}
+    if set(fields) != {"type", *keys[kind]} or fields.get("type") != kind:
+        raise ValueError("参数必须完整，并且不能改变对象类型。")
+    if kind == "POLYLINE":
+        vertices = fields["vertices"]
+        if not isinstance(vertices, (list, tuple)) or len(vertices) > MAX_EDIT_VERTICES:
+            raise ValueError(f"数值编辑最多支持 {MAX_EDIT_VERTICES:,} 个顶点。")
+    edited = geometry_from_dict(kind, fields)
+    match edited:
+        case Line(start, end):
+            if start == end:
+                raise ValueError("直线起点和终点不能重合。")
+        case Arc() | Circle():
+            radius = edited.radius
+            for coordinate in edited.center:
+                if not number(coordinate - radius) < coordinate < number(coordinate + radius):
+                    raise ValueError("圆或圆弧在当前坐标精度下退化。")
+            if isinstance(edited, Arc):
+                difference = number(edited.end_angle - edited.start_angle)
+                if not 0 < abs(difference) <= 360:
+                    raise ValueError("圆弧需要非零角差，绝对值不得超过 360°。")
+                span = arc_span(edited)
+                if abs(difference) < 360 and span.at(span.start) == span.at(span.start + span.sweep):
+                    raise ValueError("圆弧端点在当前坐标精度下重合。")
+        case Polyline(vertices, closed):
+            if closed and len(vertices) == 2 and not (vertices[0].bulge or vertices[1].bulge):
+                raise ValueError("闭合轮廓不能仅由来回重合的两条直边组成。")
+            for first, second in edited.segments():
+                if first.xy == second.xy:
+                    raise ValueError("相邻多段线顶点不能重合；闭合时无需重复首点。")
+                if first.bulge:
+                    span = bulge_span(first, second)
+                    if span is None:
+                        raise ValueError("圆弧凸度过小，无法保留为弧。")
+                    point(span.center)
+                    positive_radius(span.radius)
+    validate_extents(edited)
+    return edited
