@@ -63,7 +63,7 @@ class DevFixtureTests(unittest.TestCase):
             self.assertFalse(output.exists())
             # CLI inventory is summary-only, not a list of private filenames or paths.
             exported = io.StringIO()
-            with patch.dict("os.environ", env), redirect_stdout(exported):
+            with patch("engraving.dev_fixtures.os.environ", env), redirect_stdout(exported):
                 self.assertEqual(main(["inspect", "--output-dir", str(output)]), 0)
             self.assertEqual(json.loads(exported.getvalue()),
                              {"configured": True, "counts": {"design": 2, "reference": 3, "support": 1}})

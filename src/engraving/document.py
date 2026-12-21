@@ -1,10 +1,12 @@
 """Document identity, selection and edit history."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from fractions import Fraction
 from pathlib import Path
+import re
 from uuid import uuid4
 
-from .geometry import Geometry, geometry_dict, geometry_type
+from .geometry import Geometry, geometry_dict, geometry_type, number
 
 
 class WorkbenchError(Exception):
@@ -52,11 +54,149 @@ class CamOperation:
     settings_json: str
 
 
+type AffineXY = tuple[float, float, float, float, float, float]
+IDENTITY_XY: AffineXY = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+MAX_PROJECT_METADATA_ROWS = 4096
+PROJECT_UNITS = "mm"
+
+
+@dataclass(frozen=True, slots=True)
+class DrawingGroup:
+    id: str
+    name: str
+    entity_ids: tuple[str, ...] = ()
+    parent_id: str | None = None
+
+    def as_dict(self) -> dict:
+        return {"id": self.id, "name": self.name, "parent_id": self.parent_id,
+                "entity_ids": list(self.entity_ids)}
+
+
+@dataclass(frozen=True, slots=True)
+class DrawingSource:
+    """Import provenance. The Drawing geometry is already in project millimetres."""
+
+    id: str
+    kind: str
+    source_unit: str
+    unit_basis: str
+    to_project_mm: AffineXY
+    entity_ids: tuple[str, ...]
+
+    def as_dict(self) -> dict:
+        return {"id": self.id, "kind": self.kind, "source_unit": self.source_unit,
+                "unit_basis": self.unit_basis, "to_project_mm": list(self.to_project_mm),
+                "entity_ids": list(self.entity_ids)}
+
+
 @dataclass(frozen=True, slots=True)
 class Drawing:
     layers: tuple[Layer, ...] = (Layer("0"),)
     entities: tuple[Entity, ...] = ()
     cam_operations: tuple[CamOperation, ...] = ()
+    groups: tuple[DrawingGroup, ...] = ()
+    sources: tuple[DrawingSource, ...] = ()
+
+    def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
+                           to_project_mm: AffineXY = IDENTITY_XY) -> "Drawing":
+        if not self.entities:
+            return self
+        source = DrawingSource(uuid4().hex, kind, source_unit, unit_basis, to_project_mm,
+                               tuple(entity.id for entity in self.entities))
+        result = replace(self, sources=self.sources + (source,))
+        validate_project_metadata(result)
+        return result
+
+
+def _metadata_id(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value) is not None
+
+
+def _members(values: object, live: set[str], seen: set[str], role: str) -> None:
+    if (type(values) is not tuple or len(values) > len(live)
+            or any(not isinstance(value, str) or value not in live for value in values)):
+        raise ValueError(f"{role}引用了不存在或非法的实体 ID。")
+    for value in values:
+        if value in seen:
+            raise ValueError(f"{role}的实体成员重复。")
+        seen.add(value)
+
+
+def _check_affine(values: object) -> None:
+    if type(values) is not tuple or len(values) != 6:
+        raise ValueError("来源坐标变换需要六个有限数。")
+    a, b, _, c, d, _ = (Fraction(number(value)) for value in values)
+    # Rank of the stored binary values, without product overflow or rounding.
+    if a * d == b * c:
+        raise ValueError("来源坐标变换不可逆。")
+
+
+def validate_project_metadata(drawing: Drawing) -> None:
+    """Validate v4-only references without treating old CAM refs as live memberships."""
+    if (type(drawing.groups) is not tuple or type(drawing.sources) is not tuple
+            or max(len(drawing.groups), len(drawing.sources)) > MAX_PROJECT_METADATA_ROWS):
+        raise ValueError("分组或来源列表无效或超出数量限制。")
+    if not drawing.groups and not drawing.sources:
+        return
+    live = {entity.id for entity in drawing.entities}
+    if len(live) != len(drawing.entities):
+        raise ValueError("实体 ID 重复，不能绑定分组或来源。")
+    parents, grouped = {}, set()
+    for group in drawing.groups:
+        if not isinstance(group, DrawingGroup) or not _metadata_id(group.id) or group.id in parents:
+            raise ValueError("分组 ID 无效或重复。")
+        if (not isinstance(group.name, str) or not 1 <= len(group.name) <= 160
+                or not group.name.strip() or not group.name.isprintable()):
+            raise ValueError("分组名称无效。")
+        if group.parent_id is not None and not _metadata_id(group.parent_id):
+            raise ValueError("父组 ID 无效。")
+        _members(group.entity_ids, live, grouped, "分组")
+        parents[group.id] = group.parent_id
+    checked = set()
+    for group_id in parents:
+        chain = set()
+        while group_id is not None and group_id not in checked:
+            if group_id in chain:
+                raise ValueError("分组包含循环父子关系。")
+            if group_id not in parents:
+                raise ValueError("分组引用了不存在的父组。")
+            chain.add(group_id)
+            group_id = parents[group_id]
+        checked.update(chain)
+    source_ids, sourced = set(), set()
+    for source in drawing.sources:
+        if not isinstance(source, DrawingSource) or not _metadata_id(source.id) or source.id in source_ids:
+            raise ValueError("来源 ID 无效或重复。")
+        if not isinstance(source.kind, str) or re.fullmatch(r"[a-z][a-z0-9_-]{0,23}", source.kind) is None:
+            raise ValueError("来源格式标识无效。")
+        if (not isinstance(source.source_unit, str)
+                or re.fullmatch(r"(mm|cm|m|in|ft|dxf-[1-9][0-9]?)", source.source_unit) is None
+                or not isinstance(source.unit_basis, str)
+                or source.unit_basis not in ("header", "explicit", "known_format")):
+            raise ValueError("来源单位或单位依据无效。")
+        _check_affine(source.to_project_mm)
+        _members(source.entity_ids, live, sourced, "来源")
+        source_ids.add(source.id)
+
+
+def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
+    # Prune inherited metadata when commands remove geometry. A caller
+    # replacing metadata must supply valid new refs rather than losing them
+    # silently. Historical toolpath refs are intentionally not pruned.
+    inherited_groups = bool(previous.groups) and previous.groups is edited.groups
+    inherited_sources = bool(previous.sources) and previous.sources is edited.sources
+    if previous.entities is not edited.entities and (inherited_groups or inherited_sources):
+        removed = {e.id for e in previous.entities}.difference(e.id for e in edited.entities)
+        if removed:
+            def prune(rows):
+                return tuple(replace(row, entity_ids=tuple(e for e in row.entity_ids if e not in removed))
+                             if removed.intersection(row.entity_ids) else row for row in rows)
+
+            edited = replace(edited, groups=prune(edited.groups) if inherited_groups else edited.groups,
+                             sources=prune(edited.sources) if inherited_sources else edited.sources)
+    if edited.groups is not previous.groups or edited.sources is not previous.sources:
+        validate_project_metadata(edited)
+    return edited
 
 
 class Document:
@@ -88,6 +228,10 @@ class Document:
         return self._index < len(self._history) - 1
 
     def edit(self, drawing: Drawing) -> None:
+        try:
+            drawing = _keep_live_metadata(self.drawing, drawing)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
         self._history[self._index + 1:] = [drawing]
         self._index += 1
         self._change_revision()

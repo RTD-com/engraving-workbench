@@ -17,7 +17,10 @@ from ezdxf import units
 from ezdxf.filemanagement import dxf_stream_info
 from ezdxf.lldxf.const import DXFError
 
-from .document import CamOperation, Drawing, Entity, Layer, WorkbenchError
+from .document import (
+    MAX_PROJECT_METADATA_ROWS, PROJECT_UNITS, CamOperation, Drawing, DrawingGroup, DrawingSource,
+    Entity, Layer, WorkbenchError, validate_project_metadata,
+)
 from .dxf_blocks import (
     BLOCK_TYPES, MAX_BLOCK_ENTITIES, MAX_BLOCK_POLYLINE_VERTICES, MAX_EXPANDED_ENTITIES,
     MAX_EXPANDED_VERTICES, MAX_MODELSPACE_ENTITIES, BlockPlacement, block_definition, millimetre_factor,
@@ -354,7 +357,11 @@ def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state
         if omissions:
             names = "、".join(sorted(omissions))
             raise WorkbenchError("UNSUPPORTED_GEOMETRY", f"无法按 R12 覆盖范围导入 {names}。")
-        return Drawing(tuple(layers.values()), tuple(entities))
+        header = source.header.get("$INSUNITS", 0)
+        code = header or UNIT_CODES[source_unit.lower()]
+        label = next((name for name, value in UNIT_CODES.items() if value == code), f"dxf-{code}")
+        return Drawing(tuple(layers.values()), tuple(entities)).with_import_source(
+            "dxf", label, "header" if header else "explicit", (scale, 0.0, 0.0, 0.0, scale, 0.0))
 
 
 _DXF_GROUP_LIMIT = 32
@@ -465,13 +472,60 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
         return result
 
 
+_V4_FIELDS = {"schema_version", "units", "layers", "entities", "cam_operations", "groups", "sources"}
+_GROUP_FIELDS = {"id", "name", "parent_id", "entity_ids"}
+_SOURCE_FIELDS = {"id", "kind", "source_unit", "unit_basis", "to_project_mm", "entity_ids"}
+
+
+def _unique_project_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("工程 JSON 含重复字段。")
+        result[key] = value
+    return result
+
+
+def _require_fields(row, fields) -> None:
+    if not isinstance(row, dict) or row.keys() != fields:
+        raise ValueError("工程记录字段缺失或含未知字段。")
+
+
+def _metadata_rows(rows, fields):
+    if type(rows) is not list or len(rows) > MAX_PROJECT_METADATA_ROWS:
+        raise ValueError("工程分组或来源列表无效。")
+    for row in rows:
+        _require_fields(row, fields)
+        if type(row["entity_ids"]) is not list:
+            raise ValueError("实体成员须为列表。")
+        yield row, tuple(row["entity_ids"])
+
+
+def _project_metadata(data: dict) -> tuple[tuple[DrawingGroup, ...], tuple[DrawingSource, ...]]:
+    groups = tuple(DrawingGroup(row["id"], row["name"], members, row["parent_id"])
+                   for row, members in _metadata_rows(data["groups"], _GROUP_FIELDS))
+    sources = []
+    for row, members in _metadata_rows(data["sources"], _SOURCE_FIELDS):
+        if type(row["to_project_mm"]) is not list or len(row["to_project_mm"]) != 6:
+            raise ValueError("来源坐标变换需要六个有限数。")
+        sources.append(DrawingSource(row["id"], row["kind"], row["source_unit"], row["unit_basis"],
+                                     tuple(map(number, row["to_project_mm"])), members))
+    return groups, tuple(sources)
+
+
 def read_project(path: Path) -> Drawing:
     _input_file(path, ".cad.json")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_project_object)
         version = data["schema_version"]
-        if type(version) is not int or version not in (1, 2, 3) or data["units"] != "mm":
+        if type(version) is not int or version not in (1, 2, 3, 4) or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
+        if version == 4:
+            _require_fields(data, _V4_FIELDS)
+            if type(data["layers"]) is not list or type(data["entities"]) is not list:
+                raise ValueError("工程图层和实体必须是列表。")
+        elif "groups" in data or "sources" in data:
+            raise ValueError("分组和来源需要工程格式 v4。")
         layers = []
         names = set()
         for row in data["layers"]:
@@ -482,7 +536,10 @@ def read_project(path: Path) -> Drawing:
             flags = {} if version == 1 else {field: row[field] for field in ("off", "frozen", "locked")}
             if any(type(value) is not bool for value in flags.values()):
                 raise ValueError("图层状态必须是布尔值。")
-            layers.append(Layer(name, _display_color(row["color"], layer=True), **flags))
+            layer = Layer(name, _display_color(row["color"], layer=True), **flags)
+            if version == 4:
+                _require_fields(row, layer.as_dict().keys())
+            layers.append(layer)
         if "0" not in names:
             raise ValueError("工程缺少默认图层。")
         entities = []
@@ -495,16 +552,21 @@ def read_project(path: Path) -> Drawing:
                 raise ValueError("对象引用了缺失图层。")
             geometry = geometry_from_dict(row["type"], row)
             validate_extents(geometry)
-            entities.append(Entity(entity_id, geometry, layer, _display_color(row["color"])))
+            entity = Entity(entity_id, geometry, layer, _display_color(row["color"]))
+            if version == 4:
+                _require_fields(row, entity.as_dict().keys())
+            entities.append(entity)
             identifiers.add(entity_id)
         operations = []
-        if version == 3:
+        if version >= 3:
             from .cam import parameters
             rows = data["cam_operations"]
             if not isinstance(rows, list) or len(rows) > 100:
                 raise ValueError("工序列表不可读或数量超限。")
             operation_ids, requests = set(), set()
             for row in rows:
+                if version == 4:
+                    _require_fields(row, {"id", "request_id", "entity_ids", "plan_hash", "source_hash", "parameters"})
                 oid, request = row["id"], row["request_id"]
                 refs = row["entity_ids"]
                 if (not isinstance(oid, str) or not 1 <= len(oid) <= 64 or oid in operation_ids
@@ -524,7 +586,10 @@ def read_project(path: Path) -> Drawing:
                                                tuple(refs), json.dumps(settings, sort_keys=True)))
                 operation_ids.add(oid)
                 requests.add(request)
-        return Drawing(tuple(layers), tuple(entities), tuple(operations))
+        groups, sources = _project_metadata(data) if version == 4 else ((), ())
+        drawing = Drawing(tuple(layers), tuple(entities), tuple(operations), groups, sources)
+        validate_project_metadata(drawing)
+        return drawing
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError) as error:
         raise WorkbenchError("INVALID_FILE", f"无法打开工程 {path.name}。{error}") from error
 
@@ -658,12 +723,20 @@ def write_capsule_review_svg(review: dict, target: Path, workspace: Path) -> Pat
 def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> int:
     if not path.name.lower().endswith(".cad.json"):
         raise WorkbenchError("INVALID_FILE", "工程文件名应以 .cad.json 结尾。")
-    data = {"schema_version": 2, "units": "mm",
-            "layers": [layer.as_dict() for layer in drawing.layers],
+    try:
+        validate_project_metadata(drawing)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
+    metadata = bool(drawing.groups or drawing.sources)
+    data = {"schema_version": 4 if metadata else (3 if drawing.cam_operations else 2),
+            "units": PROJECT_UNITS, "layers": [layer.as_dict() for layer in drawing.layers],
             "entities": [item.as_dict() for item in drawing.entities]}
 
-    if drawing.cam_operations:
-        data["schema_version"] = 3
+    if metadata:
+        data["groups"] = [group.as_dict() for group in drawing.groups]
+        data["sources"] = [source.as_dict() for source in drawing.sources]
+
+    if metadata or drawing.cam_operations:
         data["cam_operations"] = [
             {"id": o.id, "request_id": o.request_id, "plan_hash": o.plan_hash, "source_hash": o.source_hash,
              "entity_ids": list(o.entity_ids), "parameters": json.loads(o.settings_json)}
