@@ -47,7 +47,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
     "verify_capsule_plate_offline_audit", "verify_capsule_semicircle_handoff",
     "verify_capsule_plate_layer_handoff",
     "save_paired_plaque_setup", "inspect_saved_paired_plaque_setup", "render_paired_plaque_setup_review",
-    "save_paired_plaque_check",
+    "save_paired_plaque_check", "verify_saved_paired_plaque_check",
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
@@ -1445,6 +1445,29 @@ class Commands:
             workspace=workspace, path=path, expected_sha256=expected_sha256, document_id=document_id,
             expected_revision=expected_revision, build=build_check,
             publish=lambda report, check_live: write_check(output, report, check_live),
+        )
+
+    def verify_saved_paired_plaque_check(
+        self, *, workspace: Path, path: str, expected_sha256: str, recipe_path: str,
+        expected_recipe_sha256: str, document_id: str, expected_revision: int,
+    ) -> dict:
+        from .paired_plaque_verify import finish_check, read_check, verify_check
+
+        self._write_guard(document_id, expected_revision)
+        workspace = workspace.resolve()
+        report, digest, snapshot = read_check(workspace, path, expected_sha256)
+
+        def finish(result, check_live):
+            # The recipe can change or Save As can rebind the same revision
+            # while we check the archive. Recheck the full source guard.
+            finish_check(workspace, snapshot)
+            check_live()
+            return result
+
+        return self._read_live_paired_setup(
+            workspace=workspace, path=recipe_path, expected_sha256=expected_recipe_sha256,
+            document_id=document_id, expected_revision=expected_revision,
+            build=lambda verified: verify_check(report, digest, verified), publish=finish,
         )
 
     def render_paired_plaque_setup_review(
