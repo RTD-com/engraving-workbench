@@ -1,4 +1,4 @@
-"""S01 tests using only authored data; run on the local acceptance machine."""
+"""S01 tests with optional local inventory verification; run on the local acceptance machine."""
 
 from contextlib import redirect_stdout
 from hashlib import sha256
@@ -179,3 +179,47 @@ class DevFixtureTests(unittest.TestCase):
             with self.assertRaisesRegex(FixtureSetupError, "全新目录"):
                 write_synthetic_samples(ws)
             self.assertEqual({p.name: p.read_bytes() for p in target.iterdir()}, before)
+
+    def test_acceptance_samples(self):
+        with TemporaryDirectory() as temp:
+            target = Path(temp).resolve() / "accept"
+            ws = load_fixture_workspace(target, environ={}, source_roots=[])
+            write_synthetic_samples(ws, acceptance=True)
+            data = json.loads((target / "relief.json").read_bytes())
+            z = data["height_z_mm"]
+            self.assertEqual([len(row) for row in z], [33] * 33)
+            self.assertEqual((z[8][7], z[23][24], max(z[0])), (4, 2, 0))
+            self.assertEqual(len(data["groups"]), 2)
+            for name, count, layer in (("base", 2, "DRAW"), ("plus", 3, "SHIFT"), ("minus", 1, "SHIFT")):
+                space = ezdxf.readfile(target / (name + ".dxf")).modelspace()
+                self.assertEqual({e.dxf.layer for e in space}, {layer})
+                self.assertEqual(len(space.query("CIRCLE")), count)
+                left, right, stroke, loop, cross = space.query("POLYLINE")
+                self.assertTrue(left.is_closed and right.is_closed)
+                self.assertLess(stroke.vertices[0].dxf.bulge, 0)
+                self.assertFalse(loop.is_closed)
+                self.assertEqual(loop.vertices[0].dxf.location, loop.vertices[-1].dxf.location)
+                a, b, c, d = [v.dxf.location for v in cross.vertices]
+                self.assertTrue(((a + b) / 2).isclose((c + d) / 2))
+                first, repeat, last = space.query("LINE")
+                self.assertEqual(first.dxf.start, repeat.dxf.start)
+                self.assertEqual(first.dxf.end, repeat.dxf.end)
+                self.assertAlmostEqual(first.dxf.end.distance(last.dxf.start), .002)
+                self.assertAlmostEqual((first.dxf.end - first.dxf.start).angle_deg, 0 if name == "base" else 17)
+                if name != "base":
+                    self.assertLess(max(first.dxf.start.x, first.dxf.start.y), 0)
+
+    def test_optional_local_inventory(self):
+        with TemporaryDirectory() as temp:
+            ws = load_fixture_workspace(Path(temp) / "unused")
+            if ws.fixture_root is None:
+                self.skipTest("未配置本地样件")
+            for role, reader in (("design", ws.open_design), ("reference", ws.open_reference)):
+                self.assertTrue(ws.listed(role))
+                for entry in ws.listed(role):
+                    digest = sha256()
+                    with reader(entry.relative_name) as stream:
+                        for chunk in iter(lambda: stream.read(1048576), b""):
+                            digest.update(chunk)
+                    if digest.hexdigest() != entry.sha256.lower():
+                        self.fail("本地样件与登记摘要不一致")

@@ -205,8 +205,49 @@ def _synthetic_payloads() -> dict[str, bytes]:
     }
 
 
-def write_synthetic_samples(workspace: FixtureWorkspace) -> tuple[Path, ...]:
-    """Write the three public synthetic examples into a new explicit directory."""
+def _acceptance_payloads() -> dict[str, bytes]:
+    import ezdxf
+    from ezdxf.math import Matrix44
+    from math import radians
+
+    small = _synthetic_payloads()
+    relief = json.loads(small["asymmetric-heightfield.json"])
+    relief.update(origin_xy_mm=[2, 0], pitch_xy_mm=[1, .5],
+                  groups=json.loads(small["grouped-curves.json"])["groups"])
+    relief["groups"][0]["curves"].append(
+        {"id": "poly-d", "type": "polyline", "points": [[21, 5], [23, 7], [24, 4]]})
+    relief["groups"][1]["curves"][0]["center"] = [27, 9]
+    relief["height_z_mm"] = [
+        [max(0, 4 - ((x-7)**2 + (y-8)**2)/9, 2 - ((x-24)**2 + (y-23)**2)/16)
+         for x in range(33)] for y in range(33)]
+    result = {"relief.json": json.dumps(relief).encode()}
+    for name, holes in (("base", 2), ("plus", 3), ("minus", 1)):
+        doc = ezdxf.new("R12")
+        layer = "DRAW" if name == "base" else "SHIFT"
+        doc.layers.new(layer)
+        m = doc.modelspace()
+        for x in (4, 34):
+            m.add_polyline2d([(x-4, 0), (x+6, 0), (x+6, 12), (x-4, 12)], close=True)
+        for x in (4, 34, 37)[:holes]:
+            m.add_circle((x, 3), 1)
+        m.add_polyline2d([(2, 7, -.5), (5, 9, 0), (7, 8, 0)], format="xyb")
+        m.add_polyline2d([(31, 6), (32, 8), (33, 6), (31, 6)])
+        m.add_polyline2d([(35, 6), (38, 9), (35, 9), (38, 6)])
+        for _ in range(2):
+            m.add_line((1, 1), (4, 1))
+        m.add_line((4.002, 1), (8, 1))
+        for entity in m:
+            entity.dxf.layer = layer
+            if name != "base":
+                entity.transform(Matrix44.z_rotate(radians(17)) @ Matrix44.translate(-60, -40, 0))
+        stream = io.StringIO()
+        doc.write(stream)
+        result[name + ".dxf"] = doc.encode(stream.getvalue())
+    return result
+
+
+def write_synthetic_samples(workspace: FixtureWorkspace, *, acceptance: bool = False) -> tuple[Path, ...]:
+    """Write public synthetic examples into a new explicit directory."""
     root = workspace.output_root
     try:
         canonical = root.resolve()
@@ -215,7 +256,7 @@ def write_synthetic_samples(workspace: FixtureWorkspace) -> tuple[Path, ...]:
     if (canonical != root or any(_overlap(root, p) for p in _code_roots())
             or (workspace.fixture_root is not None and _overlap(root, workspace.fixture_root))):
         raise FixtureSetupError("输出目录已改变或不在源码与私库之外。")
-    payloads = _synthetic_payloads()
+    payloads = _acceptance_payloads() if acceptance else _synthetic_payloads()
     written = []
     try:
         root.mkdir()  # No intermediate folders and no reusing an existing output.
@@ -243,7 +284,7 @@ def write_synthetic_samples(workspace: FixtureWorkspace) -> tuple[Path, ...]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="开发用样件适配；不接入正式加工。")
-    parser.add_argument("action", choices=("inspect", "synthesize"))
+    parser.add_argument("action", choices=("inspect", "synthesize", "acceptance"))
     parser.add_argument("--output-dir", required=True, help="源码和私库之外的输出目录")
     args = parser.parse_args(argv)
     try:
@@ -252,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"configured": ws.fixture_root is not None,
                               "counts": {role: len(ws.listed(role)) for role in _ROLES}}, ensure_ascii=False))
         else:
-            files = write_synthetic_samples(ws)
+            files = write_synthetic_samples(ws, acceptance=args.action == "acceptance")
             print(json.dumps({"synthetic_files": [p.name for p in files]}, ensure_ascii=False))
     except FixtureSetupError as error:
         parser.exit(2, f"开发样件：{error}\n")

@@ -27,3 +27,10 @@ python -m engraving.dev_fixtures synthesize --output-dir 'D:\local-runs\s01'
 ## 交给本地验收
 
 执行 `python -m unittest discover -s tests -p test_dev_fixtures.py -v`，核对已登记角色只读、混合参考文件不进入设计入口、不能越界读写、无私库也能生成、既有输出不覆盖。再使用本地授权资料执行 `inspect`，核对类别和私库外输出。云端只编写测试代码；实样身份、原版软件、仿真和设备检查留给本地。
+
+## 完整替代图
+
+运行 `python -m engraving.dev_fixtures acceptance --output-dir D:\local-runs\s01-full`，沿用全新输出目录限制。
+甲 relief.json 以毫米记录分组曲线和 33×33 高度场。按 [行][列] 读取，双峰 [8][7] 为 4、[23][24] 为 2，首行全零。
+乙 base.dxf 以毫米读入，单层 DRAW，两个闭合外框、两圆、带负凸度的开放笔画、端点重合但未标闭合的折线、自交折线和重复直线，断口 0.002 mm。plus 和 minus 先绕原点逆时针旋转 17° 再平移 (-60, -40) mm，换层 SHIFT，分别三孔和一孔。测试从磁盘重读并核对几何。R12 输入须显式选毫米。
+配置私库后，可选本地测试逐个校验设计与参考文件的 SHA-256。未配置时只跳过该项。
