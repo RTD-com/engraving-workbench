@@ -27,6 +27,7 @@ class EditorTools:
         self.window._action(draw, "样条曲线", self.drawing_tools.spline)
         self.window._action(draw, "双线", self.drawing_tools.double_line)
         arc = self.window._action(draw, "三点圆弧", self.add_arc)
+        mouse_arc = self.window._action(draw, "鼠标画三点圆弧", self.draw_arc_on_canvas)
         continuous = self.window._action(draw, "连续多段线", lambda: self.draw_polyline(False))
         self.window._action(draw, "精确多段线", self.add_precise_polyline)
         self.window._action(draw, "连续闭合轮廓", lambda: self.draw_polyline(True))
@@ -59,7 +60,7 @@ class EditorTools:
         self.window._action(view, "测量轮廓", self.measure, switch=False)
         self.window._action(view, "设置并检查工件框", self.layout_frame)
         self.window._action(view, "清除工件框", lambda: self.window.canvas.set_layout_frame(), switch=False)
-        return [arc, continuous, numeric]
+        return [arc, mouse_arc, continuous, numeric]
 
     def _selection(self, minimum=1, maximum=None):
         selected = list(self.commands.document.selection)
@@ -345,7 +346,17 @@ class EditorTools:
 
         self._draw_two_points("矩形 · 单击第一个角点", "矩形 · 单击对角点完成", "已绘制矩形", create)
 
+    def draw_arc_on_canvas(self):
+        self._draw_fixed_points(
+            ("圆弧 · 单击起点", "圆弧 · 单击经过点", "圆弧 · 单击终点完成"),
+            "已绘制三点圆弧",
+            self.commands.create_arc,
+        )
+
     def _draw_two_points(self, first_prompt, second_prompt, success, create):
+        self._draw_fixed_points((first_prompt, second_prompt), success, create)
+
+    def _draw_fixed_points(self, prompts, success, create):
         window = self.window
         if not window._switch_command():
             return
@@ -353,7 +364,8 @@ class EditorTools:
         layer = window.active_layer()
         window._pick_guard = guard
         buttons, _ = window._show_drawing_buttons()
-        anchor = None
+        anchors = []
+        last_stage = len(prompts) - 1
 
         def current():
             return (window._drawing_buttons is buttons and self.commands.guard() == guard
@@ -376,7 +388,7 @@ class EditorTools:
             geometries = ()
             if position is not None:
                 try:
-                    result = create(anchor, position, preview=True, layer=layer, **guard)
+                    result = create(*anchors, position, preview=True, layer=layer, **guard)
                 except WorkbenchError:
                     pass
                 else:
@@ -385,26 +397,30 @@ class EditorTools:
                 window.canvas.set_preview(geometries)
 
         def arm():
-            window.status.setText(first_prompt if anchor is None else second_prompt)
-            window.canvas.begin_pick(picked, hover=None if anchor is None else preview,
+            stage = len(anchors)
+            window.status.setText(prompts[stage])
+            window.canvas.begin_pick(picked, hover=preview if stage == last_stage else None,
                                      snap_query=lambda p, t: window.snap(guard, p, t))
 
         def picked(position):
-            nonlocal anchor
             if position is None or not current():
                 cancel()
                 return
-            if anchor is None:
-                anchor = position
+            if len(anchors) < last_stage:
+                if position in anchors:
+                    arm()
+                    window.status.setText(f"请拾取不同的点 · {prompts[len(anchors)]}")
+                    return
+                anchors.append(position)
                 arm()
                 return
             try:
-                create(anchor, position, layer=layer, **guard)
+                create(*anchors, position, layer=layer, **guard)
             except WorkbenchError as error:
                 if current():
                     window.canvas.set_preview()
                     arm()
-                    window.status.setText(f"{error} · {second_prompt}")
+                    window.status.setText(f"{error} · {prompts[-1]}")
                 else:
                     cancel()
                 return

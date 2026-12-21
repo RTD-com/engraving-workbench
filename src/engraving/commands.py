@@ -4106,9 +4106,9 @@ class Commands:
         return self._edit_paths(doc, [(template, shapes)], preview=preview, keep_original=True)
 
     def create_arc(self, start_mm, through_mm, end_mm, *, document_id: str, expected_revision: int,
-                   layer: str = "0") -> dict:
+                   layer: str = "0", preview: bool = False) -> dict:
         return self._create(lambda: arc_through(point(start_mm), point(through_mm), point(end_mm)),
-                            document_id, expected_revision, layer)
+                            document_id, expected_revision, layer, preview=preview)
 
     def create_polygon(self, center_mm, radius_mm, sides: int, angle_deg=0, *,
                        document_id: str, expected_revision: int, layer: str = "0") -> dict:
