@@ -15,6 +15,7 @@ from .storage import MAX_AUDIT_REPORT_BYTES, validate_cam_audit_filename
 _BINDING = "CAPSULE_HANDOFF_PREVIEW_MISMATCH"
 _STAGES = (("engraving_semicircle", "on_line", "半圆刻纹"),
            ("holes_and_outer_profile", "closed_profile", "孔与外形"))
+_LAYER_STAGES = (("engraving_line_and_semicircle", "on_line", "直线与半圆刻纹"), _STAGES[1])
 
 
 def _checked_reference(workspace: Path, ref: dict) -> tuple[Path, str]:
@@ -72,14 +73,14 @@ def _match_archived_report(archived: dict, expected: dict) -> None:
         same(archived[key], expected[key], label)
 
 
-def verify_capsule_semicircle_handoff(workspace: Path, previews: dict, *,
-                                    engraving_report: dict, profile_report: dict) -> dict:
+def _verify_handoff(workspace: Path, previews: dict, *, engraving_report: dict, profile_report: dict,
+                    stage_profile: tuple, scope: str) -> dict:
     workspace = workspace.resolve()
     stages = previews["stages"]
-    if [s["kind"] for s in stages] != [s[0] for s in _STAGES]:
+    if [s["kind"] for s in stages] != [s[0] for s in stage_profile]:
         raise WorkbenchError(_BINDING, "当前预览没有正确的刻纹、孔与外形阶段。")
     refs = []
-    for (_, _, label), ref in zip(_STAGES, (engraving_report, profile_report), strict=True):
+    for (_, _, label), ref in zip(stage_profile, (engraving_report, profile_report), strict=True):
         try:
             refs.append(_checked_reference(workspace, ref))
         except WorkbenchError as error:
@@ -88,7 +89,7 @@ def verify_capsule_semicircle_handoff(workspace: Path, previews: dict, *,
         raise WorkbenchError("CAPSULE_HANDOFF_DUPLICATE_REPORT", "刻纹与孔及外形须使用两份独立审核文件。")
 
     snapshots, evidence = [], []
-    for (kind, mode, label), (path, digest), stage in zip(_STAGES, refs, stages, strict=True):
+    for (kind, mode, label), (path, digest), stage in zip(stage_profile, refs, stages, strict=True):
         try:
             snap, report, summary = _read_audit(workspace, path, digest, mode)
             if any(snap.handle_stamp[:2] == earlier.handle_stamp[:2] for earlier in snapshots):
@@ -105,13 +106,26 @@ def verify_capsule_semicircle_handoff(workspace: Path, previews: dict, *,
             "row_count": summary["row_count"],
         })
 
-    for (_, _, label), snap in zip(_STAGES, snapshots, strict=True):
+    for (_, _, label), snap in zip(stage_profile, snapshots, strict=True):
         try:
             _check_audit_current(workspace, snap, error_code="CAPSULE_HANDOFF_REPORT_CHANGED")
         except WorkbenchError as error:
             raise WorkbenchError(error.code, f"{label}阶段：{error}") from error
     return {
-        "scope": "offline_capsule_semicircle_handoff_only", "units": "mm",
+        "scope": scope, "units": "mm",
         "machine_acceptance": "not_assessed", "revision_binding": "exact_current_document_and_revision",
-        "stage_order": [kind for kind, _, _ in _STAGES], "stages": evidence,
+        "stage_order": [kind for kind, _, _ in stage_profile], "stages": evidence,
     }
+
+
+def verify_capsule_semicircle_handoff(workspace: Path, previews: dict, *,
+                                    engraving_report: dict, profile_report: dict) -> dict:
+    return _verify_handoff(workspace, previews, engraving_report=engraving_report, profile_report=profile_report,
+                           stage_profile=_STAGES, scope="offline_capsule_semicircle_handoff_only")
+
+
+def verify_capsule_plate_layer_handoff(workspace: Path, previews: dict, *,
+                                      engraving_report: dict, profile_report: dict) -> dict:
+    result = _verify_handoff(workspace, previews, engraving_report=engraving_report, profile_report=profile_report,
+                             stage_profile=_LAYER_STAGES, scope="offline_capsule_plate_layer_handoff_only")
+    return {**result, "role_layers": {key: row["layer"] for key, row in previews["roles"].items()}}
