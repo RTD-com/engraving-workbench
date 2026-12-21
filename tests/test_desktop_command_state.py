@@ -141,6 +141,74 @@ class DesktopCommandStateTests(unittest.TestCase):
         self.assertEqual(self.commands.document.selection, (other,))
         self.assertEqual(self.commands.guard(), before)
 
+    def drag_box(self, start, end, modifiers=Qt.KeyboardModifier.NoModifier):
+        viewport = self.canvas.viewport()
+        start, end = self.position(*start), self.position(*end)
+        self.assertTrue(viewport.rect().contains(start))
+        self.assertTrue(viewport.rect().contains(end))
+        QTest.mousePress(viewport, Qt.MouseButton.LeftButton, modifiers, start)
+        QTest.mouseMove(viewport, end)
+        QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, modifiers, end)
+
+    def test_box_direction_changes_hit_rule_and_ctrl_remains_additive_containment(self):
+        inside = self.circle((0, 0))
+        crossing = self.commands.create_line((-18, 9), (18, 9), **self.commands.guard())["entity_id"]
+        outside = self.circle((26, 0))
+        self.canvas.set_layout_frame((-38, -22), (38, 23))
+        self.canvas.fit_all()
+        for scale in (1.0, 1.15, 1.12):
+            with self.subTest(scale=scale):
+                self.canvas.zoom(scale)
+                before = self.commands.guard()
+                self.drag_box((-10, 16), (10, -12))
+                self.assertEqual(self.commands.document.selection, (inside,))
+                self.drag_box((10, 16), (-10, -12))
+                self.assertEqual(self.commands.document.selection, (inside, crossing))
+                self.drag_box((-10, 16), (10, -12))
+                self.assertEqual(self.commands.document.selection, (inside,))
+                self.assertEqual(self.commands.guard(), before)
+        self.commands.select_entities([outside])
+        self.drag_box((10, 16), (-10, -12), Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(self.commands.document.selection, (inside, outside))
+
+    def test_box_reversal_discards_provisional_crossing_and_resets_mode(self):
+        left = self.circle((-14, 0))
+        crossing = self.commands.create_line((-31, 9), (31, 9), **self.commands.guard())["entity_id"]
+        right = self.circle((14, 0))
+        self.canvas.set_layout_frame((-38, -22), (38, 23))
+        self.canvas.fit_all()
+        before = self.commands.guard()
+        viewport = self.canvas.viewport()
+        start, left_side, right_side = (self.position(*p) for p in ((0, 16), (-23, -12), (23, -12)))
+        self.assertTrue(all(viewport.rect().contains(p) for p in (start, left_side, right_side)))
+        QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(viewport, left_side)
+        self.assertEqual(self.commands.document.selection, (left, crossing))
+        QTest.mouseMove(viewport, right_side)
+        self.assertEqual(self.commands.document.selection, (right,))
+        QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=right_side)
+        self.assertEqual(self.commands.document.selection, (right,))
+        self.assertEqual(self.commands.guard(), before)
+        self.assertEqual(self.canvas.rubberBandSelectionMode(), Qt.ItemSelectionMode.ContainsItemShape)
+
+    def test_escape_clears_directional_band_before_late_move_and_release(self):
+        inside = self.circle((0, 0))
+        crossing = self.commands.create_line((-18, 9), (18, 9), **self.commands.guard())["entity_id"]
+        self.canvas.set_layout_frame((-38, -22), (38, 23))
+        self.canvas.fit_all()
+        before = self.commands.guard()
+        viewport = self.canvas.viewport()
+        QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=self.position(10, 16))
+        QTest.mouseMove(viewport, self.position(-10, -12))
+        self.assertEqual(self.commands.document.selection, (inside, crossing))
+        QTest.keyClick(self.canvas, Qt.Key.Key_Escape)
+        self.assertTrue(self.canvas.rubberBandRect().isEmpty())
+        QTest.mouseMove(viewport, self.position(-11, -12))
+        QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=self.position(-11, -12))
+        self.assertEqual(self.commands.document.selection, ())
+        self.assertEqual(self.commands.guard(), before)
+        self.assertEqual(self.canvas.rubberBandSelectionMode(), Qt.ItemSelectionMode.ContainsItemShape)
+
     def test_form_selection_aba_disarms_preview_and_confirm(self):
         first = self.circle((0, 0))
         other = self.circle((30, 5))

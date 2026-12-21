@@ -115,6 +115,7 @@ class Canvas(QGraphicsView):
         self.items_by_id: dict[str, ContourItem] = {}
         self._drawing = None
         self._pan_from = None
+        self._directional_box_start = None
         self._pick_callback = None
         self._pressed_pick = None
         self._snap_query = None
@@ -144,6 +145,7 @@ class Canvas(QGraphicsView):
 
     def begin_pick(self, callback, *, snap_query=None, reference_ids=None, reference_points=False,
                    reference_filter=None, accept=None):
+        self._end_directional_box()
         self._pick_callback = callback
         self._pressed_pick = None
         self._snap_query = snap_query
@@ -191,6 +193,7 @@ class Canvas(QGraphicsView):
 
     def clear_command_preview(self):
         """Clear transient CAD overlays, not the frame, trace or selected items."""
+        self._end_directional_box()
         self._preview = ()
         self._preview_references = ()
         self._marked = ()
@@ -358,17 +361,32 @@ class Canvas(QGraphicsView):
             self._set_snap_marker(self._snap_at(self._world_position(event.position())))
         event.accept()
 
+    def _end_directional_box(self):
+        if self._directional_box_start is not None:
+            self._directional_box_start = None
+            self.setRubberBandSelectionMode(Qt.ItemSelectionMode.ContainsItemShape)
+            # A canceled native band must not resume on a held button in the next tool.
+            if self.dragMode() == self.DragMode.RubberBandDrag:
+                self.setDragMode(self.DragMode.NoDrag)
+                self.setDragMode(self.DragMode.RubberBandDrag)
+
     def mousePressEvent(self, event):
         if self.picking and event.button() == Qt.MouseButton.LeftButton:
             self._pressed_pick = self._pick_callback
             event.accept()
             return
         if event.button() == Qt.MouseButton.MiddleButton:
+            self._end_directional_box()
             self._pan_from = event.position()
             self.clear_snap_marker()
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._end_directional_box()
+            if self._pan_from is None and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+                # Ctrl keeps Qt's existing additive containment gesture.
+                self._directional_box_start = self.mapToScene(event.position().toPoint())
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
@@ -378,6 +396,15 @@ class Canvas(QGraphicsView):
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - round(delta.y()))
             self._pan_from = event.position()
         else:
+            if self._directional_box_start is not None:
+                if event.buttons() & Qt.MouseButton.LeftButton:
+                    start = self.mapFromScene(self._directional_box_start)
+                    mode = (Qt.ItemSelectionMode.IntersectsItemShape
+                            if event.position().toPoint().x() < start.x()
+                            else Qt.ItemSelectionMode.ContainsItemShape)
+                    self.setRubberBandSelectionMode(mode)
+                else:
+                    self._end_directional_box()
             super().mouseMoveEvent(event)
         point = self._world_position(event.position())
         if self.picking and self._pan_from is None:
@@ -416,7 +443,11 @@ class Canvas(QGraphicsView):
                 self.viewport().unsetCursor()
             event.accept()
             return
-        super().mouseReleaseEvent(event)
+        try:
+            super().mouseReleaseEvent(event)
+        finally:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._end_directional_box()
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._accept_pick is not None:
