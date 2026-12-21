@@ -597,19 +597,39 @@ class EditorTools:
             self._show("闭合", configure, preview=True)
 
     def inspect(self):
-        selected = list(self.commands.document.selection or self.window.canvas.items_by_id)
+        window = self.window
+        doc = self.commands.document
+        context = window._context_stamp()
+        owner = window._command_serial
+        layer = window.active_layer()
+
+        def current():
+            return (self.commands.document is doc and window._context_stamp() == context
+                    and window.active_layer() == layer)
+
+        selected = list(doc.selection or window.canvas.items_by_id)
         try:
-            result = self.commands.inspect_contours(self.commands.document.id, selected)
+            result = self.commands.inspect_contours(doc.id, selected)
         except WorkbenchError as error:
-            self.window.show_error(error)
+            if owner == window._command_serial and current():
+                window.show_error(error)
             return
-        widgets = self.window._command_form("轮廓诊断")
+        if owner != window._command_serial:
+            return
+        if not current() or (result["document_id"], result["revision"]) != context[:2]:
+            window.status.setText("检查期间工程、选区或图层已变化，请重新检查。")
+            return
+
+        widgets = window._command_form("轮廓诊断")
         if widgets is None:
             return
         dialog, layout, form = widgets
+        if not current():
+            dialog.reject()
+            return
         dialog.resize(620, 410)
         dialog._diagnostic_marks = True
-        dialog.preview_hidden.connect(lambda: self.window._clear_form_preview(dialog))
+        dialog.preview_hidden.connect(lambda: window._clear_form_preview(dialog))
         labels = {"gap": "断口", "duplicate": "重复", "overlap": "重叠", "intersection": "相交或接触",
                   "coincident_endpoint": "重合端点", "degenerate": "退化段"}
         issues = result["issues"]
@@ -617,8 +637,16 @@ class EditorTools:
         form.addRow(QLabel(totals or "指定线弧范围内未发现所检查的问题。"))
         if result["unlisted_issue_count"]:
             form.addRow(QLabel(f"另有 {result['unlisted_issue_count']} 处未逐条列出，请缩小选区。"))
+        help_text = QLabel("点选问题，以橙色点线核对涉及的原图对象；不改变选区。")
+        help_text.setWordWrap(True)
+        form.addRow(help_text)
+        error = QLabel("", objectName="error")
+        error.setWordWrap(True)
+        form.addRow(error)
         rows = QListWidget()
         rows.setObjectName("contourIssues")
+        source_ids = {key for issue in issues for key in issue["entity_ids"]}
+        sources = {item.id: item.geometry for item in doc.drawing.entities if item.id in source_ids}
         for row in issues:
             where = " / ".join(f"{entity_id} 第 {index} 段"
                                for entity_id, index in zip(row["entity_ids"], row["segments"]))
@@ -628,18 +656,33 @@ class EditorTools:
             rows.addItem(item)
         layout.addWidget(rows)
 
-        def mark(index):
-            if self.window._form_is_current(dialog):
-                points = issues[index]["points_mm"] if 0 <= index < len(issues) else [
-                    point for issue in issues for point in issue["points_mm"]]
-                self.window.canvas.mark_positions(points)
+        def mark():
+            if not window._form_is_current(dialog) or dialog.isHidden():
+                return
+            indexes = rows.selectedIndexes()
+            if indexes:
+                issue = issues[indexes[0].row()]
+                points = issue["points_mm"]
+                references = tuple(sources[key] for key in dict.fromkeys(issue["entity_ids"])
+                                   if key in sources and key in window.canvas.items_by_id)
+            else:
+                points = [point for issue in issues for point in issue["points_mm"]]
+                references = ()
+            window._set_form_preview(dialog, (), references=references)
+            window.canvas.mark_positions(points)
 
-        rows.currentRowChanged.connect(mark)
+        rows.itemSelectionChanged.connect(mark)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(dialog.reject)
+        overview = buttons.addButton("全部问题点", QDialogButtonBox.ButtonRole.ActionRole)
+        overview.setObjectName("contourIssueOverview")
+        overview.setAutoDefault(False)
+        overview.setEnabled(bool(issues))
+        overview.clicked.connect(rows.clearSelection)
         layout.addWidget(buttons)
-        mark(-1)
+        buttons.button(QDialogButtonBox.StandardButton.Close).setFocus()
         dialog.open()
+        mark()
 
     def set_roles(self):
         selected = self._selection()

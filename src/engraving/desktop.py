@@ -710,8 +710,11 @@ class WorkbenchWindow(QMainWindow):
     def _active_layer_changed(self, _):
         if self._drawing_buttons is not None:
             self.canvas.cancel_pick()
-        if self._operation_form is not None:
-            self._clear_form_preview(self._operation_form)
+        if (dialog := self._operation_form) is not None:
+            if getattr(dialog, "_diagnostic_marks", False):
+                self._invalidate_form(dialog, "当前绘制图层已变化，请关闭并重新打开此命令。")
+            else:
+                self._clear_form_preview(dialog)
 
     def active_layer(self) -> str:
         return self.active_layer_box.currentText() or "0"
@@ -1832,14 +1835,14 @@ class WorkbenchWindow(QMainWindow):
                         getattr(field, signal).connect(lambda *_: self._clear_form_preview(dialog))
         return buttons.button(QDialogButtonBox.StandardButton.Ok)
 
-    def _invalidate_form(self, dialog):
+    def _invalidate_form(self, dialog, message="工程、版本或选区已变化，请关闭并重新打开此命令。"):
         if self._operation_form is not dialog or self._operation_context is None:
             return
         self._operation_context = None  # An ABA selection change cannot reactivate a stale form.
         self._clear_form_preview(dialog)
         error = dialog.findChild(QLabel, "error")
         if error is not None:
-            error.setText("工程、版本或选区已变化，请关闭并重新打开此命令。")
+            error.setText(message)
         buttons = dialog.findChild(QDialogButtonBox)
         if buttons is not None:
             if confirm := buttons.button(QDialogButtonBox.StandardButton.Ok):
