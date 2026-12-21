@@ -325,6 +325,18 @@ class EditorTools:
             lambda center, edge, **options: self.commands.create_circle(center, dist(center, edge), **options),
         )
 
+    def draw_rectangle_on_canvas(self):
+        def create(first, second, **options):
+            left, right = sorted((first[0], second[0]))
+            bottom, top = sorted((first[1], second[1]))
+            if left == right or bottom == top:
+                raise WorkbenchError("INVALID_ARGUMENT", "矩形的两个对角点必须有不同的 X 和 Y 坐标。")
+            return self.commands.create_polyline(
+                [(left, bottom), (right, bottom), (right, top), (left, top)], closed=True, **options,
+            )
+
+        self._draw_two_points("矩形 · 单击第一个角点", "矩形 · 单击对角点完成", "已绘制矩形", create)
+
     def _draw_two_points(self, first_prompt, second_prompt, success, create):
         window = self.window
         if not window._switch_command():

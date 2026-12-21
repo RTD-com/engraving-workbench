@@ -423,7 +423,8 @@ class WorkbenchWindow(QMainWindow):
             self._action(draw_menu, title, callback)
             for title, callback in (("直线", self.add_line), ("圆", self.add_circle),
                                     ("鼠标画圆", self.editor.draw_circle_on_canvas),
-                                    ("矩形", self.add_rectangle), ("圆角矩形", self.add_rounded_rectangle))
+                                    ("矩形", self.add_rectangle), ("鼠标画矩形", self.editor.draw_rectangle_on_canvas),
+                                    ("圆角矩形", self.add_rounded_rectangle))
         ]
         drawing.append(self._action(draw_menu, CHINESE_DRAWING_TITLE, lambda: open_chinese_drawing_task(self)))
         drawing.extend(self.editor.setup_menus(edit_menu, self.transform_menu, draw_menu, view_menu))
