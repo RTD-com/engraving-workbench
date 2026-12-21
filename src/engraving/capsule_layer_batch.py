@@ -8,7 +8,7 @@ from .document import WorkbenchError
 
 CAPSULE_BATCH_COUNT = 2
 CAPSULE_BATCH_LABEL_LIMIT = 64
-_KEYS = {"label", "role_layers", "work_origin_mm", "stock_bounds_mm", "safety_z_mm", "minimum_wall_mm",
+CAPSULE_BATCH_JOB_KEYS = {"label", "role_layers", "work_origin_mm", "stock_bounds_mm", "safety_z_mm", "minimum_wall_mm",
          "minimum_mark_clearance_mm", "minimum_between_marks_mm", "engraving", "profile"}
 
 
@@ -25,7 +25,7 @@ def preview_capsule_layer_batch(jobs: list[dict], preview: Callable[..., dict]) 
     # Check both role maps before computing any geometry, including reuse
     # under alternate casing or in a different role on the other plaque.
     for index, job in enumerate(jobs, 1):
-        if type(job) is not dict or job.keys() != _KEYS:
+        if type(job) is not dict or job.keys() != CAPSULE_BATCH_JOB_KEYS:
             raise WorkbenchError("INVALID_ARGUMENT", f"工件 {index} 须提供标签、四个角色图层及完整预览参数。")
         label = job["label"]
         if (type(label) is not str or not 1 <= len(label) <= CAPSULE_BATCH_LABEL_LIMIT
