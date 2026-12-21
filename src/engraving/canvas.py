@@ -122,6 +122,7 @@ class Canvas(QGraphicsView):
         self._reference_ids = None
         self._reference_points = False
         self._reference_filter = None
+        self._reference_ambiguous = None
         self._snap_marker = None
         self._accept_pick = None
         self._hover_pick = None
@@ -145,7 +146,7 @@ class Canvas(QGraphicsView):
         return self._pick_callback is not None
 
     def begin_pick(self, callback, *, snap_query=None, reference_ids=None, reference_points=False,
-                   reference_filter=None, accept=None, hover=None):
+                   reference_filter=None, reference_ambiguous=None, accept=None, hover=None):
         self._end_directional_box()
         self._pick_callback = callback
         self._pressed_pick = None
@@ -153,6 +154,7 @@ class Canvas(QGraphicsView):
         self._reference_ids = reference_ids
         self._reference_points = reference_points
         self._reference_filter = reference_filter
+        self._reference_ambiguous = reference_ambiguous
         self._accept_pick = accept
         self._hover_pick = hover
         self.viewport().setCursor(Qt.CursorShape.CrossCursor)
@@ -184,6 +186,7 @@ class Canvas(QGraphicsView):
         self._reference_ids = None
         self._reference_points = False
         self._reference_filter = None
+        self._reference_ambiguous = None
         self._accept_pick = None
         self._hover_pick = None
         self._set_snap_marker(None)
@@ -305,13 +308,28 @@ class Canvas(QGraphicsView):
         stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
         workpiece_point = self._world_position(viewport_position)
         tolerance = SNAP_PIXELS / self.transform().m11()
+        match = self._reference_filter
+        ambiguous = self._reference_ambiguous
+        found = None
         for item in self.items(search):
-            if isinstance(item, ContourItem) and item.entity_id in self._reference_ids:
-                path = self.mapFromScene(item.mapToScene(item.path()))
-                if (stroker.createStroke(path).contains(viewport_position)
-                        and (self._reference_filter is None
-                             or self._reference_filter(item.entity_id, workpiece_point, tolerance))):
-                    return item.entity_id
+            if not isinstance(item, ContourItem) or item.entity_id not in self._reference_ids:
+                continue
+            path = self.mapFromScene(item.mapToScene(item.path()))
+            if not stroker.createStroke(path).contains(viewport_position):
+                continue
+            key = item.entity_id
+            if ambiguous is None:
+                # Ordinary reference picking still tries the uppermost compatible object.
+                if match is None or match(key, workpiece_point, tolerance):
+                    return key
+            elif found is not None:
+                # Count all visible hits before applying role or lock filters.
+                ambiguous()
+                return None
+            else:
+                found = key
+        if found is not None and (match is None or match(found, workpiece_point, tolerance)):
+            return found
         return None
 
     def render(self, drawing: Drawing, selection: tuple[str, ...], *, fit: bool):

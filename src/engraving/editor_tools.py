@@ -38,7 +38,7 @@ class EditorTools:
         for title, callback in (
             ("拼接", self.join), ("闭合", self.close), ("断口检查", self.inspect), ("设置加工角色…", self.set_roles), ("编辑节点", self.edit_node),
             ("打断", self.break_path), ("分解", self.explode), ("修剪", lambda: self.cut(False)),
-            ("延伸", lambda: self.cut(True)), ("圆角", lambda: self.corner(True)),
+            ("鼠标修剪…", self.mouse_trim), ("延伸", lambda: self.cut(True)), ("圆角", lambda: self.corner(True)),
             ("倒角", lambda: self.corner(False)), ("偏移", self.offset), ("布尔运算", self.boolean),
         ):
             self.window._action(contours, title, callback)
@@ -144,6 +144,7 @@ class EditorTools:
             picked_for = None
 
         def changed_target(_):
+            picker.setEnabled(target.currentData() is not None)
             if picked_for is not None and picked_for != target.currentData():
                 unbind()
                 for field in fields:
@@ -191,6 +192,7 @@ class EditorTools:
             field.textEdited.connect(unbind)
         target.currentIndexChanged.connect(changed_target)
         picker.setText("点选待移除段")
+        picker.setEnabled(target.currentData() is not None)
         picker.clicked.connect(choose)
 
     def add_arc(self):
@@ -771,6 +773,120 @@ class EditorTools:
 
             return self._repair_action(spec, guard)
         self._show("延伸" if extend else "修剪", configure, preview=True, preview_required=not extend)
+
+    def mouse_trim(self):
+        """Build the S11 spec by mouse without modifying the normal selection."""
+        window = self.window
+
+        def configure(dialog, form, guard):
+            boundaries = QListWidget(objectName="mouseTrimBoundaries")
+            boundaries.setMinimumHeight(90)
+            form.addRow("边界（不改动）", boundaries)
+            add = QPushButton("在画布添加边界", objectName="mouseTrimAddBoundary")
+            remove = QPushButton("移除所选边界", objectName="mouseTrimRemoveBoundary")
+            form.addRow(add, remove)
+            target = self._choice(form, "目标", [("先添加边界，再点选目标", None)])
+            target.setObjectName("mouseTrimTarget")
+            choose_target = QPushButton("在画布点选目标", objectName="mouseTrimPickTarget")
+            form.addRow(choose_target)
+            for button in (add, remove, choose_target):
+                button.setAutoDefault(False)
+            remove.setEnabled(False)
+            choose_target.setEnabled(False)
+            position = self._point(dialog, form, guard, "移除段内一点", ("", ""), trim_target=target)
+            point_fields = dialog.findChildren(QLineEdit)
+
+            def boundary_ids():
+                return [boundaries.item(i).data(Qt.ItemDataRole.UserRole) for i in range(boundaries.count())]
+
+            def clear_target():
+                target.clear()
+                target.addItem("尚未选定目标" if boundaries.count() else "先添加边界，再点选目标", None)
+                for field in point_fields:
+                    field.clear()
+                window._clear_form_preview(dialog)
+                choose_target.setEnabled(bool(boundaries.count()))
+
+            def remove_boundary():
+                index = boundaries.currentRow()
+                if index >= 0:
+                    boundaries.takeItem(index)
+                    clear_target()
+
+            def choose(for_target):
+                visible = frozenset(window.canvas.items_by_id)
+                picking_boundaries = boundary_ids()
+                previous_target = target.currentData()
+                layers = {layer.name.casefold(): layer for layer in self.commands.document.drawing.layers}
+
+                def stage_is_current():
+                    return (window._form_is_current(dialog) and boundary_ids() == picking_boundaries
+                            and target.currentData() == previous_target)
+
+                def allowed(key, _point, _tolerance):
+                    if not stage_is_current():
+                        return False
+                    entity = self.commands.get_entity(guard["document_id"], key)
+                    layer = layers.get(entity["layer"].casefold())
+                    if (layer is None or not layer.visible
+                            or entity["type"] not in {"LINE", "ARC", "CIRCLE", "POLYLINE"}):
+                        window.status.setText("请选择可见的直线、圆弧、圆或多段线")
+                        return False
+                    if for_target:
+                        if key in picking_boundaries:
+                            window.status.setText("已选边界不能同时作为目标")
+                            return False
+                        if layer.locked:
+                            window.status.setText("锁定对象只能作为只读边界，不能修剪")
+                            return False
+                    elif key in picking_boundaries or key == previous_target:
+                        window.status.setText("不能重复添加边界，也不能把当前目标当作边界")
+                        return False
+                    return True
+
+                def chosen(key):
+                    if not stage_is_current():
+                        return
+                    label, _ = next(self._selected_options([key]))
+                    ordinal = next(index for index, item in enumerate(self.commands.document.drawing.entities, 1)
+                                   if item.id == key)
+                    label = f"图元 {ordinal} · {label.partition(' · ')[2]}"
+                    if for_target:
+                        clear_target()
+                        target.addItem(label, key)
+                        target.setCurrentIndex(1)
+                    else:
+                        row = QListWidgetItem(label)
+                        row.setData(Qt.ItemDataRole.UserRole, key)
+                        boundaries.addItem(row)
+                        boundaries.setCurrentRow(boundaries.count() - 1)
+                        clear_target()
+
+                def ambiguous():
+                    if stage_is_current():
+                        window.status.setText("同时命中多个可见对象 · 请放大或另选位置")
+
+                prompt = "单击要修剪的目标 · Esc 取消拾取" if for_target else "单击一条修剪边界 · Esc 取消拾取"
+                window._start_form_pick(dialog, guard, prompt, chosen, reference_ids=visible,
+                                        reference_filter=allowed, reference_ambiguous=ambiguous)
+
+            boundaries.currentRowChanged.connect(lambda index: remove.setEnabled(index >= 0))
+            add.clicked.connect(lambda: choose(False))
+            remove.clicked.connect(remove_boundary)
+            choose_target.clicked.connect(lambda: choose(True))
+
+            def spec():
+                edges = boundary_ids()
+                key = target.currentData()
+                if not edges or key is None:
+                    raise WorkbenchError("INVALID_ARGUMENT", "请先添加边界，再明确选择要修剪的目标。")
+                if any(not field.text().strip() for field in point_fields):
+                    raise WorkbenchError("INVALID_ARGUMENT", "请在当前目标上点选要移除的段内一点。")
+                return dict(operation="trim", entity_id=key, boundary_ids=edges, point_mm=position())
+
+            return self._repair_action(spec, guard)
+
+        self._show("鼠标修剪", configure, preview=True, preview_required=True)
 
     def corner(self, rounded):
         selected = self._selection(1, 2)

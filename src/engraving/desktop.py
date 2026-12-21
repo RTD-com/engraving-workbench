@@ -1849,7 +1849,7 @@ class WorkbenchWindow(QMainWindow):
         self.canvas.cancel_pick()
 
     def _start_form_pick(self, dialog, guard, prompt, apply, *, reference_ids=None, reference_points=False,
-                         reference_filter=None):
+                         reference_filter=None, reference_ambiguous=None):
         if not self._form_is_current(dialog) or self.canvas.picking:
             return
         if self.commands.guard() != guard:
@@ -1877,7 +1877,7 @@ class WorkbenchWindow(QMainWindow):
         self.canvas.begin_pick(finished, snap_query=(lambda point, tolerance: self.snap(guard, point, tolerance))
                                if reference_ids is None else None,
                                reference_ids=reference_ids, reference_points=reference_points,
-                               reference_filter=reference_filter)
+                               reference_filter=reference_filter, reference_ambiguous=reference_ambiguous)
 
     def parameters(self, title, fields, operation, *, allow_copy=False, pick_pairs=None, preview=False):
         widgets = self._command_form(title)
