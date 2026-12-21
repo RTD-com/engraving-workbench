@@ -26,7 +26,7 @@ PROFILE = {"tool_diameter_mm":2,"depth_mm":2.5,"max_stepdown_mm":1}
 
 
 def write_r12(path, *, left_hole=(7,6), right_hole=(90,50), reverse=False,
-              change_arc=None, closed=True):
+              change_arc=None, closed=True, mark=None):
     # The analytic 100×60 outline uses its eight known tangent joins.
     q = 0.41421356237309503
     verts = [(10,0,0),(90,0,q),(100,10,0),(100,50,q),
@@ -45,6 +45,9 @@ def write_r12(path, *, left_hole=(7,6), right_hole=(90,50), reverse=False,
     m.add_line((-3,-4),(0,-4),dxfattribs={"layer":"NOTES"})
     m.add_polyline2d(verts,format="xyb",close=closed,dxfattribs={"layer":"BODY"})
     m.add_circle(left_hole,2,dxfattribs={"layer":"LEFT"})
+    if mark is not None:
+        dxf.layers.new("MARK")
+        m.add_line(*mark,dxfattribs={"layer":"MARK"})
     dxf.saveas(path)
 
 
