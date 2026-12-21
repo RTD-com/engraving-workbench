@@ -174,6 +174,14 @@ class CapsuleLayerBatchJobInput(BaseModel):
     profile: CapsuleCamStageInput
 
 
+class PairedPlaqueReviewSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: Annotated[StrictStr, Field(min_length=1, max_length=CAPSULE_BATCH_LABEL_LIMIT)]
+    engraving_level_index: NonNegativeInt
+    profile_level_index: NonNegativeInt
+
+
 class CapsuleAuditFileInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -856,6 +864,19 @@ def make_server(workspace: Path) -> MCPServer:
         """按可信摘要只读配方，核对同一 CAD 的两件原始几何，再复算各自的离线预览。"""
         return call("inspect_saved_paired_plaque_setup", path=path, expected_sha256=expected_sha256,
                     document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def render_paired_plaque_setup_review(
+        path: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIRED_SETUP_NAME)],
+        expected_sha256: Annotated[StrictStr, Field(pattern=r"^[a-fA-F0-9]{64}$")],
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        selections: Annotated[list[PairedPlaqueReviewSelection], Field(min_length=CAPSULE_BATCH_COUNT,
+                                                                      max_length=CAPSULE_BATCH_COUNT)],
+    ) -> dict[str, Any]:
+        """校验双木牌配方与原 CAD，再按各工件名和深度索引返回一张同尺度四格 SVG。不写文件。"""
+        return call("render_paired_plaque_setup_review", path=path, expected_sha256=expected_sha256,
+                    document_id=document_id, expected_revision=expected_revision,
+                    selections=[selection.model_dump() for selection in selections])
 
     @server.strict_tool
     def render_capsule_plate_layer_review(
