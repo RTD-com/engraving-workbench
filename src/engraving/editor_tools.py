@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 
 from .document import WorkbenchError
 from .drawing_tools import DrawingTools
-from .geometry import Polyline, Vertex, geometry_from_dict
+from .geometry import MAX_EDIT_VERTICES, Polyline, Vertex, geometry_from_dict
 from .segments import is_closed, segments_of
 
 
@@ -41,6 +41,12 @@ class EditorTools:
             ("倒角", lambda: self.corner(False)), ("偏移", self.offset), ("布尔运算", self.boolean),
         ):
             self.window._action(contours, title, callback)
+        numeric = self.window._action(edit, "数值编辑对象…", self.edit_geometry)
+        groups = edit.addMenu("分组")
+        self.window._action(groups, "将选区成组…", self.create_group)
+        self.window._action(groups, "选择分组…", lambda: self.group_action("选择分组"))
+        self.window._action(groups, "重命名分组…", lambda: self.group_action("重命名分组"))
+        self.window._action(groups, "解散分组…", lambda: self.group_action("解散分组"))
         layers = edit.addMenu("图层")
         self.window._action(layers, "新建图层", self.add_layer)
         self.window._action(layers, "图层属性", self.edit_layer)
@@ -53,7 +59,7 @@ class EditorTools:
         self.window._action(view, "测量轮廓", self.measure, switch=False)
         self.window._action(view, "设置并检查工件框", self.layout_frame)
         self.window._action(view, "清除工件框", lambda: self.window.canvas.set_layout_frame(), switch=False)
-        return [arc, continuous]
+        return [arc, continuous, numeric]
 
     def _selection(self, minimum=1, maximum=None):
         selected = list(self.commands.document.selection)
@@ -142,42 +148,170 @@ class EditorTools:
                                                             **guard)
         self._show("正多边形", configure)
 
+    @staticmethod
+    def _polyline_fields(form, initial=(), is_closed=False):
+        instructions = QLabel("每行输入 X, Y, 凸度。坐标单位为毫米，直段可省略凸度。"
+                              "正负凸度分别表示逆时针和顺时针圆弧。")
+        instructions.setWordWrap(True)
+        form.addRow(instructions)
+        editor = QPlainTextEdit(objectName="polylineVertices")
+        editor.setAccessibleName("多段线顶点")
+        editor.setPlaceholderText("0, 0\n20, 0, 0.25\n20, 10")
+        editor.setTabChangesFocus(True)
+        editor.setPlainText("\n".join(", ".join(str(value) for value in vertex) for vertex in initial))
+        form.addRow(editor)
+        closed = QCheckBox("闭合")
+        closed.setChecked(is_closed)
+        closed.setToolTip("闭合时末顶点的凸度用于从末点返回起点的段。")
+        form.addRow(closed)
+
+        def read(limit=None):
+            vertices = []
+            for row, line in enumerate(editor.toPlainText().splitlines(), start=1):
+                line = line.strip().replace("，", ",")
+                if not line:
+                    continue
+                if limit is not None and len(vertices) >= limit:
+                    raise WorkbenchError("INVALID_ARGUMENT", f"数值编辑最多支持 {limit:,} 个顶点。")
+                tokens = line.split(",") if "," in line else line.split()
+                try:
+                    values = [float(value) for value in tokens]
+                except ValueError as error:
+                    raise WorkbenchError("INVALID_ARGUMENT", f"第 {row} 行含无效数字。") from error
+                if len(values) not in (2, 3) or not all(map(isfinite, values)):
+                    raise WorkbenchError("INVALID_ARGUMENT", f"第 {row} 行需要 X、Y 和可选的有限凸度。")
+                vertices.append(values)
+            return {"vertices": vertices, "closed": closed.isChecked()}
+
+        return read
+
     def add_precise_polyline(self):
         def configure(dialog, form, guard):
             dialog.setMinimumWidth(430)
-            instructions = QLabel("每行输入 X, Y, 凸度。坐标单位为毫米，直段可省略凸度。"
-                                  "正负凸度分别表示逆时针和顺时针圆弧。")
-            instructions.setWordWrap(True)
-            form.addRow(instructions)
-            editor = QPlainTextEdit(objectName="polylineVertices")
-            editor.setAccessibleName("多段线顶点")
-            editor.setPlaceholderText("0, 0\n20, 0, 0.25\n20, 10")
-            editor.setTabChangesFocus(True)
-            form.addRow(editor)
-            closed = QCheckBox("闭合")
-            closed.setToolTip("闭合时末顶点的凸度用于从末点返回起点的段。")
-            form.addRow(closed)
+            read = self._polyline_fields(form)
 
             def apply(preview):
-                vertices = []
-                for row, line in enumerate(editor.toPlainText().splitlines(), start=1):
-                    line = line.strip().replace("，", ",")
-                    if not line:
-                        continue
-                    tokens = line.split(",") if "," in line else line.split()
-                    try:
-                        values = [float(value) for value in tokens]
-                    except ValueError as error:
-                        raise WorkbenchError("INVALID_ARGUMENT", f"第 {row} 行含无效数字。") from error
-                    if len(values) not in (2, 3) or not all(map(isfinite, values)):
-                        raise WorkbenchError("INVALID_ARGUMENT", f"第 {row} 行需要 X、Y 和可选的有限凸度。")
-                    vertices.append(values)
-                return self.commands.create_polyline(vertices, closed.isChecked(), layer=self.window.active_layer(),
-                                                     preview=preview, **guard)
-
+                payload = read()
+                return self.commands.create_polyline(payload["vertices"], payload["closed"],
+                                                     layer=self.window.active_layer(), preview=preview, **guard)
             return apply
 
         self._show("精确多段线", configure, preview=True, fit_preview=True)
+
+    def edit_geometry(self):
+        selected = self._selection(1, 1)
+        if not selected:
+            return
+        entity_id, = selected
+        entity = self.commands.get_entity(self.commands.document.id, entity_id)
+        kind = entity["type"]
+        if kind == "POLYLINE" and len(entity["vertices"]) > MAX_EDIT_VERTICES:
+            self.window.status.setText(f"对象超过 {MAX_EDIT_VERTICES:,} 个顶点，请使用节点编辑。")
+            return
+
+        def configure(dialog, form, guard):
+            if kind == "POLYLINE":
+                dialog.setMinimumWidth(430)
+                read = self._polyline_fields(form, entity["vertices"], entity["closed"])
+                read_payload = lambda: read(MAX_EDIT_VERTICES)
+            elif kind == "LINE":
+                fields = {key: self._point(dialog, form, guard, caption, entity[key])
+                          for key, caption in (("start", "起点"), ("end", "终点"))}
+            else:
+                fields = {"center": self._point(dialog, form, guard, "圆心", entity["center"])}
+                numeric = [("radius", "半径 (mm)")]
+                if kind == "ARC":
+                    form.addRow(QLabel("沿逆时针从起始角到终止角，允许跨 0°。"))
+                    numeric += [("start_angle", "起始角 (°)"), ("end_angle", "终止角 (°)")]
+                for key, caption in numeric:
+                    field = self._line(form, caption, entity[key])
+                    fields[key] = lambda field=field: float(field.text())
+
+            if kind != "POLYLINE":
+                read_payload = lambda: {key: value() for key, value in fields.items()}
+
+            def apply(preview):
+                payload = read_payload()
+                return self.commands.edit_entity_geometry(entity_id, {"type": kind, **payload},
+                                                          preview=preview, **guard)
+            return apply
+
+        self._show("数值编辑对象", configure, preview=True, fit_preview=True)
+
+    def _group_picker(self, form, caption, *, allow_root=False):
+        groups = self.commands.document.drawing.groups
+        parents = {row.id: row for row in groups}
+        options = [("（顶层）", None)] if allow_root else []
+        def short(name):
+            return name if len(name) <= 16 else name[:15] + "…"
+
+        for index, group in enumerate(groups, 1):
+            parent = parents.get(group.parent_id)
+            context = f" · 父组 {short(parent.name)}" if parent else ""
+            options.append((f"{index}. {short(group.name)} · {len(group.entity_ids)} 个直接成员{context}", group.id))
+        picker = self._choice(form, caption, options)
+        picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        picker.setMinimumContentsLength(16)
+        for index, (_, key) in enumerate(options):
+            if key is not None:
+                group = parents[key]
+                note = f"{group.name} · {group.id}"
+                if group.parent_id is not None:
+                    note += f" · 父组 {group.parent_id}"
+                picker.setItemData(index, note, Qt.ItemDataRole.ToolTipRole)
+        return picker, parents
+
+    def create_group(self):
+        members = self._selection()
+        if not members:
+            return
+
+        def configure(_dialog, form, guard):
+            name = self._line(form, "分组名", "新分组")
+            parent, _ = self._group_picker(form, "父组", allow_root=True)
+            form.addRow(QLabel("只加入未归组的选中对象，不改几何。"))
+
+            def apply(_preview):
+                self.commands.create_drawing_group(name.text().strip(), members, parent_id=parent.currentData(),
+                                                   **guard)
+                return {"notice": f"已成组 · {len(members)} 个对象"}
+            return apply
+
+        self._show("将选区成组", configure)
+
+    def group_action(self, title):
+        if not self.commands.document.drawing.groups:
+            self.window.status.setText("当前工程没有分组。")
+            return
+
+        def configure(_dialog, form, guard):
+            picker, groups = self._group_picker(form, "分组")
+            if title == "重命名分组":
+                name = self._line(form, "分组名")
+                def refill():
+                    name.setText(groups[picker.currentData()].name)
+                picker.currentIndexChanged.connect(refill)
+                refill()
+
+                def apply(_preview):
+                    result = self.commands.rename_drawing_group(picker.currentData(), name.text().strip(), **guard)
+                    return {"notice": "已重命名分组" if result["changed"] else "分组名未变化"}
+                return apply
+            if title == "选择分组":
+                form.addRow(QLabel("选中该组和子组中可见的对象，不修改工程。"))
+                def apply(_preview):
+                    result = self.commands.select_drawing_group(picker.currentData(), **guard)
+                    return {"notice": f"已选择 {result['selected_count']} 个对象，跳过 "
+                                      f"{result['hidden_count']} 个隐藏对象"}
+                return apply
+            form.addRow(QLabel("只解散这一组，不删图形；保留子组并接到原父组。"))
+
+            def apply(_preview):
+                result = self.commands.ungroup_drawing_group(picker.currentData(), **guard)
+                return {"notice": f"已解散分组 · 释放 {result['released_count']} 个直接成员"}
+            return apply
+
+        self._show(title, configure)
 
     def draw_polyline(self, closed):
         window = self.window
