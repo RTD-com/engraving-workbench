@@ -3258,8 +3258,10 @@ class Commands:
         self._changed()
         return {"entity_id": item.id, "document_id": doc.id, "revision": doc.revision}
 
-    def create_line(self, start_mm, end_mm, *, document_id: str, expected_revision: int, layer: str = "0") -> dict:
-        return self._create(lambda: Line(point(start_mm), point(end_mm)), document_id, expected_revision, layer)
+    def create_line(self, start_mm, end_mm, *, document_id: str, expected_revision: int,
+                    layer: str = "0", preview: bool = False) -> dict:
+        return self._create(lambda: Line(point(start_mm), point(end_mm)),
+                            document_id, expected_revision, layer, preview=preview)
 
     def _construction_reference(self, doc: Document, ref: object):
         if not isinstance(ref, dict) or not isinstance(ref.get("entity_id"), str):

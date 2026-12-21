@@ -319,6 +319,14 @@ class EditorTools:
 
         self._show(title, configure)
 
+    def draw_line_on_canvas(self):
+        def create(start, end, **options):
+            if start == end:
+                raise WorkbenchError("INVALID_ARGUMENT", "直线起点与终点不能重合。")
+            return self.commands.create_line(start, end, **options)
+
+        self._draw_two_points("直线 · 单击起点", "直线 · 单击终点完成", "已绘制直线", create)
+
     def draw_circle_on_canvas(self):
         self._draw_two_points(
             "圆 · 单击圆心", "圆 · 单击圆周点完成", "已绘制圆",

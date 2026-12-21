@@ -421,7 +421,8 @@ class WorkbenchWindow(QMainWindow):
         )
         drawing = [
             self._action(draw_menu, title, callback)
-            for title, callback in (("直线", self.add_line), ("圆", self.add_circle),
+            for title, callback in (("直线", self.add_line), ("鼠标画直线", self.editor.draw_line_on_canvas),
+                                    ("圆", self.add_circle),
                                     ("鼠标画圆", self.editor.draw_circle_on_canvas),
                                     ("矩形", self.add_rectangle), ("鼠标画矩形", self.editor.draw_rectangle_on_canvas),
                                     ("圆角矩形", self.add_rounded_rectangle))
