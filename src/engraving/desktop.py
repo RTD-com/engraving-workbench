@@ -421,8 +421,9 @@ class WorkbenchWindow(QMainWindow):
         )
         drawing = [
             self._action(draw_menu, title, callback)
-            for title, callback in (("直线", self.add_line), ("圆", self.add_circle), ("矩形", self.add_rectangle),
-                                    ("圆角矩形", self.add_rounded_rectangle))
+            for title, callback in (("直线", self.add_line), ("圆", self.add_circle),
+                                    ("鼠标画圆", self.editor.draw_circle_on_canvas),
+                                    ("矩形", self.add_rectangle), ("圆角矩形", self.add_rounded_rectangle))
         ]
         drawing.append(self._action(draw_menu, CHINESE_DRAWING_TITLE, lambda: open_chinese_drawing_task(self)))
         drawing.extend(self.editor.setup_menus(edit_menu, self.transform_menu, draw_menu, view_menu))
@@ -515,10 +516,10 @@ class WorkbenchWindow(QMainWindow):
         self.snap_enabled = QCheckBox("捕捉", objectName="snap")
         self.snap_enabled.setChecked(True)
         self.snap_enabled.setToolTip("拾取时寻找端点、中点和圆心")
-        self.snap_enabled.toggled.connect(lambda _: self.canvas.clear_snap_marker())
+        self.snap_enabled.toggled.connect(lambda _: self.canvas.clear_pointer_feedback())
         self.intersection_enabled = QCheckBox("交点", objectName="intersectionSnap")
         self.intersection_enabled.setToolTip("捕捉图线的交点")
-        self.intersection_enabled.toggled.connect(lambda _: self.canvas.clear_snap_marker())
+        self.intersection_enabled.toggled.connect(lambda _: self.canvas.clear_pointer_feedback())
         self.snap_enabled.toggled.connect(self.intersection_enabled.setEnabled)
         status_box.addWidget(self.status, 1)
         self._drawing_button_row = QHBoxLayout()
@@ -672,22 +673,27 @@ class WorkbenchWindow(QMainWindow):
             self.canvas.clear_command_preview()
             self.commands.select_entities([])
 
-    def _show_drawing_buttons(self, finish_caption):
+    def _show_drawing_buttons(self, finish_caption=None):
         # Give each draft its own controls. An old click must not act on a new picker.
         buttons = QWidget()
         row = QHBoxLayout(buttons)
         row.setContentsMargins(0, 0, 0, 0)
-        finish = QPushButton(finish_caption, objectName="finishCanvasDrawing")
-        cancel = QPushButton("取消绘制", objectName="cancelCanvasDrawing")
-        for button in (finish, cancel):
+
+        def add(caption, name, callback):
+            button = QPushButton(caption, objectName=name)
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             button.setAutoDefault(False)
             row.addWidget(button)
-        finish.setEnabled(False)
+            button.clicked.connect(lambda: self._drawing_buttons is buttons and callback())
+            return button
+
+        finish = None
+        if finish_caption is not None:
+            finish = add(finish_caption, "finishCanvasDrawing", self.canvas.accept_pick)
+            finish.setEnabled(False)
+        add("取消绘制", "cancelCanvasDrawing", self.canvas.cancel_pick)
         self._drawing_buttons = buttons
         self._drawing_button_row.addWidget(buttons)
-        finish.clicked.connect(lambda: self._drawing_buttons is buttons and self.canvas.accept_pick())
-        cancel.clicked.connect(lambda: self._drawing_buttons is buttons and self.canvas.cancel_pick())
         return buttons, finish
 
     def _retire_drawing_buttons(self, buttons):

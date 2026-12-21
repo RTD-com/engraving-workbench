@@ -124,6 +124,7 @@ class Canvas(QGraphicsView):
         self._reference_filter = None
         self._snap_marker = None
         self._accept_pick = None
+        self._hover_pick = None
         self._preview = ()
         self._preview_references = ()
         self._cam_paths = ()
@@ -144,7 +145,7 @@ class Canvas(QGraphicsView):
         return self._pick_callback is not None
 
     def begin_pick(self, callback, *, snap_query=None, reference_ids=None, reference_points=False,
-                   reference_filter=None, accept=None):
+                   reference_filter=None, accept=None, hover=None):
         self._end_directional_box()
         self._pick_callback = callback
         self._pressed_pick = None
@@ -153,6 +154,7 @@ class Canvas(QGraphicsView):
         self._reference_points = reference_points
         self._reference_filter = reference_filter
         self._accept_pick = accept
+        self._hover_pick = hover
         self.viewport().setCursor(Qt.CursorShape.CrossCursor)
         self.setFocus()
 
@@ -183,6 +185,7 @@ class Canvas(QGraphicsView):
         self._reference_points = False
         self._reference_filter = None
         self._accept_pick = None
+        self._hover_pick = None
         self._set_snap_marker(None)
         self.viewport().unsetCursor()
 
@@ -277,6 +280,23 @@ class Canvas(QGraphicsView):
             return None
         return self._snap_query(point, SNAP_PIXELS / self.transform().m11())
 
+    def _point_feedback(self, point):
+        owner = self._pick_callback
+        hit = self._snap_at(point)
+        if owner is not self._pick_callback:
+            return point
+        self._set_snap_marker(hit)
+        if hit is not None:
+            point = tuple(hit["point_mm"])
+        if self._hover_pick is not None and self._pan_from is None:
+            self._hover_pick(point)
+        return point
+
+    def clear_pointer_feedback(self):
+        self.clear_snap_marker()
+        if self._hover_pick is not None:
+            self._hover_pick(None)
+
     def _reference_at(self, viewport_position):
         position = viewport_position.toPoint()
         search = QRect(position - QPoint(4, 4), position + QPoint(4, 4))
@@ -366,7 +386,7 @@ class Canvas(QGraphicsView):
     def wheelEvent(self, event):
         self.zoom(1.2 ** (event.angleDelta().y() / 120))
         if self.picking:
-            self._set_snap_marker(self._snap_at(self._world_position(event.position())))
+            self._point_feedback(self._world_position(event.position()))
         event.accept()
 
     def _end_directional_box(self):
@@ -386,7 +406,7 @@ class Canvas(QGraphicsView):
         if event.button() == Qt.MouseButton.MiddleButton:
             self._end_directional_box()
             self._pan_from = event.position()
-            self.clear_snap_marker()
+            self.clear_pointer_feedback()
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
@@ -416,10 +436,7 @@ class Canvas(QGraphicsView):
             super().mouseMoveEvent(event)
         point = self._world_position(event.position())
         if self.picking and self._pan_from is None:
-            hit = self._snap_at(point)
-            self._set_snap_marker(hit)
-            if hit is not None:
-                point = hit["point_mm"]
+            point = self._point_feedback(point)
         self.position_updated.emit(*point)
 
     def mouseReleaseEvent(self, event):
@@ -467,7 +484,7 @@ class Canvas(QGraphicsView):
         super().keyPressEvent(event)
 
     def leaveEvent(self, event):
-        self.clear_snap_marker()
+        self.clear_pointer_feedback()
         super().leaveEvent(event)
 
     def drawForeground(self, painter, rect):

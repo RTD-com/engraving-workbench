@@ -3306,9 +3306,10 @@ class Commands:
         return self._constructed(spec, arc_constructions.construct_arcs, document_id=document_id,
                                  expected_revision=expected_revision, layer=layer, preview=preview)
 
-    def create_circle(self, center_mm, radius_mm, *, document_id: str, expected_revision: int, layer: str = "0") -> dict:
+    def create_circle(self, center_mm, radius_mm, *, document_id: str, expected_revision: int,
+                      layer: str = "0", preview: bool = False) -> dict:
         return self._create(lambda: Circle(point(center_mm), positive_radius(radius_mm)),
-                            document_id, expected_revision, layer)
+                            document_id, expected_revision, layer, preview=preview)
 
     def create_rounded_rectangle(self, lower_left_mm, width_mm, height_mm, radius_mm, *,
                                  document_id: str, expected_revision: int, layer: str = "0",

@@ -319,6 +319,80 @@ class EditorTools:
 
         self._show(title, configure)
 
+    def draw_circle_on_canvas(self):
+        self._draw_two_points(
+            "圆 · 单击圆心", "圆 · 单击圆周点完成", "已绘制圆",
+            lambda center, edge, **options: self.commands.create_circle(center, dist(center, edge), **options),
+        )
+
+    def _draw_two_points(self, first_prompt, second_prompt, success, create):
+        window = self.window
+        if not window._switch_command():
+            return
+        guard = self.commands.guard()
+        layer = window.active_layer()
+        window._pick_guard = guard
+        buttons, _ = window._show_drawing_buttons()
+        anchor = None
+
+        def current():
+            return (window._drawing_buttons is buttons and self.commands.guard() == guard
+                    and window.active_layer() == layer)
+
+        def retire():
+            if not window._retire_drawing_buttons(buttons):
+                return False
+            window._pick_guard = None
+            window.canvas.set_preview()
+            return True
+
+        def cancel():
+            if retire():
+                window.status.setText("已取消绘制")
+
+        def preview(position):
+            if not current():
+                return
+            geometries = ()
+            if position is not None:
+                try:
+                    result = create(anchor, position, preview=True, layer=layer, **guard)
+                except WorkbenchError:
+                    pass
+                else:
+                    geometries = tuple(geometry_from_dict(item["type"], item) for item in result["preview"])
+            if current():
+                window.canvas.set_preview(geometries)
+
+        def arm():
+            window.status.setText(first_prompt if anchor is None else second_prompt)
+            window.canvas.begin_pick(picked, hover=None if anchor is None else preview,
+                                     snap_query=lambda p, t: window.snap(guard, p, t))
+
+        def picked(position):
+            nonlocal anchor
+            if position is None or not current():
+                cancel()
+                return
+            if anchor is None:
+                anchor = position
+                arm()
+                return
+            try:
+                create(anchor, position, layer=layer, **guard)
+            except WorkbenchError as error:
+                if current():
+                    window.canvas.set_preview()
+                    arm()
+                    window.status.setText(f"{error} · {second_prompt}")
+                else:
+                    cancel()
+                return
+            if retire():
+                window.status.setText(success)
+
+        arm()
+
     def draw_polyline(self, closed):
         window = self.window
         if not window._switch_command():
