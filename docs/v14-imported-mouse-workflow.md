@@ -38,5 +38,5 @@ python -c "from pathlib import Path; from test_desktop_v14_imported_mouse_workfl
 ## 证据与限制
 
 - 自动回归：`QT_QPA_PLATFORM=offscreen PYTHONPATH=src:tests python -m unittest test_desktop_v14_imported_mouse_workflow`。这里的命令是 Bash 示例；Windows 可按项目既有 Python 环境运行同一 unittest。自动测试仅替换系统文件选择器的返回路径，单位、菜单、列表、画布、预览、确认、撤销与存取仍走桌面入口。
-- [空白画图的六图元回归](v12-blank-canvas-regression.md)与此导入回归互不替代。现有工作台启动就有空白工程；文件菜单没有通用「新建工程」。不关闭应用从已有工程回到空白仍是独立缺口；导入会替换工程，不能当作新建。
+- [空白画图的六图元回归](v12-blank-canvas-regression.md)与此导入回归互不替代。若要在同一窗口从已有工程开始画另一张图，另走[「文件 → 新建工程」和未保存保护](v12-blank-canvas-regression.md#同一窗口新建空白工程)；导入会替换工程，不能当作新建。
 - 原生 Windows 的可见界面和实际点选由本地复核；原版 5.21 的具体菜单/可比较行为另外记录。离屏通过不是 Windows 验收，也不代表原版完全对齐、竹图验收、软件发布或机床可运行。

@@ -410,6 +410,18 @@ class Commands:
         return {"document_id": doc.id, "revision": doc.revision,
                 **r12_source_index.inspect(doc.drawing, source_id, source_sha256, ordinals)}
 
+    def new_blank_project(self, *, document_id: str, expected_revision: int, discard_unsaved: bool = False) -> dict:
+        """Desktop-only reset. Discard is explicit and scoped to this one replacement."""
+        if type(discard_unsaved) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "是否丢弃未保存编辑需要明确的布尔值。")
+        if discard_unsaved:
+            self._write_guard(document_id, expected_revision)
+        else:
+            self._replace_guard(document_id, expected_revision)
+        self.document = Document()
+        self._changed()
+        return self.get_document()
+
     def open_project(self, path: Path | str, *, document_id: str, expected_revision: int) -> dict:
         self._replace_guard(document_id, expected_revision)
         source = Path(path).resolve()
