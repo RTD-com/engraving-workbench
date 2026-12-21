@@ -711,6 +711,22 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_max_stepdown_mm=expected_max_stepdown_mm)
 
     @server.strict_tool
+    def preview_rounded_board_holes_then_profile(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
+        hole_entity_ids: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)]],
+                                   Field(min_length=2, max_length=2)],
+        minimum_wall_mm: PositiveFiniteFloat, work_origin_mm: TracePixelPoint,
+        stock_bounds_mm: Annotated[Position, Field(min_length=4, max_length=4)],
+        safety_z_mm: PositiveFiniteFloat, profile: CapsuleCamStageInput,
+    ) -> dict[str, Any]:
+        """核对一块四真圆角板和两个圆孔的净壁，再只读预览先孔后外框的分层刀心。"""
+        return call("preview_rounded_board_holes_then_profile", document_id=document_id,
+                    expected_revision=expected_revision, outline_entity_id=outline_entity_id,
+                    hole_entity_ids=hole_entity_ids, minimum_wall_mm=minimum_wall_mm, work_origin_mm=work_origin_mm,
+                    stock_bounds_mm=stock_bounds_mm, safety_z_mm=safety_z_mm, profile=profile.model_dump())
+
+    @server.strict_tool
     def preview_capsule_plate_engrave_then_profile(
         document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
         outline_entity_id: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ENTITY_ID_LENGTH)],
