@@ -36,8 +36,9 @@ class EditorTools:
         self.window._action(draw, "沿圆弧布字", self.add_arc_text)
         contours = edit.addMenu("轮廓")
         for title, callback in (
-            ("拼接", self.join), ("鼠标拼接…", self.mouse_join), ("闭合", self.close), ("断口检查", self.inspect),
-            ("设置加工角色…", self.set_roles), ("编辑节点", self.edit_node),
+            ("拼接", self.join), ("鼠标拼接…", self.mouse_join), ("闭合", self.close),
+            ("鼠标闭合…", self.mouse_close), ("断口检查", self.inspect), ("设置加工角色…", self.set_roles),
+            ("编辑节点", self.edit_node),
             ("打断", self.break_path), ("分解", self.explode), ("修剪", lambda: self.cut(False)),
             ("鼠标修剪…", self.mouse_trim), ("延伸", lambda: self.cut(True)), ("圆角", lambda: self.corner(True)),
             ("倒角", lambda: self.corner(False)), ("偏移", self.offset), ("布尔运算", self.boolean),
@@ -699,6 +700,88 @@ class EditorTools:
                 form.addRow(QLabel("首尾以直边相接。"))
                 return lambda preview: self.commands.close_contour(selected[0], preview=preview, **guard)
             self._show("闭合", configure, preview=True)
+
+    def mouse_close(self):
+        """Preview an explicitly picked straight-edge closure of one existing contour."""
+        window = self.window
+
+        def configure(dialog, form, guard):
+            target = self._choice(form, "待闭合对象", [("尚未点选", None)])
+            target.setObjectName("mouseCloseTarget")
+            pick = QPushButton("在画布点选开放轮廓", objectName="mouseClosePickTarget")
+            pick.setAutoDefault(False)
+            form.addRow(pick)
+            guidance = QLabel("只用直边连接首尾；不吸合、移动端点或添加圆弧。")
+            guidance.setWordWrap(True)
+            form.addRow(guidance)
+
+            drawing = self.commands.document.drawing
+            visible = frozenset(window.canvas.items_by_id)
+            entities = {item.id: (index, item) for index, item in enumerate(drawing.entities, 1)
+                        if item.id in visible}
+            layers = {layer.name.casefold(): layer for layer in drawing.layers}
+            labels = {"LINE": "直线", "ARC": "圆弧", "POLYLINE": "多段线"}
+            previewed = None
+
+            def clear():
+                nonlocal previewed
+                previewed = None
+
+            def choose():
+                if not dialog.isVisible() or not window._form_is_current(dialog):
+                    return
+
+                def allowed(key, _point, _tolerance):
+                    if not window._form_is_current(dialog):
+                        return False
+                    _, item = entities[key]
+                    layer = layers[item.layer.casefold()]
+                    if not layer.visible or layer.locked:
+                        window.status.setText("图层已锁定或隐藏，不能闭合该对象")
+                        return False
+                    if geometry_type(item.geometry) not in labels or is_closed(item.geometry):
+                        window.status.setText("请选择一个受支持的开放轮廓")
+                        return False
+                    return True
+
+                def chosen(key):
+                    index, item = entities[key]
+                    target.clear()
+                    target.addItem(f"图元 {index} · {labels[geometry_type(item.geometry)]} · {item.layer}", key)
+                    if error := dialog.findChild(QLabel, "error"):
+                        error.clear()
+
+                def ambiguous():
+                    if window._form_is_current(dialog):
+                        window.status.setText("同时命中多个可见对象 · 请放大或改点无重叠的段内")
+
+                window._start_form_pick(
+                    dialog, guard, "单击一个待闭合的开放轮廓 · 底栏取消拾取或 Esc", chosen,
+                    reference_ids=visible, reference_filter=allowed, reference_ambiguous=ambiguous,
+                    mouse_cancel=True,
+                )
+
+            pick.clicked.connect(choose)
+
+            def apply(preview):
+                nonlocal previewed
+                key = target.currentData()
+                if key is None:
+                    raise WorkbenchError("INVALID_ARGUMENT", "请先在画布点选一个开放轮廓。")
+                stamp = (key, window._context_stamp())
+                if preview:
+                    result = self.commands.close_contour(key, preview=True, **guard)
+                    if window._form_is_current(dialog) and stamp == (target.currentData(), window._context_stamp()):
+                        previewed = stamp
+                    return result
+                if previewed != stamp:
+                    raise WorkbenchError("PREVIEW_MISMATCH", "目标或工程已变化，请重新预览并确认。")
+                return self.commands.close_contour(key, **guard)
+
+            apply.clear = clear
+            return apply
+
+        self._show("鼠标闭合", configure, preview=True, preview_required=True)
 
     def inspect(self):
         window = self.window
