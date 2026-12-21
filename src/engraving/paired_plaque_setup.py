@@ -53,15 +53,19 @@ def _path_part(value: str) -> bool:
             and not PureWindowsPath(value).is_reserved())
 
 
-def _filename(workspace: Path, name: str) -> Path:
+def workspace_filename(workspace: Path, name: str, *, suffix: str) -> Path:
     if not _text_ok(name, MAX_NAME) or not _path_part(name):
-        raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "双木牌配方只接受工作区顶层普通文件名。")
-    if not name.endswith(SUFFIX) or not name[:-len(SUFFIX)].strip(". "):
-        raise WorkbenchError("INVALID_FILE", f"双木牌配方文件名必须以 {SUFFIX} 结尾。")
+        raise WorkbenchError("PATH_OUTSIDE_WORKSPACE", "只接受工作区顶层普通文件名。")
+    if not name.endswith(suffix) or not name[:-len(suffix)].strip(". "):
+        raise WorkbenchError("INVALID_FILE", f"文件名必须以 {suffix} 结尾。")
     path = workspace / name
     if path.is_symlink() or path.is_junction():
-        raise WorkbenchError("INVALID_FILE", "不通过链接读取或保存双木牌配方。")
+        raise WorkbenchError("INVALID_FILE", "不通过链接读取或保存双木牌文件。")
     return path
+
+
+def _filename(workspace: Path, name: str) -> Path:
+    return workspace_filename(workspace, name, suffix=SUFFIX)
 
 
 def _project_ok(value) -> bool:
