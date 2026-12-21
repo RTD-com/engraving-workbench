@@ -156,6 +156,14 @@ class Canvas(QGraphicsView):
         self.viewport().setCursor(Qt.CursorShape.CrossCursor)
         self.setFocus()
 
+    def accept_pick(self) -> bool:
+        accept = self._accept_pick
+        if accept is None:
+            return False
+        self._reset_pick()
+        accept()
+        return True
+
     def cancel_pick(self) -> bool:
         if not self.picking:
             return False
@@ -450,10 +458,7 @@ class Canvas(QGraphicsView):
                 self._end_directional_box()
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._accept_pick is not None:
-            accept = self._accept_pick
-            self._reset_pick()
-            accept()
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.accept_pick():
             event.accept()
             return
         if event.key() == Qt.Key.Key_Escape and self.cancel_pick():

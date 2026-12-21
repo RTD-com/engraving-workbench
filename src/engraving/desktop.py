@@ -270,6 +270,7 @@ class WorkbenchWindow(QMainWindow):
         self._paired_plaque_author = None
         self._paired_plaque_check_dialog = None
         self._pick_guard = None
+        self._drawing_buttons = None
         self.editor = EditorTools(self)
         self.trace = TraceSession(self.commands, self)
         self.commands.trace_session = self.trace
@@ -520,6 +521,8 @@ class WorkbenchWindow(QMainWindow):
         self.intersection_enabled.toggled.connect(lambda _: self.canvas.clear_snap_marker())
         self.snap_enabled.toggled.connect(self.intersection_enabled.setEnabled)
         status_box.addWidget(self.status, 1)
+        self._drawing_button_row = QHBoxLayout()
+        status_box.addLayout(self._drawing_button_row)
         status_box.addWidget(self.snap_enabled)
         status_box.addWidget(self.intersection_enabled)
         status_box.addWidget(self.bridge)
@@ -669,7 +672,36 @@ class WorkbenchWindow(QMainWindow):
             self.canvas.clear_command_preview()
             self.commands.select_entities([])
 
+    def _show_drawing_buttons(self, finish_caption):
+        # Give each draft its own controls. An old click must not act on a new picker.
+        buttons = QWidget()
+        row = QHBoxLayout(buttons)
+        row.setContentsMargins(0, 0, 0, 0)
+        finish = QPushButton(finish_caption, objectName="finishCanvasDrawing")
+        cancel = QPushButton("取消绘制", objectName="cancelCanvasDrawing")
+        for button in (finish, cancel):
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            button.setAutoDefault(False)
+            row.addWidget(button)
+        finish.setEnabled(False)
+        self._drawing_buttons = buttons
+        self._drawing_button_row.addWidget(buttons)
+        finish.clicked.connect(lambda: self._drawing_buttons is buttons and self.canvas.accept_pick())
+        cancel.clicked.connect(lambda: self._drawing_buttons is buttons and self.canvas.cancel_pick())
+        return buttons, finish
+
+    def _retire_drawing_buttons(self, buttons):
+        if self._drawing_buttons is not buttons:
+            return False
+        self._drawing_buttons = None
+        self._drawing_button_row.removeWidget(buttons)
+        buttons.hide()
+        buttons.deleteLater()
+        return True
+
     def _active_layer_changed(self, _):
+        if self._drawing_buttons is not None:
+            self.canvas.cancel_pick()
         if self._operation_form is not None:
             self._clear_form_preview(self._operation_form)
 

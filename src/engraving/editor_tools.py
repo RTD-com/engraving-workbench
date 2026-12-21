@@ -326,17 +326,33 @@ class EditorTools:
         guard = self.commands.guard()
         layer = window.active_layer()
         window._pick_guard = guard
+        buttons, finish_button = window._show_drawing_buttons("闭合轮廓" if closed else "完成绘制")
+        minimum = 3 if closed else 2
         points = []
 
+        def current():
+            return (window._drawing_buttons is buttons and self.commands.guard() == guard
+                    and window.active_layer() == layer)
+
+        def retire():
+            if not window._retire_drawing_buttons(buttons):
+                return False
+            window._pick_guard = None
+            window.canvas.set_preview()
+            return True
+
+        def cancel():
+            if retire():
+                window.status.setText("已取消绘制")
+
         def pick_again():
-            window.status.setText(f"已拾取 {len(points)} 点 · 点击加点 · Enter 完成 · Esc 取消")
+            finish_button.setEnabled(len(set(points)) >= minimum)
+            window.status.setText(f"已拾取 {len(points)} 点 · 点击加点 · 至少 {minimum} 个不同点")
             window.canvas.begin_pick(picked, accept=finish, snap_query=lambda p, t: window.snap(guard, p, t))
 
         def picked(value):
-            if value is None or self.commands.guard() != guard:
-                window._pick_guard = None
-                window.canvas.set_preview()
-                window.status.setText("已取消绘制")
+            if value is None or not current():
+                cancel()
                 return
             if not points or value != points[-1]:
                 points.append(value)
@@ -345,19 +361,18 @@ class EditorTools:
             pick_again()
 
         def finish():
-            if closed and len(points) > 1 and points[0] == points[-1]:
-                points.pop()
-            if self.commands.guard() != guard:
-                picked(None)
+            if not current():
+                cancel()
                 return
-            if len(set(points)) < (3 if closed else 2):
+            if len(set(points)) < minimum:
                 pick_again()
-                window.status.setText("请继续拾取不同的点 · Enter 完成 · Esc 取消")
+                window.status.setText(f"请继续拾取不同的点 · 至少 {minimum} 个")
                 return
-            window._pick_guard = None
-            window.canvas.set_preview()
+            vertices = points[:-1] if closed and points[0] == points[-1] else points
+            if not retire():
+                return
             try:
-                self.commands.create_polyline(points, closed, layer=layer, **guard)
+                self.commands.create_polyline(vertices, closed, layer=layer, **guard)
                 window.status.setText("已绘制闭合轮廓" if closed else "已绘制多段线")
             except WorkbenchError as error:
                 window.show_error(error)
