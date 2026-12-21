@@ -109,7 +109,7 @@ class EditorTools:
         form.addRow(caption, field)
         return field
 
-    def _point(self, dialog, form, guard, caption, initial=(0, 0)):
+    def _point(self, dialog, form, guard, caption, initial=(0, 0), *, trim_target=None):
         row = QWidget()
         fields = QHBoxLayout(row)
         fields.setContentsMargins(0, 0, 0, 0)
@@ -127,10 +127,71 @@ class EditorTools:
             x.setText(str(point[0]))
             y.setText(str(point[1]))
 
-        picker.clicked.connect(lambda: self.window._start_form_pick(
-            dialog, guard, f"在画布拾取{caption} · Esc 取消", refill
-        ))
+        if trim_target is None:
+            picker.clicked.connect(lambda: self.window._start_form_pick(
+                dialog, guard, f"在画布拾取{caption} · Esc 取消", refill
+            ))
+        else:
+            self._bind_trim_pick(dialog, guard, trim_target, picker, (x, y), refill)
         return lambda: (float(x.text()), float(y.text()))
+
+    def _bind_trim_pick(self, dialog, guard, target, picker, fields, refill):
+        window = self.window
+        picked_for = None
+
+        def unbind(*_):
+            nonlocal picked_for
+            picked_for = None
+
+        def changed_target(_):
+            if picked_for is not None and picked_for != target.currentData():
+                unbind()
+                for field in fields:
+                    field.clear()
+            if window._operation_form is dialog and dialog.isHidden():
+                window.canvas.cancel_pick()
+
+        def choose():
+            if not window._form_is_current(dialog) or window.canvas.picking:
+                return
+            entity_id = target.currentData()
+            if entity_id not in window.canvas.items_by_id:
+                window.status.setText("当前目标不可见，请重新选择目标")
+                return
+            entity = self.commands.get_entity(guard["document_id"], entity_id)
+            parts = segments_of(geometry_from_dict(entity["type"], entity))
+
+            def match(key, position, tolerance):
+                if key != target.currentData():
+                    return False
+                # The existing viewport pick aperture only identifies a unique target segment.
+                # S11 still decides whether the raw click is inside a removable interval.
+                nearby = False
+                for part in parts:
+                    closest = part.at(part.closest_parameter(position))
+                    if dist(position, closest) <= tolerance:
+                        if nearby:
+                            window.status.setText("命中目标上的多个子段 · 请放大或点选唯一段内的位置")
+                            return False
+                        nearby = True
+                return nearby
+
+            def accept(hit):
+                nonlocal picked_for
+                key, position, _ = hit
+                if key == target.currentData():
+                    picked_for = key
+                    refill(position)
+
+            window._start_form_pick(dialog, guard, "在当前目标上点选要移除的段 · Esc 取消", accept,
+                                    reference_ids=frozenset((entity_id,)), reference_points=True,
+                                    reference_filter=match)
+
+        for field in fields:
+            field.textEdited.connect(unbind)
+        target.currentIndexChanged.connect(changed_target)
+        picker.setText("点选待移除段")
+        picker.clicked.connect(choose)
 
     def add_arc(self):
         self.window.parameters(
@@ -694,7 +755,7 @@ class EditorTools:
                 pick_endpoint.clicked.connect(choose_end)
                 update_ends()
             else:
-                position = self._point(dialog, form, guard, "移除段内一点", ("", ""))
+                position = self._point(dialog, form, guard, "移除段内一点", ("", ""), trim_target=target)
 
             def args():
                 key = target.currentData()
