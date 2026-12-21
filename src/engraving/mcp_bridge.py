@@ -14,6 +14,7 @@ from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
 from .jdp_dxf_compare import MAX_COMPARE_TOLERANCE_MM, MAX_DXF_COMPARE_LAYER, MIN_COMPARE_TOLERANCE_MM
+from .capsule_layer_batch import CAPSULE_BATCH_COUNT, CAPSULE_BATCH_LABEL_LIMIT
 from .capsule_layer_workflow import MAX_ROLE_LAYER_NAME
 from .jdp_rounded_evidence import MAX_PATH_CHARS as REFERENCE_MAX_PATH_CHARS
 from .line_depth_profile import MAX_DEPTH_ANCHORS, MAX_DEPTH_SAMPLES, MAX_GEOMETRY_MM
@@ -155,6 +156,21 @@ class CapsuleRoleLayersInput(BaseModel):
     holes: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ROLE_LAYER_NAME)]
     line: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ROLE_LAYER_NAME)]
     arc: Annotated[StrictStr, Field(min_length=1, max_length=MAX_ROLE_LAYER_NAME)]
+
+
+class CapsuleLayerBatchJobInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    label: Annotated[StrictStr, Field(min_length=1, max_length=CAPSULE_BATCH_LABEL_LIMIT)]
+    role_layers: CapsuleRoleLayersInput
+    work_origin_mm: Annotated[list[DepthCoordinate], Field(min_length=2, max_length=2)]
+    stock_bounds_mm: Annotated[list[DepthCoordinate], Field(min_length=4, max_length=4)]
+    safety_z_mm: PositiveFiniteFloat
+    minimum_wall_mm: PositiveFiniteFloat
+    minimum_mark_clearance_mm: PositiveFiniteFloat
+    minimum_between_marks_mm: PositiveFiniteFloat
+    engraving: CapsuleCamStageInput
+    profile: CapsuleCamStageInput
 
 
 class CapsuleAuditFileInput(BaseModel):
@@ -808,6 +824,16 @@ def make_server(workspace: Path) -> MCPServer:
                     minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
                     minimum_between_marks_mm=minimum_between_marks_mm,
                     engraving=engraving.model_dump(), profile=profile.model_dump())
+
+    @server.strict_tool
+    def preview_capsule_plate_batch_by_role_layers(
+        document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
+        jobs: Annotated[list[CapsuleLayerBatchJobInput], Field(min_length=CAPSULE_BATCH_COUNT,
+                                                              max_length=CAPSULE_BATCH_COUNT)],
+    ) -> dict[str, Any]:
+        """用同一图纸中的八个不同图层只读预览两块独立木牌，两件都通过才返回，不生成跨件空移。"""
+        return call("preview_capsule_plate_batch_by_role_layers", document_id=document_id,
+                    expected_revision=expected_revision, jobs=[job.model_dump() for job in jobs])
 
     @server.strict_tool
     def render_capsule_plate_layer_review(
