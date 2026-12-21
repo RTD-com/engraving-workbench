@@ -11,7 +11,7 @@ from PySide6.QtGui import QAction, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QSpinBox, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import storage
@@ -19,7 +19,6 @@ from .cam import POCKET_MODES
 from .cam_display import depth_text
 from .canvas import Canvas
 from .rounded_board_panel import (
-    DOCK_NAME as ROUNDED_BOARD_DOCK, ENGRAVE_DOCK_NAME as ROUNDED_BOARD_ENGRAVE_DOCK,
     ENGRAVE_MENU_TITLE as ROUNDED_BOARD_ENGRAVE_TITLE, MENU_TITLE as ROUNDED_BOARD_TITLE,
     open_rounded_board_preview,
 )
@@ -192,6 +191,14 @@ class WorkbenchWindow(QMainWindow):
         self._rendered_id = None
         self._inspector_preference = None
         self._operation_form = None
+        self._operation_context = None
+        self._form_preview_epoch = 0
+        self._switching_command = False
+        self._command_serial = 0
+        self._cam_dock = None
+        self._cam_stamp = None
+        self._cam_selection_refresh = None
+        self._cam_epoch = 0
         self._paired_plaque_dialog = None
         self._paired_plaque_author = None
         self._paired_plaque_check_dialog = None
@@ -219,11 +226,18 @@ class WorkbenchWindow(QMainWindow):
         self.resize(1380, 880)
         self.refresh()
 
-    def _action(self, menu, title, callback, shortcut=None, *, icon=None):
+    def _action(self, menu, title, callback, shortcut=None, *, icon=None, switch=True):
         action = QAction(title, self)
         if icon:
             action.setIcon(toolbar_icon(icon))
-        action.triggered.connect(callback)
+        def dispatch(checked=False):
+            if not self._switching_command and (not switch or self._switch_command()):
+                if action.isCheckable():
+                    callback(checked)
+                else:
+                    callback()
+
+        action.triggered.connect(dispatch)
         if shortcut:
             action.setShortcut(QKeySequence(shortcut))
             action.setToolTip(f"{title} · {shortcut}")
@@ -265,13 +279,13 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
         self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)
         open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open")
-        save = self._action(file_menu, "保存", self.save, "Ctrl+S", icon="save")
-        self._action(file_menu, "另存为", self.save_as, "Ctrl+Shift+S")
+        save = self._action(file_menu, "保存", self.save, "Ctrl+S", icon="save", switch=False)
+        self._action(file_menu, "另存为", self.save_as, "Ctrl+Shift+S", switch=False)
         file_menu.addSeparator()
         import_dxf = self._action(file_menu, "导入 DXF", self.import_dxf, "Ctrl+I", icon="import")
         self._action(file_menu, "预检 DXF…", self.preflight_dxf)
         self._action(file_menu, "导入 JDP 5.21", self.import_jdp)
-        self._action(file_menu, "预检 JDP 5.21…", self.preflight_jdp)
+        self._action(file_menu, "预检 JDP 5.21…", self.preflight_jdp, switch=False)
         export_dxf = self._action(file_menu, "导出 DXF", self.export, "Ctrl+E", icon="export")
         self._action(file_menu, "按图层导出 DXF", lambda: self.export_layers())
         self._action(file_menu, "导入图片描线…", self.open_trace_image)
@@ -279,8 +293,8 @@ class WorkbenchWindow(QMainWindow):
                                         "Ctrl+Z", icon="undo")
         self.redo_action = self._action(edit_menu, "重做", lambda: self.history(self.commands.redo),
                                         "Ctrl+Shift+Z", icon="redo")
-        select_all = self._action(edit_menu, "全选", self.canvas.select_all, "Ctrl+A")
-        clear = self._action(edit_menu, "清空选区", self._cancel_pick_or_clear, "Esc")
+        select_all = self._action(edit_menu, "全选", self.canvas.select_all, "Ctrl+A", switch=False)
+        clear = self._action(edit_menu, "清空选区", self._cancel_pick_or_clear, "Esc", switch=False)
         self.move_action = self._action(self.transform_menu, "移动所选", self.move)
         copy = self._action(self.transform_menu, "定距复制", self.copy_selection)
         self.align_action = self._action(self.transform_menu, "对齐", self.align_selection)
@@ -299,10 +313,10 @@ class WorkbenchWindow(QMainWindow):
                                     ("圆角矩形", self.add_rounded_rectangle))
         ]
         drawing.extend(self.editor.setup_menus(edit_menu, self.transform_menu, draw_menu, view_menu))
-        fit = self._action(view_menu, "适合窗口", self.canvas.fit_all, "F")
-        zoom_in = self._action(view_menu, "放大", lambda: self.canvas.zoom(1.2))
-        zoom_out = self._action(view_menu, "缩小", lambda: self.canvas.zoom(1 / 1.2))
-        self.inspector_action = self._action(view_menu, "显示属性面板", self._toggle_inspector)
+        fit = self._action(view_menu, "适合窗口", self.canvas.fit_all, "F", switch=False)
+        zoom_in = self._action(view_menu, "放大", lambda: self.canvas.zoom(1.2), switch=False)
+        zoom_out = self._action(view_menu, "缩小", lambda: self.canvas.zoom(1 / 1.2), switch=False)
+        self.inspector_action = self._action(view_menu, "显示属性面板", self._toggle_inspector, switch=False)
         self.inspector_action.setCheckable(True)
         self.inspector_action.setChecked(True)
 
@@ -366,6 +380,7 @@ class WorkbenchWindow(QMainWindow):
         self.layers_label.setWordWrap(True)
         panel.addWidget(self.layers_label)
         self.active_layer_box = QComboBox()
+        self.active_layer_box.currentTextChanged.connect(self._active_layer_changed)
         self.active_layer_box.setAccessibleName("绘制图层")
         panel.addWidget(label("绘制图层", "caption"))
         panel.addWidget(self.active_layer_box)
@@ -444,12 +459,12 @@ class WorkbenchWindow(QMainWindow):
         if new_document:
             self.canvas.set_layout_frame()
         self.canvas.render(document.drawing, selection, fit=new_document)
-        active_stamp = getattr(self, "_cam_stamp", None)
+        active_stamp = self._cam_stamp
         if active_stamp and active_stamp != (document.id, document.revision):
             self._cam_invalidate()
-            if self._cam_dock.isVisible():
+            if self._cam_dock is not None and self._cam_dock.isVisible():
                 self._cam_status.setText("工程已变化，请重新计算预览。")
-        if selection_refresh := getattr(self, "_cam_selection_refresh", None):
+        if selection_refresh := self._cam_selection_refresh:
             selection_refresh()
         self.entity_label.setText(f"{state['entity_count']} 个对象")
         names = {"LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线"}
@@ -486,6 +501,8 @@ class WorkbenchWindow(QMainWindow):
         self.align_action.setEnabled(len(selection) >= 2)
         self.undo_action.setEnabled(state["can_undo"])
         self.redo_action.setEnabled(state["can_redo"])
+        if self._operation_form is not None:
+            self._form_is_current(self._operation_form)
         if self._pick_guard is not None and self._pick_guard != self.commands.guard():
             self.canvas.cancel_pick()
         self.trace.refresh_document()
@@ -493,9 +510,53 @@ class WorkbenchWindow(QMainWindow):
             self.trace_panel.refresh()
         self._document_refreshed.emit()
 
+    def _context_stamp(self):
+        doc = self.commands.document
+        return doc.id, doc.revision, doc.selection
+
+    def _retire_cam_panel(self):
+        dock = self._cam_dock
+        if dock is not None:
+            self._cam_invalidate()
+            self._cam_dock = None
+            self._cam_selection_refresh = None
+            self._cam_invalidate = None
+            dock.hide()
+            self.removeDockWidget(dock)
+            dock.deleteLater()
+
+    def _switch_command(self):
+        """Move ownership before callbacks can reopen or repaint the outgoing tool."""
+        if self._switching_command:
+            return False
+        self._switching_command = True
+        self._command_serial += 1
+        try:
+            dialog, self._operation_form = self._operation_form, None
+            self._operation_context = None
+            self.canvas.cancel_pick()
+            self._pick_guard = None
+            if dialog is not None:
+                dialog.reject()
+            self._retire_cam_panel()
+            self.canvas.clear_command_preview()
+        finally:
+            self._switching_command = False
+        return True
+
     def _cancel_pick_or_clear(self):
-        if not self.canvas.cancel_pick():
+        if self.canvas.cancel_pick():
+            return
+        if self._operation_form is not None or (self._cam_dock is not None and not self._cam_dock.isHidden()):
+            self._switch_command()
+            self.status.setText("已取消当前命令")
+        else:
+            self.canvas.clear_command_preview()
             self.commands.select_entities([])
+
+    def _active_layer_changed(self, _):
+        if self._operation_form is not None:
+            self._clear_form_preview(self._operation_form)
 
     def active_layer(self) -> str:
         return self.active_layer_box.currentText() or "0"
@@ -885,14 +946,8 @@ class WorkbenchWindow(QMainWindow):
                 self.show_error(error)
 
     def _make_cam_panel(self, *, scroll_settings=False):
-        old = getattr(self, "_cam_dock", None)
-        if old is not None:
-            old.hide()
-            self.removeDockWidget(old)
-            old.deleteLater()
-        self._cam_stamp = None
-        self._cam_selection_refresh = None
-        self.canvas.set_cam_preview()
+        if not self._switch_command():
+            return None
         dock = self._cam_dock = QDockWidget("加工 · 离线刀路预览", self)
         dock.setObjectName("camPreviewDock")
         dock.setAllowedAreas(Qt.DockWidgetArea.RightDockWidgetArea)
@@ -919,7 +974,14 @@ class WorkbenchWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
 
         def clear_preview():
+            if self._cam_dock is not dock:
+                return
             self._cam_stamp = None
+            self._cam_epoch += 1
+            level = getattr(depth, "_cam_show_level", None)
+            if level is not None:
+                depth.currentIndexChanged.disconnect(level)
+                depth._cam_show_level = None
             self.canvas.set_cam_preview()
             depth.clear()
 
@@ -931,13 +993,23 @@ class WorkbenchWindow(QMainWindow):
         dock.visibilityChanged.connect(clear_on_hide)
         return dock, layout, form, depth
 
+    def _cam_context(self, dock, epoch, guard):
+        return (self._cam_dock is dock and not dock.isHidden()
+                and self._cam_epoch == epoch and self.commands.guard() == guard)
+
     def _render_cam_level(self, result, depth: QComboBox, *, level_index=0):
+        dock = self._cam_dock
+        if dock is None or not dock.isAncestorOf(depth):
+            return
         guard = self.commands.guard()
         self._cam_stamp = (guard["document_id"], guard["expected_revision"])
+        self._cam_epoch += 1
+        epoch = self._cam_epoch
 
         def show_level(index):
-            guard = self.commands.guard()
-            if self._cam_stamp != (guard["document_id"], guard["expected_revision"]):
+            # Initial painting can happen before the saved-operations dock is shown.
+            if (self._cam_dock is not dock or self._cam_epoch != epoch
+                    or self.commands.guard() != guard):
                 return
             if not 0 <= index < len(result["levels"]):
                 return
@@ -973,8 +1045,12 @@ class WorkbenchWindow(QMainWindow):
             self.status.setText("先选中要预览的轮廓。")
             return
         box = self.commands.measure_bounds(doc.id, ids)["bounds"]
-        dock, layout, form, depth = self._make_cam_panel()
+        panel = self._make_cam_panel()
+        if panel is None:
+            return
+        dock, layout, form, depth = panel
         guard = self.commands.guard()
+        opened_selection = tuple(ids)
         mode = QComboBox()
         mode.setAccessibleName("刀路方式")
         for title, value in (
@@ -1021,7 +1097,8 @@ class WorkbenchWindow(QMainWindow):
         preview_button, commit_button = QPushButton("计算预览"), QPushButton("保存工序")
         layout.addWidget(preview_button)
         layout.addWidget(commit_button)
-        layout.addWidget(self._cam_status)
+        status = self._cam_status
+        layout.addWidget(status)
         layout.addStretch(1)
         commit_button.setEnabled(False)
         pending = {}
@@ -1031,29 +1108,48 @@ class WorkbenchWindow(QMainWindow):
             pending.clear()
             commit_button.setEnabled(False)
             clear_preview()
-            self._cam_status.setText("请计算离线预览。")
+            status.setText("请计算离线预览。")
 
         self._cam_invalidate = invalidate
+        invalid_source = False
+
+        def refresh_selection():
+            nonlocal invalid_source
+            doc = self.commands.document
+            if not invalid_source and (doc.id != guard["document_id"]
+                                       or doc.selection != opened_selection):
+                invalid_source = True
+                invalidate()
+                preview_button.setEnabled(False)
+                status.setText("工程或选区已变化，请重新打开二维刀路预览。")
+
+        self._cam_selection_refresh = refresh_selection
 
         def calculate():
+            if self._cam_dock is not dock or dock.isHidden() or invalid_source:
+                return
             invalidate()
-            current = self.commands.guard()
-            if current["document_id"] != guard["document_id"]:
-                self._cam_status.setText("当前工程已切换，请重新选择对象。")
+            current, epoch = self.commands.guard(), self._cam_epoch
+            selected_mode = mode.currentData()
+            if selected_mode is None:
+                status.setText("请选择刀路方式。")
                 return
             try:
                 spec = {key: ([float(v) for v in f.text().replace("，", ",").split(",")]
                               if key in ("work_origin_mm", "stock_bounds_mm") else float(f.text()))
                         for key, f in fields.items()
-                        if key != "stepover_mm" or mode.currentData()[0] in POCKET_MODES}
-                spec["mode"], spec["compensation"] = mode.currentData()
+                        if key != "stepover_mm" or selected_mode[0] in POCKET_MODES}
+                spec["mode"], spec["compensation"] = selected_mode
                 if spec["mode"] == "closed_profile":
                     spec["direction"] = direction.currentData()
                     if start_hint.text().strip():
                         spec["start_near_mm"] = [float(v) for v in start_hint.text().replace("，", ",").split(",")]
                 result = self.commands.cam_preview(ids, spec, **current)
             except (ValueError, OverflowError, WorkbenchError) as error:
-                self._cam_status.setText(str(error))
+                if self._cam_context(dock, epoch, current):
+                    status.setText(str(error))
+                return
+            if not self._cam_context(dock, epoch, current):
                 return
             pending.update(spec=spec, result=result, guard=current)
             self._render_cam_level(result, depth)
@@ -1063,11 +1159,11 @@ class WorkbenchWindow(QMainWindow):
                 start = next(m["from_mm"] for m in result["levels"][0]["paths"][0]["motions"]
                              if m["kind"] == "approach")
                 travel_order += f" · 首条起点 ({start[0]:.6g}, {start[1]:.6g}) mm"
-            self._cam_status.setText(f"{len(result['levels'])} 层{travel_order} · 绿实线{solid}，紫虚线空移。仅离线预览。")
+            status.setText(f"{len(result['levels'])} 层{travel_order} · 绿实线{solid}，紫虚线空移。仅离线预览。")
             commit_button.setEnabled(True)
 
         def commit():
-            if not pending:
+            if not pending or invalid_source or self._cam_dock is not dock or dock.isHidden():
                 return
             previous = pending["result"]
             try:
@@ -1075,22 +1171,27 @@ class WorkbenchWindow(QMainWindow):
                                                   plan_hash=previous["plan_hash"],
                                                   request_id=uuid4().hex)
             except WorkbenchError as error:
-                invalidate()
-                self._cam_status.setText(str(error))
+                if self._cam_dock is dock and not dock.isHidden():
+                    invalidate()
+                    status.setText(str(error))
+                return
+            if self._cam_dock is not dock or dock.isHidden() or invalid_source:
                 return
             invalidate()
             self._render_cam_level(previous, depth)
-            self._cam_status.setText(f"工序已加入工程：{result['operation_id'][:8]}。请保存工程。")
+            status.setText(f"工序已加入工程：{result['operation_id'][:8]}。请保存工程。")
 
         preview_button.clicked.connect(calculate)
         commit_button.clicked.connect(commit)
         for field in fields.values():
             field.textChanged.connect(invalidate)
         def mode_changed():
-            closed_profile = mode.currentData()[0] == "closed_profile"
+            selected_mode = mode.currentData()
+            kind = selected_mode[0] if selected_mode is not None else None
+            closed_profile = kind == "closed_profile"
             direction.setEnabled(closed_profile)
             start_hint.setEnabled(closed_profile)
-            fields["stepover_mm"].setEnabled(mode.currentData()[0] in POCKET_MODES)
+            fields["stepover_mm"].setEnabled(kind in POCKET_MODES)
             invalidate()
 
         direction.currentIndexChanged.connect(invalidate)
@@ -1100,6 +1201,7 @@ class WorkbenchWindow(QMainWindow):
         dock.show()
 
     def open_saved_cam_preview(self):
+        guard, serial = self.commands.guard(), self._command_serial
         doc = self.commands.document
         entries = self.commands.cam_list(doc.id)["operations"]
         if not entries:
@@ -1108,19 +1210,22 @@ class WorkbenchWindow(QMainWindow):
         choices = {f"{i}. {row['operation_id'][:8]}" + (" · 已过期" if row["stale"] else ""):
                    row["operation_id"] for i, row in enumerate(entries, 1)}
         chosen, accepted = QInputDialog.getItem(self, "保存的加工工序", "选择工序", list(choices), editable=False)
-        if not accepted:
+        if not accepted or serial != self._command_serial or self.commands.guard() != guard:
             return
         try:
             row = self.commands.cam_get(doc.id, choices[chosen])
         except WorkbenchError as error:
             self.show_error(error)
             return
-        dock, layout, form, depth = self._make_cam_panel()
+        panel = self._make_cam_panel()
+        if panel is None:
+            return
+        dock, layout, form, depth = panel
         form.addRow("预览深度", depth)
         layout.addWidget(self._cam_status)
         layout.addStretch(1)
         if row["stale"]:
-            self._add_cam_refresh_controls(row["operation_id"], doc.id, layout, depth)
+            self._add_cam_refresh_controls(row["operation_id"], doc.id, dock, layout, depth)
         else:
             self._render_cam_level(row["preview"], depth)
             direction = row["parameters"].get("direction")
@@ -1129,7 +1234,7 @@ class WorkbenchWindow(QMainWindow):
                 self._cam_status.setText(f"{label} · 仅离线预览。")
         dock.show()
 
-    def _add_cam_refresh_controls(self, operation_id, document_id, layout, depth):
+    def _add_cam_refresh_controls(self, operation_id, document_id, dock, layout, depth):
         status = self._cam_status
         status.setText("引用几何已变化或被删除。可使用原参数重算，预览不会修改工程。")
         calculate = QPushButton("重算预览")
@@ -1150,15 +1255,20 @@ class WorkbenchWindow(QMainWindow):
 
         def preview():
             nonlocal pending
+            if self._cam_dock is not dock or dock.isHidden():
+                return
             clear()
-            guard = self.commands.guard()
+            guard, epoch = self.commands.guard(), self._cam_epoch
             if guard["document_id"] != document_id:
                 status.setText("当前工程已切换，请重新打开保存的工序。")
                 return
             try:
                 result = self.commands.cam_refresh_preview(operation_id, **guard)
             except WorkbenchError as error:
-                status.setText(str(error))
+                if self._cam_context(dock, epoch, guard):
+                    status.setText(str(error))
+                return
+            if not self._cam_context(dock, epoch, guard):
                 return
             self._render_cam_level(result["preview"], depth)
             pending = (guard, result)
@@ -1166,14 +1276,17 @@ class WorkbenchWindow(QMainWindow):
             status.setText("预览已重算，确认后才会更新原工序。" if result["stale"] else "工序已是最新。")
 
         def commit():
-            if pending is None:
+            if pending is None or self._cam_dock is not dock or dock.isHidden():
                 return
             guard, result = pending
             try:
                 self.commands.cam_refresh_commit(operation_id, **guard, refresh_hash=result["refresh_hash"])
             except WorkbenchError as error:
-                clear()
-                status.setText(str(error))
+                if self._cam_dock is dock and not dock.isHidden():
+                    clear()
+                    status.setText(str(error))
+                return
+            if self._cam_dock is not dock or dock.isHidden():
                 return
             clear()
             self._render_cam_level(result["preview"], depth)
@@ -1183,7 +1296,7 @@ class WorkbenchWindow(QMainWindow):
         apply.clicked.connect(commit)
 
     def delete_saved_cam_operation(self):
-        guard = self.commands.guard()
+        guard, serial = self.commands.guard(), self._command_serial
         entries = self.commands.cam_list(guard["document_id"])["operations"]
         if not entries:
             self.status.setText("当前工程没有保存的加工工序。")
@@ -1192,14 +1305,14 @@ class WorkbenchWindow(QMainWindow):
                    + (" · 已过期" if row["stale"] else ""): row["operation_id"]
                    for i, row in enumerate(entries, 1)}
         choice, selected = QInputDialog.getItem(self, "删除加工工序", "选择工序", list(choices), editable=False)
-        if not selected:
+        if not selected or serial != self._command_serial or self.commands.guard() != guard:
             return
         response = QMessageBox.question(
             self, "删除加工工序", f"删除工序「{choice}」？只删除预览工序，不改变图纸。此操作可撤销。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
-        if response != QMessageBox.StandardButton.Yes:
+        if response != QMessageBox.StandardButton.Yes or serial != self._command_serial:
             return
         try:
             self.commands.cam_delete(choices[choice], **guard)
@@ -1264,22 +1377,20 @@ class WorkbenchWindow(QMainWindow):
         dialog.open()
 
     def _command_form(self, title):
-        if self._operation_form is not None:
-            self.canvas.cancel_pick()
-            self._operation_form.raise_()
-            self._operation_form.activateWindow()
+        if not self._switch_command():
             return None
-        self.canvas.cancel_pick()
-        self.canvas.set_preview()
         dialog = QDialog(self)
         dialog.setWindowTitle(title)
         dialog.setMinimumWidth(300)
         self._operation_form = dialog
+        self._operation_context = self._context_stamp()
 
         def finished(_):
-            self._operation_form = None
-            self.canvas.cancel_pick()
-            self.canvas.set_preview()
+            if self._operation_form is dialog:
+                self._operation_form = None
+                self._operation_context = None
+                self.canvas.cancel_pick()
+                self.canvas.set_preview()
             dialog.deleteLater()
 
         dialog.finished.connect(finished)
@@ -1289,6 +1400,23 @@ class WorkbenchWindow(QMainWindow):
         layout.addLayout(form)
         return dialog, layout, form
 
+    def _clear_form_preview(self, dialog):
+        if self._operation_form is dialog:
+            self._form_preview_epoch += 1
+            self.canvas.set_preview()
+
+    def _form_is_current(self, dialog):
+        if self._operation_form is not dialog:
+            return False
+        if self._operation_context != self._context_stamp():
+            self._invalidate_form(dialog)
+            return False
+        return True
+
+    def _set_form_preview(self, dialog, geometries, *, fit=False):
+        if self._form_is_current(dialog):
+            self.canvas.set_preview(geometries, fit=fit)
+
     def _command_buttons(self, dialog, layout, operation, *, preview=None, fit_preview=False, guard=None):
         error_label = label("", "error")
         error_label.setWordWrap(True)
@@ -1297,52 +1425,80 @@ class WorkbenchWindow(QMainWindow):
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("确定")
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         layout.addWidget(buttons)
+        executing = False
 
         def execute():
+            nonlocal executing
+            if executing or not self._form_is_current(dialog):
+                return
             if guard is not None and self.commands.guard() != guard:
                 self._invalidate_form(dialog)
                 return
+            executing = True
             try:
                 result = operation()
             except (ValueError, OverflowError, WorkbenchError) as error:
-                error_label.setText(str(error) if isinstance(error, WorkbenchError) else "请输入有效数字。")
+                if self._form_is_current(dialog):
+                    error_label.setText(str(error) if isinstance(error, WorkbenchError) else "请输入有效数字。")
             else:
-                self.status.setText((result or {}).get("notice", f"已完成{dialog.windowTitle()}"))
-                dialog.accept()
+                if self._operation_form is dialog:
+                    self.status.setText((result or {}).get("notice", f"已完成{dialog.windowTitle()}"))
+                    dialog.accept()
+            finally:
+                executing = False
 
         buttons.accepted.connect(execute)
         buttons.rejected.connect(dialog.reject)
         if preview is not None:
             def show_preview():
-                self.canvas.set_preview()
+                if executing or not self._form_is_current(dialog):
+                    return
+                self._clear_form_preview(dialog)
+                epoch = self._form_preview_epoch
                 try:
                     result = preview()
                     geometries = [geometry_from_dict(row["type"], row) for row in result["preview"]]
-                    self.canvas.set_preview(geometries, fit=fit_preview)
+                except (ValueError, OverflowError, WorkbenchError) as error:
+                    if self._form_is_current(dialog) and self._form_preview_epoch == epoch:
+                        error_label.setText(str(error))
+                    return
+                if self._form_is_current(dialog) and self._form_preview_epoch == epoch:
+                    self._set_form_preview(dialog, geometries, fit=fit_preview)
                     error_label.setText(result.get("notice", ""))
                     self.status.setText(f"预览 · {len(geometries)} 个轮廓")
-                except (ValueError, OverflowError, WorkbenchError) as error:
-                    error_label.setText(str(error))
 
             preview_button = buttons.addButton("预览", QDialogButtonBox.ButtonRole.ActionRole)
+            preview_button.setObjectName("commandPreview")
             preview_button.setAutoDefault(False)
             preview_button.clicked.connect(show_preview)
-            for field in dialog.findChildren(QLineEdit):
-                field.textChanged.connect(lambda _: self.canvas.set_preview())
-            for field in dialog.findChildren(QComboBox):
-                field.currentIndexChanged.connect(lambda _: self.canvas.set_preview())
-            for field in dialog.findChildren(QCheckBox):
-                if not field.property("refreshesPreview"):
-                    field.toggled.connect(lambda _: self.canvas.set_preview())
+            for kind, signal in ((QLineEdit, "textChanged"), (QPlainTextEdit, "textChanged"),
+                                 (QComboBox, "currentIndexChanged"), (QCheckBox, "toggled"),
+                                 (QSpinBox, "valueChanged"), (QListWidget, "itemChanged")):
+                for field in dialog.findChildren(kind):
+                    if not field.property("refreshesPreview"):
+                        getattr(field, signal).connect(lambda *_: self._clear_form_preview(dialog))
         return buttons.button(QDialogButtonBox.StandardButton.Ok)
 
-    @staticmethod
-    def _invalidate_form(dialog):
-        dialog.findChild(QLabel, "error").setText("工程或版本已变化，请关闭并重新打开此命令。")
-        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+    def _invalidate_form(self, dialog):
+        if self._operation_form is not dialog or self._operation_context is None:
+            return
+        self._operation_context = None  # An ABA selection change cannot reactivate a stale form.
+        self._clear_form_preview(dialog)
+        error = dialog.findChild(QLabel, "error")
+        if error is not None:
+            error.setText("工程、版本或选区已变化，请关闭并重新打开此命令。")
+        buttons = dialog.findChild(QDialogButtonBox)
+        if buttons is not None:
+            if confirm := buttons.button(QDialogButtonBox.StandardButton.Ok):
+                confirm.setEnabled(False)
+            if preview := buttons.findChild(QPushButton, "commandPreview"):
+                preview.setEnabled(False)
+        self.canvas.cancel_pick()
 
     def _start_form_pick(self, dialog, guard, prompt, apply, *, reference_ids=None, reference_points=False,
                          reference_filter=None):
+        if not self._form_is_current(dialog) or self.canvas.picking:
+            return
         if self.commands.guard() != guard:
             self._invalidate_form(dialog)
             return
@@ -1351,15 +1507,16 @@ class WorkbenchWindow(QMainWindow):
             self._pick_guard = None
             if self._operation_form is not dialog:
                 return
-            if self.commands.guard() != guard:
-                self._invalidate_form(dialog)
-                self.status.setText("工程或版本已变化")
+            if not self._form_is_current(dialog):
+                self.status.setText("工程、版本或选区已变化")
             elif value is None:
                 self.status.setText("已取消拾取")
             else:
                 apply(value)
-                self.status.setText("已完成拾取")
-            dialog.open()
+                if self._operation_form is dialog:
+                    self.status.setText("已完成拾取")
+            if self._operation_form is dialog:
+                dialog.open()
 
         dialog.hide()
         self._pick_guard = guard
@@ -1583,7 +1740,7 @@ class WorkbenchWindow(QMainWindow):
             if count > ARRAY_LIMIT:
                 message += f" · 单次上限 {ARRAY_LIMIT:,}"
             preview.setText(message)
-            accept.setEnabled(count <= ARRAY_LIMIT)
+            accept.setEnabled(count <= ARRAY_LIMIT and self._form_is_current(dialog))
 
         rows.textChanged.connect(update_preview)
         columns.textChanged.connect(update_preview)
@@ -1598,17 +1755,13 @@ class WorkbenchWindow(QMainWindow):
 
     def closeEvent(self, event):
         if self._permit_replace():
-            if self._operation_form is not None:
-                self._operation_form.reject()
+            self._switch_command()
             if self._paired_plaque_dialog is not None:
                 self._paired_plaque_dialog.reject()
             if self._paired_plaque_author is not None:
                 self._paired_plaque_author.reject()
             if self._paired_plaque_check_dialog is not None:
                 self._paired_plaque_check_dialog.reject()
-            if (dock := getattr(self, "_cam_dock", None)) is not None and dock.objectName() in (
-                    ROUNDED_BOARD_DOCK, ROUNDED_BOARD_ENGRAVE_DOCK):
-                self._cam_invalidate()
             self.trace.close()
             event.accept()
         else:

@@ -98,7 +98,10 @@ def _proof_text(result, with_engraving):
 
 
 def open_rounded_board_preview(window, *, with_engraving=False):
-    dock, layout, form, depth = window._make_cam_panel(scroll_settings=True)
+    panel = window._make_cam_panel(scroll_settings=True)
+    if panel is None:
+        return
+    dock, layout, form, depth = panel
     dock.setObjectName(ENGRAVE_DOCK_NAME if with_engraving else DOCK_NAME)
     dock.setWindowTitle("加工 · 真圆角双孔木板刻线" if with_engraving else "加工 · 真圆角双孔木板")
     prefix = "roundedBoardEngrave" if with_engraving else "roundedBoard"

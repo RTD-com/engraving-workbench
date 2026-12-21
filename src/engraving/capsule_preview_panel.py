@@ -35,7 +35,10 @@ def _selected_parts(doc):
 
 
 def open_capsule_preview(window, *, by_layer=False):
-    dock, layout, form, depth = window._make_cam_panel(scroll_settings=True)
+    panel = window._make_cam_panel(scroll_settings=True)
+    if panel is None:
+        return
+    dock, layout, form, depth = panel
     stages = ("1 · 横直线与真半圆", _STAGES[1]) if by_layer else _STAGES
     dock.setWindowTitle("加工 · 按图层预览木牌" if by_layer else "加工 · 木牌整件预览")
     dock.setMinimumWidth(238)
@@ -128,6 +131,7 @@ def open_capsule_preview(window, *, by_layer=False):
     levels = [0, 0]
     review_epoch = 0
     saving = False
+    calculating = False
 
     def invalidate():
         nonlocal pending, review_args, review_epoch
@@ -291,8 +295,11 @@ def open_capsule_preview(window, *, by_layer=False):
                 save.setEnabled(pending is not None and not dock.isHidden())
 
     def calculate():
-        nonlocal pending, review_args
+        nonlocal pending, review_args, calculating
+        if calculating or window._cam_dock is not dock or dock.isHidden():
+            return
         invalidate()
+        guard, epoch = window.commands.guard(), window._cam_epoch
         if by_layer:
             chosen = check_role_choices()
             if chosen is None:
@@ -303,6 +310,7 @@ def open_capsule_preview(window, *, by_layer=False):
                 status.setText(_SELECTION)
                 return
             outline, holes, arc = parts
+        calculating = True
         try:
             args = {}
             for key, entry in fields.items():
@@ -321,18 +329,24 @@ def open_capsule_preview(window, *, by_layer=False):
                 args[name] = {key: args.pop(f"{name}_{key}")
                               for key in ("tool_diameter_mm","depth_mm","max_stepdown_mm")}
             if by_layer:
-                args = dict(role_layers=chosen, **args, **window.commands.guard())
+                args = dict(role_layers=chosen, **args, **guard)
                 result = window.commands.preview_capsule_plate_by_role_layers(**args)
-                display_roles(result)
-                review_args = args
             else:
                 result = window.commands.preview_capsule_plate_semicircle_then_profile(
                     outline_entity_id=outline.id, hole_entity_ids=[hole.id for hole in holes],
-                    engraving_entity_id=arc.id, **args, **window.commands.guard())
-            pending = result
+                    engraving_entity_id=arc.id, **args, **guard)
         except (ValueError, OverflowError, WorkbenchError) as error:
-            status.setText(str(error))
+            if window._cam_context(dock, epoch, guard):
+                status.setText(str(error))
             return
+        finally:
+            calculating = False
+        if not window._cam_context(dock, epoch, guard):
+            return
+        if by_layer:
+            display_roles(result)
+            review_args = args
+        pending = result
         stage.setEnabled(True)
         stage.setCurrentIndex(0)
 
