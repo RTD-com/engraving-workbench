@@ -61,7 +61,7 @@ py -3.12 -m venv .venv
 [双木牌全层离线清单](docs/paired-plaque-check.md)把两件全部层深、计数和工件范围原子另存为独立文件。
 [复核双木牌交接清单](docs/paired-plaque-verify.md)按两份可信摘要与当前工程只读比对每层真值。
 [真圆角双孔木板](docs/rounded-board-preview.md)从指定的三个图元核对两孔的真实弧壁、再做先孔后外形的离线分层预览。桌面也可在「加工」菜单[打开真圆角双孔木板预览面板](docs/rounded-board-desktop.md)。
-[双孔板加直刻线](docs/rounded-board-engrave.md)通过内部命令检查整条刻线与真圆角和两孔的净距，分别预览浅刻、孔与外框，不写工程。
+[双孔板加直刻线](docs/rounded-board-engrave.md)通过内部命令检查整条刻线与真圆角和两孔的净距，分别预览浅刻、孔与外框，不写工程。 桌面也可从「加工 → 真圆角双孔木板刻线预览…」[切换两个阶段和各层深度](docs/rounded-board-engrave-desktop.md)。
 [桌面复核双木牌交接清单](docs/paired-plaque-check-desktop.md)把两份摘要核对放进「加工」菜单，文件或图纸变更即撤下旧结果。
 [木牌两阶段离线审图 SVG](docs/capsule-layer-review.md)由内部命令返回，两阶段可各选一层，并排共用同一工件坐标与比例。桌面可在按图层预览面板[另存这张 SVG](docs/capsule-review-save.md)。
 [配对核验分层木牌的刀路归档](docs/capsule-layer-handoff.md)可对照当前四图层，一次核对独立的刻纹与双孔外框报告的全部深度。
