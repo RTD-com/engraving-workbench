@@ -19,6 +19,7 @@ from .geometry import (
     validate_extents,
 )
 from . import arc_constructions, cam, cam_audit, constructions, contours, drawing_curves, part_measurements, regions, storage
+from . import r12_source_index
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
@@ -58,6 +59,7 @@ FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_project_jdp_sources",
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
+    "inspect_r12_source_index",
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
@@ -262,24 +264,34 @@ class Commands:
                    flatten_translated_blocks: bool = False,
                    allow_quarter_turn_blocks: bool = False,
                    allow_uniform_scale_blocks: bool = False,
-                   _previewed_source_sha256: str | None = None) -> dict:
+                   track_r12_source_ordinals: bool = False, _previewed_source_sha256: str | None = None) -> dict:
         self._replace_guard(document_id, expected_revision)
         if type(preserve_layer_state) is not bool:
             raise WorkbenchError("INVALID_ARGUMENT", "保留图层状态需要布尔值。")
         source = Path(path).resolve()
+        digest_options = {"max_bytes": r12_source_index.MAX_BYTES} if track_r12_source_ordinals else {}
         if _previewed_source_sha256 is not None:
-            storage.require_dxf_source(source, _previewed_source_sha256)
+            storage.require_dxf_source(source, _previewed_source_sha256, **digest_options)
         drawing = storage.read_dxf(source, source_unit, preserve_layer_state=preserve_layer_state,
                                    spline_tolerance_mm=spline_tolerance_mm, ellipse_tolerance_mm=ellipse_tolerance_mm,
                                    ellipse_arc_tolerance_mm=ellipse_arc_tolerance_mm,
                                    flatten_translated_blocks=flatten_translated_blocks,
                                    allow_quarter_turn_blocks=allow_quarter_turn_blocks,
-                                   allow_uniform_scale_blocks=allow_uniform_scale_blocks)
+                                   allow_uniform_scale_blocks=allow_uniform_scale_blocks,
+                                   track_r12_source_ordinals=track_r12_source_ordinals)
         if _previewed_source_sha256 is not None:
-            storage.require_dxf_source(source, _previewed_source_sha256)
+            if track_r12_source_ordinals and drawing.r12_source_index.source_sha256 != _previewed_source_sha256:
+                raise WorkbenchError("DXF_SOURCE_CHANGED", "原序索引绑定的字节与预检不符。")
+            storage.require_dxf_source(source, _previewed_source_sha256, **digest_options)
         self.document = Document(drawing, source_path=source)
         self._changed()
         return self.get_document()
+
+    def inspect_r12_source_index(self, document_id: str, expected_revision: int, *, source_id=None,
+                                 source_sha256=None, ordinals=None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        return {"document_id": doc.id, "revision": doc.revision,
+                **r12_source_index.inspect(doc.drawing, source_id, source_sha256, ordinals)}
 
     def open_project(self, path: Path | str, *, document_id: str, expected_revision: int) -> dict:
         self._replace_guard(document_id, expected_revision)

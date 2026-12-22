@@ -309,15 +309,25 @@ def make_server(workspace: Path) -> MCPServer:
                    ellipse_arc_tolerance_mm: PositiveFiniteFloat | None = None,
                    flatten_translated_blocks: StrictBool = False,
                    allow_quarter_turn_blocks: StrictBool = False,
-                   allow_uniform_scale_blocks: StrictBool = False) -> dict[str, Any]:
-        """导入二维 DXF。无单位时指定来源单位；样条、完整椭圆和开放椭圆弧的近似各自需要显式毫米容差；图块需显式允许展开，直角旋转和正等比缩放需分别允许。"""
+                   allow_uniform_scale_blocks: StrictBool = False,
+                   track_r12_source_ordinals: StrictBool = False) -> dict[str, Any]:
+        """可明确记录原生毫米 R12 模型空间原序。导入二维 DXF。无单位时指定来源单位；样条、完整椭圆和开放椭圆弧的近似各自需要显式毫米容差；图块需显式允许展开，直角旋转和正等比缩放需分别允许。"""
         return call("import_dxf", path=path, document_id=document_id,
                     expected_revision=expected_revision, source_unit=source_unit,
                     preserve_layer_state=preserve_layer_state, spline_tolerance_mm=spline_tolerance_mm,
                     ellipse_tolerance_mm=ellipse_tolerance_mm, ellipse_arc_tolerance_mm=ellipse_arc_tolerance_mm,
                     flatten_translated_blocks=flatten_translated_blocks,
                     allow_quarter_turn_blocks=allow_quarter_turn_blocks,
-                    allow_uniform_scale_blocks=allow_uniform_scale_blocks)
+                    allow_uniform_scale_blocks=allow_uniform_scale_blocks,
+                    **({"track_r12_source_ordinals": True} if track_r12_source_ordinals else {}))
+
+    @server.strict_tool
+    def inspect_r12_source_index(document_id: StrictStr, expected_revision: NonNegativeInt,
+                                 source_id: StrictStr | None = None, source_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")] | None = None,
+                                 ordinals: Annotated[list[StrictInt], Field(min_length=1, max_length=32)] | None = None) -> dict[str, Any]:
+        """只读原 R12 来源。先不带查询字段读摘要；再同时传实例 ID、原 SHA 和 1 基原序号。"""
+        return call("inspect_r12_source_index", document_id=document_id, expected_revision=expected_revision,
+                    source_id=source_id, source_sha256=source_sha256, ordinals=ordinals)
 
     @server.tool(structured_output=True)
     def open_project(path: str, document_id: str, expected_revision: int) -> dict[str, Any]:
