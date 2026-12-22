@@ -335,6 +335,14 @@ def make_server(workspace: Path) -> MCPServer:
         return call("inspect_jdp_layer_blockers", path=path, layer=layer, offset=offset, limit=limit)
 
     @server.strict_tool
+    def inspect_jdp_curve_record(
+        path: StrictStr, layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
+        object_index: Annotated[StrictInt, Field(ge=0, le=JDP_BLOCKER_MAX_OFFSET)],
+    ) -> dict[str, Any]:
+        """只读指定 JDP 复合对象的类型 3 原始点序与标记；不解释控制点角色、不导入。"""
+        return call("inspect_jdp_curve_record", path=path, layer=layer, object_index=object_index)
+
+    @server.strict_tool
     def compare_jdp_dxf_primitive(
         jdp_path: StrictStr, dxf_path: StrictStr,
         jdp_layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],

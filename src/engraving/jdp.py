@@ -6,13 +6,14 @@ import mmap
 import os
 from pathlib import Path
 from struct import Struct
-from typing import Callable, TypeVar
+from typing import Callable, Iterator, TypeVar
 from uuid import uuid4
 
 from ezdxf.colors import DXF_DEFAULT_COLORS, int2rgb
 
 from .document import Drawing, Entity, Layer, WorkbenchError
-from .geometry import Arc, ArcSpan, Circle, Geometry, Point, Polyline, Vertex, validate_extents
+from .geometry import (MAX_BEZIER_POINTS, Arc, ArcSpan, BezierPath, Circle, Geometry, Point, Polyline, Vertex,
+                       make_bezier_path, validate_extents)
 
 
 _HEADER_SIZE = 0x118
@@ -24,10 +25,12 @@ _LAYER = Struct("<H6IHI32sI")
 _OBJECT = Struct("<9I")
 _LINE = Struct("<HHffHffH")
 _ARC = Struct("<5f")
+_CURVE_POINT = Struct("<ffH")
 _FLOAT32 = Struct("<f")
 _COMPOSITE_KIND = 1
 _ROUND_KIND = 3
 _LINE_SEGMENT = 1
+_CURVE_SEGMENT = 3
 _ARC_SEGMENT = 5
 _VISIBLE = 0x04
 _LOCKED = 0x10
@@ -45,6 +48,9 @@ JDP_BLOCKER_DEFAULT_PAGE = 20
 JDP_BLOCKER_MAX_PAGE = 64
 JDP_BLOCKER_MAX_OFFSET = 0xFFFFFFFF
 JDP_LAYER_NAME_LIMIT = 32
+# Aggregate per composite, not a format rule.
+_MAX_CURVE_POINTS = MAX_BEZIER_POINTS
+_MAX_INSPECT_SEGMENTS = 512
 _T = TypeVar("_T")
 _PALETTE = tuple((aci, int2rgb(color)) for aci, color in enumerate(DXF_DEFAULT_COLORS) if aci)
 
@@ -187,6 +193,59 @@ class _Composite:
     segments: tuple[_Segment, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _Type3PointStream:
+    # No semantic point roles are assigned by the 0x5021 framing alone.
+    points: tuple[tuple[float, float, int], ...]
+
+
+def _undecoded_curve(offset: int, message: str) -> _JdpUnsupported:
+    return _unsupported(offset, message, segment_type=_CURVE_SEGMENT, known_segment_type=_CURVE_SEGMENT)
+
+
+def _open_cubic_points(stream: _Type3PointStream, offset: int) -> BezierPath:
+    count = len(stream.points)
+    if count < 4 or count % 3 != 1:
+        raise _undecoded_curve(offset + 2, "类型 3 点数不符合已确认的开放三次 Bézier 布局。")
+    # Recognize complete storage patterns, not a universal meaning for any bit.
+    # In both patterns, roles come from position: anchor, two handles, next anchor.
+    uniform_interior, marked_anchors = True, True
+    for i, (_, _, flag) in enumerate(stream.points):
+        uniform_interior &= flag == (0 if i in (0, count - 1) else 2)
+        marked_anchors &= flag == (1 if i == 0 else 0 if i == count - 1 or i % 3 else 2)
+        if not (uniform_interior or marked_anchors):
+            raise _undecoded_curve(offset + 4 + i * _CURVE_POINT.size + 8,
+                                   "类型 3 点标记不符合已确认的组合，节点与控制点角色未确认。")
+    points = tuple((x, y) for x, y, _ in stream.points)
+    for i in range(3, count, 3):
+        if points[i] == points[i - 3] or (i == count - 1 and points[i] == points[0]):
+            raise _undecoded_curve(offset + 4 + i * _CURVE_POINT.size,
+                                   "开放 Bézier 的相邻节点或首尾节点重合。")
+    return make_bezier_path(points)
+
+
+def _type3_points(data: mmap.mmap | bytes, start: int, end: int,
+                  budget: int) -> tuple[_Type3PointStream, int]:
+    count_offset = start + _UINT16.size
+    count, = _read(_UINT16, data, count_offset, end)
+    first = count_offset + _UINT16.size
+    limit = first + count * _CURVE_POINT.size
+    if count == 0:
+        raise _invalid(count_offset, "类型 3 子段不含坐标记录。")
+    if limit > end:
+        raise _invalid(count_offset, "类型 3 子段点数超出父记录；点记录截断。")
+    if count > budget:
+        raise _unsupported(count_offset, f"同一复合对象的类型 3 点记录超过 {_MAX_CURVE_POINTS} 个。",
+                           segment_type=_CURVE_SEGMENT, known_segment_type=_CURVE_SEGMENT)
+    points = []
+    for offset in range(first, limit, _CURVE_POINT.size):
+        x, y, flag = _read(_CURVE_POINT, data, offset, limit)
+        if not isfinite(x) or not isfinite(y):
+            raise _invalid(offset, "类型 3 子段点坐标无效。")
+        points.append((x, y, flag))
+    return _Type3PointStream(tuple(points)), limit
+
+
 def _arc_values(data: mmap.mmap | bytes, offset: int, limit: int) -> tuple[float, ...]:
     x, y, radius, start, end = _read(_ARC, data, offset, limit)
     if not all(isfinite(value) for value in (x, y, radius, start, end)) or radius <= 0:
@@ -262,24 +321,54 @@ def _exact_cardinal_outline(segments: tuple[_Segment, ...]) -> Polyline | None:
     return Polyline(tuple(vertices), True)
 
 
-def _composite(data: mmap.mmap | bytes, start: int, end: int) -> tuple[Polyline, _Composite]:
+def _composite_header(data: mmap.mmap | bytes, start: int, end: int) -> tuple[bool, int, int]:
     closed, count = _read(_PAIR, data, start, end)
     offset = start + _PAIR.size
-    if closed not in (0, 1) or not 1 <= count <= (end - offset) // (_ARC.size + _UINT16.size):
+    # Require space for each tag, then validate each tagged payload at its own
+    # offset. A fixed minimum body size would mask where a child was truncated.
+    if closed not in (0, 1) or not 1 <= count <= (end - offset) // _UINT16.size:
         raise _invalid(start, "多段线闭合值或子段数无效。")
-    segments = []
+    return bool(closed), count, offset
+
+
+def _composite_parts(data: mmap.mmap | bytes, offset: int, end: int,
+                     count: int) -> Iterator[tuple[int, int, int, _Segment | _Type3PointStream]]:
+    remaining_points = _MAX_CURVE_POINTS
     for _ in range(count):
-        segment, offset = _segment(data, offset, end)
-        segments.append(segment)
+        start = offset
+        kind, = _read(_UINT16, data, start, end)
+        if kind == _CURVE_SEGMENT:
+            segment, offset = _type3_points(data, start, end, remaining_points)
+            remaining_points -= len(segment.points)
+        else:
+            segment, offset = _segment(data, start, end)
+        yield kind, start, offset, segment
     if offset != end:
         raise _unsupported(offset, "多段线有未识别的附加记录。")
-    raw = _Composite(bool(closed), tuple(segments))
+
+
+def _composite(data: mmap.mmap | bytes, start: int, end: int) -> tuple[Polyline | BezierPath, _Composite | None]:
+    closed, count, offset = _composite_header(data, start, end)
+    segments = []
+    first_type3 = None
+    for _, child_start, _, segment in _composite_parts(data, offset, end, count):
+        if isinstance(segment, _Type3PointStream):
+            if first_type3 is None:
+                first_type3 = child_start, segment
+        elif first_type3 is None:
+            segments.append(segment)
+    if first_type3 is not None:
+        curve_start, curve = first_type3
+        if closed or count != 1:
+            raise _undecoded_curve(curve_start, "类型 3 只导入开放、仅含一个曲线子段的复合对象。")
+        return _open_cubic_points(curve, curve_start), None
+    raw = _Composite(closed, tuple(segments))
     if closed and (cardinal := _exact_cardinal_outline(raw.segments)) is not None:
         # The raw reader (084) still receives every original float and endpoint.
         return cardinal, raw
     if count == 1:
         segment = segments[0]
-        return Polyline((Vertex(*segment.start, segment.bulge), Vertex(*segment.end)), bool(closed)), raw
+        return Polyline((Vertex(*segment.start, segment.bulge), Vertex(*segment.end)), closed), raw
 
     vertices = []
     for index, segment in enumerate(segments):
@@ -296,7 +385,7 @@ def _composite(data: mmap.mmap | bytes, start: int, end: int) -> tuple[Polyline,
         vertices.append(Vertex(*segments[-1].end))
     if closed and vertices[0].xy == vertices[-1].xy and vertices[-1].bulge == 0:
         vertices.pop()
-    return Polyline(tuple(vertices), bool(closed)), raw
+    return Polyline(tuple(vertices), closed), raw
 
 
 def _object_header(data: mmap.mmap | bytes, offset: int, limit: int) -> tuple:
@@ -306,14 +395,55 @@ def _object_header(data: mmap.mmap | bytes, offset: int, limit: int) -> tuple:
     return fields
 
 
-def _object(
-    data: mmap.mmap | bytes, offset: int, limit: int, layer_name: str, layer_color: int
-) -> tuple[Entity, int, _Composite | None]:
-    kind, next_offset, _, flags, _, meta_first, meta_second, color, _ = _object_header(data, offset, limit)
+def _drawable_object_header(data: mmap.mmap | bytes, offset: int, limit: int) -> tuple[int, int, int]:
+    kind, end, _, flags, _, meta_first, meta_second, color, _ = _object_header(data, offset, limit)
     if not flags & _VISIBLE or flags & _LOCKED:
         raise _unsupported(offset, "独立对象带隐藏或锁定状态。")
     if (meta_first, meta_second) != (1, 1):
         raise _unsupported(offset, "未覆盖的对象属性。")
+    return kind, end, color
+
+
+def _inspect_curve_object(data: mmap.mmap | bytes, offset: int, limit: int) -> tuple[dict, int]:
+    kind, end, color = _drawable_object_header(data, offset, limit)
+    if kind != _COMPOSITE_KIND:
+        raise _unsupported(offset, "指定对象不是包含类型 3 子段的复合对象。")
+    closed, count, first = _composite_header(data, offset + _OBJECT.size, end)
+    if count > _MAX_INSPECT_SEGMENTS:
+        raise _unsupported(first, f"复合对象超过 {_MAX_INSPECT_SEGMENTS} 个可检查的子段。")
+    rows = []
+    curves = confirmed = 0
+    for child_kind, start, stop, segment in _composite_parts(data, first, end, count):
+        row = dict(segment_type=child_kind, start_offset=start, end_offset_exclusive=stop)
+        if isinstance(segment, _Type3PointStream):
+            curves += 1
+            row["points"] = [dict(xy_mm=[x, y], flag_raw=flag) for x, y, flag in segment.points]
+            if not closed:
+                try:
+                    path = _open_cubic_points(segment, start)
+                except _JdpUnsupported as error:
+                    row["semantics_issue_offset"] = error.offset
+                else:
+                    confirmed += 1
+                    row["cubic_spans_mm"] = [[list(p) for p in span] for span in path.spans()]
+        elif segment.arc is not None:
+            row.update(center_mm=list(segment.arc.center), radius_mm=segment.arc.radius,
+                       angles_rad=list(segment.source_angles_rad))
+        else:
+            row.update(start_mm=list(segment.start), end_mm=list(segment.end))
+        rows.append(row)
+    if not curves:
+        raise _unsupported(offset, "指定复合对象不含类型 3 子段。")
+    _aci(color, offset + 28)
+    return dict(parent_start=offset, parent_end_exclusive=end, closed=closed, segments=rows,
+                curve_semantics="cubic_bezier" if confirmed == curves else "unverified",
+                importable=count == confirmed == 1), end
+
+
+def _object(
+    data: mmap.mmap | bytes, offset: int, limit: int, layer_name: str, layer_color: int
+) -> tuple[Entity, int, _Composite | None]:
+    kind, next_offset, color = _drawable_object_header(data, offset, limit)
     payload = offset + _OBJECT.size
     geometry: Geometry
     composite = None
@@ -340,10 +470,11 @@ def _object(
 
 def _drawing(data: mmap.mmap | bytes, audit: _Preflight | None = None, *,
              layer_blockers: _LayerBlockers | None = None,
+             inspect_curve: tuple[str, int] | None = None,
              select_layer: str | None = None,
              raw_composite: bool = False,
              require_visible_composite_layer: bool = False) -> Drawing | dict | _Composite | Geometry:
-    diagnostic = audit is not None or layer_blockers is not None
+    diagnostic = audit is not None or layer_blockers is not None or inspect_curve is not None
     size = len(data)
     if size < _HEADER_SIZE or data[:8] != b"JDPAINT\0":
         raise _invalid(0, "文件签名或头部长度无效。")
@@ -383,6 +514,8 @@ def _drawing(data: mmap.mmap | bytes, audit: _Preflight | None = None, *,
     entities = []
     selected_count = 0
     selected_shape = None
+    curve_layer_found = False
+    curve_report = None
     for _ in range(layer_count):
         layer_start = offset
         _, _, flags, _, meta_first, meta_second, color, index, _, raw_name, count = _read(
@@ -401,6 +534,8 @@ def _drawing(data: mmap.mmap | bytes, audit: _Preflight | None = None, *,
         selected = layer_blockers if layer_blockers is not None and name == layer_blockers.name else None
         # Compare the recorded name before assigning a display label to an unnamed layer.
         selected_source_name = select_layer is not None and name == select_layer
+        curve_here = inspect_curve is not None and name == inspect_curve[0]
+        curve_layer_found |= curve_here
         if selected_source_name and require_visible_composite_layer and not flags & _VISIBLE:
             raise WorkbenchError("COMPARE_HIDDEN_LAYER", "JDP 指定图层不可见。")
         name = name or f"图层{index}"
@@ -414,6 +549,9 @@ def _drawing(data: mmap.mmap | bytes, audit: _Preflight | None = None, *,
             raise _invalid(layer_start + 64, "对象数量超出图层区段。")
         readable = 0
         for object_index in range(count):
+            if curve_here and object_index == inspect_curve[1]:
+                curve_report, offset = _inspect_curve_object(data, offset, next_section)
+                continue
             try:
                 entity, offset, composite = _object(data, offset, next_section, name, color)
             except _JdpUnsupported as error:
@@ -441,6 +579,13 @@ def _drawing(data: mmap.mmap | bytes, audit: _Preflight | None = None, *,
             selected.readable_count = readable
     if offset != next_section:
         raise _unsupported(offset, "二维图层之后有未识别的记录。")
+    if inspect_curve is not None:
+        if not curve_layer_found:
+            raise WorkbenchError("LAYER_NOT_FOUND", "未找到这个确切名称的原文件图层。")
+        if curve_report is None:
+            raise WorkbenchError("OBJECT_NOT_FOUND", "指定原文件图层没有这个顶层对象序号。")
+        return dict(format="JDP", jdp_version=f"0x{_VERSION:04X}", units="mm",
+                    layer=inspect_curve[0], object_index=inspect_curve[1], **curve_report)
     if layer_blockers is not None:
         return layer_blockers.result()
     if audit is not None:
@@ -509,3 +654,12 @@ def inspect_jdp_layer_blockers(path: Path, layer: str, *, offset: int = 0,
     if type(limit) is not int or not 1 <= limit <= JDP_BLOCKER_MAX_PAGE:
         raise WorkbenchError("INVALID_ARGUMENT", "阻塞记录页大小须为 1 至 64 的整数。")
     return _load(path, None, lambda data: _drawing(data, layer_blockers=_LayerBlockers(layer, offset, limit)))
+
+
+def inspect_jdp_curve_record(path: Path, layer: str, object_index: int) -> dict:
+    """Read one exact composite's stored curve rows, not a drawing or a toolpath."""
+    if type(layer) is not str or not 1 <= len(layer) <= JDP_LAYER_NAME_LIMIT or "\0" in layer:
+        raise WorkbenchError("INVALID_ARGUMENT", "请提供 1 至 32 个字符、无 NUL 的确切图层名称。")
+    if type(object_index) is not int or not 0 <= object_index <= JDP_BLOCKER_MAX_OFFSET:
+        raise WorkbenchError("INVALID_ARGUMENT", "顶层对象序号须为 0 至 4294967295 的整数。")
+    return _load(path, None, lambda data: _drawing(data, inspect_curve=(layer, object_index)))

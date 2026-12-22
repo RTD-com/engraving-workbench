@@ -4,7 +4,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from math import atan2, degrees, dist, fsum, hypot, radians, sqrt, tan
 
-from .geometry import Arc, ArcSpan, Circle, Geometry, Line, Point, Polyline, Vertex, arc_span, bulge_span, number
+from .document import WorkbenchError
+from .geometry import Arc, ArcSpan, BezierPath, Circle, Geometry, Line, Point, Polyline, Vertex, arc_span, bulge_span, number
 
 EPSILON = 1e-8
 
@@ -113,6 +114,8 @@ def segments_of(geometry: Geometry) -> tuple[Segment, ...]:
         case Polyline():
             return tuple(Segment(first.xy, second.xy, bulge_span(first, second))
                          for first, second in geometry.segments() if first.xy != second.xy)
+        case BezierPath():
+            raise WorkbenchError("UNSUPPORTED_GEOMETRY", "该操作只支持直线和圆弧，不会将 Bézier 路径视作折线。")
 
 
 def is_closed(geometry: Geometry) -> bool:

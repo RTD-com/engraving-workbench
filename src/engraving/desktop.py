@@ -467,7 +467,7 @@ class WorkbenchWindow(QMainWindow):
         if selection_refresh := self._cam_selection_refresh:
             selection_refresh()
         self.entity_label.setText(f"{state['entity_count']} 个对象")
-        names = {"LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线"}
+        names = {"LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线", "BEZIERPATH": "Bézier 路径"}
         summary = "  ·  ".join(f"{count} {names[kind]}" for kind, count in state["entity_counts"].items())
         self.type_label.setText(summary)
         self.selection_label.setText(f"{len(selection)} 个对象")

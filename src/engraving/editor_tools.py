@@ -205,6 +205,9 @@ class EditorTools:
         entity_id, = selected
         entity = self.commands.get_entity(self.commands.document.id, entity_id)
         kind = entity["type"]
+        if kind == "BEZIERPATH":
+            self.window.status.setText("暂不支持 Bézier 节点的数值编辑。")
+            return
         if kind == "POLYLINE" and len(entity["vertices"]) > MAX_EDIT_VERTICES:
             self.window.status.setText(f"对象超过 {MAX_EDIT_VERTICES:,} 个顶点，请使用节点编辑。")
             return
@@ -426,12 +429,16 @@ class EditorTools:
         doc = self.commands.document.id
         for index, key in enumerate(selected, 1):
             entity = self.commands.get_entity(doc, key)
-            label = {"LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线"}[entity["type"]]
+            label = {"LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线",
+                     "BEZIERPATH": "Bézier 路径"}[entity["type"]]
             yield f"{index} · {label} · {entity['layer']}", key
 
     def cut(self, extend):
         selected = self._selection(2)
         if not selected:
+            return
+        if any(self.commands.get_entity(self.commands.document.id, key)["type"] == "BEZIERPATH" for key in selected):
+            self.window.status.setText("暂不支持用 Bézier 路径修剪或延伸。")
             return
 
         def configure(dialog, form, guard):

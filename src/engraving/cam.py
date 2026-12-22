@@ -10,7 +10,7 @@ from math import dist, hypot, inf
 from . import pocket
 from .document import Entity, WorkbenchError
 from .geometry import (
-    Arc, Circle, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point, translate,
+    Arc, BezierPath, Circle, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point, translate,
     validate_extents,
 )
 from .regions import (
@@ -376,6 +376,8 @@ def _contour_paths(entities, spec):
 
 
 def preview(entities: list[Entity], spec: dict) -> dict:
+    if any(isinstance(e.geometry, BezierPath) for e in entities):
+        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "原生 Bézier 目前仅用于设计图，不生成刀路。")
     spec = parameters(spec)
     mode = spec["mode"]
     drilling = mode == "drill_points"

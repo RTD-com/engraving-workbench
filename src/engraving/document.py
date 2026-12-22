@@ -206,10 +206,21 @@ class Document:
         self.revision = 0
         self.source_path = source_path
         self.project_path = project_path
-        self.selection: tuple[str, ...] = ()
+        self._selection: tuple[str, ...] = ()
+        self.selection_epoch = 0
         self._saved = drawing
         self._history = [drawing]
         self._index = 0
+
+    @property
+    def selection(self) -> tuple[str, ...]:
+        return self._selection
+
+    @selection.setter
+    def selection(self, value: tuple[str, ...]) -> None:
+        if self._selection != value:
+            self._selection = value
+            self.selection_epoch += 1
 
     @property
     def drawing(self) -> Drawing:
