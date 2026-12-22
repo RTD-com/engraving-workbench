@@ -18,12 +18,14 @@ def require_segments(geometry: Geometry) -> tuple[Segment, ...]:
     return result
 
 
-def endpoint_links(paths: Sequence[Sequence[Segment]], tolerance: float):
+def endpoint_links(paths: Sequence[Sequence[Segment]], tolerance: float, *, max_links: int | None = None,
+                   reject_branches: bool = False):
     """Index ends within the user tolerance, keeping ambiguous matches visible."""
     ends = {(index, side): position for index, path in enumerate(paths)
             for side, position in enumerate((path[0].start, path[-1].end))}
     links = {key: [] for key in ends}
     cells = defaultdict(list)
+    link_count = 0
     for key, position in ends.items():
         x, y = position
         if tolerance == 0 or max(abs(x), abs(y)) > tolerance * 1e15:
@@ -38,6 +40,11 @@ def endpoint_links(paths: Sequence[Sequence[Segment]], tolerance: float):
                 if key[0] == other[0] and len(path) == 1 and path[0].arc is None:
                     continue
                 if dist(ends[other], position) <= tolerance:
+                    if reject_branches and (links[key] or links[other]):
+                        raise ValueError("端点存在分叉或多种连接，请缩小选区或容差。")
+                    link_count += 1
+                    if max_links is not None and link_count > max_links:
+                        raise ValueError("端点过于密集，无法完整列出关系，请缩小选区或容差。")
                     links[key].append(other)
                     links[other].append(key)
         cells[cell].append(key)
@@ -50,9 +57,7 @@ def join_paths(geometries: Sequence[Geometry], tolerance: float) -> Polyline:
     paths = [require_segments(geometry) for geometry in geometries]
     if not paths:
         raise ValueError("请选择要拼接的开放轮廓。")
-    ends, links = endpoint_links(paths, tolerance)
-    if any(len(neighbors) > 1 for neighbors in links.values()):
-        raise ValueError("端点存在分叉或多种连接，请缩小选区或容差。")
+    ends, links = endpoint_links(paths, tolerance, reject_branches=True)
     start = next((key for key, neighbors in links.items() if not neighbors), (0, 0))
     current = start
     visited = set()

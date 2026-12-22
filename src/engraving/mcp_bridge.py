@@ -11,7 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 from PySide6.QtCore import QCoreApplication
 
 from .cam_audit import MAX_AUDIT_PAGE
-from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
+from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT, MAX_R12_ROLE_PROPOSALS
+from .document import CONTOUR_ROLES
+from .r12_source_index import MAX_ROWS as MAX_R12_SOURCE_ROWS
 from .geometry import MAX_EDIT_VERTICES
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -32,6 +34,13 @@ from .part_measurements import (
 )
 from .precision import AlignMode, SnapKind
 from .relief import MAX_BATCH_LEVELS
+
+class R12RoleProposalInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ordinal: Annotated[StrictInt, Field(ge=1, le=MAX_R12_SOURCE_ROWS)]
+    role: Literal[*CONTOUR_ROLES] | None
+
 
 type Position = list[StrictFloat]
 type TracePixelPoint = Annotated[Position, Field(min_length=2, max_length=2)]
@@ -1290,10 +1299,48 @@ def make_server(workspace: Path) -> MCPServer:
                     document_id=document_id, expected_revision=expected_revision, layer=layer)
 
     @server.strict_tool
-    def inspect_contours(entity_ids: list[str], document_id: str,
-                         tolerance_mm: StrictFloat = 0.01) -> dict[str, Any]:
-        """检查开放轮廓的近端断口、分叉和未连接端点。"""
-        return call("inspect_contours", entity_ids=entity_ids, document_id=document_id, tolerance_mm=tolerance_mm)
+    def inspect_contours(entity_ids: list[str], document_id: str, tolerance_mm: StrictFloat = 0.01,
+                         issue_offset: NonNegativeInt = 0, expected_revision: NonNegativeInt | None = None) -> dict[str, Any]:
+        """诊断线弧及端点。翻页保持对象次序与容差，传首轮 revision 为 expected_revision 和对应分类的下一起点。"""
+        return call("inspect_contours", entity_ids=entity_ids, document_id=document_id, tolerance_mm=tolerance_mm,
+                    issue_offset=issue_offset, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def preview_contour_repair(spec: dict[str, Any], document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """预览拼接、修剪或偏移，不写工程；返回与参数、几何、文档版本及桌面选区绑定的确认令牌。"""
+        return call("preview_contour_repair", spec=spec, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_contour_repair(spec: dict[str, Any], confirmation_token: str, document_id: str,
+                               expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """明确确认同一份修整预览；改图或改选区后旧令牌失效。"""
+        return call("confirm_contour_repair", spec=spec, confirmation_token=confirmation_token,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def list_contour_roles(document_id: str, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+                           limit: StrictInt = 50, unassigned_only: StrictBool = False) -> dict[str, Any]:
+        """默认列已分配角色。unassigned_only=true 按工程顺序分页列未分类对象（含隐藏层），不改变选区。"""
+        return call("list_contour_roles", document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit, unassigned_only=unassigned_only)
+
+    @server.strict_tool
+    def review_r12_contour_roles(
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        source_id: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{32}$")], source_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")],
+        proposals: Annotated[list[R12RoleProposalInput], Field(min_length=1, max_length=MAX_R12_ROLE_PROPOSALS)],
+    ) -> dict[str, Any]:
+        """按原 DXF SHA-256、导入实例和原序号核对明确提议的 S11 角色。只读，可能阻碍或冲突，绝不应用、不返回确认令牌。"""
+        return call("review_r12_contour_roles", document_id=document_id, expected_revision=expected_revision,
+                    source_id=source_id, source_sha256=source_sha256,
+                    proposals=[row.model_dump() for row in proposals])
+
+    @server.strict_tool
+    def set_contour_roles(assignments: list[dict[str, Any]], document_id: str,
+                          expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """按实体 ID 明确分配 on_line/region/outline/ignore；role 为 null 时清除，不生成加工工序。"""
+        return call("set_contour_roles", assignments=assignments, document_id=document_id,
+                    expected_revision=expected_revision)
 
     @server.strict_tool
     def cam_inspect(
@@ -1624,7 +1671,7 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def join_contours(entity_ids: list[str], document_id: str, expected_revision: StrictInt,
                       tolerance_mm: StrictFloat = 0.01, preview: StrictBool = False) -> dict[str, Any]:
-        """按毫米容差拼接开放轮廓。预览返回结果几何。"""
+        """按毫米容差拼接开放轮廓；所有原件须为同一已存角色，或全部未分配。预览不改图。"""
         return call("join_contours", entity_ids=entity_ids, tolerance_mm=tolerance_mm,
                     document_id=document_id, expected_revision=expected_revision, preview=preview)
 
@@ -1660,7 +1707,7 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def trim_contour(entity_id: str, boundary_ids: list[str], point_mm: Position, document_id: str,
                      expected_revision: StrictInt, preview: StrictBool = False) -> dict[str, Any]:
-        """移除拾取点所在的修剪段。"""
+        """移除拾取点所在的修剪段；原目标标为忽略则所有保留片段仍标为忽略。"""
         return call("trim_contour", entity_id=entity_id, boundary_ids=boundary_ids, point_mm=point_mm,
                     document_id=document_id, expected_revision=expected_revision, preview=preview)
 
