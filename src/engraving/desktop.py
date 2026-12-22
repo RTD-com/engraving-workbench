@@ -27,6 +27,7 @@ from .commands import Commands
 from .document import WorkbenchError
 from .editor_tools import EditorTools
 from .geometry import Line, geometry_from_dict, translate
+from .jdp_project_source_panel import MENU_TITLE as JDP_PROJECT_SOURCE_TITLE, open_jdp_project_sources
 from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open_paired_plaque_author
 from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, open_paired_plaque_check
 from .paired_plaque_panel import MENU_TITLE as PAIRED_PLAQUE_REVIEW_TITLE, open_paired_plaque_review
@@ -285,7 +286,10 @@ class WorkbenchWindow(QMainWindow):
         import_dxf = self._action(file_menu, "导入 DXF", self.import_dxf, "Ctrl+I", icon="import")
         self._action(file_menu, "预检 DXF…", self.preflight_dxf)
         self._action(file_menu, "导入 JDP 5.21", self.import_jdp)
+        self._action(file_menu, "JDP 5.21：仅导入二维设计…", self.import_jdp_design_only)
+        self._action(file_menu, JDP_PROJECT_SOURCE_TITLE, lambda: open_jdp_project_sources(self), switch=False)
         self._action(file_menu, "预检 JDP 5.21…", self.preflight_jdp, switch=False)
+        self._action(file_menu, "检查 JDP 图层与参考区段…", self.inspect_jdp_sections, switch=False)
         export_dxf = self._action(file_menu, "导出 DXF", self.export, "Ctrl+E", icon="export")
         self._action(file_menu, "按图层导出 DXF", lambda: self.export_layers())
         self._action(file_menu, "导入图片描线…", self.open_trace_image)
@@ -766,18 +770,41 @@ class WorkbenchWindow(QMainWindow):
             text = _jdp_preflight_text(self.commands.preflight_jdp(source))
         except WorkbenchError as error:
             text = f"预检未完成，未导入。\n{error.code}：{error}"
+        self._jdp_read_only_report(source, "JDP 5.21 导入预检", text, prefix="jdpPreflight")
 
+    def inspect_jdp_sections(self):
+        filename, _ = QFileDialog.getOpenFileName(self, "检查 JDP 图层与参考区段",
+                                                   str(self.workspace), "JDP (*.jdp)")
+        if not filename:
+            return
+        source = Path(filename)
+        try:
+            report = self.commands.inspect_jdp_sections(source, limit=512)
+            rows = [f"二维对象 {report['planar_count']} · 分组 {report['group_count']}",
+                    f"浮雕 {report['relief_count']} · 已有路径 {report['reference_path_count']}",
+                    "检查区段边界和二维对象，不引入已有路径，不表示整份图纸可导入。", ""]
+            rows.extend(f"{row['name']}：{row['top_level_objects']} 个顶层记录" for row in report["layers"])
+            rows.append(f"二维阻塞对象 {report['design_blocker_count']} 个（最多显示前 512 个，序号从 0 开始）")
+            for item in report["design_blockers"]:
+                location = "/".join(map(str, item["index_path"]))
+                rows.append(f"{item['layer']} [{location}] 0x{item['object_offset']:X} {item['message']}")
+            text = "\n".join(rows)
+        except WorkbenchError as error:
+            text = f"检查未完成，未导入。\n{error.code}：{error}"
+        self._jdp_read_only_report(source, "JDP 图层与参考区段", text, prefix="jdpSections")
+
+    def _jdp_read_only_report(self, source, title, text, *, prefix):
         # A read-only report must not cancel a pending canvas pick or clear its preview.
-        dialog = QDialog(self, objectName="jdpPreflightDialog")
+        dialog = QDialog(self, objectName=prefix + "Dialog")
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        dialog.setWindowTitle("JDP 5.21 导入预检")
+        dialog.setWindowTitle(title)
         dialog.resize(660, 500)
         layout = QVBoxLayout(dialog)
-        name = QLabel(source.name, objectName="jdpPreflightFile")
+        name = QLabel(source.name, objectName=prefix + "File")
         name.setTextFormat(Qt.TextFormat.PlainText)
         name.setWordWrap(True)
         layout.addWidget(name)
-        report = QPlainTextEdit(objectName="jdpPreflightReport")
+        report = QPlainTextEdit(objectName=prefix + "Report")
         report.setReadOnly(True)
         report.setPlainText(text)
         layout.addWidget(report)
@@ -794,6 +821,22 @@ class WorkbenchWindow(QMainWindow):
         filename, _ = QFileDialog.getOpenFileName(self, "导入 JDP 5.21", str(self.workspace), "JDP (*.jdp)")
         if filename:
             self.load_jdp(filename, guard)
+
+    def import_jdp_design_only(self):
+        if not self._permit_replace():
+            return
+        guard = self.commands.guard()
+        filename, _ = QFileDialog.getOpenFileName(self, "JDP 5.21：仅导入二维设计",
+                                                   str(self.workspace), "JDP (*.jdp)")
+        if not filename:
+            return
+        try:
+            result = self.commands.import_jdp_design_only(filename, **guard)["jdp_import"]
+            self.status.setText(f"已导入 {result['imported_planar_count']} 个二维对象；"
+                                f"未导入 {result['omitted_relief_count']} 个浮雕、"
+                                f"{result['omitted_recorded_path_count']} 条已有路径。")
+        except WorkbenchError as error:
+            self.show_error(error)
 
     def load_jdp(self, filename, guard, source_unit=None):
         try:

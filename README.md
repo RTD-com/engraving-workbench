@@ -213,6 +213,8 @@ MCP `check_part_measurements` 可[复核二维图纸尺寸与手填实测值](do
 - 「文件 → 预检 JDP 5.21」和 MCP `preflight_jdp` 可只读核查 `0x5021` 文件：分层报告可读图元、阻塞的记录和文件偏移，并把加工等尾部声明单列。即使前 20 条都是同一种问题，仍能定位每个已统计类型的第一处。不会更改工程或部分导入。参见 [JDP 导入预检](docs/jdp-preflight.md)与[合成样件往返验收](docs/jdp-plate-acceptance.md)。导入后可直接保存离线工序并重开，不需要先另存一次图纸；旧稿如误报过期，可核对后显式重算。 JDP 未知曲线的[独立对照样件与观察规约](docs/jdp-curve-reference.md)用于后续原版核对；[只读 DXF 核对器](docs/jdp-curve-reference.md#用只读核对器检查交换-dxf059)可检查这三种对照轮廓的单位、闭合和尺寸，不代表新增兼容。
 - MCP `inspect_jdp_layer_blockers` 可[按确切图层分页定位阻塞对象](docs/jdp-preflight.md#指定图层阻塞定位081)，返回原层序号、父记录字节范围及首个问题；不读未知几何、不导入或生成刀路。
 - 已确认的开放类型 3 三次 Bézier 可[原样导入和保存](docs/s06-jdp-curve-record.md)，保留原节点、控制柄和方向，不折线化。严格导入在替换工程前复核工程和修订；读取期间改图即使已撤销，也会拒绝旧请求。MCP `inspect_jdp_curve_record` 另可核对原始点及标记。未知、闭合或混合子段仍不部分导入；这项不输出 Bézier DXF 或刀路。
+- 含分组、浮雕及已有路径的 JDP 可走[单独的「仅导入二维设计」入口](docs/s07-jdp-design-sections.md)。检查区段时可分页查看二维阻塞对象。全部二维图元受支持时才将图形和组导入工程；浮雕采样和已有路径另行只读查看，不会成为加工工序。
+- 另存重开后，用「文件 → 核对工程中的 JDP 来源…」或 MCP `inspect_project_jdp_sources` 查看某一导入实例当前保留的实体、图层和直接组。这里只认工程记录，不读取原件；没有记录的原文件身份、导入方式和当时排除的浮雕/路径数量显示为未知，不按 0 处理。
 - MCP `compare_jdp_dxf_primitive` 可[核对 JDP 与 R12 DXF 的一条直线或一个圆](docs/jdp-dxf-primitive-compare.md)，按明确毫米公差检查端点或圆周偏差，不写图纸和刀路。
 - MCP `compare_jdp_dxf_arc` 可[对照 JDP 与 R12 DXF 的独立圆弧](docs/jdp-dxf-arc-compare.md)，区分跨零短弧与共端点的长弧，报告保守毫米上界，不改图纸。
 - MCP `compare_jdp_dxf_rounded_rectangle` 可[对照 JDP 与 R12 DXF 的圆角矩形闭环](docs/jdp-dxf-rounded-rectangle.md)，分四边四角比较原始几何，不按宽高近似或修改工程。

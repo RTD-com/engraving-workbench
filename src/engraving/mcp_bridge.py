@@ -14,6 +14,7 @@ from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT
 from .geometry import MAX_EDIT_VERTICES
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
+from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .jdp_dxf_compare import MAX_COMPARE_TOLERANCE_MM, MAX_DXF_COMPARE_LAYER, MIN_COMPARE_TOLERANCE_MM
 from .capsule_layer_batch import CAPSULE_BATCH_COUNT, CAPSULE_BATCH_LABEL_LIMIT
 from .capsule_layer_workflow import MAX_ROLE_LAYER_NAME
@@ -35,6 +36,8 @@ type Position = list[StrictFloat]
 type TracePixelPoint = Annotated[Position, Field(min_length=2, max_length=2)]
 type PositiveFiniteFloat = Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)]
 type NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
+type JdpIndex = Annotated[StrictInt, Field(ge=0, le=JDP_PAGE_INDEX)]
+type JdpLimit = Annotated[StrictInt, Field(ge=1, le=JDP_PAGE_LIMIT)]
 type CamMode = Literal["on_line", "closed_profile", "pocket_raster", "round_pocket",
                        "annular_pocket", "eccentric_pocket", "convex_pocket", "notched_pocket",
                        "corner_pocket", "drill_points"]
@@ -339,8 +342,40 @@ def make_server(workspace: Path) -> MCPServer:
         path: StrictStr, layer: Annotated[StrictStr, Field(min_length=1, max_length=JDP_LAYER_NAME_LIMIT)],
         object_index: Annotated[StrictInt, Field(ge=0, le=JDP_BLOCKER_MAX_OFFSET)],
     ) -> dict[str, Any]:
-        """只读指定 JDP 复合对象的类型 3 原始点序与标记；不解释控制点角色、不导入。"""
+        """只读指定 JDP 复合对象的类型 3 原始点序、标记和已确认跨度，不导入。"""
         return call("inspect_jdp_curve_record", path=path, layer=layer, object_index=object_index)
+
+    @server.strict_tool
+    def inspect_project_jdp_sources(document_id: StrictStr, expected_revision: NonNegativeInt,
+                                    source_id: StrictStr | None = None, offset: NonNegativeInt = 0,
+                                    limit: GroupPageLimit = 50) -> dict[str, Any]:
+        """只读当前工程的 JDP 导入实例；指定实例 ID 分页看当前成员，不定位原文件或推断导入历史。"""
+        return call("inspect_project_jdp_sources", document_id=document_id, expected_revision=expected_revision,
+                    source_id=source_id, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def inspect_jdp_sections(path: StrictStr, offset: JdpIndex = 0, limit: JdpLimit = JDP_PAGE_DEFAULT) -> dict[str, Any]:
+        """只读盘点 JDP 图层、组、浮雕及已有路径，分页列出二维对象阻塞原因。"""
+        return call("inspect_jdp_sections", path=path, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def import_jdp_design_only(path: StrictStr, document_id: StrictStr,
+                               expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """仅导入有依据的二维 JDP 图形和组，不加载浮雕或已有路径，不写工序。"""
+        return call("import_jdp_design_only", path=path, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_jdp_relief_grid(path: StrictStr, index: JdpIndex, offset: JdpIndex = 0,
+                                limit: JdpLimit = JDP_PAGE_DEFAULT) -> dict[str, Any]:
+        """只读已含浮雕网格的尺寸、原点、间距和分页采样，不写工程。"""
+        return call("inspect_jdp_relief_grid", path=path, index=index, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def inspect_jdp_reference_path(path: StrictStr, index: JdpIndex, record_index: JdpIndex | None = None,
+                                   offset: JdpIndex = 0, limit: JdpLimit = JDP_PAGE_DEFAULT) -> dict[str, Any]:
+        """单独只读已有路径和记录，不创建工程图元、加工工序或设备输出。"""
+        return call("inspect_jdp_reference_path", path=path, index=index, record_index=record_index,
+                    offset=offset, limit=limit)
 
     @server.strict_tool
     def compare_jdp_dxf_primitive(

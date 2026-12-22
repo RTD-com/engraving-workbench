@@ -20,6 +20,7 @@ from .geometry import (
 )
 from . import arc_constructions, cam, cam_audit, constructions, contours, drawing_curves, part_measurements, regions, storage
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
+from .jdp_sections import JDP_PAGE_DEFAULT
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -38,6 +39,8 @@ DUAL_FILE_TOOLS = {
     "compare_jdp_dxf_open_line_arc_chain",
 }
 FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "inspect_jdp_curve_record", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
+FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_relief_grid",
+               "inspect_jdp_reference_path"}
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
@@ -52,6 +55,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
+    "inspect_project_jdp_sources",
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
@@ -298,6 +302,22 @@ class Commands:
 
         return inspect_jdp_curve_record(Path(path), layer, object_index)
 
+    def inspect_jdp_sections(self, path: Path | str, *, offset=0, limit=JDP_PAGE_DEFAULT) -> dict:
+        from .jdp_sections import inspect_jdp_sections
+
+        return inspect_jdp_sections(Path(path), offset=offset, limit=limit)
+
+    def inspect_jdp_relief_grid(self, path: Path | str, index: int, *, offset=0, limit=JDP_PAGE_DEFAULT) -> dict:
+        from .jdp_sections import inspect_jdp_relief_grid
+
+        return inspect_jdp_relief_grid(Path(path), index, offset=offset, limit=limit)
+
+    def inspect_jdp_reference_path(self, path: Path | str, index: int, *, record_index=None,
+                                    offset=0, limit=JDP_PAGE_DEFAULT) -> dict:
+        from .jdp_sections import inspect_jdp_reference_path
+
+        return inspect_jdp_reference_path(Path(path), index, record_index=record_index, offset=offset, limit=limit)
+
     def compare_jdp_dxf_primitive(self, jdp_path: Path | str, dxf_path: Path | str, *,
                                   jdp_layer: str, dxf_layer: str, tolerance_mm: float,
                                   dxf_source_unit: str | None = None) -> dict:
@@ -491,6 +511,28 @@ class Commands:
         self.document = Document(drawing, source_path=source)
         self._changed()
         return self.get_document()
+
+    def inspect_project_jdp_sources(self, document_id: str, expected_revision: int, *,
+                                    source_id: str | None = None, offset: int = 0, limit: int = 50) -> dict:
+        from .jdp_project_source import inspect
+
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        result = inspect(drawing, source_id, offset, limit, ENTITY_PAGE_LIMIT)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "工程或版本已变化，请重新读取当前状态。")
+        return {"document_id": document_id, "revision": expected_revision, **result}
+
+    def import_jdp_design_only(self, path: Path | str, *, document_id: str, expected_revision: int) -> dict:
+        from .jdp_sections import read_jdp_design_only
+
+        self._replace_guard(document_id, expected_revision)
+        source = Path(path).resolve()
+        drawing, imported = read_jdp_design_only(source)
+        self._replace_guard(document_id, expected_revision)
+        self.document = Document(drawing, source_path=source)
+        self._changed()
+        return {**self.get_document(), "jdp_import": imported}
 
     @staticmethod
     def _entities(doc: Document, entity_ids: list[str] | tuple[str, ...]) -> list[Entity]:
