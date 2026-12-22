@@ -27,6 +27,7 @@ from .commands import Commands
 from .document import WorkbenchError
 from .editor_tools import EditorTools
 from .geometry import Line, geometry_from_dict, translate
+from .height_grid_picker import grid_caption, grid_evidence
 from .jdp_project_source_panel import MENU_TITLE as JDP_PROJECT_SOURCE_TITLE, open_jdp_project_sources
 from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open_paired_plaque_author
 from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, open_paired_plaque_check
@@ -288,6 +289,8 @@ class WorkbenchWindow(QMainWindow):
         self._action(file_menu, "导入 JDP 5.21", self.import_jdp)
         self._action(file_menu, "JDP 5.21：仅导入二维设计…", self.import_jdp_design_only)
         self._action(file_menu, JDP_PROJECT_SOURCE_TITLE, lambda: open_jdp_project_sources(self), switch=False)
+        self._action(file_menu, "JDP 5.21：追加浮雕网格…", self.import_jdp_height_grid)
+        self._action(file_menu, "查看工程高度网格…", self.inspect_height_grids, switch=False)
         self._action(file_menu, "预检 JDP 5.21…", self.preflight_jdp, switch=False)
         self._action(file_menu, "检查 JDP 图层与参考区段…", self.inspect_jdp_sections, switch=False)
         export_dxf = self._action(file_menu, "导出 DXF", self.export, "Ctrl+E", icon="export")
@@ -837,6 +840,36 @@ class WorkbenchWindow(QMainWindow):
                                 f"{result['omitted_recorded_path_count']} 条已有路径。")
         except WorkbenchError as error:
             self.show_error(error)
+
+    def import_jdp_height_grid(self):
+        guard = self.commands.guard()
+        filename, _ = QFileDialog.getOpenFileName(self, "JDP 5.21：追加浮雕网格",
+                                                   str(self.workspace), "JDP (*.jdp)")
+        if not filename:
+            return
+        try:
+            count = self.commands.inspect_jdp_sections(filename)["relief_count"]
+            if count == 0:
+                raise WorkbenchError("OBJECT_NOT_FOUND", "此文件没有可读取的浮雕网格。")
+            selected = 1
+            if count > 1:
+                selected, ok = QInputDialog.getInt(self, "追加浮雕网格", "请选择文件顺序中的浮雕序号：",
+                                                    1, 1, count)
+                if not ok:
+                    return
+            grid = self.commands.import_jdp_height_grid(filename, selected - 1, **guard)["height_grid"]
+            self.status.setText(f"已追加 {grid['nx']} × {grid['ny']} 高度网格，来源 Z 基准未确认。")
+        except WorkbenchError as error:
+            self.show_error(error)
+
+    def inspect_height_grids(self):
+        rows = self.commands.list_height_grids(self.commands.document.id)["height_grids"]
+        text = []
+        for index, row in enumerate(rows, 1):
+            text.extend((grid_caption(index, row), grid_evidence(row), ""))
+        self._jdp_read_only_report(Path("当前工程"), "工程高度网格",
+                                   "\n".join(text) if text else "当前工程没有高度网格。",
+                                   prefix="heightGrids")
 
     def load_jdp(self, filename, guard, source_unit=None):
         try:

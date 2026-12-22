@@ -20,7 +20,8 @@ from .geometry import (
 )
 from . import arc_constructions, cam, cam_audit, constructions, contours, drawing_curves, part_measurements, regions, storage
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
-from .jdp_sections import JDP_PAGE_DEFAULT
+from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
+from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -40,7 +41,7 @@ DUAL_FILE_TOOLS = {
 }
 FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "inspect_jdp_curve_record", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_relief_grid",
-               "inspect_jdp_reference_path"}
+               "inspect_jdp_reference_path", "import_jdp_height_grid"}
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
@@ -58,6 +59,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_project_jdp_sources",
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
+    "list_height_grids", "get_height_grid",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
@@ -215,6 +217,7 @@ class Commands:
             "units": "mm", "dirty": doc.dirty,
             "entity_count": len(doc.drawing.entities),
             "entity_counts": dict(Counter(geometry_type(e.geometry) for e in doc.drawing.entities)),
+            "height_grid_count": len(doc.drawing.height_grids),
             "can_undo": doc.can_undo, "can_redo": doc.can_redo,
         }
 
@@ -317,6 +320,46 @@ class Commands:
         from .jdp_sections import inspect_jdp_reference_path
 
         return inspect_jdp_reference_path(Path(path), index, record_index=record_index, offset=offset, limit=limit)
+
+    def import_jdp_height_grid(self, path: Path | str, index: int, *, document_id: str, expected_revision: int,
+                               name: str | None = None, z_datum_mm: float | None = None) -> dict:
+        """Append one design height grid; not a replacement for the drawing or a CAM import."""
+        from .jdp_sections import read_jdp_height_grid
+
+        doc = self._write_guard(document_id, expected_revision)
+        grids = doc.drawing.height_grids
+        if len(grids) >= MAX_HEIGHT_GRIDS:
+            raise WorkbenchError("HEIGHT_GRID_LIMIT", "工程高度网格数量已满。")
+        if name is None:
+            name = f"浮雕 {len(grids) + 1}"
+        if (type(name) is not str or not 1 <= len(name) <= HEIGHT_GRID_NAME_LIMIT
+                or not name.strip() or not name.isprintable()):
+            raise WorkbenchError("INVALID_ARGUMENT", "浮雕名称须为非空可显示文字。")
+        if z_datum_mm is not None:
+            z_datum_mm = self._calculate(lambda: number(z_datum_mm))
+        remaining = MAX_HEIGHT_SAMPLES - sum(grid.count for grid in grids)
+        grid = read_jdp_height_grid(Path(path), index, name=name, z_datum_mm=z_datum_mm,
+                                    remaining_samples=remaining)
+        self._write_guard(document_id, expected_revision)
+        doc.edit(replace(doc.drawing, height_grids=(*grids, grid)))
+        self._changed()
+        return {**self.get_document(), "height_grid": grid.summary()}
+
+    def list_height_grids(self, document_id: str) -> dict:
+        doc = self._check(document_id)
+        return {"document_id": doc.id, "revision": doc.revision, "units": "mm",
+                "height_grids": [grid.summary() for grid in doc.drawing.height_grids]}
+
+    def get_height_grid(self, document_id: str, grid_id: str, *, offset=0, limit=JDP_PAGE_DEFAULT) -> dict:
+        doc = self._check(document_id)
+        if (type(grid_id) is not str or not 1 <= len(grid_id) <= 128 or
+                type(offset) is not int or not 0 <= offset <= JDP_PAGE_INDEX or
+                type(limit) is not int or not 1 <= limit <= JDP_PAGE_LIMIT):
+            raise WorkbenchError("INVALID_ARGUMENT", "需要有效高度网格 ID 和 1 至 512 点的分页参数。")
+        grid = next((item for item in doc.drawing.height_grids if item.id == grid_id), None)
+        if grid is None:
+            raise WorkbenchError("OBJECT_NOT_FOUND", "找不到这一高度网格。")
+        return {"document_id": doc.id, "revision": doc.revision, "units": "mm", **grid.page(offset, limit)}
 
     def compare_jdp_dxf_primitive(self, jdp_path: Path | str, dxf_path: Path | str, *,
                                   jdp_layer: str, dxf_layer: str, tolerance_mm: float,
