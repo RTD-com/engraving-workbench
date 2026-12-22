@@ -216,6 +216,7 @@ MCP `check_part_measurements` 可[复核二维图纸尺寸与手填实测值](do
 - 含分组、浮雕及已有路径的 JDP 可走[单独的「仅导入二维设计」入口](docs/s07-jdp-design-sections.md)。检查区段时可分页查看二维阻塞对象。全部二维图元受支持时才将图形和组导入工程；浮雕采样和已有路径另行只读查看，不会成为加工工序。
 - 另存重开后，用「文件 → 核对工程中的 JDP 来源…」或 MCP `inspect_project_jdp_sources` 查看某一导入实例当前保留的实体、图层和直接组。这里只认工程记录，不读取原件；没有记录的原文件身份、导入方式和当时排除的浮雕/路径数量显示为未知，不按 0 处理。
 - 「文件 → JDP 5.21：追加浮雕网格…」或 `import_jdp_height_grid` 可把一个浮雕存入当前工程。原点、间距、原始高度和颜色字节保存重开不变；来源 Z 基准未确认时不猜，已有刀路不导入。[高度网格用法](docs/s08-height-grid.md)
+- 「加工」菜单可[从灰度 PNG 建浮雕、按灰度或矢量掩膜编辑并旋转查看线框与截面](docs/s09-height-design.md)。修改先预览再确认，可撤销；视图不改图纸，不生成刀路。小数边界可按设计坐标输入；不扩大真实越界的容差。
 - MCP `compare_jdp_dxf_primitive` 可[核对 JDP 与 R12 DXF 的一条直线或一个圆](docs/jdp-dxf-primitive-compare.md)，按明确毫米公差检查端点或圆周偏差，不写图纸和刀路。
 - MCP `compare_jdp_dxf_arc` 可[对照 JDP 与 R12 DXF 的独立圆弧](docs/jdp-dxf-arc-compare.md)，区分跨零短弧与共端点的长弧，报告保守毫米上界，不改图纸。
 - MCP `compare_jdp_dxf_rounded_rectangle` 可[对照 JDP 与 R12 DXF 的圆角矩形闭环](docs/jdp-dxf-rounded-rectangle.md)，分四边四角比较原始几何，不按宽高近似或修改工程。

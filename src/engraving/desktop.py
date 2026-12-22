@@ -29,6 +29,8 @@ from .editor_tools import EditorTools
 from .geometry import Line, geometry_from_dict, translate
 from .height_grid_picker import grid_caption, grid_evidence
 from .jdp_project_source_panel import MENU_TITLE as JDP_PROJECT_SOURCE_TITLE, open_jdp_project_sources
+from .height_design_panel import EDIT_TITLE as HEIGHT_EDIT_TITLE, GRAY_TITLE as HEIGHT_GRAY_TITLE, VIEW_TITLE as HEIGHT_VIEW_TITLE
+from .height_design_panel import open_gray_grid, open_grid_edit, open_grid_view
 from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open_paired_plaque_author
 from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, open_paired_plaque_check
 from .paired_plaque_panel import MENU_TITLE as PAIRED_PLAQUE_REVIEW_TITLE, open_paired_plaque_review
@@ -277,6 +279,9 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, "灰度浮雕等高线…", lambda: open_relief_preview(self, level=True))
         self._action(cam_menu, "灰度浮雕多高度等高线…", lambda: open_relief_batch(self))
         self._action(cam_menu, "灰度浮雕裁剪 PNG…", lambda: open_relief_crop(self))
+        self._action(cam_menu, HEIGHT_GRAY_TITLE, lambda: open_gray_grid(self))
+        self._action(cam_menu, HEIGHT_EDIT_TITLE, lambda: open_grid_edit(self))
+        self._action(cam_menu, HEIGHT_VIEW_TITLE, lambda: open_grid_view(self))
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
         self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)
