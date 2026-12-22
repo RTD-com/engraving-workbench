@@ -7,6 +7,7 @@ from struct import Struct
 from uuid import uuid4
 
 from .document import Drawing, DrawingGroup, Entity, Layer, WorkbenchError
+from .height_grid import DESIGN_Z, MAX_HEIGHT_SAMPLES, SOURCE_Z, HeightGrid
 from .jdp import (
     _COMPOSITE_KIND, _HEADER_SIZE, _LAYER, _LOCKED, _OBJECT, _PAIR, _ROUND_KIND, _UINT16,
     _UINT32, _VERSION, _VISIBLE, _aci, _composite_header, _drawable_object_header, _invalid, _load,
@@ -24,7 +25,7 @@ _MAX_PLANAR_SEGMENTS = 300_000
 _MAX_GROUPS = 4_096
 _MAX_GROUP_DEPTH = 32
 _MAX_EXTRA_ROWS = 1_024
-_MAX_RELIEF_POINTS = 4_000_000
+_MAX_RELIEF_POINTS = MAX_HEIGHT_SAMPLES
 _MAX_PATH_RECORDS = 100_000
 _MAX_PATH_POINTS = 2_000_000
 _RELIEF_DESC = Struct("<2f2I2fI")
@@ -331,6 +332,30 @@ def inspect_jdp_relief_grid(path: Path, index: int, *, offset=0, limit=JDP_PAGE_
                                 "z_mm": z, "color_bytes": list(data[c:c + 3])})
         return {"scope": "read_only_relief_grid", "index": index, "record_start": row.start,
                 **header, "samples": samples, "next_offset": stop if stop < count else None}
+
+    return _load(path, None, read)
+
+
+def read_jdp_height_grid(path: Path, index: int, *, name: str, z_datum_mm: float | None,
+                          remaining_samples: int) -> HeightGrid:
+    """Copy just the selected verified height record, preserving every source byte."""
+    _page(index, 0, 1)
+
+    def read(data):
+        row = _at(_sections(data).relief, index, "浮雕")
+        header, z_start, color_start = _relief_header(data, row)
+        count = header["sample_count"]
+        if count > remaining_samples:
+            raise WorkbenchError("HEIGHT_GRID_LIMIT", "所选浮雕超过工程剩余采样容量，未导入。")
+        try:
+            return HeightGrid(
+                uuid4().hex, name, header["nx"], header["ny"], header["origin_xy_mm"],
+                header["pitch_xy_mm"], data[z_start:z_start + count * _Z.size],
+                data[color_start:row.end], header["color_marker_raw"],
+                SOURCE_Z if z_datum_mm is None else DESIGN_Z, z_datum_mm,
+            )
+        except (TypeError, ValueError, OverflowError) as error:
+            raise _invalid(row.start, str(error)) from error
 
     return _load(path, None, read)
 

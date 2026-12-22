@@ -21,6 +21,7 @@ from .document import (
     MAX_PROJECT_METADATA_ROWS, PROJECT_UNITS, CamOperation, Drawing, DrawingGroup, DrawingSource,
     Entity, Layer, WorkbenchError, validate_project_metadata,
 )
+from .height_grid import read_grid_rows
 from .dxf_blocks import (
     BLOCK_TYPES, MAX_BLOCK_ENTITIES, MAX_BLOCK_POLYLINE_VERTICES, MAX_EXPANDED_ENTITIES,
     MAX_EXPANDED_VERTICES, MAX_MODELSPACE_ENTITIES, BlockPlacement, block_definition, millimetre_factor,
@@ -473,6 +474,8 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
 
 
 _METADATA_FIELDS = {"schema_version", "units", "layers", "entities", "cam_operations", "groups", "sources"}
+_HEIGHT_FIELDS = _METADATA_FIELDS | {"height_grids"}
+_MAX_PROJECT_FILE_BYTES = 128 * 1024 * 1024
 _GROUP_FIELDS = {"id", "name", "parent_id", "entity_ids"}
 _SOURCE_FIELDS = {"id", "kind", "source_unit", "unit_basis", "to_project_mm", "entity_ids"}
 
@@ -516,12 +519,20 @@ def _project_metadata(data: dict) -> tuple[tuple[DrawingGroup, ...], tuple[Drawi
 def read_project(path: Path) -> Drawing:
     _input_file(path, ".cad.json")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_project_object)
+        with path.open("rb") as source:
+            if os.fstat(source.fileno()).st_size > _MAX_PROJECT_FILE_BYTES:
+                raise WorkbenchError("PROJECT_FILE_LIMIT", "工作台工程文件超过 128 MiB。")
+            raw = source.read(_MAX_PROJECT_FILE_BYTES + 1)
+        if len(raw) > _MAX_PROJECT_FILE_BYTES:
+            raise WorkbenchError("PROJECT_FILE_LIMIT", "工作台工程文件超过 128 MiB。")
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object)
         version = data["schema_version"]
-        if type(version) is not int or version not in (1, 2, 3, 4, 5) or data["units"] != PROJECT_UNITS:
+        if type(version) is not int or version not in (1, 2, 3, 4, 5, 6) or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
+        if version < 6 and "height_grids" in data:
+            raise ValueError("原生高度网格需要工程格式 v6。")
         if version >= 4:
-            _require_fields(data, _METADATA_FIELDS)
+            _require_fields(data, _HEIGHT_FIELDS if version == 6 else _METADATA_FIELDS)
             if type(data["layers"]) is not list or type(data["entities"]) is not list:
                 raise ValueError("工程图层和实体必须是列表。")
         elif "groups" in data or "sources" in data:
@@ -589,10 +600,11 @@ def read_project(path: Path) -> Drawing:
                 operation_ids.add(oid)
                 requests.add(request)
         groups, sources = _project_metadata(data) if version >= 4 else ((), ())
-        drawing = Drawing(tuple(layers), tuple(entities), tuple(operations), groups, sources)
+        grids = read_grid_rows(data["height_grids"]) if version == 6 else ()
+        drawing = Drawing(tuple(layers), tuple(entities), tuple(operations), groups, sources, grids)
         validate_project_metadata(drawing)
         return drawing
-    except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError) as error:
+    except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError, RecursionError) as error:
         raise WorkbenchError("INVALID_FILE", f"无法打开工程 {path.name}。{error}") from error
 
 
@@ -730,14 +742,18 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
     except (TypeError, ValueError, OverflowError) as error:
         raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
     has_beziers = any(isinstance(item.geometry, BezierPath) for item in drawing.entities)
-    metadata = has_beziers or bool(drawing.groups or drawing.sources)
-    data = {"schema_version": 5 if has_beziers else 4 if metadata else (3 if drawing.cam_operations else 2),
+    has_grids = bool(drawing.height_grids)
+    metadata = has_grids or has_beziers or bool(drawing.groups or drawing.sources)
+    version = 6 if has_grids else 5 if has_beziers else 4 if metadata else (3 if drawing.cam_operations else 2)
+    data = {"schema_version": version,
             "units": PROJECT_UNITS, "layers": [layer.as_dict() for layer in drawing.layers],
             "entities": [item.as_dict() for item in drawing.entities]}
 
     if metadata:
         data["groups"] = [group.as_dict() for group in drawing.groups]
         data["sources"] = [source.as_dict() for source in drawing.sources]
+    if has_grids:
+        data["height_grids"] = [grid.as_project_row() for grid in drawing.height_grids]
 
     if metadata or drawing.cam_operations:
         data["cam_operations"] = [
@@ -750,12 +766,18 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)
         stream.write("\n")
 
-    return _atomic_write(path, write, overwrite=overwrite)
+    def bounded(temporary):
+        if temporary.stat().st_size > _MAX_PROJECT_FILE_BYTES:
+            raise WorkbenchError("PROJECT_FILE_LIMIT", "工作台工程文件超过 128 MiB，未覆盖目标。")
+
+    return _atomic_write(path, write, verify=bounded, overwrite=overwrite)
 
 
 def export_dxf(drawing: Drawing, path: Path) -> int:
     if path.suffix.lower() != ".dxf":
         raise WorkbenchError("INVALID_FILE", "导出文件名应以 .dxf 结尾。")
+    if drawing.height_grids:
+        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 不保存高度网格。请另存工作台工程，或明确只导出指定二维图层。")
     if any(isinstance(item.geometry, BezierPath) for item in drawing.entities):
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 导出暂不支持原生 Bézier，不会静默转换或丢弃。")
     try:
