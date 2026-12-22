@@ -7,7 +7,7 @@ from math import dist
 from typing import Literal
 
 from .document import Drawing
-from .geometry import Arc, Bounds, Circle, Geometry, Line, Point, Polyline, arc_span, bounds_of, bulge_span
+from .geometry import Arc, BezierPath, Bounds, Circle, Geometry, Line, Point, Polyline, arc_span, bounds_of, bulge_span
 from .segments import Segment, intersections, same_support, segments_of
 
 
@@ -85,6 +85,9 @@ def _feature_points(geometry: Geometry) -> Iterator[tuple[SnapKind, Point]]:
                     yield "midpoint", (middle[0] + (second.y - first.y) * half_bulge,
                                        middle[1] - (second.x - first.x) * half_bulge)
                     yield "center", span.center
+        case BezierPath(points):
+            for anchor in points[::3]:
+                yield "endpoint", anchor
 
 
 def snap_candidates(drawing: Drawing) -> tuple[SnapCandidate, ...]:
@@ -112,6 +115,7 @@ def intersection_segments(drawing: Drawing) -> tuple[tuple[str, Bounds, Segment]
     hidden = {layer.name.casefold() for layer in drawing.layers if not layer.visible}
     return tuple((entity.id, bounds_of(segment.as_geometry()), segment)
                  for entity in drawing.entities if entity.layer.casefold() not in hidden
+                 and not isinstance(entity.geometry, BezierPath)
                  for segment in segments_of(entity.geometry))
 
 

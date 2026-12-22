@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, Q
 from PySide6.QtWidgets import QGraphicsPathItem, QGraphicsScene, QGraphicsView
 
 from .document import Drawing
-from .geometry import Arc, Circle, Line, Polyline, arc_span, bulge_span
+from .geometry import Arc, BezierPath, Circle, Line, Polyline, arc_span, bulge_span
 
 CANVAS_COLOR = QColor("#ffffff")
 GRID_COLOR = QColor("#edf0f4")
@@ -58,6 +58,10 @@ def drawing_path(geometry) -> QPainterPath:
                     path.lineTo(_pt(second.xy))
                 else:
                     path.arcTo(_rect(span.center, span.radius), span.start, span.sweep)
+        case BezierPath():
+            path.moveTo(_pt(geometry.points[0]))
+            for _, first, second, end in geometry.spans():
+                path.cubicTo(_pt(first), _pt(second), _pt(end))
     return path
 
 
