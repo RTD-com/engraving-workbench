@@ -35,6 +35,8 @@ from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open
 from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, open_paired_plaque_check
 from .paired_plaque_panel import MENU_TITLE as PAIRED_PLAQUE_REVIEW_TITLE, open_paired_plaque_review
 from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count
+from .r12_source_panel import IMPORT_TITLE as R12_SOURCE_IMPORT, LOOKUP_TITLE as R12_SOURCE_LOOKUP
+from .r12_source_panel import open_r12_source_import, open_r12_source_lookup
 from .relief_panel import open_relief_batch, open_relief_crop, open_relief_preview
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .trace_panel import TracePanel
@@ -61,6 +63,8 @@ def _dxf_preflight_text(data: dict) -> str:
              f"DXF {data['dxf_version']} · 模型空间 {data['modelspace_count']} 个对象",
              f"可导入 {data['accepted_count']}，不支持 {data['rejected_count']}，"
              f"单位待确认、未核对几何 {data['unchecked_count']}"]
+    if data.get("paperspace_count"):
+        lines.append(f"R12 图纸空间另有 {data['paperspace_count']} 个对象；不会只导入模型空间。")
     if units["error"]:
         lines.append(f"{units['error']['code']}：{units['error']['message']}")
     else:
@@ -291,6 +295,8 @@ class WorkbenchWindow(QMainWindow):
         file_menu.addSeparator()
         import_dxf = self._action(file_menu, "导入 DXF", self.import_dxf, "Ctrl+I", icon="import")
         self._action(file_menu, "预检 DXF…", self.preflight_dxf)
+        self._action(file_menu, R12_SOURCE_IMPORT, lambda: open_r12_source_import(self))
+        self._action(file_menu, R12_SOURCE_LOOKUP, lambda: open_r12_source_lookup(self))
         self._action(file_menu, "导入 JDP 5.21", self.import_jdp)
         self._action(file_menu, "JDP 5.21：仅导入二维设计…", self.import_jdp_design_only)
         self._action(file_menu, JDP_PROJECT_SOURCE_TITLE, lambda: open_jdp_project_sources(self), switch=False)
@@ -1485,6 +1491,8 @@ class WorkbenchWindow(QMainWindow):
         if self._operation_form is dialog:
             self._form_preview_epoch += 1
             self.canvas.set_preview()
+            if reset := getattr(dialog, "_repair_reset", None):
+                reset()
 
     def _form_is_current(self, dialog):
         if self._operation_form is not dialog:
