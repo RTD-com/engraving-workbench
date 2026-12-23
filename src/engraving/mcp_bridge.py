@@ -1598,6 +1598,27 @@ def make_server(workspace: Path) -> MCPServer:
                     cases=[row.model_dump() for row in cases])
 
     @server.strict_tool
+    def get_machining_setup(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """读逐工序的毛坯、刀具、工件坐标与声明来源；历史记录未声明时返回 unknown。"""
+        return call("get_machining_setup", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def preview_machining_setup(operation_id: str, spec: dict[str, Any], document_id: str,
+                                expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """核对工序设置与原有参数和独立几何，返回精确绑定的确认令牌，不生成刀路。"""
+        return call("preview_machining_setup", operation_id=operation_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def commit_machining_setup(operation_id: str, spec: dict[str, Any], confirmation_token: str,
+                               document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """确认相同的逐工序设置预览；只保存配置，保持工序 ID、原参数、几何和顺序。"""
+        return call("commit_machining_setup", operation_id=operation_id, spec=spec,
+                    confirmation_token=confirmation_token, document_id=document_id, expected_revision=expected_revision)
+
+
+    @server.strict_tool
     def inspect_saved_mixed_trace_v_groove_width_plan(
         path: Annotated[StrictStr, Field(min_length=1, max_length=120)],
         document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
