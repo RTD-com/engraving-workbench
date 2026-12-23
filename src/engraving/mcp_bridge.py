@@ -1598,6 +1598,22 @@ def make_server(workspace: Path) -> MCPServer:
                     cases=[row.model_dump() for row in cases])
 
     @server.strict_tool
+    def inspect_toolpath_model(operation_ids: list[str], document_id: str,
+                               expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """读取已声明设置的若干工序的统一离线路径摘要，采用工程中的工序顺序，不生成设备程序。"""
+        return call("inspect_toolpath_model", operation_ids=operation_ids, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_toolpath_model_steps(operation_ids: list[str], operation_id: str, model_hash: str, document_id: str,
+                                  expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+                                  limit: StrictInt = 50) -> dict[str, Any]:
+        """按同一模型摘要分页读取工作坐标中的线弧、连接和动作，不写工程。"""
+        return call("read_toolpath_model_steps", operation_ids=operation_ids, operation_id=operation_id,
+                    model_hash=model_hash, document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
     def get_machining_setup(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """读逐工序的毛坯、刀具、工件坐标与声明来源；历史记录未声明时返回 unknown。"""
         return call("get_machining_setup", operation_id=operation_id, document_id=document_id,
