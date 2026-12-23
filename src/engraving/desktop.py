@@ -27,6 +27,7 @@ from .commands import Commands
 from .document import WorkbenchError
 from .editor_tools import EditorTools
 from .geometry import Line, geometry_from_dict, translate
+from .machining_setup_panel import MENU_TITLE as MACHINING_SETUP_TITLE, open_machining_setup
 from .height_grid_picker import grid_caption, grid_evidence
 from .jdp_project_source_panel import MENU_TITLE as JDP_PROJECT_SOURCE_TITLE, open_jdp_project_sources
 from .height_design_panel import EDIT_TITLE as HEIGHT_EDIT_TITLE, GRAY_TITLE as HEIGHT_GRAY_TITLE, VIEW_TITLE as HEIGHT_VIEW_TITLE
@@ -297,6 +298,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, HEIGHT_EDIT_TITLE, lambda: open_grid_edit(self))
         self._action(cam_menu, HEIGHT_VIEW_TITLE, lambda: open_grid_view(self))
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
+        self._action(cam_menu, MACHINING_SETUP_TITLE, lambda: open_machining_setup(self))
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
         self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)
         open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open")
@@ -559,7 +561,7 @@ class WorkbenchWindow(QMainWindow):
         if self._switching_command:
             return False
         self._switching_command = True
-        self.commands.cancel_contour_repair()
+        self.commands.cancel_pending_preview()
         self._command_serial += 1
         try:
             dialog = self._operation_form
@@ -1582,7 +1584,7 @@ class WorkbenchWindow(QMainWindow):
                     if preview_required:
                         confirm.setEnabled(True)
                     error_label.setText(result.get("notice", ""))
-                    self.status.setText(f"预览 · {len(geometries)} 个轮廓")
+                    self.status.setText(result.get("preview_status", f"预览 · {len(geometries)} 个轮廓"))
 
             preview_button = buttons.addButton("预览", QDialogButtonBox.ButtonRole.ActionRole)
             preview_button.setObjectName("commandPreview")

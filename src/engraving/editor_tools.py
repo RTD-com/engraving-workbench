@@ -372,7 +372,7 @@ class EditorTools:
         def clear():
             nonlocal token
             if token is not None:
-                self.commands.cancel_contour_repair(token)
+                self.commands.cancel_pending_preview(token)
             token = None
 
         def invoke(preview):
