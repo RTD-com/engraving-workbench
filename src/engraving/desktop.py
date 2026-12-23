@@ -35,6 +35,7 @@ from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open
 from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, open_paired_plaque_check
 from .paired_plaque_panel import MENU_TITLE as PAIRED_PLAQUE_REVIEW_TITLE, open_paired_plaque_review
 from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count
+from .r12_role_review_panel import MENU_TITLE as R12_ROLE_REVIEW, open_r12_role_review
 from .r12_source_panel import IMPORT_TITLE as R12_SOURCE_IMPORT, LOOKUP_TITLE as R12_SOURCE_LOOKUP
 from .r12_source_panel import open_r12_source_import, open_r12_source_lookup
 from .relief_panel import open_relief_batch, open_relief_crop, open_relief_preview
@@ -100,6 +101,15 @@ def _dxf_preflight_text(data: dict) -> str:
     if data["unlisted_issue_count"]:
         lines.append(f"另有 {data['unlisted_issue_count']} 个问题未逐条列出。")
     return "\n".join(lines)
+
+class CommandDialog(QDialog):
+    preview_hidden = Signal()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if not event.spontaneous() and not self.parentWidget().isMinimized():
+            self.preview_hidden.emit()
+
 
 class CommandTab(QToolButton):
     """Toolbar tool group with deliberate hover and standard keyboard/click access."""
@@ -297,6 +307,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(file_menu, "预检 DXF…", self.preflight_dxf)
         self._action(file_menu, R12_SOURCE_IMPORT, lambda: open_r12_source_import(self))
         self._action(file_menu, R12_SOURCE_LOOKUP, lambda: open_r12_source_lookup(self))
+        self._action(file_menu, R12_ROLE_REVIEW, lambda: open_r12_role_review(self))
         self._action(file_menu, "导入 JDP 5.21", self.import_jdp)
         self._action(file_menu, "JDP 5.21：仅导入二维设计…", self.import_jdp_design_only)
         self._action(file_menu, JDP_PROJECT_SOURCE_TITLE, lambda: open_jdp_project_sources(self), switch=False)
@@ -530,7 +541,7 @@ class WorkbenchWindow(QMainWindow):
 
     def _context_stamp(self):
         doc = self.commands.document
-        return doc.id, doc.revision, doc.selection
+        return doc.id, doc.revision, doc.selection_epoch
 
     def _retire_cam_panel(self):
         dock = self._cam_dock
@@ -548,9 +559,13 @@ class WorkbenchWindow(QMainWindow):
         if self._switching_command:
             return False
         self._switching_command = True
+        self.commands.cancel_contour_repair()
         self._command_serial += 1
         try:
-            dialog, self._operation_form = self._operation_form, None
+            dialog = self._operation_form
+            if dialog is not None:
+                self._clear_form_preview(dialog)
+            self._operation_form = None
             self._operation_context = None
             self.canvas.cancel_pick()
             self._pick_guard = None
@@ -1466,7 +1481,7 @@ class WorkbenchWindow(QMainWindow):
     def _command_form(self, title):
         if not self._switch_command():
             return None
-        dialog = QDialog(self)
+        dialog = CommandDialog(self)
         dialog.setWindowTitle(title)
         dialog.setMinimumWidth(300)
         self._operation_form = dialog
@@ -1474,10 +1489,10 @@ class WorkbenchWindow(QMainWindow):
 
         def finished(_):
             if self._operation_form is dialog:
+                self._clear_form_preview(dialog)
                 self._operation_form = None
                 self._operation_context = None
                 self.canvas.cancel_pick()
-                self.canvas.set_preview()
             dialog.deleteLater()
 
         dialog.finished.connect(finished)
@@ -1493,6 +1508,10 @@ class WorkbenchWindow(QMainWindow):
             self.canvas.set_preview()
             if reset := getattr(dialog, "_repair_reset", None):
                 reset()
+            if button := getattr(dialog, "_preview_confirm", None):
+                button.setEnabled(False)
+            if getattr(dialog, "_diagnostic_marks", False):
+                self.canvas.mark_positions()
 
     def _form_is_current(self, dialog):
         if self._operation_form is not dialog:
@@ -1506,19 +1525,26 @@ class WorkbenchWindow(QMainWindow):
         if self._form_is_current(dialog):
             self.canvas.set_preview(geometries, fit=fit)
 
-    def _command_buttons(self, dialog, layout, operation, *, preview=None, fit_preview=False, guard=None):
+    def _command_buttons(self, dialog, layout, operation, *, preview=None, fit_preview=False, guard=None,
+                         preview_required=False):
         error_label = label("", "error")
         error_label.setWordWrap(True)
         layout.addWidget(error_label)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("确定")
+        confirm = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        confirm.setText("确定")
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         layout.addWidget(buttons)
+        if preview_required:
+            dialog._preview_confirm = confirm
+            confirm.setEnabled(False)
+            dialog.preview_hidden.connect(lambda: self._clear_form_preview(dialog))
         executing = False
 
         def execute():
             nonlocal executing
-            if executing or not self._form_is_current(dialog):
+            if (executing or not self._form_is_current(dialog)
+                    or (preview_required and (not confirm.isEnabled() or dialog.isHidden()))):
                 return
             if guard is not None and self.commands.guard() != guard:
                 self._invalidate_form(dialog)
@@ -1540,7 +1566,7 @@ class WorkbenchWindow(QMainWindow):
         buttons.rejected.connect(dialog.reject)
         if preview is not None:
             def show_preview():
-                if executing or not self._form_is_current(dialog):
+                if executing or not self._form_is_current(dialog) or (preview_required and dialog.isHidden()):
                     return
                 self._clear_form_preview(dialog)
                 epoch = self._form_preview_epoch
@@ -1553,6 +1579,8 @@ class WorkbenchWindow(QMainWindow):
                     return
                 if self._form_is_current(dialog) and self._form_preview_epoch == epoch:
                     self._set_form_preview(dialog, geometries, fit=fit_preview)
+                    if preview_required:
+                        confirm.setEnabled(True)
                     error_label.setText(result.get("notice", ""))
                     self.status.setText(f"预览 · {len(geometries)} 个轮廓")
 
@@ -1572,6 +1600,9 @@ class WorkbenchWindow(QMainWindow):
         if self._operation_form is not dialog or self._operation_context is None:
             return
         self._operation_context = None  # An ABA selection change cannot reactivate a stale form.
+        if getattr(dialog, "_close_on_context_change", False):
+            dialog.reject()
+            return
         self._clear_form_preview(dialog)
         error = dialog.findChild(QLabel, "error")
         if error is not None:
