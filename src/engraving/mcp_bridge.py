@@ -51,7 +51,8 @@ type JdpIndex = Annotated[StrictInt, Field(ge=0, le=JDP_PAGE_INDEX)]
 type JdpLimit = Annotated[StrictInt, Field(ge=1, le=JDP_PAGE_LIMIT)]
 type CamMode = Literal["on_line", "closed_profile", "pocket_raster", "round_pocket",
                        "annular_pocket", "eccentric_pocket", "convex_pocket", "notched_pocket",
-                       "corner_pocket", "drill_points"]
+                       "corner_pocket", "drill_points", "cutout_island_pocket", "nested_cutout_pocket",
+                       "slanted_pocket", "slanted_island_pocket"]
 
 
 type DepthFraction = Annotated[StrictFloat, Field(ge=0, le=1, allow_inf_nan=False)]
@@ -185,6 +186,7 @@ class CamPreviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     mode: CamMode
+    window_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=8)] | None = None
     compensation: Literal["auto", "inside", "outside", "none"] | None = None
     direction: Literal["preserve", "clockwise", "counterclockwise"] = "preserve"
     start_near_mm: TracePixelPoint = Field(
@@ -1372,10 +1374,12 @@ def make_server(workspace: Path) -> MCPServer:
     def cam_inspect(
         entity_ids: list[str], document_id: str, expected_revision: NonNegativeInt,
         mode: CamMode = "closed_profile",
+        window_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=8)] | None = None,
     ) -> dict[str, Any]:
-        """只读预检刀路选区。闭环区分孔与外框，口袋识别矩形与圆岛、单个圆形外框、两个嵌套圆或凸多边形，钻孔列出圆心和直径。"""
+        """只读预检刀路选区；嵌套凹口袋须明确给出已选中的回开圆 window_ids，不会从套叠关系猜测。"""
+        selection = {} if window_ids is None else {"window_ids": window_ids}
         return call("cam_inspect", entity_ids=entity_ids, document_id=document_id,
-                    expected_revision=expected_revision, mode=mode)
+                    expected_revision=expected_revision, mode=mode, **selection)
 
     @server.strict_tool
     def cam_preview(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
@@ -1622,6 +1626,19 @@ def make_server(workspace: Path) -> MCPServer:
         return call("save_mixed_trace_v_groove_width_plan", output_path=output_path, document_id=document_id,
                     expected_revision=expected_revision, work_origin_mm=work_origin_mm, cone=cone.model_dump(),
                     cases=[row.model_dump() for row in cases])
+
+    @server.strict_tool
+    def preview_design_toolpath(
+        entity_ids: list[str], spec: CamPreviewInput, setup: dict[str, Any],
+        intent: Literal["trace", "profile", "through_cut"], document_id: str, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        model_hash: str | None = None,
+    ) -> dict[str, Any]:
+        """从明确选中的设计和声明设置生成有序的只读 S14 线弧；含已存“忽略”角色时整批拒绝。续页需要同一 model_hash。"""
+        return call("preview_design_toolpath", entity_ids=entity_ids,
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    model_hash=model_hash)
 
     @server.strict_tool
     def inspect_toolpath_model(operation_ids: list[str], document_id: str,
