@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+- 新增 S33 离线安装候选包构建、校验与每用户版本保护（`scripts/install_candidate.py`、`docs/s33-install-candidate.md`），Windows 普通用户入口与回滚/撤用指南（`workbench-user.ps1`、`scripts/windows_candidate.py`、`docs/s33-windows-user.md`、`docs/s33-existing-manager.md`），以及离线便携 Python/Qt 运行环境构建器（`scripts/build_windows_runtime.py`、`scripts/runtime_requirements.py`、`docs/s33-offline-runtime.md`、`docs/s33-inputs-win-amd64-py312.json`）。
+- 修复 S33 便携 Windows 运行环境缺少必需 Qt GUI 模块（`QtCore.pyd`、`QtGui.pyd`、`QtWidgets.pyd`）时未被拦截的问题。校验清单强制检查这三个 x64 模块存在性。
+- 修复 S33 离线运行环境构建时未逐件锁定官方来源、误装 `fonttools` 手册、Qt 分包共享成员与非目标缓存文件未校验的问题。增加固定源 SHA-256 与官方目录核对（`.gitattributes` 锁定清单 LF），校验但不安装 `fonttools` 手册，独立核验上游 Qt 分包一致成员（`scripts/runtime_qt_shared.py`）并校验丢弃两个非目标 Qt 缓存文件。
+
 - 新增 S28 明确选区候选绑定与桌面审阅确认（`query_selection_candidates`、`read_selection_candidates`、`confirm_selection_candidates`、「编辑 → 按条件选候选…」与画布虚线标号叠加），仅替换当前选区，不改动几何、历史或刀路。
 - 新增 S29 原子批量编辑事务与桌面审阅确认（`preview_edit_transaction`、`confirm_edit_transaction`、「编辑 → 批量编辑预览…」），以及按已记录 R12 原序预览新增角色并移交桌面确认（`preview_r12_contour_role_edit`、`r12_role_review_panel.py`）。凭一次性票据提交单步可撤销编辑，过期或摘要不符拒绝写入。
 - 新增 S30 本地中文绘图任务解析、试算、确认与无覆盖 R12 DXF 交接及桌面向导（`resolve_chinese_edit_task`、`preview_chinese_edit_task`、`confirm_chinese_edit_task`、`read_chinese_edit_result`、`preview_chinese_edit_dxf`、`confirm_chinese_edit_dxf`、`read_chinese_edit_dxf`），并保留开放带凸度多义线（`ff5bd03`）。
