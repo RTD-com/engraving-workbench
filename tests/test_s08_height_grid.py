@@ -45,7 +45,7 @@ def bundled():
 
 class S08HeightGridTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.source = self.root / "toy-grids.jdp"
         self.raw, self.positions = bundled()
         self.source.write_bytes(self.raw)
