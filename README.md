@@ -237,6 +237,9 @@ MCP `check_part_measurements` 可[复核二维图纸尺寸与手填实测值](do
 - [S22：已存二维工序的逐层样点复核](docs/s22-planar-playback.md)可在「加工 → 二维工序分层播放…」按层播放和定位样点，回查直线或带方向圆弧的真实工件坐标；Commands/MCP 共用同一 S13/S14 快照。只评估名义离散样点，不支持钻孔、设备或原版验证。
 - [S23：ENG 写出预检诊断](docs/s23-eng-write-preflight.md)可通过 MCP `inspect_eng_write_preflight` 与 `read_eng_write_preflight_steps` 按工程顺序只读列出所选已存工序尚缺的 ENG 写出证据。`can_write_eng` 恒为 `false`，不生成设备文件。
 - [S24：ENG 参考区间只读对比](docs/s24-eng-reference-compare.md)可在「加工 → ENG 参考对比…」或经 MCP `compare_eng_reference` / `read_eng_comparison_rows` 按明确配对比较已存工序与 S15 参考位置、真弧起止半径误差（含近似显示提示与精确越界方向），不推定设备运动或整文件完整性。
+- [S28：明确选区候选绑定](docs/s28-selection-candidates.md)可在「视图与选择」或「编辑」菜单打开，经 MCP `query_selection_candidates`、`read_selection_candidates`、`confirm_selection_candidates` 按当前工程、修订与选区代数分页核对并替换选区。
+- [S29：原子批量编辑与 R12 新增角色预览](docs/s29-edit-transaction.md)可经 `preview_edit_transaction` / `preview_r12_contour_role_edit` / `confirm_edit_transaction` 或桌面菜单审阅影响范围与将过期工序，确认后作为单步可撤销编辑写入。
+- [S30：本地中文编辑任务与无覆盖 R12 交接](docs/s30-chinese-edit-task.md)可按固定句式解析、消歧、确认并新建 R12 DXF（含开放带凸度多义线），不覆盖已有文件；[授权模型建议](docs/model-suggestion.md)仅在桌面单次明确授权后发出请求。
 - [S13：工序毛坯、刀具与坐标](docs/s13-machining-setup.md)可为已有二维离线工序声明工件边界、厚度、刀形、图纸上的工件原点和参数来源。先预览再确认，支持撤销和工程重开。未声明的旧工序显示未知。
 - [S11：轮廓诊断、修整与角色](docs/s11-contour-repair.md)：定位断口、重复和交叉；拼接、修剪和偏移须预览确认。在「编辑 → 轮廓 → 定位未分类轮廓…」逐项选中漏标对象，明确指定沿线、区域、外框或忽略。记录原序后还可以用「文件 → 核对 R12 角色提议…」只读比对。
 - [S10：R12 双幅二维图](docs/s10-r12-import.md)无单位时明确选毫米并保留图层状态；原位导入真弧、凸度、开闭，不自动拼接、居中或丢对象。纸空间图元和不支持的模型对象会阻止整次导入。若标注使用原图序号，可另开「文件 → 导入 R12 并记录原序号…」，明确毫米、预检再确认；之后在「核对 R12 原序号…」选导入实例、填独立核对的完整原文件 SHA-256 和原序号。[桌面和 Commands／MCP 共用索引](docs/s10-r12-import.md#按原模型空间序号核对)，不把拼接后的列表行号当原件，不修改选区或图纸，普通导入不记录。

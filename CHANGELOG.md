@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+- 新增 S28 明确选区候选绑定与桌面审阅确认（`query_selection_candidates`、`read_selection_candidates`、`confirm_selection_candidates`、「编辑 → 按条件选候选…」与画布虚线标号叠加），仅替换当前选区，不改动几何、历史或刀路。
+- 新增 S29 原子批量编辑事务与桌面审阅确认（`preview_edit_transaction`、`confirm_edit_transaction`、「编辑 → 批量编辑预览…」），以及按已记录 R12 原序预览新增角色并移交桌面确认（`preview_r12_contour_role_edit`、`r12_role_review_panel.py`）。凭一次性票据提交单步可撤销编辑，过期或摘要不符拒绝写入。
+- 新增 S30 本地中文绘图任务解析、试算、确认与无覆盖 R12 DXF 交接及桌面向导（`resolve_chinese_edit_task`、`preview_chinese_edit_task`、`confirm_chinese_edit_task`、`read_chinese_edit_result`、`preview_chinese_edit_dxf`、`confirm_chinese_edit_dxf`、`read_chinese_edit_dxf`），并保留开放带凸度多义线（`ff5bd03`）。
+- 新增需逐次明确授权的本地模型建议接口与桌面集成（支持 OpenAI 兼容 HTTPS Chat 与 Claude Messages 协议，未授权不产生网络请求，不暴露至 MCP/IPC）。
+
 - 新增 S23 已存工序 ENG 写出预检诊断（`inspect_eng_write_preflight`、`read_eng_write_preflight_steps`）。按工程顺序核对所选二维或浮雕工序并报告缺失的写出证据，`can_write_eng` 恒为 `false`，不生成设备文件。
 - 新增 S24 已存工序与 S15 ENG 参考区间只读对比及桌面审查界面（`compare_eng_reference`、`read_eng_comparison_rows`、「加工 → ENG 参考对比…」）。按明确配对检查位置、圆弧起点与端点半径误差，不跳过不匹配项或推定设备运动。
 - 修复 S22 浮雕分层播放摘要、分页与桌面界面未回显已核工件坐标（`work_frame`、原点图纸坐标、料顶设计 Z 与虚拟安全面）的问题。

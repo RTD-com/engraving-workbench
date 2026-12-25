@@ -16,6 +16,10 @@ from .document import CONTOUR_ROLES
 from .eng_reference import ENG_MAX_BLOCKS, ENG_MAX_MOTION_OFFSET, ENG_PAGE
 from .r12_source_index import MAX_ROWS as MAX_R12_SOURCE_ROWS
 from .geometry import MAX_EDIT_VERTICES
+from .chinese_edit_task import MAX_CLAUSES, TASK_MAX_CHARS
+from .chinese_edit_dxf import MAX_ENTITY_IDS as MAX_CHINESE_DXF_IDS, MAX_FILENAME_CHARS
+from .edit_transaction import MAX_STEPS as MAX_EDIT_STEPS, MAX_STEP_TARGETS, MAX_XY_MM as MAX_TRANSACTION_XY_MM
+from .selection_candidates import MAX_CANDIDATES, MAX_CHOICES, MAX_LAYER_CHARS, EntityType, LayerState, Role, SourceScope
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT
@@ -66,6 +70,53 @@ type GroupPageLimit = Annotated[StrictInt, Field(ge=1, le=ENTITY_PAGE_LIMIT)]
 type FiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
 type DraftingXY = Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)]
 type PolylineVertexInput = Annotated[list[FiniteFloat], Field(min_length=2, max_length=3)]
+
+
+class SelectionCandidateQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope: SourceScope
+    layer_state: LayerState = "visible"
+    layer: Annotated[StrictStr, Field(min_length=1, max_length=MAX_LAYER_CHARS)] | None = None
+    entity_type: EntityType | None = None
+    role: Role | None = None
+    group_id: DraftingId | None = None
+    entity_id: DraftingId | None = None
+
+
+type TransactionXY = Annotated[list[Annotated[StrictFloat, Field(ge=-MAX_TRANSACTION_XY_MM, le=MAX_TRANSACTION_XY_MM,
+                                                                  allow_inf_nan=False)]], Field(min_length=2, max_length=2)]
+
+
+class TransactionMoveInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["move_entities"]
+    entity_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_STEP_TARGETS)]
+    delta_mm: TransactionXY
+
+
+class TransactionRoleInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entity_id: DraftingId
+    role: Literal["on_line", "region", "outline", "ignore"] | None
+
+
+class TransactionAssignInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["set_contour_roles"]
+    assignments: Annotated[list[TransactionRoleInput], Field(min_length=1, max_length=MAX_STEP_TARGETS)]
+
+
+type TransactionStepInput = Annotated[TransactionMoveInput | TransactionAssignInput, Field(discriminator="operation")]
+type ChineseEditText = Annotated[StrictStr, Field(min_length=1, max_length=TASK_MAX_CHARS)]
+type ChineseEditId = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{32}$")]
+type ChineseEditHash = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
+type ChineseDxfFilename = Annotated[StrictStr, Field(min_length=5, max_length=MAX_FILENAME_CHARS)]
+
+
+class ChineseTargetChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    clause_index: Annotated[StrictInt, Field(ge=0, lt=MAX_CLAUSES)]
+    entity_id: DraftingId
 
 
 class LineEditInput(BaseModel):
@@ -871,6 +922,124 @@ def make_server(workspace: Path) -> MCPServer:
     def get_selection(document_id: str) -> dict[str, Any]:
         """读取当前画布的选区及对象 ID、类型。"""
         return call("get_selection", document_id=document_id)
+
+    @server.strict_tool
+    def query_selection_candidates(query: SelectionCandidateQuery, document_id: StrictStr,
+                                   expected_revision: NonNegativeInt, limit: GroupPageLimit = 50) -> dict[str, Any]:
+        """以明确范围和精确过滤按图纸顺序读取候选，不会选中任何对象。"""
+        return call("query_selection_candidates", query=query.model_dump(exclude_none=True, exclude_unset=True),
+                    document_id=document_id, expected_revision=expected_revision, limit=limit)
+
+    @server.strict_tool
+    def read_selection_candidates(
+        query: SelectionCandidateQuery, candidate_hash: StrictStr, document_id: StrictStr,
+        expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+        offset: Annotated[StrictInt, Field(ge=0, le=MAX_CANDIDATES)] = 0, limit: GroupPageLimit = 50,
+    ) -> dict[str, Any]:
+        """在相同工程、修订、选区代数和候选摘要下读取候选分页。"""
+        return call("read_selection_candidates", query=query.model_dump(exclude_none=True, exclude_unset=True),
+                    candidate_hash=candidate_hash, document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def confirm_selection_candidates(
+        query: SelectionCandidateQuery, entity_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_CHOICES)],
+        candidate_hash: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+        expected_selection_epoch: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """明确确认候选 ID，按给定次序仅替换当前选区；不会改图、历史、刀路或文件。"""
+        return call("confirm_selection_candidates", query=query.model_dump(exclude_none=True, exclude_unset=True),
+                    entity_ids=entity_ids, candidate_hash=candidate_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
+    def preview_edit_transaction(steps: Annotated[list[TransactionStepInput], Field(min_length=1, max_length=MAX_EDIT_STEPS)],
+                                 document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """仅预览明确 ID 的毫米平移与轮廓角色。只读显示前后和实际将过期工序。"""
+        return call("preview_edit_transaction", steps=[row.model_dump() for row in steps],
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def preview_r12_contour_role_edit(
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        source_id: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{32}$")], source_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")],
+        proposals: Annotated[list[R12RoleProposalInput], Field(min_length=1, max_length=MAX_R12_ROLE_PROPOSALS)],
+    ) -> dict[str, Any]:
+        """按独立核对的原 SHA、导入实例、原序和明确提议复核，只预览新增角色。绝不覆盖、清除或应用。"""
+        return call("preview_r12_contour_role_edit", document_id=document_id, expected_revision=expected_revision,
+                    source_id=source_id, source_sha256=source_sha256,
+                    proposals=[row.model_dump() for row in proposals])
+
+    @server.strict_tool
+    def confirm_edit_transaction(preview_id: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{32}$")],
+                                 plan_hash: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")],
+                                 document_id: StrictStr, expected_revision: NonNegativeInt,
+                                 expected_selection_epoch: NonNegativeInt, confirmed: StrictBool) -> dict[str, Any]:
+        """用户已审阅同一预览并明确确认后调用。凭当前一次性票据应用一笔可撤销的编辑。"""
+        return call("confirm_edit_transaction", preview_id=preview_id, plan_hash=plan_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch,
+                    confirmed=confirmed)
+
+    @server.strict_tool
+    def resolve_chinese_edit_task(task: ChineseEditText, document_id: StrictStr,
+                                  expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """核对固定中文句式和本图精确候选，不自动选择、编辑或输出。"""
+        return call("resolve_chinese_edit_task", task=task, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def preview_chinese_edit_task(task: ChineseEditText, resolution_hash: ChineseEditHash, document_id: StrictStr,
+                                  expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+                                  choices: Annotated[list[ChineseTargetChoice], Field(max_length=MAX_CLAUSES)]) -> dict[str, Any]:
+        """仅为歧义步骤传已展示的明确 ID；在同一选区代数试算整批，必须另行确认。"""
+        return call("preview_chinese_edit_task", task=task, resolution_hash=resolution_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch,
+                    choices=[row.model_dump() for row in choices])
+
+    @server.strict_tool
+    def confirm_chinese_edit_task(task_preview_id: ChineseEditId, task_hash: ChineseEditHash, document_id: StrictStr,
+                                  expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+                                  confirmed: StrictBool) -> dict[str, Any]:
+        """操作者明确同意后，提交同一个仅限图纸编辑的任务一次并检查真实结果。"""
+        return call("confirm_chinese_edit_task", task_preview_id=task_preview_id, task_hash=task_hash,
+                    document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch, confirmed=confirmed)
+
+    @server.strict_tool
+    def read_chinese_edit_result(result_id: ChineseEditId, result_hash: ChineseEditHash, document_id: StrictStr,
+                                 expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt) -> dict[str, Any]:
+        """用定稿版本核对已有实际结果；不重放编辑、推定设备动作或导出。"""
+        return call("read_chinese_edit_result", result_id=result_id, result_hash=result_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
+    def preview_chinese_edit_dxf(result_id: ChineseEditId, result_hash: ChineseEditHash, filename: ChineseDxfFilename,
+                                 entity_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_CHINESE_DXF_IDS)],
+                                 format: Literal["dxf-r12"], document_id: StrictStr,
+                                 expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt) -> dict[str, Any]:
+        """只读核定当前中文任务结果中的明确 ID 子集和新的工作区根文件名。"""
+        return call("preview_chinese_edit_dxf", result_id=result_id, result_hash=result_hash, filename=filename,
+                    entity_ids=entity_ids, format=format, document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
+    def confirm_chinese_edit_dxf(result_id: ChineseEditId, result_hash: ChineseEditHash, filename: ChineseDxfFilename,
+                                 export_preview_id: ChineseEditId, export_hash: ChineseEditHash, document_id: StrictStr,
+                                 expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+                                 confirmed: StrictBool) -> dict[str, Any]:
+        """操作者另行明确授权后，将本次核定的真实 R12 文件新建到当前工作区，不覆盖。"""
+        return call("confirm_chinese_edit_dxf", result_id=result_id, result_hash=result_hash, filename=filename,
+                    export_preview_id=export_preview_id, export_hash=export_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch,
+                    confirmed=confirmed)
+
+    @server.strict_tool
+    def read_chinese_edit_dxf(result_id: ChineseEditId, result_hash: ChineseEditHash, filename: ChineseDxfFilename,
+                              export_id: ChineseEditId, file_sha256: ChineseEditHash, document_id: StrictStr,
+                              expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt) -> dict[str, Any]:
+        """以原结果和真实文件身份/哈希只读复核 R12 模型空间，不触发新导出或设备。"""
+        return call("read_chinese_edit_dxf", result_id=result_id, result_hash=result_hash, filename=filename,
+                    export_id=export_id, file_sha256=file_sha256, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
 
     @server.strict_tool
     def list_entities(document_id: str, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
