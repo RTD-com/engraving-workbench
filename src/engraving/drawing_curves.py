@@ -23,10 +23,42 @@ def drawing_points(values: object, minimum: int = 2) -> list[Point]:
 def _closed_beziers(points: list[Point]):
     count = len(points)
     knots = [Vec3(p) for p in points]
+    chords = [knots[(i + 1) % count] - knot for i, knot in enumerate(knots)]
+    lengths = [chord.magnitude for chord in chords]
+    if all(lengths):
+        directions = [chord / length for chord, length in zip(chords, lengths, strict=True)]
+        bisector = directions[-1] + directions[0]
+        if bisector.magnitude > 1e-12:
+            yield from _clamped_closed_spans(knots, lengths, directions, bisector.normalize())
+            return
+
+    # Opposite chords have no shared bisector. Preserve the piecewise fallback.
     directions = [(knots[(i + 1) % count] - knots[i - 1]) * 0.5 for i in range(count)]
     for i in range(count):
         j = (i + 1) % count
         yield (knots[i], knots[i] + directions[i] / 3, knots[j] - directions[j] / 3, knots[j])
+
+
+def _clamped_closed_spans(knots, lengths, directions, tangent):
+    """Solve the tridiagonal C2 equations with a shared unit tangent at the seam."""
+    coefficients = [0.0]
+    derivatives = [tangent]
+    for i in range(1, len(knots)):
+        before, after = lengths[i - 1], lengths[i]
+        before_weight = before / (before + after)
+        after_weight = after / (before + after)
+        rhs = 3 * (after_weight * directions[i - 1] + before_weight * directions[i])
+        diagonal = 2 - after_weight * coefficients[-1]
+        derivatives.append((rhs - after_weight * derivatives[-1]) / diagonal)
+        coefficients.append(before_weight / diagonal)
+    derivatives.append(tangent)
+    for i in range(len(knots) - 1, 0, -1):
+        derivatives[i] -= coefficients[i] * derivatives[i + 1]
+
+    for i, (start, length) in enumerate(zip(knots, lengths, strict=True)):
+        end = knots[(i + 1) % len(knots)]
+        scale = length / 3
+        yield start, start + derivatives[i] * scale, end - derivatives[i + 1] * scale, end
 
 
 def _open_beziers(points: list[Point], start_tangent_mm: object, end_tangent_mm: object):

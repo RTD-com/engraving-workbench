@@ -376,17 +376,21 @@ def _smooth_segment(edge: Segment, tangent: Point) -> Segment:
     if edge.arc is None:
         end = finite_line(edge.start, add(edge.start, scale(tangent, edge.length))).end
         return Segment(edge.start, end)
-    chord = subtract(edge.end, edge.start)
+    return _tangent_arc(edge.start, edge.end, tangent)
+
+
+def _tangent_arc(start: Point, end: Point, tangent: Point) -> Segment:
+    chord = subtract(end, start)
     axis = normal(tangent)
     relative_distance = 2 * dot(unit(chord), axis)
     if not relative_distance:
         raise ValueError("给定末点与上一段的切线共线，无法平滑接成有限半径的圆弧。")
-    center_offset = dist(edge.start, edge.end) / relative_distance
-    center = point(add(edge.start, scale(axis, center_offset)))
+    center_offset = dist(start, end) / relative_distance
+    center = point(add(start, scale(axis, center_offset)))
     sign = 1 if center_offset > 0 else -1
-    first, last = angle_at(center, edge.start), angle_at(center, edge.end)
+    first, last = angle_at(center, start), angle_at(center, end)
     sweep = sign * ((sign * (last - first)) % 360)
-    return _arc_segment(edge.start, center, abs(center_offset), sweep, edge.end)
+    return _arc_segment(start, center, abs(center_offset), sweep, end)
 
 
 def _draft_step(start: Point, spec: object, tangent: Point | None) -> tuple[Segment, ...]:
@@ -398,6 +402,10 @@ def _draft_step(start: Point, spec: object, tangent: Point | None) -> tuple[Segm
         points = [start, *(point(xy) for xy in supplied)]
         end_direction = None if tangent is None else unit(subtract(points[-1], points[-2]))
         return segments_of(spline_shape(points, start_tangent_mm=tangent, end_tangent_mm=end_direction))
+    if mode == "chord_radius" and tangent is not None and "radius_mm" not in spec:
+        if "direction" in spec or "major" in spec:
+            raise ValueError("只给末点的平滑圆弧由上一段切向决定方向和扫角，请移除方向与长短弧参数。")
+        return (_tangent_arc(start, point(spec["end_mm"]), tangent),)
     edge = construct_segment(start, spec)
     return (edge if tangent is None else _smooth_segment(edge, tangent),)
 
