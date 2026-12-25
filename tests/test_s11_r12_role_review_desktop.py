@@ -53,8 +53,8 @@ class DesktopR12RoleReviewTests(unittest.TestCase):
     def snapshot(self):
         c, d = self.c, self.c.document
         return (d, c.guard(), id(d.drawing), tuple(map(id, d._history)), d._index, d.selection, d.selection_epoch,
-                d.drawing.contour_roles, d.drawing.cam_operations, id(getattr(c, "_edit_transaction_ticket", None)),
-                getattr(c, "_edit_transaction_generation", None), {p.name: p.read_bytes() for p in self.root.iterdir()})
+                d.drawing.contour_roles, d.drawing.cam_operations, id(c._edit_transaction_ticket),
+                c._edit_transaction_generation, {p.name: p.read_bytes() for p in self.root.iterdir()})
 
     def form(self):
         self.action(MENU_TITLE).trigger()
@@ -70,7 +70,8 @@ class DesktopR12RoleReviewTests(unittest.TestCase):
         self.assertEqual((state.sha.text(), state.proposals.toPlainText()), ("", ""))
         self.assertFalse(state.query.isEnabled())
         buttons = d.findChild(QDialogButtonBox).buttons()
-        self.assertEqual({button.text() for button in buttons}, {"关闭", "核对提议（只读）"})
+        self.assertEqual({button.text() for button in buttons}, {"关闭", "核对提议（只读）", "准备新增角色预览…"})
+        self.assertFalse(d.findChild(QPushButton, "r12RoleReviewPrepareEdit").isEnabled())
         return state
 
     def fill(self, p, data, digest=None):
@@ -112,16 +113,15 @@ class DesktopR12RoleReviewTests(unittest.TestCase):
             c.set_entity_style([ids[n - 1]], layer=layer, **c.guard())
             c.update_layer(layer, **flags, **c.guard())
         c.select_entities([ids[3]])
-        if hasattr(c, "preview_edit_transaction"):  # S29
-            c.preview_edit_transaction([dict(operation="move_entities", entity_ids=[ids[3]], delta_mm=[1., 0.])],
-                                       **c.guard())
+        c.preview_edit_transaction([dict(operation="move_entities", entity_ids=[ids[3]], delta_mm=[1., 0.])],
+                                   **c.guard())
         before = self.snapshot()
         p = self.form()
         wanted = [(4, "outline"), (3, None), (2, "ignore"), (1, "region"), (5, "on_line"), (6, "region"), (7, None)]
         raw = "\n".join(f"{n} {role or 'null'}" for n, role in wanted)
         self.fill(p, raw)
         with (patch.object(c, "set_contour_roles", side_effect=AssertionError("must not apply")),
-              patch.object(c, "preview_edit_transaction", create=True, side_effect=AssertionError("must not open a ticket")),
+              patch.object(c, "preview_edit_transaction", side_effect=AssertionError("must not open a ticket")),
               patch.object(c, "cam_preview", side_effect=AssertionError("must not generate paths")),
               patch.object(c, "save_current_project", side_effect=AssertionError("must not save")),
               patch.object(c, "select_entities", side_effect=AssertionError("must not select")),

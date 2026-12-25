@@ -127,6 +127,7 @@ class Canvas(QGraphicsView):
         self._cam_paths = ()
         self._cam_travel = ()
         self._marked = ()
+        self.selection_candidate_marks = ()
         self._frame = None
         self._trace_image = None
         self._trace_image_transform = None
@@ -188,6 +189,7 @@ class Canvas(QGraphicsView):
         """Clear transient CAD overlays, not the frame, trace or selected items."""
         self._preview = ()
         self._marked = ()
+        self.set_selection_candidate_marks()
         self.clear_snap_marker()
         self.viewport().update()
 
@@ -199,6 +201,13 @@ class Canvas(QGraphicsView):
     def mark_positions(self, points=()):
         self._marked = tuple(_pt(position) for position in points)
         self.viewport().update()
+
+    def set_selection_candidate_marks(self, marks=()):
+        """Overlay evidence in drawing millimeters; never add items or modify picking."""
+        marks = tuple(marks)
+        if marks != self.selection_candidate_marks:
+            self.selection_candidate_marks = marks
+            self.viewport().update()
 
     def set_trace_image(self, image=None, transform=None, *, opacity=0.55, fit=False):
         bounds = transform.mapRect(QRectF(image.rect())) if image is not None else None
@@ -445,6 +454,8 @@ class Canvas(QGraphicsView):
             for point in self._marked:
                 painter.drawEllipse(point, radius, radius)
             painter.restore()
+        if self.selection_candidate_marks:
+            self._draw_selection_candidate_marks(painter)
         if self._snap_marker is None:
             return
         center = _pt(self._snap_marker["point_mm"])
@@ -466,6 +477,35 @@ class Canvas(QGraphicsView):
             painter.drawLine(center + QPointF(radius, -radius), center + QPointF(-radius, radius))
         else:
             painter.drawEllipse(center, radius, radius)
+        painter.restore()
+
+    def _draw_selection_candidate_marks(self, painter):
+        # Match the row numbers even when several distinct IDs share one box.
+        boxes = {}
+        for _, drawing_index, bounds in self.selection_candidate_marks:
+            boxes.setdefault(bounds, []).append(str(drawing_index + 1))
+        transform = painter.worldTransform()
+        view_scale = self.transform().m11()
+        painter.save()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        pen = QPen(QColor("#ad490d"), 1.6, Qt.PenStyle.DashLine)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        for min_x, min_y, max_x, max_y in boxes:
+            first, last = _pt((min_x, max_y)), _pt((max_x, min_y))
+            if min_x < max_x and min_y < max_y:
+                painter.drawRect(QRectF(first, last))
+            elif first != last:
+                painter.drawLine(first, last)
+            else:
+                radius = 4 / view_scale
+                painter.drawEllipse(first, radius, radius)
+        # Draw numbered tags in viewport pixels to stay legible when zoomed.
+        painter.resetTransform()
+        text_pen = QPen(QColor("#873d12"))
+        painter.setPen(text_pen)
+        for (min_x, _, _, max_y), numbers in boxes.items():
+            painter.drawText(transform.map(_pt((min_x, max_y))) + QPointF(3, -4), " / ".join(numbers))
         painter.restore()
 
     def drawBackground(self, painter, rect):

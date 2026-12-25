@@ -48,6 +48,12 @@ from .relief_panel import open_relief_batch, open_relief_crop, open_relief_previ
 from .relief_playback_panel import (MENU_TITLE as RELIEF_PLAYBACK_TITLE, PLANAR_MENU_TITLE as PLANAR_PLAYBACK_TITLE,
                                     open_planar_playback, open_relief_playback)
 from .relief_process_panel import MENU_TITLE as RELIEF_PROCESS_TITLE, open_relief_process, open_saved_relief_process
+from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_edit_task
+from .edit_transaction_panel import MENU_TITLE as EDIT_TRANSACTION_TITLE, open_edit_transaction
+from .model_suggestion import HTTPSChatTransport
+from .selection_candidates_panel import MENU_TITLE as SELECTION_CANDIDATES_TITLE, open_selection_candidates
+
+_DEFAULT_MODEL_TRANSPORT = object()
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .toolpath_panel import MENU_TITLE as TOOLPATH_TITLE, open_toolpath_panel
 from .trace_panel import TracePanel
@@ -209,10 +215,12 @@ def _jdp_preflight_text(data: dict) -> str:
 class WorkbenchWindow(QMainWindow):
     _document_refreshed = Signal()
 
-    def __init__(self, workspace: Path):
+    def __init__(self, workspace: Path, *, model_suggestion_transport=_DEFAULT_MODEL_TRANSPORT):
         super().__init__()
         self.workspace = workspace.resolve()
-        self.commands = Commands(self.refresh)
+        if model_suggestion_transport is _DEFAULT_MODEL_TRANSPORT:
+            model_suggestion_transport = HTTPSChatTransport()  # No I/O before explicit, one-time local approval.
+        self.commands = Commands(self.refresh, model_suggestion_transport=model_suggestion_transport)
         self.canvas = Canvas()
         self.canvas.selection_updated.connect(self.commands.select_entities)
         self.canvas.position_updated.connect(self.show_position)
@@ -344,6 +352,9 @@ class WorkbenchWindow(QMainWindow):
                                         "Ctrl+Shift+Z", icon="redo")
         select_all = self._action(edit_menu, "全选", self.canvas.select_all, "Ctrl+A", switch=False)
         clear = self._action(edit_menu, "清空选区", self._cancel_pick_or_clear, "Esc", switch=False)
+        candidates = self._action(edit_menu, SELECTION_CANDIDATES_TITLE, lambda: open_selection_candidates(self))
+        self._action(edit_menu, EDIT_TRANSACTION_TITLE, lambda: open_edit_transaction(self))
+        self._action(edit_menu, CHINESE_TASK_TITLE, lambda: open_chinese_edit_task(self))
         self.move_action = self._action(self.transform_menu, "移动所选", self.move)
         copy = self._action(self.transform_menu, "定距复制", self.copy_selection)
         self.align_action = self._action(self.transform_menu, "对齐", self.align_selection)
@@ -383,7 +394,7 @@ class WorkbenchWindow(QMainWindow):
         self.file_name.setTextFormat(Qt.TextFormat.PlainText)
         self.file_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         row.addWidget(CommandTab("绘制与编辑", (drawing, (self.move_action, copy, self.align_action, array_action))))
-        row.addWidget(CommandTab("视图与选择", ((fit, zoom_in, zoom_out), (select_all, clear))))
+        row.addWidget(CommandTab("视图与选择", ((fit, zoom_in, zoom_out), (select_all, clear, candidates))))
         row.addSpacing(6)
         row.addWidget(self.file_name, 1)
         for group in ((open_project, save), (self.undo_action, self.redo_action), (export_dxf, import_dxf)):

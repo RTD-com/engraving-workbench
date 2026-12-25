@@ -8,6 +8,7 @@ import json
 from itertools import islice
 from math import cos, dist, fsum, radians, sin
 from pathlib import Path, PureWindowsPath
+from time import monotonic
 from typing import TYPE_CHECKING, Callable
 from uuid import uuid4
 
@@ -21,7 +22,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, eng_reference_compare, eng_write_preflight, machining_setup, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from . import r12_source_index
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
@@ -51,6 +52,7 @@ FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_re
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
     "compare_eng_reference", "read_eng_comparison_rows",
+    "preview_chinese_edit_dxf", "confirm_chinese_edit_dxf", "read_chinese_edit_dxf",
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
     "verify_extended_trace_offline_audit", "compare_jdp_dxf_extended_open_chain",
     "verify_extended_trace_offline_depth_schedule",
@@ -67,6 +69,9 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "inspect_r12_source_index",
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
+    "query_selection_candidates", "read_selection_candidates", "confirm_selection_candidates",
+    "preview_edit_transaction", "preview_r12_contour_role_edit", "confirm_edit_transaction",
+    "resolve_chinese_edit_task", "preview_chinese_edit_task", "confirm_chinese_edit_task", "read_chinese_edit_result",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
     "preview_relief_finishing", "preview_relief_process", "cam_commit_relief_process", "cam_read_relief_process",
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
@@ -106,7 +111,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
 
 
 class Commands:
-    def __init__(self, on_change: Callable[[], None] | None = None):
+    def __init__(self, on_change: Callable[[], None] | None = None, *, model_suggestion_transport=None):
         self.document = Document()
         self.on_change = on_change
         self.trace_session: TraceSession | None = None
@@ -115,6 +120,12 @@ class Commands:
         self._intersection_drawing = None
         self._intersection_segments = ()
         self._preview_ticket: tuple[str, str] | None = None
+        self._edit_transaction_ticket: edit_transaction.Ticket | None = None
+        self._edit_transaction_confirming: edit_transaction.Ticket | None = None
+        self._edit_transaction_generation = 0
+        self._chinese_edit_tasks = chinese_edit_task.Workflow()
+        self._chinese_edit_exports = chinese_edit_dxf.Workflow()
+        self._model_suggestions = model_suggestion.Workflow(model_suggestion_transport)
 
     def _issue_preview(self, result: dict, fingerprint: str) -> dict:
         # A new preview supersedes any previous setup or repair, even if identical.
@@ -128,6 +139,15 @@ class Commands:
 
     def _changed(self) -> None:
         self.cancel_pending_preview()
+        ticket = self._edit_transaction_ticket
+        doc = self.document
+        if ticket is not None and (ticket.document is not doc or ticket.drawing is not doc.drawing
+                                   or ticket.revision != doc.revision or ticket.selection_epoch != doc.selection_epoch
+                                   or monotonic() >= ticket.expires_at):
+            self._edit_transaction_ticket = None
+        self._chinese_edit_tasks.invalidate(doc)
+        self._chinese_edit_exports.invalidate(doc)
+        self._model_suggestions.invalidate(doc)
         if self.on_change is not None:
             self.on_change()
 
@@ -1016,6 +1036,321 @@ class Commands:
         return {"document_id": doc.id, "revision": doc.revision,
                 "count": len(entities), "entities": entities}
 
+    def _candidate_context(self, document_id: str, expected_revision: int,
+                           selection_epoch: int | None = None) -> Document:
+        doc = self._write_guard(document_id, expected_revision)
+        if selection_epoch is not None and doc.selection_epoch != selection_epoch:
+            raise WorkbenchError("STALE_SELECTION", "选区已经改变，请重新读取候选。")
+        return doc
+
+    def _selection_candidates_snapshot(self, query: dict, document_id: str, expected_revision: int,
+                                       *, expected_selection_epoch: int | None = None) -> selection_candidates.Snapshot:
+        doc = self._candidate_context(document_id, expected_revision, expected_selection_epoch)
+        context = selection_candidates.Context(doc.id, doc.revision, doc.selection_epoch)
+        drawing, selection = doc.drawing, doc.selection
+        normalized = selection_candidates.parameters(query)
+        if normalized.layer is not None:
+            normalized = replace(normalized, layer=self._find_layer(doc, normalized.layer).name)
+        members = None if normalized.group_id is None else self._drawing_group_members(doc, normalized.group_id)
+        snapshot = selection_candidates.build(drawing, selection, normalized, context, members)
+        self._candidate_context(document_id, expected_revision, context.selection_epoch)
+        return snapshot
+
+    @staticmethod
+    def _candidate_page_arguments(offset, limit):
+        if (type(offset) is not int or not 0 <= offset <= selection_candidates.MAX_CANDIDATES
+                or type(limit) is not int or not 1 <= limit <= ENTITY_PAGE_LIMIT):
+            raise WorkbenchError("INVALID_ARGUMENT", "须给有效候选偏移和每页 1 至 100 个结果。")
+
+    def query_selection_candidates(self, query: dict, document_id: str, expected_revision: int, *,
+                                   limit: int = 50) -> dict:
+        self._candidate_page_arguments(0, limit)
+        return self._selection_candidates_snapshot(query, document_id, expected_revision).page(0, limit)
+
+    def _validated_selection_candidates(self, query: dict, candidate_hash: str, document_id: str,
+                                        expected_revision: int, expected_selection_epoch: int) -> selection_candidates.Snapshot:
+        self._write_guard(document_id, expected_revision)
+        if (type(expected_selection_epoch) is not int or expected_selection_epoch < 0
+                or not selection_candidates.valid_hash(candidate_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "须给出候选摘要和非负整数选区代数。")
+        snapshot = self._selection_candidates_snapshot(query, document_id, expected_revision,
+                                                       expected_selection_epoch=expected_selection_epoch)
+        if snapshot.candidate_hash != candidate_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "查询或候选与原摘要不符，请重新读取候选。")
+        return snapshot
+
+    def read_selection_candidates(self, query: dict, candidate_hash: str, document_id: str, expected_revision: int,
+                                  expected_selection_epoch: int, *, offset: int = 0, limit: int = 50) -> dict:
+        self._candidate_page_arguments(offset, limit)
+        snapshot = self._validated_selection_candidates(
+            query, candidate_hash, document_id, expected_revision, expected_selection_epoch)
+        return snapshot.page(offset, limit)
+
+    def confirm_selection_candidates(self, query: dict, entity_ids: list[str], candidate_hash: str, document_id: str,
+                                      expected_revision: int, expected_selection_epoch: int) -> dict:
+        """Replace only the drawing selection with the explicitly confirmed IDs."""
+        selection_candidates.choices(entity_ids)
+        requested = tuple(entity_ids)
+        snapshot = self._validated_selection_candidates(
+            query, candidate_hash, document_id, expected_revision, expected_selection_epoch)
+        doc = self._candidate_context(document_id, expected_revision, expected_selection_epoch)
+        entities = self._entities(doc, requested)
+        self._require_editable(doc, entities)
+        eligible = {row.entity_id for row in snapshot.rows if row.visible and not row.locked}
+        if any(key not in eligible for key in requested):
+            raise WorkbenchError("NOT_SELECTION_CANDIDATE", "所选 ID 不在这次候选范围内，不能更改选区。")
+        self._candidate_context(document_id, expected_revision, expected_selection_epoch)
+        changed = requested != doc.selection
+        if changed:
+            self.select_entities(list(requested))
+        return {"document_id": doc.id, "revision": doc.revision, "selection_epoch": doc.selection_epoch,
+                "entity_ids": list(doc.selection), "changed": changed}
+
+    def _build_edit_transaction(self, drawing: Drawing, steps: tuple[edit_transaction.Step, ...],
+                                document_id: str, revision: int, selection_epoch: int) -> edit_transaction.Review:
+        stage = Commands()
+        stage.document = Document(drawing)
+        context = {"document_id": document_id, "revision": revision, "selection_epoch": selection_epoch}
+        return edit_transaction.build(stage, steps, context, self._cam_entry)
+
+    def _edit_transaction_context(self, doc: Document, drawing: Drawing, revision: int,
+                                  selection_epoch: int, generation: int) -> None:
+        current = self._candidate_context(doc.id, revision, selection_epoch)
+        if current is not doc or current.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "原图已不在当前工程，请重新预览编辑。")
+        if generation != self._edit_transaction_generation:
+            raise WorkbenchError("EDIT_PREVIEW_UNAVAILABLE", "编辑预览已被另一份请求替代。")
+
+    def preview_edit_transaction(self, steps: list[dict], document_id: str, expected_revision: int) -> dict:
+        """Return a bounded, read-only edit review with one live confirmation ticket."""
+        doc = self._candidate_context(document_id, expected_revision)
+        return self._preview_edit_transaction_at(steps, doc, doc.drawing, expected_revision, doc.selection_epoch,
+                                                 self._edit_transaction_generation)
+
+    def _preview_edit_transaction_at(self, steps: list[dict], doc: Document, drawing: Drawing,
+                                     revision: int, epoch: int, previous_generation: int) -> dict:
+        """Stage the ordinary S29 preview only on the exact snapshot checked by the caller."""
+        self._edit_transaction_context(doc, drawing, revision, epoch, previous_generation)
+        self._edit_transaction_generation += 1
+        generation = self._edit_transaction_generation
+        self._edit_transaction_ticket = None
+        if doc.selection:
+            visible_layers = {layer.name.casefold() for layer in drawing.layers if layer.visible}
+            selected = set(doc.selection)
+            if selected != {entity.id for entity in drawing.entities
+                            if entity.id in selected and entity.layer.casefold() in visible_layers}:
+                raise WorkbenchError("INVALID_EDIT_SOURCE", "当前选区与图纸不一致，无法保证原样保留选区。")
+        normalized = edit_transaction.parameters(steps)
+        review = self._build_edit_transaction(drawing, normalized, doc.id, revision, epoch)
+        self._edit_transaction_context(doc, drawing, revision, epoch, generation)
+        ticket = edit_transaction.Ticket(uuid4().hex, doc, drawing, revision, epoch, normalized,
+                                         review.plan_hash, monotonic() + edit_transaction.TICKET_SECONDS)
+        self._edit_transaction_ticket = ticket
+        return {**review.report, "preview_id": ticket.id, "plan_hash": ticket.plan_hash,
+                "confirmation_required": True, "expires_in_seconds": edit_transaction.TICKET_SECONDS}
+
+    def preview_r12_contour_role_edit(self, document_id: str, expected_revision: int, *, source_id: str,
+                                      source_sha256: str, proposals: list[dict]) -> dict:
+        """Translate newly marked, explicitly verified R12 originals into one ordinary S29 preview."""
+        doc = self._candidate_context(document_id, expected_revision)
+        drawing, epoch, generation = doc.drawing, doc.selection_epoch, self._edit_transaction_generation
+        # Copy possible valid scalar rows before calling the trusted reviewer; S11 owns all input validation.
+        if type(proposals) is list and 1 <= len(proposals) <= MAX_R12_ROLE_PROPOSALS:
+            proposals = [item.copy() if type(item) is dict and len(item) == 2 else item for item in proposals]
+        review = self.review_r12_contour_roles(doc.id, expected_revision, source_id=source_id,
+                                               source_sha256=source_sha256, proposals=proposals)
+        self._edit_transaction_context(doc, drawing, expected_revision, epoch, generation)
+        if review["status"] == "unknown":
+            raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "当前工程没有可核对的原 R12 索引，未建立编辑预览。")
+        if review["status"] != "reviewable" or review["all_reviewable"] is not True:
+            reasons = "；".join(f"#{row['ordinal']} {', '.join(row['blockers'])}"
+                               for row in review["rows"] if row["blockers"])
+            raise WorkbenchError("R12_ROLE_REVIEW_BLOCKED", f"整批原件角色核对未通过，未建立编辑预览。{reasons}")
+
+        rows = review["rows"]
+        if ((review["document_id"], review["revision"], review["source_id"], review["source_sha256"])
+                != (doc.id, expected_revision, source_id, source_sha256)
+                or [(row["ordinal"], row["proposed_role"]) for row in rows]
+                != [(item["ordinal"], item["role"]) for item in proposals]):
+            raise WorkbenchError("PREVIEW_MISMATCH", "原序、工程、来源或提议与本次请求不一致。")
+
+        assignments, planned, noops = [], [], []
+        current_roles = dict(drawing.contour_roles)
+        for row in rows:
+            ordinal, key, proposed = row["ordinal"], row["current_id"], row["proposed_role"]
+            if (row["reviewable"] is not True or row["blockers"] or row["geometry_status"] != "unchanged"
+                    or key is None or key != row["original_id"] or current_roles.get(key) != row["current_role"]):
+                raise WorkbenchError("PREVIEW_MISMATCH", f"原件 #{ordinal} 的当前身份或角色与核对结果不一致。")
+            if row["current_role"] == proposed:
+                noops.append(ordinal)
+            elif row["current_role"] is None and proposed in CONTOUR_ROLES:
+                assignments.append({"entity_id": key, "role": proposed})
+                planned.append(ordinal)
+            else:
+                raise WorkbenchError("R12_ROLE_REVIEW_BLOCKED", f"原件 #{ordinal} 已有角色，不允许覆盖或清除。")
+
+        preview = None
+        if assignments:
+            preview = self._preview_edit_transaction_at(
+                [{"operation": "set_contour_roles", "assignments": assignments}],
+                doc, drawing, expected_revision, epoch, generation,
+            )
+        return {"scope": "r12_contour_role_edit_preview", "status": "previewed" if preview else "no_role_changes",
+                "review": review, "planned_ordinals": planned, "skipped_noop_ordinals": noops,
+                "preview": preview, "applied": False}
+
+    def _edit_transaction_preview_is_current(self, preview_id: str, plan_hash: str, document_id: str,
+                                             revision: int, selection_epoch: int) -> bool:
+        """Lightweight desktop guard; never refresh or recreate an approval."""
+        ticket = self._edit_transaction_ticket
+        doc = self.document
+        return (ticket is not None and (ticket.id, ticket.plan_hash) == (preview_id, plan_hash)
+                and ticket.document is doc and ticket.drawing is doc.drawing
+                and doc.id == document_id and ticket.revision == doc.revision == revision
+                and ticket.selection_epoch == doc.selection_epoch == selection_epoch
+                and monotonic() < ticket.expires_at)
+
+    def _dismiss_edit_transaction_preview(self, preview_id: str, plan_hash: str) -> None:
+        """Retire only the exact ticket a desktop form owns, including reentrant cancellation."""
+        for attr in ("_edit_transaction_ticket", "_edit_transaction_confirming"):
+            ticket = getattr(self, attr)
+            if ticket is not None and (ticket.id, ticket.plan_hash) == (preview_id, plan_hash):
+                setattr(self, attr, None)
+
+    def confirm_edit_transaction(self, preview_id: str, plan_hash: str, document_id: str, expected_revision: int,
+                                 expected_selection_epoch: int, confirmed: bool) -> dict:
+        """Independently rebuild a confirmed local draft; write one undoable Drawing or nothing."""
+        if type(confirmed) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "confirmed 必须是布尔值。")
+        if not confirmed:
+            raise WorkbenchError("CONFIRMATION_REQUIRED", "请先审阅整批明确计划，再单独明确确认。")
+        if (type(expected_selection_epoch) is not int or expected_selection_epoch < 0
+                or type(preview_id) is not str or len(preview_id) != 32
+                or any(char not in "0123456789abcdef" for char in preview_id)
+                or not selection_candidates.valid_hash(plan_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "确认需要有效的预览标识、摘要和选区代数。")
+        doc = self._candidate_context(document_id, expected_revision, expected_selection_epoch)
+        ticket = self._edit_transaction_ticket
+        if ticket is None or ticket.id != preview_id or monotonic() >= ticket.expires_at:
+            raise WorkbenchError("EDIT_PREVIEW_UNAVAILABLE", "编辑预览不存在、已过期、已替换或已经用过。")
+        if (ticket.document is not doc or ticket.drawing is not doc.drawing or ticket.revision != expected_revision
+                or ticket.selection_epoch != expected_selection_epoch or ticket.plan_hash != plan_hash):
+            raise WorkbenchError("PREVIEW_MISMATCH", "确认与原预览的工程、版本、选区或摘要不一致。")
+        # Consume before staging again; a failed/queued duplicate cannot apply this ticket twice.
+        self._edit_transaction_ticket = None
+        self._edit_transaction_generation += 1
+        generation = self._edit_transaction_generation
+        self._edit_transaction_confirming = ticket
+        try:
+            review = self._build_edit_transaction(ticket.drawing, ticket.steps, document_id,
+                                                  expected_revision, expected_selection_epoch)
+            if review.plan_hash != ticket.plan_hash:
+                raise WorkbenchError("PREVIEW_MISMATCH", "重核后的编辑摘要与已审阅计划不同。")
+            if monotonic() >= ticket.expires_at:
+                raise WorkbenchError("EDIT_PREVIEW_UNAVAILABLE", "编辑预览在重核时过期，请再次预览。")
+            self._edit_transaction_context(doc, ticket.drawing, expected_revision, expected_selection_epoch, generation)
+            if self._edit_transaction_confirming is not ticket:
+                raise WorkbenchError("EDIT_PREVIEW_UNAVAILABLE", "编辑确认已撤回，请重新预览。")
+            if review.report["changed"]:
+                doc.edit(review.drawing)  # Only live edit: one revision and one ordinary undo/redo step.
+            response = {"document_id": doc.id, "revision": doc.revision, "selection_epoch": doc.selection_epoch,
+                        "plan_hash": ticket.plan_hash, **{key: review.report[key] for key in (
+                            "changed", "affected_entity_ids", "newly_stale_operations")}}
+        finally:
+            if self._edit_transaction_confirming is ticket:
+                self._edit_transaction_confirming = None
+        if response["changed"]:
+            self._changed()
+        return response
+
+    def resolve_chinese_edit_task(self, task: str, document_id: str, expected_revision: int) -> dict:
+        return self._chinese_edit_tasks.resolve(self, task, document_id, expected_revision)
+
+    def preview_chinese_edit_task(self, task: str, resolution_hash: str, document_id: str, expected_revision: int,
+                                  expected_selection_epoch: int, choices: list[dict]) -> dict:
+        return self._chinese_edit_tasks.prepare(self, task, resolution_hash, document_id, expected_revision,
+                                                expected_selection_epoch, choices)
+
+    def confirm_chinese_edit_task(self, task_preview_id: str, task_hash: str, document_id: str, expected_revision: int,
+                                  expected_selection_epoch: int, confirmed: bool) -> dict:
+        return self._chinese_edit_tasks.confirm(self, task_preview_id, task_hash, document_id, expected_revision,
+                                                expected_selection_epoch, confirmed)
+
+    def read_chinese_edit_result(self, result_id: str, result_hash: str, document_id: str, expected_revision: int,
+                                 expected_selection_epoch: int) -> dict:
+        return self._chinese_edit_tasks.read(self, result_id, result_hash, document_id, expected_revision,
+                                             expected_selection_epoch)
+
+    def _dismiss_chinese_edit_task_preview(self, preview_id: str, task_hash: str) -> None:
+        self._chinese_edit_tasks.dismiss_preview(self, preview_id, task_hash)
+
+    def _chinese_edit_task_preview_is_current(self, preview_id: str, task_hash: str) -> bool:
+        return self._chinese_edit_tasks.preview_is_current(self, preview_id, task_hash)
+
+    def _chinese_edit_resolution_is_current(self, resolution_hash: str) -> bool:
+        return self._chinese_edit_tasks.resolution_is_current(self, resolution_hash)
+
+    def _chinese_edit_result_is_current(self, result_id: str, result_hash: str) -> bool:
+        return self._chinese_edit_tasks.result_is_current(self, result_id, result_hash)
+
+    # These are local UI methods, intentionally not PUBLIC_TOOLS or MCP/IPC.
+    def prepare_model_suggestion(self, prompt: str, *, endpoint: str, model: str, document_id: str,
+                                 expected_revision: int, expected_selection_epoch: int,
+                                 protocol: str = model_suggestion.PROTOCOL) -> dict:
+        doc = self._candidate_context(document_id, expected_revision, chinese_edit_task._epoch(expected_selection_epoch))
+        return self._model_suggestions.prepare(doc, prompt, endpoint, model, protocol)
+
+    def model_suggestion_review_is_current(self, review_id: str, review_hash: str) -> bool:
+        return self._model_suggestions.current(self.document, review_id, review_hash)
+
+    def cancel_model_suggestion(self, review_id: str, review_hash: str) -> bool:
+        return self._model_suggestions.cancel(review_id, review_hash)
+
+    def begin_model_suggestion(self, review_id: str, review_hash: str, *, api_token: str, authorized: bool,
+                               document_id: str, expected_revision: int,
+                               expected_selection_epoch: int) -> model_suggestion.Exchange:
+        return self._model_suggestions.begin(self.document, review_id, review_hash, api_token, authorized,
+                                             (document_id, expected_revision, expected_selection_epoch))
+
+    def finish_model_suggestion(self, exchange: model_suggestion.Exchange) -> dict:
+        return self._model_suggestions.finish(self.document, exchange)
+
+    def send_model_suggestion(self, review_id: str, review_hash: str, *, api_token: str, authorized: bool,
+                              document_id: str, expected_revision: int, expected_selection_epoch: int) -> dict:
+        """Synchronous local seam; a GUI should use begin, worker run, and finish."""
+        exchange = self.begin_model_suggestion(review_id, review_hash, api_token=api_token, authorized=authorized,
+                    document_id=document_id, expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
+        exchange.run()
+        return self.finish_model_suggestion(exchange)
+
+    def _dismiss_chinese_edit_dxf_preview(self, preview_id: str, export_hash: str) -> None:
+        self._chinese_edit_exports.dismiss_preview(preview_id, export_hash)
+
+    def _chinese_edit_dxf_preview_is_current(self, preview_id: str, export_hash: str) -> bool:
+        return self._chinese_edit_exports.preview_is_current(self, preview_id, export_hash)
+
+    def _chinese_edit_dxf_receipt_is_current(self, export_id: str, file_sha256: str) -> bool:
+        return self._chinese_edit_exports.receipt_is_current(self, export_id, file_sha256)
+
+    def preview_chinese_edit_dxf(self, result_id: str, result_hash: str, filename: str, entity_ids: list[str],
+                                 format: str, document_id: str, expected_revision: int, expected_selection_epoch: int,
+                                 *, workspace: Path) -> dict:
+        return self._chinese_edit_exports.preview(self, workspace, result_id, result_hash, filename, entity_ids, format,
+                                                   document_id, expected_revision, expected_selection_epoch)
+
+    def confirm_chinese_edit_dxf(self, result_id: str, result_hash: str, filename: str, export_preview_id: str,
+                                 export_hash: str, document_id: str, expected_revision: int, expected_selection_epoch: int,
+                                 confirmed: bool, *, workspace: Path) -> dict:
+        return self._chinese_edit_exports.confirm(self, workspace, result_id, result_hash, filename, export_preview_id,
+                                                   export_hash, document_id, expected_revision, expected_selection_epoch,
+                                                   confirmed)
+
+    def read_chinese_edit_dxf(self, result_id: str, result_hash: str, filename: str, export_id: str, file_sha256: str,
+                              document_id: str, expected_revision: int, expected_selection_epoch: int,
+                              *, workspace: Path) -> dict:
+        return self._chinese_edit_exports.read(self, workspace, result_id, result_hash, filename, export_id, file_sha256,
+                                                document_id, expected_revision, expected_selection_epoch)
+
     def list_entities(self, document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50,
                       layer: str | None = None) -> dict:
         """Bounded inventory in drawing order, independent of the desktop selection."""
@@ -1107,8 +1442,7 @@ class Commands:
             self._changed()
         return {**self.get_document(), "group": self._group_summary(group), "changed": changed}
 
-    def select_drawing_group(self, group_id: str, *, document_id: str, expected_revision: int) -> dict:
-        doc = self._write_guard(document_id, expected_revision)
+    def _drawing_group_members(self, doc: Document, group_id: str) -> set[str]:
         group = self._drawing_group(doc, group_id)
         children = {}
         for row in doc.drawing.groups:
@@ -1118,6 +1452,11 @@ class Commands:
             row = todo.pop()
             member_ids.update(row.entity_ids)
             todo.extend(children.get(row.id, ()))
+        return member_ids
+
+    def select_drawing_group(self, group_id: str, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        member_ids = self._drawing_group_members(doc, group_id)
         visible_layers = {layer.name.casefold() for layer in doc.drawing.layers if layer.visible}
         selection = [item.id for item in doc.drawing.entities
                      if item.id in member_ids and item.layer.casefold() in visible_layers]
