@@ -181,7 +181,7 @@ class CamTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp, "plate.cad.json")
             c.save_project_as(target, **c.guard())
-            self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["schema_version"], 3)
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["schema_version"], 9)
             self.assertEqual(read_project(target), c.document.drawing)
             new = Commands()
             new.open_project(target, **new.guard())

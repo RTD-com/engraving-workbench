@@ -488,6 +488,74 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
 
     @server.strict_tool
+    def cam_commit_relief_process(grid_id: DraftingId, spec: dict[str, Any], document_id: StrictStr,
+                                  expected_revision: NonNegativeInt, plan_hash: StrictStr,
+                                  request_id: StrictStr) -> dict[str, Any]:
+        """确认当前 S20 预览，将配方加入同一已存工序列表；不保存路径。"""
+        return call("cam_commit_relief_process", grid_id=grid_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision, plan_hash=plan_hash, request_id=request_id)
+
+    @server.strict_tool
+    def cam_read_relief_process(operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+                                offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+                                plan_hash: StrictStr | None = None) -> dict[str, Any]:
+        """仅对启用、来源仍匹配的保存浮雕工序，读取确认配方的当前只读 S20 动作。"""
+        return call("cam_read_relief_process", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_preview(operation_id: StrictStr, document_id: StrictStr,
+                                           expected_revision: NonNegativeInt,
+                                           spec: dict[str, Any] | None = None) -> dict[str, Any]:
+        """按同一个网格重算已保存浮雕工序的现有或明确新配方；预览无写入。"""
+        return call("cam_refresh_relief_process_preview", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision, spec=spec)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_commit(operation_id: StrictStr, document_id: StrictStr,
+                                          expected_revision: NonNegativeInt, refresh_hash: StrictStr,
+                                          spec: dict[str, Any] | None = None) -> dict[str, Any]:
+        """确认同版本、同目标的浮雕重算预览；保留工序顺序和原创建请求。"""
+        return call("cam_refresh_relief_process_commit", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision, spec=spec, refresh_hash=refresh_hash)
+
+    @server.strict_tool
+    def inspect_relief_playback(operation_id: StrictStr, spec: dict[str, Any], document_id: StrictStr,
+                                expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读计算有效保存浮雕工序的名义圆刀采样点逐层播放，不模拟实物或运行设备。"""
+        return call("inspect_relief_playback", operation_id=operation_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_relief_playback_frame(
+        operation_id: StrictStr, spec: dict[str, Any], frame_index: NonNegativeInt, playback_hash: StrictStr,
+        document_id: StrictStr, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """按同工序、工程版本及采样摘要只读某层名义播放帧；帧 0 为原始料顶样点。"""
+        return call("read_relief_playback_frame", operation_id=operation_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision, frame_index=frame_index, playback_hash=playback_hash,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
+    def inspect_planar_playback(operation_id: StrictStr, spec: dict[str, Any], document_id: StrictStr,
+                                expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读复核一道可用的已存二维平底刀工序，计算名义离散样点逐层播放，不操作设备。"""
+        return call("inspect_planar_playback", operation_id=operation_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_planar_playback_frame(
+        operation_id: StrictStr, spec: dict[str, Any], frame_index: NonNegativeInt, playback_hash: StrictStr,
+        document_id: StrictStr, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """读取同一工序/版本/采样摘要的名义点帧；动作索引可在同一 S14 工序查询。"""
+        return call("read_planar_playback_frame", operation_id=operation_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision, frame_index=frame_index, playback_hash=playback_hash,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
     def height_grid_section(grid_id: DraftingId, document_id: StrictStr, start_mm: DraftingXY,
                             end_mm: DraftingXY, sample_count: Annotated[StrictInt, Field(ge=2, le=512)] = 51) -> dict[str, Any]:
         """只读在明确 XY 毫米坐标之间取浮雕剖面。"""
@@ -1748,6 +1816,13 @@ def make_server(workspace: Path) -> MCPServer:
     ) -> dict[str, Any]:
         """不打开原图，只读复算量测记录及可选可信 SHA-256；不证明实物已量测或合格。"""
         return call("verify_part_measurement_report", path=path, expected_sha256=expected_sha256)
+
+    @server.strict_tool
+    def cam_set_enabled(operation_id: DraftingId, enabled: StrictBool,
+                        document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """明确启用或停用已存二维工序；不自动重算，不改排序，支持撤销。"""
+        return call("cam_set_enabled", operation_id=operation_id, enabled=enabled,
+                    document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
     def cam_delete(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:

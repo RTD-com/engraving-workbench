@@ -186,6 +186,12 @@ class S18NestedWindowsTests(unittest.TestCase):
                 self.refused("POCKET_ROLE_CONFLICT", lambda: c.cam_refresh_preview(op_id, **c.guard()))
         c.set_contour_roles([{"entity_id": ids[3], "role": "region"}, {"entity_id": ids[0], "role": "outline"}],
                             **c.guard())
+        changed = c.cam_get(c.document.id, op_id)
+        self.assertIsNone(changed["preview"])
+        self.assertEqual(changed["stale_reasons"], ["OPERATION_DEPENDENCIES_CHANGED"])
+        refresh = c.cam_refresh_preview(op_id, **c.guard())
+        self.assertEqual(refresh["preview"]["levels"], preview["levels"])
+        c.cam_refresh_commit(op_id, **c.guard(), refresh_hash=refresh["refresh_hash"])
         self.assertEqual(c.cam_get(c.document.id, op_id)["preview"]["levels"], preview["levels"])
         self.assertEqual(list(self.root.iterdir()), [project])
 

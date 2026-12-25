@@ -132,7 +132,8 @@ async def exercise_capsule_resize(test, request, root):
     modified = await scene(after[0])
     test.assertEqual(modified,[shapes[0] | {"vertices":NEW_VERTICES},*shapes[1:]])
     test.assertEqual(after[1]["entities"],before[1]["entities"])
-    test.assertEqual(after[2]["operations"],[saved_op | {"stale":True}])
+    test.assertEqual(after[2]["operations"], [saved_op | {"stale": True,
+                                                           "stale_reasons": ["OPERATION_GEOMETRY_CHANGED"]}])
     await ok("cam_verify_audit_json",path=ORIGINAL,expected_sha256=old_digest)
     await reject(AUDIT,"CAPSULE_PLATE_AUDIT_SOURCE_MISMATCH",old_args | guard(after[0]),
                  "第 1 层外轮廓第 1 段")

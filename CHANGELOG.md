@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+- 新增 S21 已存工序启停、依赖摘要与过期原因保护（`cam_set_enabled`、工程 v9 `enabled`/`dependency_hash`），以及已确认 S20 浮雕配方存档、重开复算与更新（工程 v10 `ReliefOperation`、`cam_commit_relief_process`、`cam_read_relief_process`、`cam_refresh_relief_process_preview`/`commit`），保留 v22 R12 原序索引与 S13/S14 校验。
+- 新增 S22 已存浮雕与已存二维平底刀工序的逐层名义离散样点回放及桌面播放器（`inspect_relief_playback`/`read_relief_playback_frame`、`inspect_planar_playback`/`read_planar_playback_frame`），支持跳层、按间距采样及定位样点对应动作来源。
+- 修复普通二维刀路预览、已存工序查看与重算可能将已标为“忽略”的 S11 轮廓重新纳入刀路的问题。复用 `_require_unignored_cam_sources` 在预览与重算时拒绝忽略源，并在已存工序状态中报告 `OPERATION_SOURCE_IGNORED`。
+
 - 新增 S19 设计浮雕平行精加工只读预览与桌面残余间隙视图（`preview_relief_finishing`、「加工 → 浮雕平行精加工预览…」）。对已声明设计 Z 基准的原生高度网格和明确矩形边界，逐段核对完整平底刀扫掠高点并给出保守离面间隙，支持按摘要分页，不保存工序或生成设备文件。
 - 新增 S20 浮雕粗精分层与连接只读预览及桌面审查窗口（`preview_relief_process`、「加工 → 浮雕粗精分层预览…」）。支持显式配置粗加工、精加工、留量、分层上限与连接方式，未选阶段不自动生成动作，支持按阶段和层数翻阅端点与名义下切。
 
