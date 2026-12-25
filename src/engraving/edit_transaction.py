@@ -6,7 +6,7 @@ import json
 from math import isfinite
 
 from .cam import canonical_digest
-from .document import CONTOUR_ROLES, CamOperation, Document, Drawing, WorkbenchError
+from .document import CONTOUR_ROLES, CamOperation, Document, Drawing, SavedMixedRecipePairPlan, WorkbenchError
 from .geometry import (Arc, BezierPath, Circle, Line, Polyline, arc_span, bounds_of, bulge_span,
                        geometry_dict, geometry_type, number)
 from .selection_candidates import valid_id
@@ -237,8 +237,10 @@ def _state(entity, role):
 
 def _verify_scope(step, original, drawing, old_roles, roles):
     if any(getattr(original, key) is not getattr(drawing, key)
-           for key in ("layers", "groups", "sources", "height_grids", "cam_operations")):
-        raise WorkbenchError("EDIT_SCOPE_CHANGED", "阶段编辑改变了约定之外的图层、组、来源、网格或工序。")
+           for key in ("layers", "groups", "sources", "height_grids", "cam_operations", "recipe_pair_draft",
+                       "recipe_pair_plan", "capsule_contour_plan", "convex_line_contour_plan",
+                       "split_convex_recipe_pair_plan", "rectangle_contour_plan")):
+        raise WorkbenchError("EDIT_SCOPE_CHANGED", "阶段编辑改变了约定之外的图层、组、来源、网格、工序或工程方案。")
     wanted = set(step.entity_ids)
     if isinstance(step, AssignRoles):
         permitted = old_roles.copy()
@@ -284,6 +286,37 @@ def _step_evidence(shadow, staged, step, index):
     return {"index": index, "operation": step.operation, "parameters": step.parameters(), "effects": effects}
 
 
+def stale_project_plans(commands) -> dict[str, dict]:
+    """Use the same S21 source checks as reopening, never replay or activate a recipe."""
+    drawing = commands.document.drawing
+    # The two paired variants share a slot, but not an inspector. A draft is
+    # only a rebind candidate, not a confirmed plan. Each named kind has one slot.
+    mixed = isinstance(drawing.recipe_pair_plan, SavedMixedRecipePairPlan)
+    inspections = (
+        (drawing.recipe_pair_plan, "mixed_recipe_pair" if mixed else "recipe_pair",
+         commands.inspect_project_mixed_recipe_pair_plan if mixed else commands.inspect_project_recipe_pair_plan),
+        (drawing.capsule_contour_plan, "capsule_contour", commands.inspect_project_capsule_contour_plan),
+        (drawing.convex_line_contour_plan, "convex_line_contour", commands.inspect_project_convex_line_contour_plan),
+        (drawing.split_convex_recipe_pair_plan, "split_convex_recipe_pair",
+         commands.inspect_project_split_convex_recipe_pair_plan),
+        (drawing.rectangle_contour_plan, "rectangle_contour", commands.inspect_project_rectangle_contour_plan),
+        (drawing.r12_trace_plan, "r12_trace", commands.inspect_project_r12_trace_plan),
+    )
+    stale = {}
+    for plan, kind, inspect in inspections:
+        if plan is None:
+            continue
+        status = inspect(**commands.guard())
+        if status["status"] == "stale":
+            issues = status["source_issues"]
+            stale[kind] = {"kind": kind, "name": plan.name, "plan_id": plan.id, "record_hash": plan.record_hash,
+                           "status": "stale", "source_issue_count": status.get("source_issue_count", len(issues)),
+                           "source_issues": issues}
+        elif status["status"] != "ready_to_recalculate":
+            raise WorkbenchError("INVALID_EDIT_SOURCE", "无法核实已保存方案的原件状态。")
+    return stale
+
+
 def _newly_stale(original_doc, review_doc, original, final, changed_ids, check_cam):
     if not changed_ids:
         return []
@@ -313,6 +346,7 @@ def build(shadow, steps: tuple[Step, ...], context: dict, check_cam) -> Review:
     initial = {e.id: e for e in base.entities}
     if len(initial) != len(base.entities):
         raise WorkbenchError("INVALID_EDIT_SOURCE", "图纸含重复对象 ID，无法准确分配编辑。")
+    already_stale = stale_project_plans(shadow)
     staged = initial.copy()
     target_ids = list(dict.fromkeys(key for step in steps for key in step.entity_ids))
     work, reviewed = 0, []
@@ -343,6 +377,12 @@ def build(shadow, steps: tuple[Step, ...], context: dict, check_cam) -> Review:
     report = {"scope": "edit_transaction_preview", "schema_version": 1, **context, "units": "mm",
               "changed": bool(affected), "targeted_entity_ids": target_ids, "affected_entity_ids": affected,
               "steps": reviewed, "newly_stale_operations": newly_stale}
+    if affected:
+        # Inspect exactly the snapshot that will be committed, not an intermediate step.
+        shadow.document = Document(final_drawing)
+        new_plans = [row for kind, row in stale_project_plans(shadow).items() if kind not in already_stale]
+        if new_plans:  # Keep historical unaffected report bodies and digests.
+            report["newly_stale_project_plans"] = new_plans
     try:
         if len(json.dumps(report, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()) > MAX_REPORT_BYTES:
             raise _limit("完整编辑报告过大，请拆分计划。")

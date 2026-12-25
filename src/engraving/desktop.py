@@ -18,23 +18,45 @@ from . import storage
 from .cam import POCKET_MODES
 from .cam_display import depth_text
 from .cam_operation_panel import MENU_TITLE as CAM_OPERATION_TITLE, open_cam_operation_state, operation_mode_text, operation_status_text
-from .eng_comparison_panel import MENU_TITLE as ENG_COMPARISON_TITLE, open_eng_comparison
 from .canvas import Canvas
 from .rounded_board_panel import (
     ENGRAVE_MENU_TITLE as ROUNDED_BOARD_ENGRAVE_TITLE, MENU_TITLE as ROUNDED_BOARD_TITLE,
     open_rounded_board_preview,
 )
+from .rectangle_contour_remove_panel import MENU_TITLE as REMOVE_RECTANGLE_PLAN, open_rectangle_contour_remove
+from .rectangle_contour_points_panel import MENU_TITLE as SAVED_RECTANGLE_POINTS, open_rectangle_contour_points
+from .capsule_contour_panel import (
+    CONVEX_LINE_MENU_TITLE, CONVEX_LINE_REGION_MENU_TITLE, CONVEX_LINE_ROUND_ISLAND_REGION_MENU_TITLE,
+    CONVEX_LINE_SAVED_MENU_TITLE,
+    MENU_TITLE as CAPSULE_CONTOUR_TITLE, RECTANGLE_MENU_TITLE,
+    SAVED_MENU_TITLE as SAVED_CAPSULE_CONTOUR_TITLE, open_capsule_contour_preview, open_convex_line_contour_preview,
+    open_convex_line_region_preview, open_convex_line_round_island_region_preview,
+    open_rectangle_contour_preview, open_saved_capsule_contour_plan, open_saved_convex_line_contour_plan,
+)
 from .capsule_preview_panel import LAYER_MENU_TITLE, MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
 from .commands import Commands
+from .chinese_drawing_panel import MENU_TITLE as CHINESE_DRAWING_TITLE, open_chinese_drawing_task
+from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_edit_task
 from .document import WorkbenchError
+from .eng_comparison_panel import (
+    MENU_TITLE as ENG_COMPARISON_TITLE, ORDERED_MENU_TITLE as ORDERED_ENG_COMPARISON_TITLE,
+    SPLIT_CONVEX_MENU_TITLE as SPLIT_CONVEX_ENG_COMPARISON_TITLE, open_eng_comparison, open_ordered_eng_comparison,
+    open_split_convex_eng_comparison,
+)
 from .eng_reference import ENG_PAGE
+from .engraving_recipe_pair_panel import MENU_TITLE as ENGRAVING_RECIPE_PAIR_TITLE, open_engraving_recipe_pair
+from .engraving_region_panel import MENU_TITLE as ENGRAVING_REGION_REVIEW_TITLE, open_engraving_region_review
 from .editor_tools import EditorTools
+from .edit_transaction_panel import MENU_TITLE as EDIT_TRANSACTION_TITLE, open_edit_transaction
 from .geometry import Line, geometry_from_dict, translate
 from .machining_setup_panel import MENU_TITLE as MACHINING_SETUP_TITLE, open_machining_setup
-from .height_grid_picker import grid_caption, grid_evidence
-from .jdp_project_source_panel import MENU_TITLE as JDP_PROJECT_SOURCE_TITLE, open_jdp_project_sources
+from .model_suggestion import HTTPSChatTransport
 from .height_design_panel import EDIT_TITLE as HEIGHT_EDIT_TITLE, GRAY_TITLE as HEIGHT_GRAY_TITLE, VIEW_TITLE as HEIGHT_VIEW_TITLE
 from .height_design_panel import open_gray_grid, open_grid_edit, open_grid_view
+from .height_grid_datum_panel import MENU_TITLE as HEIGHT_GRID_DATUM_TITLE, open_height_grid_datum
+from .height_grid_picker import grid_caption, grid_evidence
+from .jdp_relief_selection_panel import open_jdp_relief_selection
+from .jdp_project_source_panel import MENU_TITLE as JDP_PROJECT_SOURCE_TITLE, open_jdp_project_sources
 from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open_paired_plaque_author
 from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, open_paired_plaque_check
 from .paired_plaque_panel import MENU_TITLE as PAIRED_PLAQUE_REVIEW_TITLE, open_paired_plaque_review
@@ -42,22 +64,31 @@ from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_c
 from .r12_role_review_panel import MENU_TITLE as R12_ROLE_REVIEW, open_r12_role_review
 from .r12_source_panel import IMPORT_TITLE as R12_SOURCE_IMPORT, LOOKUP_TITLE as R12_SOURCE_LOOKUP
 from .r12_source_panel import open_r12_source_import, open_r12_source_lookup
+from .r12_trace_panel import MENU_TITLE as R12_TRACE_TITLE, open_r12_trace_preview
+from .r12_trace_plan_panel import MENU_TITLE as R12_TRACE_PLAN_TITLE, open_r12_trace_plan
+from .relief_ball_panel import MENU_TITLE as RELIEF_BALL_TITLE, open_relief_ball
 from .relief_finishing_panel import MENU_TITLE as RELIEF_FINISHING_TITLE, open_relief_finishing
+from .relief_job import KEEP_OUT_KIND as KEEP_OUT_RELIEF_OPERATION_KIND
 from .relief_job import KIND as RELIEF_OPERATION_KIND
+from .relief_job import L_KIND as L_RELIEF_OPERATION_KIND
+from .relief_job import ROUGH_BALL_KIND as ROUGH_BALL_RELIEF_OPERATION_KIND
+from .relief_job import TWO_TOOL_KIND as TWO_TOOL_RELIEF_OPERATION_KIND
 from .relief_panel import open_relief_batch, open_relief_crop, open_relief_preview
 from .relief_playback_panel import (MENU_TITLE as RELIEF_PLAYBACK_TITLE, PLANAR_MENU_TITLE as PLANAR_PLAYBACK_TITLE,
                                     open_planar_playback, open_relief_playback)
-from .relief_process_panel import MENU_TITLE as RELIEF_PROCESS_TITLE, open_relief_process, open_saved_relief_process
-from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_edit_task
-from .edit_transaction_panel import MENU_TITLE as EDIT_TRANSACTION_TITLE, open_edit_transaction
-from .model_suggestion import HTTPSChatTransport
+from .relief_process_panel import (
+    MENU_TITLE as RELIEF_PROCESS_TITLE, open_relief_process, open_saved_keepout_relief_process,
+    open_saved_l_relief_process, open_saved_relief_process,
+)
+from .relief_rough_ball_panel import MENU_TITLE as RELIEF_ROUGH_BALL_TITLE, open_relief_rough_ball, open_saved_rough_ball_relief
+from .relief_two_tool_panel import MENU_TITLE as RELIEF_TWO_TOOL_TITLE, open_relief_two_tool, open_saved_two_tool_relief
 from .selection_candidates_panel import MENU_TITLE as SELECTION_CANDIDATES_TITLE, open_selection_candidates
-
-_DEFAULT_MODEL_TRANSPORT = object()
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .toolpath_panel import MENU_TITLE as TOOLPATH_TITLE, open_toolpath_panel
 from .trace_panel import TracePanel
 from .trace_session import TraceSession
+
+_DEFAULT_MODEL_TRANSPORT = object()
 
 
 def label(text: str, style: str = "") -> QLabel:
@@ -296,6 +327,20 @@ class WorkbenchWindow(QMainWindow):
         )
         cam_menu = self.menuBar().addMenu("加工")
         self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
+        self._action(cam_menu, R12_TRACE_TITLE, lambda: open_r12_trace_preview(self))
+        self._action(cam_menu, R12_TRACE_PLAN_TITLE, lambda: open_r12_trace_plan(self))
+        self._action(cam_menu, CAPSULE_CONTOUR_TITLE, lambda: open_capsule_contour_preview(self))
+        self._action(cam_menu, RECTANGLE_MENU_TITLE, lambda: open_rectangle_contour_preview(self))
+        self._action(cam_menu, SAVED_RECTANGLE_POINTS, lambda: open_rectangle_contour_points(self))
+        self._action(cam_menu, REMOVE_RECTANGLE_PLAN, lambda: open_rectangle_contour_remove(self))
+        self._action(cam_menu, CONVEX_LINE_MENU_TITLE, lambda: open_convex_line_contour_preview(self))
+        self._action(cam_menu, CONVEX_LINE_REGION_MENU_TITLE, lambda: open_convex_line_region_preview(self))
+        self._action(cam_menu, CONVEX_LINE_ROUND_ISLAND_REGION_MENU_TITLE,
+                     lambda: open_convex_line_round_island_region_preview(self))
+        self._action(cam_menu, SAVED_CAPSULE_CONTOUR_TITLE, lambda: open_saved_capsule_contour_plan(self))
+        self._action(cam_menu, CONVEX_LINE_SAVED_MENU_TITLE, lambda: open_saved_convex_line_contour_plan(self))
+        self._action(cam_menu, ENGRAVING_REGION_REVIEW_TITLE, lambda: open_engraving_region_review(self))
+        self._action(cam_menu, ENGRAVING_RECIPE_PAIR_TITLE, lambda: open_engraving_recipe_pair(self))
         self._action(cam_menu, ROUNDED_BOARD_TITLE, lambda: open_rounded_board_preview(self))
         self._action(cam_menu, ROUNDED_BOARD_ENGRAVE_TITLE,
                      lambda: open_rounded_board_preview(self, with_engraving=True))
@@ -315,13 +360,18 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, HEIGHT_EDIT_TITLE, lambda: open_grid_edit(self))
         self._action(cam_menu, HEIGHT_VIEW_TITLE, lambda: open_grid_view(self))
         self._action(cam_menu, RELIEF_FINISHING_TITLE, lambda: open_relief_finishing(self))
+        self._action(cam_menu, RELIEF_BALL_TITLE, lambda: open_relief_ball(self))
         self._action(cam_menu, RELIEF_PROCESS_TITLE, lambda: open_relief_process(self))
+        self._action(cam_menu, RELIEF_TWO_TOOL_TITLE, lambda: open_relief_two_tool(self))
+        self._action(cam_menu, RELIEF_ROUGH_BALL_TITLE, lambda: open_relief_rough_ball(self))
         self._action(cam_menu, RELIEF_PLAYBACK_TITLE, lambda: open_relief_playback(self))
         self._action(cam_menu, PLANAR_PLAYBACK_TITLE, lambda: open_planar_playback(self))
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
         self._action(cam_menu, MACHINING_SETUP_TITLE, lambda: open_machining_setup(self))
         self._action(cam_menu, TOOLPATH_TITLE, lambda: open_toolpath_panel(self))
         self._action(cam_menu, ENG_COMPARISON_TITLE, lambda: open_eng_comparison(self))
+        self._action(cam_menu, ORDERED_ENG_COMPARISON_TITLE, lambda: open_ordered_eng_comparison(self))
+        self._action(cam_menu, SPLIT_CONVEX_ENG_COMPARISON_TITLE, lambda: open_split_convex_eng_comparison(self))
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
         self._action(cam_menu, CAM_OPERATION_TITLE, lambda: open_cam_operation_state(self))
         self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)
@@ -339,6 +389,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(file_menu, JDP_PROJECT_SOURCE_TITLE, lambda: open_jdp_project_sources(self), switch=False)
         self._action(file_menu, "JDP 5.21：追加浮雕网格…", self.import_jdp_height_grid)
         self._action(file_menu, "查看工程高度网格…", self.inspect_height_grids, switch=False)
+        self._action(file_menu, HEIGHT_GRID_DATUM_TITLE, lambda: open_height_grid_datum(self))
         self._action(file_menu, "预检 JDP 5.21…", self.preflight_jdp, switch=False)
         self._action(file_menu, "检查 JDP 图层与参考区段…", self.inspect_jdp_sections, switch=False)
         self._action(file_menu, "检查 ENG 参考结构…", self.inspect_eng_reference, switch=False)
@@ -372,6 +423,7 @@ class WorkbenchWindow(QMainWindow):
             for title, callback in (("直线", self.add_line), ("圆", self.add_circle), ("矩形", self.add_rectangle),
                                     ("圆角矩形", self.add_rounded_rectangle))
         ]
+        drawing.append(self._action(draw_menu, CHINESE_DRAWING_TITLE, lambda: open_chinese_drawing_task(self)))
         drawing.extend(self.editor.setup_menus(edit_menu, self.transform_menu, draw_menu, view_menu))
         fit = self._action(view_menu, "适合窗口", self.canvas.fit_all, "F", switch=False)
         zoom_in = self._action(view_menu, "放大", lambda: self.canvas.zoom(1.2), switch=False)
@@ -854,8 +906,7 @@ class WorkbenchWindow(QMainWindow):
         self._jdp_read_only_report(source, "JDP 图层与参考区段", text, prefix="jdpSections")
 
     def inspect_eng_reference(self):
-        filename, _ = QFileDialog.getOpenFileName(self, "检查 ENG 参考结构",
-                                                   str(self.workspace), "ENG (*.eng *.ENG)")
+        filename, _ = QFileDialog.getOpenFileName(self, "检查 ENG 参考结构", str(self.workspace), "ENG (*.eng *.ENG)")
         if not filename:
             return
         source = Path(filename)
@@ -1005,25 +1056,7 @@ class WorkbenchWindow(QMainWindow):
             self.show_error(error)
 
     def import_jdp_height_grid(self):
-        guard = self.commands.guard()
-        filename, _ = QFileDialog.getOpenFileName(self, "JDP 5.21：追加浮雕网格",
-                                                   str(self.workspace), "JDP (*.jdp)")
-        if not filename:
-            return
-        try:
-            count = self.commands.inspect_jdp_sections(filename)["relief_count"]
-            if count == 0:
-                raise WorkbenchError("OBJECT_NOT_FOUND", "此文件没有可读取的浮雕网格。")
-            selected = 1
-            if count > 1:
-                selected, ok = QInputDialog.getInt(self, "追加浮雕网格", "请选择文件顺序中的浮雕序号：",
-                                                    1, 1, count)
-                if not ok:
-                    return
-            grid = self.commands.import_jdp_height_grid(filename, selected - 1, **guard)["height_grid"]
-            self.status.setText(f"已追加 {grid['nx']} × {grid['ny']} 高度网格，来源 Z 基准未确认。")
-        except WorkbenchError as error:
-            self.show_error(error)
+        open_jdp_relief_selection(self)
 
     def inspect_height_grids(self):
         rows = self.commands.list_height_grids(self.commands.document.id)["height_grids"]
@@ -1445,11 +1478,16 @@ class WorkbenchWindow(QMainWindow):
     def open_saved_cam_preview(self):
         guard, serial = self.commands.guard(), self._command_serial
         doc = self.commands.document
+        chooser_context = self._context_stamp()
         entries = self.commands.cam_list(doc.id)["operations"]
         if not entries:
             self.status.setText("当前工程没有保存的加工工序。")
             return
-        choices = {f"{i}. {row['operation_id'][:8]} · {operation_status_text(row)}":
+        choices = {f"{i}. {row['operation_id'][:8]} · {operation_status_text(row)}"
+                   + (f" · {operation_mode_text(row)}" if row["kind"] in (L_RELIEF_OPERATION_KIND,
+                                                                         KEEP_OUT_RELIEF_OPERATION_KIND,
+                                                                         TWO_TOOL_RELIEF_OPERATION_KIND,
+                                                                         ROUGH_BALL_RELIEF_OPERATION_KIND) else ""):
                    row["operation_id"] for i, row in enumerate(entries, 1)}
         chosen, accepted = QInputDialog.getItem(self, "保存的加工工序", "选择工序", list(choices), editable=False)
         if not accepted or chosen not in choices or serial != self._command_serial or self.commands.guard() != guard:
@@ -1461,6 +1499,21 @@ class WorkbenchWindow(QMainWindow):
             return
         if row["kind"] == RELIEF_OPERATION_KIND:
             open_saved_relief_process(self, row, guard)
+            return
+        if row["kind"] == L_RELIEF_OPERATION_KIND:
+            open_saved_l_relief_process(self, row, guard)
+            return
+        if row["kind"] == KEEP_OUT_RELIEF_OPERATION_KIND:
+            if self.commands.document is doc and self._context_stamp() == chooser_context:
+                open_saved_keepout_relief_process(self, row, guard)
+            return
+        if row["kind"] == ROUGH_BALL_RELIEF_OPERATION_KIND:
+            if self.commands.document is doc and self._context_stamp() == chooser_context:
+                open_saved_rough_ball_relief(self, row, guard)
+            return
+        if row["kind"] == TWO_TOOL_RELIEF_OPERATION_KIND:
+            if self.commands.document is doc and self._context_stamp() == chooser_context:
+                open_saved_two_tool_relief(self, row, guard)
             return
         panel = self._make_cam_panel()
         if panel is None:
@@ -1490,13 +1543,13 @@ class WorkbenchWindow(QMainWindow):
         layout.insertWidget(2, apply)
         apply.setEnabled(False)
         pending = None
-        clear_preview = self._cam_invalidate
+        clear_canvas = self._cam_invalidate
 
         def clear():
             nonlocal pending
             pending = None
             apply.setEnabled(False)
-            clear_preview()
+            clear_canvas()
 
         self._cam_invalidate = clear
 
@@ -1583,8 +1636,8 @@ class WorkbenchWindow(QMainWindow):
         operations = QListWidget(dialog)
         operations.setAccessibleName("工序顺序")
         modes = {"on_line": "线上", "closed_profile": "闭环", "pocket_raster": "口袋",
-                 "round_pocket": "圆形口袋", "annular_pocket": "圆环口袋", "eccentric_pocket": "偏心圆岛",
-                 "convex_pocket": "凸多边形口袋", "drill_points": "钻孔",
+                 "round_pocket": "圆形口袋", "annular_pocket": "圆环口袋",
+                 "eccentric_pocket": "偏心圆岛", "convex_pocket": "凸多边形口袋", "drill_points": "钻孔",
                  "cutout_island_pocket": "凹区域圆岛口袋", "nested_cutout_pocket": "嵌套凹区口袋",
                  "slanted_pocket": "斜边凹区无岛口袋", "slanted_island_pocket": "斜边凹区圆岛口袋"}
         for original, row in enumerate(entries, 1):
@@ -1670,9 +1723,9 @@ class WorkbenchWindow(QMainWindow):
             return False
         return True
 
-    def _set_form_preview(self, dialog, geometries, *, fit=False):
+    def _set_form_preview(self, dialog, geometries, *, fit=False, references=()):
         if self._form_is_current(dialog):
-            self.canvas.set_preview(geometries, fit=fit)
+            self.canvas.set_preview(geometries, fit=fit, references=references)
 
     def _command_buttons(self, dialog, layout, operation, *, preview=None, fit_preview=False, guard=None,
                          preview_required=False):

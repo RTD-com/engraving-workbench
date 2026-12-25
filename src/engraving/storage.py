@@ -3,11 +3,10 @@
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import replace
-from math import isfinite
 from hashlib import file_digest, sha256
 from io import StringIO
 import json
-from math import tau
+from math import isfinite, tau
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -21,9 +20,11 @@ from ezdxf.lldxf.const import DXFError, POLYLINE_CLOSED, POLYLINE_GENERATE_LINET
 
 from .document import (
     MAX_PROJECT_METADATA_ROWS, PROJECT_UNITS, CamOperation, Drawing, DrawingGroup, DrawingSource,
-    Entity, Layer, ReliefOperation, WorkbenchError, validate_project_metadata,
+    Entity, KeepoutReliefOperation, LReliefOperation, Layer, ReliefOperation, SavedMixedRecipePairPlan,
+    RoughBallReliefOperation, TwoToolReliefOperation, WorkbenchError, validate_project_metadata,
 )
-from . import r12_source_index
+from . import capsule_contour_plan, convex_line_contour_plan, engraving_recipe_pair_preset, mixed_recipe_pair_plan, rectangle_contour_plan, split_convex_recipe_pair_plan
+from . import r12_source_index, r12_trace_plan
 from .height_grid import read_grid_rows
 from .machining_setup import check_geometry as check_setup_geometry, check_shared_identities, normalize as normalize_machining_setup
 from .dxf_blocks import (
@@ -212,11 +213,12 @@ def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, 
             raise ValueError("首版未实现该实体。")
     if isinstance(geometry, Polyline) and len(geometry.vertices) < 2:
         raise ValueError("多段线缺少顶点。")
-    if placement is not None:
-        _check_block_geometry(geometry, scaled=placement.xy_scale != 1)
     if exact_r12:
         _check_r12_geometry(geometry)
     validate_extents(geometry)
+    if placement is not None:
+        # Translation and rigid rotation can lose detail too, even at unit scale.
+        _check_block_geometry(geometry, scaled=placement.xy_scale != 1)
     return geometry
 
 
@@ -584,6 +586,7 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
 _METADATA_FIELDS = {"schema_version", "units", "layers", "entities", "cam_operations", "groups", "sources"}
 _HEIGHT_FIELDS = _METADATA_FIELDS | {"height_grids"}
 _ROLE_FIELDS = _HEIGHT_FIELDS | {"contour_roles"}
+_RECIPE_PAIR_DRAFT_FIELDS = _ROLE_FIELDS | {"recipe_pair_draft"}
 _MAX_PROJECT_FILE_BYTES = 128 * 1024 * 1024
 _GROUP_FIELDS = {"id", "name", "parent_id", "entity_ids"}
 _SOURCE_FIELDS = {"id", "kind", "source_unit", "unit_basis", "to_project_mm", "entity_ids"}
@@ -646,28 +649,62 @@ def read_project(path: Path) -> Drawing:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
-        index = None
-        # v22 adds one orthogonal audit table to a strictly validated existing design schema.
-        # Neither infer the format of a prior recipe nor allow a v1-v3 permissive nested schema.
-        if type(version) is int and version == 22:
+        index = trace = None
+        # Both envelopes retain the old strict design format; only v23 adds a declaration.
+        if type(version) is int and version in (22, 23):
+            envelope = version
             version = data["schema_version"] = data.pop("design_schema_version")
             if type(version) is not int or not 4 <= version <= 21 or nonrepresentable:
-                raise ValueError("v22 原序索引的设计版本或数值无效。")
+                raise ValueError(f"v{envelope} 原序索引的设计版本或数值无效。")
             index = r12_source_index.read_index(data.pop("r12_source_index"))
+            if envelope == 23:
+                record = data.pop("r12_trace_plan")
+                try:
+                    trace = r12_trace_plan.read(record)
+                except WorkbenchError as error:
+                    raise ValueError(str(error)) from error
+                r12_trace_plan.check_recorded_index(record, index)
         elif "design_schema_version" in data or "r12_source_index" in data:
-            raise ValueError("原 R12 来源索引须使用工程格式 v22。")
-        if type(version) is not int or version not in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10) or data["units"] != PROJECT_UNITS:
+            raise ValueError("原 R12 来源索引须使用工程格式 v22 或 v23。")
+        if "r12_trace_plan" in data:
+            raise ValueError("具名原序沿线声明须使用工程格式 v23。")
+        if type(version) is not int or not 1 <= version <= 21 or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
-        if version >= 8 and nonrepresentable:
-            raise ValueError("工序设置工程含非有限数或非零数值下溢。")
         if version < 3 and "cam_operations" in data:
             raise ValueError("保存的加工工序需要工程格式 v3。")
         if version < 6 and "height_grids" in data:
             raise ValueError("原生高度网格需要工程格式 v6。")
         if version < 7 and "contour_roles" in data:
             raise ValueError("轮廓角色需要工程格式 v7。")
+        if version >= 8 and nonrepresentable:
+            raise ValueError(f"工程格式 v{version} 只接受有限且可表示的数值，非零数不能舍成零。")
+        if version < 11 and "recipe_pair_draft" in data:
+            raise ValueError("离线配方草稿需要工程格式 v11。")
+        if version < 13 and "recipe_pair_plan" in data:
+            raise ValueError("工程已核离线方案需要工程格式 v13。")
+        if version < 14 and "capsule_contour_plan" in data:
+            raise ValueError("工程四件长圆离线方案需要工程格式 v14。")
+        if version < 18 and "convex_line_contour_plan" in data:
+            raise ValueError("工程斜边凸闭环离线方案需要工程格式 v18。")
+        if version < 19 and "split_convex_recipe_pair_plan" in data:
+            raise ValueError("沿线与斜凸原 LINE 已核方案需要工程格式 v19。")
+        if version < 21 and "rectangle_contour_plan" in data:
+            raise ValueError("四线矩形声明需要工程格式 v21。")
         if version >= 4:
-            _require_fields(data, _ROLE_FIELDS if version >= 7 else _HEIGHT_FIELDS if version == 6 else _METADATA_FIELDS)
+            has_draft = version == 11 or version >= 12 and "recipe_pair_draft" in data
+            fields = (_RECIPE_PAIR_DRAFT_FIELDS if has_draft else _ROLE_FIELDS if version >= 7
+                      else _HEIGHT_FIELDS if version == 6 else _METADATA_FIELDS)
+            if version in (13, 15) or version in (14, 16, 17, 18, 19, 20, 21) and "recipe_pair_plan" in data:
+                fields = fields | {"recipe_pair_plan"}
+            if version == 14 or (version in (15, 16, 17, 18, 19, 20, 21) and "capsule_contour_plan" in data):
+                fields = fields | {"capsule_contour_plan"}
+            if version == 18 or (version >= 19 and "convex_line_contour_plan" in data):
+                fields = fields | {"convex_line_contour_plan"}
+            if version == 19 or (version >= 20 and "split_convex_recipe_pair_plan" in data):
+                fields = fields | {"split_convex_recipe_pair_plan"}
+            if version == 21:
+                fields = fields | {"rectangle_contour_plan"}
+            _require_fields(data, fields)
             if type(data["layers"]) is not list or type(data["entities"]) is not list:
                 raise ValueError("工程图层和实体必须是列表。")
         elif "groups" in data or "sources" in data:
@@ -733,18 +770,50 @@ def read_project(path: Path) -> Drawing:
                 enabled = row["enabled"] if version >= 9 else True
                 dependency = row["dependency_hash"] if version >= 9 else None
                 _validate_cam_state(enabled, dependency)
-                if kind == relief_job.KIND:
-                    _require_fields(row, common | {"grid_id", "request_hash"})
+                if kind in (relief_job.KIND, relief_job.L_KIND, relief_job.KEEP_OUT_KIND, relief_job.TWO_TOOL_KIND,
+                            relief_job.ROUGH_BALL_KIND):
+                    is_l = kind == relief_job.L_KIND
+                    is_keepout = kind == relief_job.KEEP_OUT_KIND
+                    is_two_tool = kind == relief_job.TWO_TOOL_KIND
+                    is_rough_ball = kind == relief_job.ROUGH_BALL_KIND
+                    if is_rough_ball and (version < 20 or not request.strip()):
+                        raise ValueError("平底粗与球刀精离线复核需要工程格式 v20 和有效创建请求。")
+                    if is_l and version < 12:
+                        raise ValueError("L 形浮雕工序需要工程格式 v12。")
+                    if is_keepout and (version < 16 or not request.strip()):
+                        raise ValueError("矩形保留框工序需要工程格式 v16 和有效创建请求。")
+                    if is_two_tool and (version < 17 or not request.strip()):
+                        raise ValueError("双刀离线复核需要工程格式 v17 和有效创建请求。")
+                    fields = common | {"grid_id", "request_hash"}
+                    extra = {"corner_cutout_work_mm"} if is_l else {"keepout_work_mm"} if is_keepout else set()
+                    _require_fields(row, fields | extra)
                     relief_job.require_grid_id(row["grid_id"])
                     if not _cam_hash(dependency) or not _cam_hash(row["request_hash"]):
                         raise ValueError("浮雕工序须含有效配置和创建请求摘要。")
                     try:
-                        settings_json = relief_job.settings_json(row["parameters"])
+                        normalize_settings = (relief_job.rough_ball_settings_json if is_rough_ball else
+                                              relief_job.two_tool_settings_json if is_two_tool else relief_job.settings_json)
+                        settings_json = normalize_settings(row["parameters"])
+                        if is_l:
+                            corner = relief_job.normalize_l_corner(row["parameters"], row["corner_cutout_work_mm"])
+                        if is_keepout:
+                            if type(row["keepout_work_mm"]) is not list:
+                                raise ValueError("矩形保留框必须是四个工件毫米数值。")
+                            keepout = relief_job.normalize_keepout(row["parameters"], row["keepout_work_mm"])
                     except WorkbenchError as error:
                         raise ValueError(str(error)) from error
-                    operations.append(ReliefOperation(oid, request, row["plan_hash"], row["source_hash"],
-                                                     row["grid_id"], settings_json, dependency, row["request_hash"],
-                                                     enabled))
+                    args = (oid, request, row["plan_hash"], row["source_hash"], row["grid_id"],
+                            settings_json, dependency, row["request_hash"], enabled)
+                    if is_l:
+                        operations.append(LReliefOperation(*args, corner_cutout_work_mm=corner))
+                    elif is_keepout:
+                        operations.append(KeepoutReliefOperation(*args, keepout_work_mm=keepout))
+                    elif is_rough_ball:
+                        operations.append(RoughBallReliefOperation(*args))
+                    elif is_two_tool:
+                        operations.append(TwoToolReliefOperation(*args))
+                    else:
+                        operations.append(ReliefOperation(*args))
                     continue
                 if kind != relief_job.PLANAR:
                     raise ValueError("未知加工工序类型。")
@@ -793,7 +862,41 @@ def read_project(path: Path) -> Drawing:
             for row in rows:
                 _require_fields(row, {"entity_id", "role"})
                 roles.append((row["entity_id"], row["role"]))
-        drawing = Drawing(tuple(layers), tuple(entities), tuple(operations), groups, sources, grids, tuple(roles), r12_source_index=index)
+        draft = None
+        if version == 12 and not any(isinstance(row, LReliefOperation) for row in operations):
+            raise ValueError("工程格式 v12 须有至少一道 L 形浮雕工序。")
+        if version == 16 and not any(isinstance(row, KeepoutReliefOperation) for row in operations):
+            raise ValueError("工程格式 v16 须有至少一道矩形保留框浮雕工序。")
+        if version == 17 and not any(isinstance(row, TwoToolReliefOperation) for row in operations):
+            raise ValueError("工程格式 v17 须有至少一项双刀离线复核。")
+        if version == 20 and not any(isinstance(row, RoughBallReliefOperation) for row in operations):
+            raise ValueError("工程格式 v20 须有至少一项平底粗与球刀精离线复核。")
+        if "recipe_pair_draft" in data:
+            try:
+                draft = engraving_recipe_pair_preset.read_project_draft(data["recipe_pair_draft"])
+            except WorkbenchError as error:
+                raise ValueError(str(error)) from error
+        plan = capsule = convex = split_pair = rectangle = None
+        try:
+            if version == 15 or (version in (16, 17, 18, 19, 20, 21) and type(data.get("recipe_pair_plan")) is dict
+                                 and "variant" in data["recipe_pair_plan"]):
+                plan = mixed_recipe_pair_plan.read(data["recipe_pair_plan"])
+            elif "recipe_pair_plan" in data:
+                plan = engraving_recipe_pair_preset.read_project_plan(data["recipe_pair_plan"])
+            if version == 14 or (version in (15, 16, 17, 18, 19, 20, 21) and "capsule_contour_plan" in data):
+                capsule = capsule_contour_plan.read(data["capsule_contour_plan"])
+            if "convex_line_contour_plan" in data:
+                convex = convex_line_contour_plan.read(data["convex_line_contour_plan"])
+            if version == 19 or (version >= 20 and "split_convex_recipe_pair_plan" in data):
+                split_pair = split_convex_recipe_pair_plan.read(data["split_convex_recipe_pair_plan"])
+            if version == 21:
+                rectangle = rectangle_contour_plan.read(data["rectangle_contour_plan"])
+        except WorkbenchError as error:
+            raise ValueError(str(error)) from error
+        drawing = Drawing(tuple(layers), tuple(entities), tuple(operations), groups, sources, grids, tuple(roles),
+                          recipe_pair_draft=draft, recipe_pair_plan=plan, capsule_contour_plan=capsule,
+                          convex_line_contour_plan=convex, split_convex_recipe_pair_plan=split_pair,
+                          rectangle_contour_plan=rectangle, r12_source_index=index, r12_trace_plan=trace)
         validate_project_metadata(drawing)
         return drawing
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError, RecursionError) as error:
@@ -952,22 +1055,61 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
         validate_project_metadata(drawing)
         for operation in drawing.cam_operations:
             _validate_cam_state(operation.enabled, operation.dependency_hash)
-    except (TypeError, ValueError, OverflowError) as error:
+        draft = None if drawing.recipe_pair_draft is None else engraving_recipe_pair_preset.project_draft_row(
+            drawing.recipe_pair_draft,
+        )
+        saved_plan = drawing.recipe_pair_plan
+        mixed = type(saved_plan) is SavedMixedRecipePairPlan
+        plan = (mixed_recipe_pair_plan.entry(saved_plan) if mixed else
+                engraving_recipe_pair_preset.project_plan_row(saved_plan) if saved_plan is not None else None)
+        capsule = None if drawing.capsule_contour_plan is None else capsule_contour_plan.entry(drawing.capsule_contour_plan)
+        convex = (None if drawing.convex_line_contour_plan is None else
+                  convex_line_contour_plan.entry(drawing.convex_line_contour_plan))
+        split_pair = (None if drawing.split_convex_recipe_pair_plan is None else
+                      split_convex_recipe_pair_plan.entry(drawing.split_convex_recipe_pair_plan))
+        rectangle = (None if drawing.rectangle_contour_plan is None else
+                     rectangle_contour_plan.entry(drawing.rectangle_contour_plan))
+        trace = None if drawing.r12_trace_plan is None else r12_trace_plan.entry(drawing.r12_trace_plan)
+        if trace is not None:
+            r12_trace_plan.check_recorded_index(trace, drawing.r12_source_index)
+    except (WorkbenchError, TypeError, ValueError, OverflowError, RecursionError) as error:
         raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
     has_beziers = any(isinstance(item.geometry, BezierPath) for item in drawing.entities)
     has_grids = bool(drawing.height_grids)
     has_roles = bool(drawing.contour_roles)
     has_setup = any(isinstance(row, CamOperation) and row.machining_setup_json is not None for row in drawing.cam_operations)
     has_relief = any(isinstance(row, ReliefOperation) for row in drawing.cam_operations)
+    has_l_relief = any(isinstance(row, LReliefOperation) for row in drawing.cam_operations)
+    has_keepout_relief = any(isinstance(row, KeepoutReliefOperation) for row in drawing.cam_operations)
+    has_two_tool_relief = any(isinstance(row, TwoToolReliefOperation) for row in drawing.cam_operations)
+    has_rough_ball_relief = any(isinstance(row, RoughBallReliefOperation) for row in drawing.cam_operations)
     has_cam_state = any(not operation.enabled or operation.dependency_hash is not None for operation in drawing.cam_operations)
-    metadata = has_relief or has_cam_state or has_setup or has_roles or has_grids or has_beziers or bool(drawing.groups or drawing.sources)
-    version = (10 if has_relief else 9 if has_cam_state else 8 if has_setup
+    metadata = (rectangle is not None or split_pair is not None or convex is not None or capsule is not None or plan is not None or draft is not None
+                or has_relief or has_cam_state or has_setup or has_roles or has_grids
+                or has_beziers or bool(drawing.groups or drawing.sources))
+    version = (21 if rectangle is not None else 20 if has_rough_ball_relief else 19 if split_pair is not None else 18 if convex is not None
+               else 17 if has_two_tool_relief else 16 if has_keepout_relief
+               else 15 if mixed else 14 if capsule is not None else 13 if plan is not None
+               else 12 if has_l_relief else 11 if draft is not None else 10 if has_relief
+               else 9 if has_cam_state else 8 if has_setup
                else 7 if has_roles else 6 if has_grids else 5 if has_beziers
                else 4 if metadata else 3 if drawing.cam_operations else 2)
     data = {"schema_version": version,
             "units": PROJECT_UNITS, "layers": [layer.as_dict() for layer in drawing.layers],
             "entities": [item.as_dict() for item in drawing.entities]}
 
+    if draft is not None:
+        data["recipe_pair_draft"] = draft
+    if plan is not None:
+        data["recipe_pair_plan"] = plan
+    if capsule is not None:
+        data["capsule_contour_plan"] = capsule
+    if convex is not None:
+        data["convex_line_contour_plan"] = convex
+    if split_pair is not None:
+        data["split_convex_recipe_pair_plan"] = split_pair
+    if rectangle is not None:
+        data["rectangle_contour_plan"] = rectangle
     if metadata:
         data["groups"] = [group.as_dict() for group in drawing.groups]
         data["sources"] = [source.as_dict() for source in drawing.sources]
@@ -987,15 +1129,28 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
                 row.update(enabled=operation.enabled, dependency_hash=operation.dependency_hash)
             if version >= 10:
                 from . import relief_job
-                row["kind"] = relief_job.KIND if isinstance(operation, ReliefOperation) else relief_job.PLANAR
+                row["kind"] = relief_job.kind_of(operation) if isinstance(operation, ReliefOperation) else relief_job.PLANAR
             if isinstance(operation, ReliefOperation):
                 try:
                     relief_job.require_grid_id(operation.grid_id)
+                    if isinstance(operation, (TwoToolReliefOperation, RoughBallReliefOperation)) and (
+                            type(operation.request_id) is not str or not operation.request_id.strip()):
+                        raise ValueError("双刀离线复核须含有效创建请求。")
                     if not all(_cam_hash(value) for value in (operation.dependency_hash, operation.request_hash,
                                                               operation.plan_hash, operation.source_hash)):
                         raise ValueError("浮雕工序摘要无效。")
+                    normalize_settings = (relief_job.normalized_rough_ball_settings
+                                          if isinstance(operation, RoughBallReliefOperation)
+                                          else relief_job.normalized_two_tool_settings
+                                          if isinstance(operation, TwoToolReliefOperation) else relief_job.normalized_settings)
                     row.update(grid_id=operation.grid_id, request_hash=operation.request_hash,
-                               parameters=relief_job.normalized_settings(parameters))
+                               parameters=normalize_settings(parameters))
+                    if isinstance(operation, LReliefOperation):
+                        row["corner_cutout_work_mm"] = relief_job.normalize_l_corner(
+                            row["parameters"], operation.corner_cutout_work_mm)
+                    elif isinstance(operation, KeepoutReliefOperation):
+                        row["keepout_work_mm"] = relief_job.normalize_keepout(
+                            row["parameters"], operation.keepout_work_mm)
                 except (WorkbenchError, ValueError, TypeError, OverflowError) as error:
                     raise WorkbenchError("INVALID_PROJECT_METADATA", str(error)) from error
                 rows.append(row)
@@ -1019,6 +1174,8 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
 
     if drawing.r12_source_index is not None:
         data.update(schema_version=22, design_schema_version=version, r12_source_index=drawing.r12_source_index.wire())
+        if trace is not None:
+            data.update(schema_version=23, r12_trace_plan=trace)
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)

@@ -13,6 +13,7 @@ from engraving import relief_playback
 from engraving.commands import Commands
 from engraving.local_ipc import LocalCommandServer
 from engraving.mcp_bridge import make_server
+import test_s22_l_relief_playback as l
 import test_s22_relief_playback as rect
 
 
@@ -20,11 +21,19 @@ class ReliefReportGuardTests(unittest.TestCase):
     def setUp(self):
         self.workspace = Path(self.enterContext(TemporaryDirectory())).resolve()
 
-    def project(self, is_l=False):
-        assert not is_l, "L-boundary relief playback is deferred until the Wave-2 L-boundary batch"
+    def project(self, is_l):
         c = self.c = Commands()
-        grid, settings = rect.grid_at(), rect.SAMPLE
-        oid, suffix = rect.save(c, grid), ''
+        if is_l:
+            grid, settings = l.heights(), l._SPACING
+            c.document.edit(replace(c.document.drawing, height_grids=(grid,)))
+            args = (grid.id, l.recipe(), l._CORNER)
+            p = c.preview_relief_process_l_boundary(*args, **c.guard(), limit=1)
+            oid = c.cam_commit_relief_process_l_boundary(*args, **c.guard(), plan_hash=p['plan_hash'],
+                                                         request_id='guard-l')['operation_id']
+            suffix = '_l_boundary'
+        else:
+            grid, settings = rect.grid_at(), rect.SAMPLE
+            oid, suffix = rect.save(c, grid), ''
         target = Path(self.enterContext(TemporaryDirectory(dir=self.workspace))) / 'synthetic.cad.json'
         c.save_project_as(target, **c.guard())
         c.open_project(target, **c.guard())
@@ -53,12 +62,14 @@ class ReliefReportGuardTests(unittest.TestCase):
         self.exercise('reopen')
 
     def exercise(self, action):
-        for is_l in (False,):
+        for is_l in (False, True):
             for projection in ('summary', 'page'):
                 with self.subTest(l_shape=is_l, result=projection):
                     grid, target, summary, read, args, page_args = self.project(is_l)
                     c, old_doc = self.c, self.c.document
                     original = target.read_bytes()
+                    new_datum = grid.z_datum_mm + .5
+                    ticket = c.preview_height_grid_design_datum(grid.id, new_datum, 'drawing_reviewed', **c.guard())
                     method = getattr(relief_playback.PlaybackFrames, projection)
                     observed = []
 
@@ -69,8 +80,8 @@ class ReliefReportGuardTests(unittest.TestCase):
                         if action == 'reopen':
                             c.open_project(target, **c.guard())
                         else:
-                            updated = replace(grid, z_datum_mm=grid.z_datum_mm + .5)
-                            c.document.edit(replace(c.document.drawing, height_grids=(updated,)))
+                            c.confirm_height_grid_design_datum(grid.id, ticket['preview_id'], ticket['plan_hash'],
+                                                               True, **c.guard())
                         return report
 
                     name, request = (summary, args) if projection == 'summary' else (read, page_args)

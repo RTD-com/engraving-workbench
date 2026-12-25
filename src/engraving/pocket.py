@@ -1,4 +1,4 @@
-"""Conservative cutter-centre raster previews for rectangular, circular and convex pockets."""
+"""Conservative cutter-centre raster previews for supported pocket profiles."""
 from collections.abc import Iterable
 from decimal import Decimal, ROUND_CEILING
 from fractions import Fraction
@@ -48,7 +48,7 @@ def _drawing_delta(value: float, origin: float, reference: float) -> float:
         raise WorkbenchError("DEGENERATE_GEOMETRY", "口袋工件坐标超出可表示范围。") from exc
 
 
-def _validate_scan_rows(runs: Iterable[tuple[int, Line]], box: Bounds, circles: list[Circle],
+def _validate_scan_rows(runs: Iterable[tuple[int, Line]], box: Bounds, circles: tuple[Circle, ...],
                         tool_radius: float, stepover: float, origin: Point) -> None:
     ox, oy = origin
     # The rounding allowance is relative to the requested stepover, including for tiny pockets.
@@ -79,20 +79,21 @@ def raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
                  origin: Point) -> tuple[Entity, list[Entity], list[tuple[int, Line]]]:
     boundary, islands = identify(entities)
     box = bounds_of(boundary.geometry)
-    circles = [island.geometry for island in islands]
     ox, oy = origin
     inset = tool_radius + _CLEARANCE_MM
     left, right = box.min_x - ox + inset, box.max_x - ox - inset
     bottom, top = box.min_y - oy + inset, box.max_y - oy - inset
     if not all(isfinite(value) for value in (left, right, bottom, top)):
         raise WorkbenchError("DEGENERATE_GEOMETRY", "口袋工件坐标超出可表示范围。")
-    if not circles:
-        if min(box.width, box.height) <= 2 * inset + EPSILON:
-            raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后矩形内没有足够余量。")
-        if right - left <= EPSILON or top - bottom <= EPSILON:
+    if not islands and min(box.width, box.height) <= 2 * inset + EPSILON:
+        raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后矩形内没有足够余量。")
+    if right - left <= EPSILON or top - bottom <= EPSILON:
+        if not islands:
             raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标精度不足以表示口袋的有效范围。")
+        raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后岛与外框间没有连续余量。")
     protected: list[tuple[float, float, float]] = []
-    for index, circle in enumerate(circles):
+    for index, island in enumerate(islands):
+        circle = island.geometry
         radius = circle.radius + inset
         center_x, center_y = circle.center[0] - ox, circle.center[1] - oy
         if not all(isfinite(value) for value in (center_x, center_y, radius)):
@@ -100,11 +101,13 @@ def raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
         if not (left + EPSILON < center_x - radius < center_x + radius < right - EPSILON and
                 bottom + EPSILON < center_y - radius < center_y + radius < top - EPSILON):
             raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后岛与外框间没有连续余量。")
-        for other, (other_x, other_y, other_radius) in zip(circles[:index], protected, strict=True):
-            # Translation to a distant work origin can round the centers farther apart.
-            drawing_distance = hypot(circle.center[0] - other.center[0], circle.center[1] - other.center[1])
-            work_distance = hypot(center_x - other_x, center_y - other_y)
-            if min(drawing_distance, work_distance) <= radius + other_radius + EPSILON:
+        for previous, (x, y, r) in zip(islands[:index], protected, strict=True):
+            # A distant work origin can round both centers apart. Check the
+            # protected gap in drawing coordinates too, before sampling rows.
+            other = previous.geometry
+            drawing_gap = hypot(circle.center[0] - other.center[0], circle.center[1] - other.center[1])
+            work_gap = hypot(center_x - x, center_y - y)
+            if min(drawing_gap, work_gap) <= radius + r + EPSILON:
                 raise WorkbenchError("POCKET_ISLAND_CLEARANCE", "刀具补偿后的圆岛相切或重叠，无法预览。")
         protected.append((center_x, center_y, radius))
     span = Decimal(str(top)) - Decimal(str(bottom))
@@ -135,6 +138,7 @@ def raster_lines(entities: list[Entity], tool_radius: float, stepover: float,
             if abs(x2 - x1) > EPSILON:
                 runs.append((row, Line((x1, y), (x2, y))))
 
+    circles = tuple(island.geometry for island in islands)
     _validate_scan_rows(runs, box, circles, tool_radius, stepover, origin)
     if ox or oy:
         # The desktop overlay translates the same line segments back to drawing coordinates.
@@ -150,26 +154,6 @@ def identify_round(entities: list[Entity]) -> Entity:
     if len(entities) != 1 or not isinstance(entities[0].geometry, Circle):
         raise WorkbenchError("ROUND_POCKET_SELECTION", "圆形口袋仅接受单个无岛的圆形外框。")
     return entities[0]
-
-
-def _validate_chords(rows: list[tuple[int, Line]], center: Point, limit: float, stepover: float,
-                     offset: Point = (0, 0), *, island_center: Point, protection: float) -> None:
-    # Reproduce the desktop's actual addition, including rounding back to the drawing.
-    previous_y = previous_row = None
-    for row, line in rows:
-        x1, x2 = line.start[0] + offset[0], line.end[0] + offset[0]
-        y = line.start[1] + offset[1]
-        if previous_y is not None and previous_row != row and not 0 < y - previous_y <= stepover * (1 + 1e-12):
-            raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保证圆形口袋的扫描步距。")
-        previous_y, previous_row = y, row
-        if protection:
-            nearest = min(max(island_center[0], min(x1, x2)), max(x1, x2))
-            if not hypot(nearest - island_center[0], y - island_center[1]) > protection:
-                raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保留圆岛余量。")
-        # A horizontal chord is farthest from the center at one of its endpoints.
-        dx = max(abs(x1 - center[0]), abs(x2 - center[0]))
-        if abs(x2 - x1) <= EPSILON or not hypot(dx, y - center[1]) < limit:
-            raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保留圆形口袋的有效弦线与刀具余量。")
 
 
 def identify_annular(entities: list[Entity]) -> tuple[Entity, Entity]:
@@ -196,6 +180,26 @@ def identify_eccentric(entities: list[Entity]) -> tuple[Entity, Entity]:
     return boundary, island
 
 
+def _validate_round_chords(rows: list[tuple[int, Line]], center: Point, limit: float, stepover: float,
+                           offset: Point = (0, 0), *, island_center: Point | None = None,
+                           protection: float = 0.0) -> None:
+    # Reproduce the desktop's addition, including rounding back to the drawing.
+    previous_y = previous_row = None
+    for row, line in rows:
+        x1, x2 = line.start[0] + offset[0], line.end[0] + offset[0]
+        y = line.start[1] + offset[1]
+        if previous_y is not None and previous_row != row and not 0 < y - previous_y <= stepover * (1 + 1e-12):
+            raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保证圆形口袋的扫描步距。")
+        previous_y, previous_row = y, row
+        if island_center is not None:
+            nearest = min(max(island_center[0], min(x1, x2)), max(x1, x2))
+            if not hypot(nearest - island_center[0], y - island_center[1]) > protection:
+                raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保留圆岛余量。")
+        dx = max(abs(x1 - center[0]), abs(x2 - center[0]))
+        if abs(x2 - x1) <= EPSILON or not hypot(dx, y - center[1]) < limit:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保留圆形口袋的有效弦线与刀具余量。")
+
+
 def round_raster_lines(boundary: Entity, tool_radius: float, stepover: float,
                        origin: Point, *, island: Entity | None = None) -> tuple[Circle, list[tuple[int, Line]]]:
     circle = boundary.geometry
@@ -206,19 +210,18 @@ def round_raster_lines(boundary: Entity, tool_radius: float, stepover: float,
     cx, cy = circle.center[0] - origin[0], circle.center[1] - origin[1]
     ix, iy = (cx, cy) if island is None else (island.geometry.center[0] - origin[0],
                                               island.geometry.center[1] - origin[1])
-    if island is not None and (not isfinite(ix) or not isfinite(iy) or hypot(
-            _drawing_delta(ix, origin[0], island.geometry.center[0]),
-            _drawing_delta(iy, origin[1], island.geometry.center[1])) > EPSILON):
-        raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标无法准确表示圆岛的圆心。")
+    drawing_centers = [(cx, cy, circle.center, "圆形口袋")]
+    if island is not None:
+        drawing_centers.append((ix, iy, island.geometry.center, "圆岛"))
+    for x, y, center, label in drawing_centers:
+        if not isfinite(x) or not isfinite(y) or hypot(
+                _drawing_delta(x, origin[0], center[0]), _drawing_delta(y, origin[1], center[1])) > EPSILON:
+            raise WorkbenchError("DEGENERATE_GEOMETRY", f"工件坐标无法准确表示{label}的圆心。")
     if radius - inner_radius - hypot(ix - cx, iy - cy) <= EPSILON:
         raise WorkbenchError("POCKET_CLEARANCE", "刀具补偿后圆形口袋没有足够余量。")
     count = int((2 * Decimal(str(radius)) / Decimal(str(stepover))).to_integral_value(rounding=ROUND_CEILING))
     if count > MAX_SCAN_ROWS:
         raise WorkbenchError("TOO_COMPLEX", f"圆形口袋预览最多生成 {MAX_SCAN_ROWS} 行。")
-    if not isfinite(cx) or not isfinite(cy) or hypot(
-            _drawing_delta(cx, origin[0], circle.center[0]),
-            _drawing_delta(cy, origin[1], circle.center[1])) > EPSILON:
-        raise WorkbenchError("DEGENERATE_GEOMETRY", "工件坐标无法准确表示圆形口袋的圆心。")
     rows = []
     # Uniform lane centres avoid zero-length chords at exact tangencies.
     for row in range(count):
@@ -236,11 +239,17 @@ def round_raster_lines(boundary: Entity, tool_radius: float, stepover: float,
         for x1, x2 in spans:
             if (x2 - x1) * (-1 if row % 2 else 1) <= EPSILON:
                 raise WorkbenchError("DEGENERATE_GEOMETRY", "坐标精度不足以保留圆形口袋的扫描方向。")
+            closest = min(max(ix, min(x1, x2)), max(x1, x2))
+            if island is not None and (max(hypot(x1 - cx, y - cy), hypot(x2 - cx, y - cy)) > limit
+                    or hypot(closest - ix, y - iy) < protection):
+                raise WorkbenchError("POCKET_CLEARANCE", "当前坐标精度无法保留圆形口袋的刀具余量。")
             rows.append((row, Line((x1, y), (x2, y))))
-    _validate_chords(rows, (cx, cy), limit, stepover, island_center=(ix, iy), protection=protection)
+    _validate_round_chords(rows, (cx, cy), limit, stepover,
+                           island_center=(ix, iy) if island is not None else None, protection=protection)
     if origin != (0, 0):
-        _validate_chords(rows, circle.center, limit, stepover, origin,
-                         island_center=island.geometry.center if island else circle.center, protection=protection)
+        _validate_round_chords(rows, circle.center, limit, stepover, origin,
+                               island_center=island.geometry.center if island is not None else None,
+                               protection=protection)
     return Circle((cx, cy), circle.radius), rows
 
 
@@ -274,7 +283,8 @@ def identify_convex(entities: list[Entity]) -> tuple[Entity, list[Point], list[t
     return border, points, planes
 
 
-def _clip_inward(points: list[Point], planes: list[tuple[float, float, float]], inset: float) -> list[Point]:
+def _clip_inward(points, planes, inset):
+    """Clip a convex polygon against affine planes, preserving the caller's numeric type."""
     for nx, ny, k in planes:
         if not points:
             break
@@ -294,8 +304,21 @@ def _clip_inward(points: list[Point], planes: list[tuple[float, float, float]], 
     return points
 
 
+def _convex_scan_interval(planes, low, high, y, inset):
+    """Intersect a horizontal row with the same inward half-planes."""
+    for nx, ny, k in planes:
+        required = k + inset - ny * y
+        if nx > 0:
+            low = max(low, required / nx)
+        elif nx < 0:
+            high = min(high, required / nx)
+        elif required > 0:
+            raise WorkbenchError("POCKET_CLEARANCE", "扫描线不在有效工件范围内。")
+    return low, high
+
+
 def convex_raster_lines(points: list[Point], planes: list[tuple[float, float, float]],
-                        tool_radius: float, stepover: float, shift: Point,
+                        tool_radius: float, stepover: float, shift: Point, *,
                         origin: Point, anchor: Point) -> list[tuple[int, Line]]:
     inset = tool_radius + _CLEARANCE_MM
     clipped = _clip_inward(points, planes, inset)
@@ -311,27 +334,19 @@ def convex_raster_lines(points: list[Point], planes: list[tuple[float, float, fl
     min_x, max_x = min(p[0] for p in points), max(p[0] for p in points)
     rows = []
     sx, sy = shift
-    previous = [None, None]
+    frames = (((0, 0), shift), (origin, anchor))
+    previous_y = [None, None]
     for row in range(count):
         y = bottom + (top - bottom) * ((row + .5) / count)
-        left, right = min_x, max_x
-        for nx, ny, k in planes:
-            required = k + inset - ny * y
-            if nx > 0:
-                left = max(left, required / nx)
-            elif nx < 0:
-                right = min(right, required / nx)
-            elif required > 0:
-                raise WorkbenchError("POCKET_CLEARANCE", "扫描线不在有效工件范围内。")
+        left, right = _convex_scan_interval(planes, min_x, max_x, y, inset)
         x1, x2, at_y = left + sx, right + sx, y + sy
-        # Check both the work path and the actual rounded desktop overlay.
-        for index, (offset, base) in enumerate((((0, 0), shift), (origin, anchor))):
+        for i, (offset, base) in enumerate(frames):
             a, b = x1 + offset[0], x2 + offset[0]
             scan_y = at_y + offset[1]
-            last = previous[index]
+            last = previous_y[i]
             if last is not None and not 0 < scan_y - last <= stepover * (1 + 1e-12):
                 raise WorkbenchError("POCKET_CLEARANCE", "当前坐标精度无法保留凸多边形的扫描步距。")
-            previous[index] = scan_y
+            previous_y[i] = scan_y
             if (not b - a > EPSILON or
                     any(not nx * (x - base[0]) + ny * (scan_y - base[1]) - k > tool_radius
                         for x in (a, b) for nx, ny, k in planes)):

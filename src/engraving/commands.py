@@ -2,6 +2,7 @@
 
 from collections import Counter
 from collections.abc import Sequence
+from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
 import json
@@ -15,19 +16,28 @@ from uuid import uuid4
 from ezdxf.lldxf.validator import is_valid_layer_name
 
 from .document import (
-    CONTOUR_ROLES, MAX_PROJECT_METADATA_ROWS, CamOperation, Document, Drawing, DrawingGroup, Entity, Layer, ReliefOperation, WorkbenchError,
+    CONTOUR_ROLES, MAX_PROJECT_METADATA_ROWS, CamOperation, Document, Drawing, DrawingGroup, Entity, KeepoutReliefOperation, LReliefOperation, Layer, ReliefOperation, RoughBallReliefOperation, SavedMixedRecipePairPlan, SavedSplitConvexRecipePairPlan, TwoToolReliefOperation, WorkbenchError,
 )
 from .geometry import (
     Arc, Circle, Geometry, Line, Polyline, Vertex, bounds_of, combined_bounds, geometry_dict, geometry_from_dict,
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, machining_setup, model_suggestion, part_measurements, planar_playback, pocket_nested, regions, relief_finishing, relief_job, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
-from . import r12_source_index
+from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, rectangle_contour_toolpath, regions, relief_finishing, relief_job, relief_keepout, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
+from . import r12_source_index, r12_trace_plan, r12_trace_probe
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
-from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
+from .height_grid import DESIGN_Z, HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
+from . import chinese_drawing_rectangle_profile, chinese_drawing_task, drawing_batch, jdp_relief_selection
+from . import height_grid_datum, relief_ball_finishing, relief_rough_ball
+from . import relief_rectangular_bounds_hint
+from . import convex_line_contour_plan, convex_line_contour_toolpath, pocket_split_convex, pocket_split_convex_round_island
+from . import chinese_edit_engraving_pair
+from . import relief_rough_ball_allowance, relief_rough_ball_playback
+from . import recipe_pair_probe, relief_two_tool_playback, relief_two_tools, split_convex_recipe_pair_plan, split_convex_recipe_pair_probe
+from . import pocket_multispan, pocket_slanted, pocket_slanted_islands, pocket_split_slanted
+from . import rectangle_contour_plan, split_convex_round_island_probe
 from .precision import (
     ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
@@ -38,9 +48,9 @@ if TYPE_CHECKING:
     from .trace_session import TraceSession
 
 ENTITY_PAGE_LIMIT = 100
-MAX_R12_ROLE_PROPOSALS = 12
 GROUP_MEMBER_LIMIT = 10_000
 MAX_SAVED_CAM_OPERATIONS = 100
+MAX_R12_ROLE_PROPOSALS = r12_source_index.MAX_ROLE_REVIEW_ROWS
 TRACE_TOOLS = {"start_image_trace", "get_image_trace", "apply_image_trace"}
 DUAL_FILE_TOOLS = {
     "compare_jdp_dxf_primitive", "compare_jdp_dxf_arc", "compare_jdp_dxf_rounded_rectangle",
@@ -51,15 +61,20 @@ FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_re
                "inspect_jdp_reference_path", "inspect_eng_reference", "inspect_eng_block_motion", "import_jdp_height_grid", "import_gray_height_grid"}
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
+    "inspect_jdp_relief_sources", "preview_jdp_height_grid_import", "confirm_jdp_height_grid_import",
     "compare_eng_reference", "read_eng_comparison_rows",
+    "compare_eng_reference_to_project_r12_trace_plan", "read_project_r12_trace_eng_comparison_rows",
+    "compare_eng_reference_to_ordered_job", "read_ordered_job_eng_comparison_rows",
+    "compare_eng_reference_to_split_convex_recipe_pair", "read_split_convex_recipe_pair_eng_comparison_rows",
+    "compare_eng_reference_to_relief_process_rough_ball_finish", "read_rough_ball_relief_eng_comparison_rows",
     "preview_chinese_edit_dxf", "confirm_chinese_edit_dxf", "read_chinese_edit_dxf",
+    "preview_chinese_drawing_dxf", "confirm_chinese_drawing_dxf", "read_chinese_drawing_dxf",
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
     "verify_extended_trace_offline_audit", "compare_jdp_dxf_extended_open_chain",
     "verify_extended_trace_offline_depth_schedule",
     "verify_extended_trace_source_handoff", "verify_two_arc_trace_source_handoff",
     "compare_jdp_dxf_two_arc_open_chain", "verify_two_arc_trace_offline_audit",
-    "verify_capsule_plate_offline_audit", "verify_capsule_semicircle_handoff",
-    "verify_capsule_plate_layer_handoff",
+    "verify_capsule_plate_offline_audit", "verify_capsule_semicircle_handoff", "verify_capsule_plate_layer_handoff",
     "save_paired_plaque_setup", "inspect_saved_paired_plaque_setup", "render_paired_plaque_setup_review",
     "save_paired_plaque_check", "verify_saved_paired_plaque_check",
 }
@@ -67,16 +82,39 @@ FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_project_jdp_sources",
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
-    "inspect_r12_source_index",
-    "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
+    "inspect_r12_source_index", "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "query_selection_candidates", "read_selection_candidates", "confirm_selection_candidates",
     "preview_edit_transaction", "preview_r12_contour_role_edit", "confirm_edit_transaction",
     "resolve_chinese_edit_task", "preview_chinese_edit_task", "confirm_chinese_edit_task", "read_chinese_edit_result",
+    "prepare_chinese_edit_engraving_pair", "preview_chinese_edit_engraving_pair", "confirm_chinese_edit_engraving_pair_plan",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
-    "preview_relief_finishing", "preview_relief_process", "cam_commit_relief_process", "cam_read_relief_process",
+    "preview_height_grid_design_datum", "confirm_height_grid_design_datum",
+    "preview_relief_finishing", "preview_relief_finishing_ball_end", "preview_relief_finishing_l_boundary",
+    "preview_relief_finishing_rectangular_keepout",
+    "preview_relief_process", "preview_relief_process_l_boundary", "preview_relief_process_rectangular_keepout",
+    "preview_relief_process_two_tools", "preview_relief_process_rough_ball_finish",
+    "cam_commit_relief_process", "cam_read_relief_process",
     "cam_refresh_relief_process_preview", "cam_refresh_relief_process_commit",
-    "inspect_eng_write_preflight", "read_eng_write_preflight_steps",
+    "cam_commit_relief_process_l_boundary", "cam_read_relief_process_l_boundary",
+    "cam_refresh_relief_process_l_boundary_preview", "cam_refresh_relief_process_l_boundary_commit",
+    "cam_commit_relief_process_rectangular_keepout", "cam_read_relief_process_rectangular_keepout",
+    "cam_refresh_relief_process_rectangular_keepout_preview", "cam_refresh_relief_process_rectangular_keepout_commit",
+    "cam_commit_relief_process_two_tools", "cam_read_relief_process_two_tools",
+    "cam_refresh_relief_process_two_tools_preview", "cam_refresh_relief_process_two_tools_commit",
+    "cam_commit_relief_process_rough_ball_finish", "cam_read_relief_process_rough_ball_finish",
+    "cam_refresh_relief_process_rough_ball_finish_preview", "cam_refresh_relief_process_rough_ball_finish_commit",
+    "inspect_eng_write_preflight", "read_eng_write_preflight_steps", "inspect_engraving_recipe_pair_eng_requirements",
     "inspect_relief_playback", "read_relief_playback_frame", "inspect_planar_playback", "read_planar_playback_frame",
+    "inspect_relief_playback_explicit_points", "read_relief_playback_explicit_points_frame",
+    "inspect_relief_playback_l_boundary", "read_relief_playback_l_boundary_frame",
+    "inspect_relief_playback_rectangular_keepout", "read_relief_playback_rectangular_keepout_frame",
+    "inspect_relief_playback_two_tools", "read_relief_playback_two_tools_frame",
+    "inspect_relief_playback_rough_ball_finish", "read_relief_playback_rough_ball_finish_frame",
+    "inspect_relief_rough_ball_finish_allowance",
+    "inspect_planar_playback_cells", "inspect_planar_playback_cell_union",
+    "preview_drawing_batch", "confirm_drawing_batch", "read_drawing_batch_result",
+    "preview_chinese_drawing_task", "confirm_chinese_drawing_task", "read_chinese_drawing_result",
+    "prepare_chinese_drawing_rectangle_profile", "preview_chinese_drawing_rectangle_profile",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
@@ -97,7 +135,23 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "render_capsule_plate_layer_review", "move_entities", "undo", "redo",
     "copy_entities", "rotate_entities", "mirror_entities", "scale_entities",
     "snap_point", "align_entities", "array_rectangular",
-    "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours",
+    "create_arc", "create_polygon", "join_contours", "close_contour", "inspect_contours", "preview_engraving_intent",
+    "inspect_engraving_recipe", "preview_engraving_recipe_toolpath", "inspect_engraving_region",
+    "inspect_engraving_linear_island_clearance", "inspect_engraving_round_island_clearance",
+    "inspect_engraving_orthogonal_channels",
+    "inspect_engraving_region_recipe", "preview_engraving_region_toolpath", "inspect_engraving_region_preview_points",
+    "inspect_engraving_region_preview_cells", "inspect_engraving_region_preview_cell_union",
+    "prepare_engraving_recipe_pair", "preview_engraving_recipe_pair", "inspect_engraving_split_convex_recipe_pair_points",
+    "capture_engraving_recipe_pair_preset", "rebind_engraving_recipe_pair_preset",
+    "inspect_project_recipe_pair_draft", "store_project_recipe_pair_draft",
+    "remove_project_recipe_pair_draft", "rebind_project_recipe_pair_draft",
+    "inspect_project_recipe_pair_plan", "confirm_project_recipe_pair_plan",
+    "read_project_recipe_pair_plan", "remove_project_recipe_pair_plan",
+    "inspect_project_mixed_recipe_pair_plan", "confirm_project_mixed_recipe_pair_plan",
+    "read_project_mixed_recipe_pair_plan", "remove_project_mixed_recipe_pair_plan", "inspect_project_mixed_recipe_pair_plan_points",
+    "inspect_project_split_convex_recipe_pair_plan", "confirm_project_split_convex_recipe_pair_plan",
+    "read_project_split_convex_recipe_pair_plan", "remove_project_split_convex_recipe_pair_plan",
+    "inspect_project_split_convex_recipe_pair_plan_points",
     "construct_line", "construct_arc", "create_polyline_from_segments", "create_spline", "create_double_line",
     "edit_node", "break_contour", "explode_contours", "trim_contour", "extend_contour", "edit_corner",
     "preview_contour_repair", "confirm_contour_repair", "list_contour_roles", "review_r12_contour_roles", "set_contour_roles",
@@ -106,7 +160,25 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "check_layout_frame", "cam_inspect", "cam_preview", "cam_audit", "cam_export_audit_json", "cam_commit", "cam_get", "cam_list", "cam_check_setup", "cam_reorder", "cam_set_enabled", "cam_delete",
     "cam_refresh_preview", "cam_refresh_commit",
     "get_machining_setup", "preview_machining_setup", "commit_machining_setup",
-    "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath",
+    "inspect_toolpath_model", "read_toolpath_model_steps", "preview_design_toolpath", "preview_r12_trace_toolpath",
+    "preview_capsule_contour_toolpath",
+    "preview_convex_line_contour_toolpath", "preview_convex_line_region_toolpath", "preview_convex_line_round_island_toolpath",
+    "inspect_convex_line_round_island_preview_points", "preview_slanted_line_region_toolpath",
+    "preview_multispan_line_region_toolpath",
+    "preview_rectangle_contour_toolpath",
+    "inspect_project_rectangle_contour_plan", "confirm_project_rectangle_contour_plan",
+    "read_project_rectangle_contour_plan", "inspect_project_rectangle_contour_plan_points",
+    "remove_project_rectangle_contour_plan",
+    "inspect_project_r12_trace_plan", "confirm_project_r12_trace_plan",
+    "read_project_r12_trace_plan", "inspect_project_r12_trace_plan_points", "remove_project_r12_trace_plan",
+    "inspect_project_capsule_contour_plan", "confirm_project_capsule_contour_plan",
+    "read_project_capsule_contour_plan", "remove_project_capsule_contour_plan",
+    "inspect_project_capsule_contour_plan_points",
+    "inspect_project_convex_line_contour_plan", "confirm_project_convex_line_contour_plan",
+    "read_project_convex_line_contour_plan", "remove_project_convex_line_contour_plan",
+    "inspect_ordered_offline_job", "read_ordered_offline_job_steps",
+    "inspect_ordered_offline_job_eng_requirements", "inspect_project_split_convex_recipe_pair_eng_requirements",
+    "inspect_relief_process_rough_ball_finish_eng_requirements",
 } | TRACE_TOOLS
 
 
@@ -119,13 +191,18 @@ class Commands:
         self._snap_candidates: tuple[SnapCandidate, ...] = ()
         self._intersection_drawing = None
         self._intersection_segments = ()
-        self._preview_ticket: tuple[str, str] | None = None
+        self._height_grid_datum_ticket: height_grid_datum.Ticket | None = None
+        self._jdp_relief_selection = jdp_relief_selection.Workflow()
+        self._drawing_batch = drawing_batch.Workflow()
+        self._chinese_drawing_tasks = chinese_drawing_task.Workflow()
         self._edit_transaction_ticket: edit_transaction.Ticket | None = None
         self._edit_transaction_confirming: edit_transaction.Ticket | None = None
         self._edit_transaction_generation = 0
         self._chinese_edit_tasks = chinese_edit_task.Workflow()
         self._chinese_edit_exports = chinese_edit_dxf.Workflow()
+        self._chinese_drawing_exports = chinese_edit_dxf.Workflow(drawing_result=True)
         self._model_suggestions = model_suggestion.Workflow(model_suggestion_transport)
+        self._preview_ticket: tuple[str, str] | None = None
 
     def _issue_preview(self, result: dict, fingerprint: str) -> dict:
         # A new preview supersedes any previous setup or repair, even if identical.
@@ -145,8 +222,15 @@ class Commands:
                                    or ticket.revision != doc.revision or ticket.selection_epoch != doc.selection_epoch
                                    or monotonic() >= ticket.expires_at):
             self._edit_transaction_ticket = None
+        datum = self._height_grid_datum_ticket
+        if datum is not None and not datum.current(doc, monotonic()):
+            self._height_grid_datum_ticket = None
+        self._jdp_relief_selection.invalidate(doc)
+        self._drawing_batch.invalidate(doc)
+        self._chinese_drawing_tasks.invalidate(doc)
         self._chinese_edit_tasks.invalidate(doc)
         self._chinese_edit_exports.invalidate(doc)
+        self._chinese_drawing_exports.invalidate(doc)
         self._model_suggestions.invalidate(doc)
         if self.on_change is not None:
             self.on_change()
@@ -427,6 +511,34 @@ class Commands:
         self._changed()
         return {**self.get_document(), "height_grid": grid.summary()}
 
+    def inspect_jdp_relief_sources(self, path: str, document_id: str, expected_revision: int, *,
+                                   workspace: Path) -> dict:
+        return self._jdp_relief_selection.inspect(self, workspace, path, document_id, expected_revision)
+
+    def preview_jdp_height_grid_import(self, path: str, source_hash: str, index: int, name: str,
+                                       document_id: str, expected_revision: int, *, workspace: Path) -> dict:
+        return self._jdp_relief_selection.preview(self, workspace, path, source_hash, index, name,
+                                                  document_id, expected_revision)
+
+    def confirm_jdp_height_grid_import(self, preview_id: str, plan_hash: str, confirmed: bool,
+                                       document_id: str, expected_revision: int, *, workspace: Path) -> dict:
+        return self._jdp_relief_selection.confirm(self, workspace, preview_id, plan_hash, confirmed,
+                                                  document_id, expected_revision)
+
+    def _inspect_jdp_relief_sources_with_identity(self, path, document_id, expected_revision, *, workspace):
+        return self._jdp_relief_selection.inspect_with_identity(self, workspace, path, document_id, expected_revision)
+
+    def _preview_jdp_height_grid_import_owned(self, path, source_hash, index, name, document_id, expected_revision,
+                                              *, workspace, owner):
+        return self._jdp_relief_selection.preview(self, workspace, path, source_hash, index, name,
+                                                  document_id, expected_revision, owner=owner)
+
+    def _dismiss_jdp_height_grid_import_owned(self, owner):
+        self._jdp_relief_selection.dismiss_owned(owner)
+
+    def _jdp_height_grid_import_owned_current(self, owner, preview_id, plan_hash):
+        return self._jdp_relief_selection.owned_current(owner, self.document, preview_id, plan_hash)
+
     def list_height_grids(self, document_id: str) -> dict:
         doc = self._check(document_id)
         return {"document_id": doc.id, "revision": doc.revision, "units": "mm",
@@ -492,8 +604,171 @@ class Commands:
         return {"document_id": doc.id, "revision": doc.revision, "scope": "design_height_edit",
                 "preview": preview, "plan_hash": digest, **data}
 
+    def preview_height_grid_design_datum(self, grid_id: str, z_datum_mm: int | float, basis: str,
+                                        document_id: str, expected_revision: int) -> dict:
+        """Review a metadata-only design reference declaration; never choose work/machine zero."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if (type(grid_id) is not str or not 1 <= len(grid_id) <= 128
+                or type(basis) is not str or basis not in ("operator_confirmed", "drawing_reviewed")
+                or type(z_datum_mm) not in (int, float)):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确选择网格、提供有限毫米数值并选择设计基准依据。")
+        try:
+            datum = number(z_datum_mm)
+            if datum != z_datum_mm:
+                raise ValueError("设计基准不能在坐标表示中丢失精度。")
+        except (ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_ARGUMENT", "设计 Z 基准须为可表示的有限毫米数值。") from error
+        grid = self._height_grid(doc, grid_id)
+        preview_id = uuid4().hex
+        report = height_grid_datum.preview(doc, grid, preview_id, datum, basis)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "设计基准预览期间工程已变化。")
+        self._height_grid_datum_ticket = height_grid_datum.Ticket(
+            doc, drawing, expected_revision, grid, preview_id, report["plan_hash"], basis, datum,
+            monotonic() + height_grid_datum.PREVIEW_SECONDS,
+        )
+        return report
+
+    def confirm_height_grid_design_datum(self, grid_id: str, preview_id: str, plan_hash: str, confirmed: bool,
+                                        document_id: str, expected_revision: int) -> dict:
+        """Consume one exact current declaration; false cancels it without editing the drawing."""
+        doc = self._write_guard(document_id, expected_revision)
+        if (type(confirmed) is not bool or not engraving_recipe_pair_preset.valid_draft_id(preview_id)
+                or not engraving_recipe_pair_preset.valid_record_hash(plan_hash)
+                or type(grid_id) is not str or not 1 <= len(grid_id) <= 128):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确确认或取消，并提供同一网格、预览 ID 和摘要。")
+        ticket = self._height_grid_datum_ticket
+        if ticket is None or not ticket.current(doc, monotonic()):
+            if self._height_grid_datum_ticket is ticket:
+                self._height_grid_datum_ticket = None
+            raise WorkbenchError("HEIGHT_GRID_DATUM_PREVIEW_REQUIRED", "设计基准预览不存在或已过期，请重新预览。")
+        if (grid_id, preview_id, plan_hash) != (ticket.grid.id, ticket.preview_id, ticket.plan_hash):
+            raise WorkbenchError("PREVIEW_MISMATCH", "网格或设计基准预览摘要不符。")
+        grid = ticket.grid
+        updated = grid
+        if confirmed and (grid.z_basis != DESIGN_Z or grid.z_datum_mm != ticket.new_datum_mm):
+            updated = replace(grid, z_basis=DESIGN_Z, z_datum_mm=ticket.new_datum_mm)
+        if (self._write_guard(document_id, expected_revision) is not doc or not ticket.current(doc, monotonic())
+                or self._height_grid_datum_ticket is not ticket or self._height_grid(doc, grid_id) is not grid):
+            raise WorkbenchError("PREVIEW_MISMATCH", "确认期间原网格或设计基准预览已变化。")
+        self._height_grid_datum_ticket = None
+        changed = updated is not grid
+        if changed:
+            doc.edit(replace(ticket.drawing, height_grids=tuple(
+                updated if item is grid else item for item in ticket.drawing.height_grids)))
+        result = {"scope": height_grid_datum.SCOPE, "document_id": doc.id, "revision": doc.revision,
+                  "grid_id": grid.id, "preview_id": preview_id, "plan_hash": plan_hash, "basis": ticket.basis,
+                  "confirmed": confirmed, "status": "declared" if changed else "unchanged" if confirmed else "cancelled",
+                  "changed": changed, "height_grid": updated.summary(), "sample_values_changed": False,
+                  "work_zero_changed": False, "motion_generated": False, "writes_files": False}
+        if changed:
+            self._changed()
+        return result
+
     def preview_relief_finishing(self, grid_id: str, spec: dict, document_id: str, expected_revision: int, *,
                                  offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        return self._page_relief_finishing(self._relief_finishing_snapshot, grid_id, spec,
+                                           document_id, expected_revision, offset, limit, plan_hash)
+
+    def preview_relief_finishing_ball_end(
+            self, grid_id: str, spec: dict, document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        """Preview one explicitly declared ball-end tool in a rectangular relief domain, without output."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+
+        def require_current():
+            if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+                raise WorkbenchError("STALE_DOCUMENT", "球刀精加工试算期间原工程或网格已变化。")
+
+        def solve(grid_id, spec, document_id, expected_revision):
+            return self._relief_finishing_ball_snapshot(grid_id, spec, document_id, expected_revision,
+                                                        _standalone=True)
+
+        page = self._page_relief_finishing(solve, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash)
+        require_current()
+        return page
+
+    def _relief_finishing_ball_snapshot(self, grid_id, spec, document_id, expected_revision, *, _standalone=False):
+        """Share the verified solver; only the standalone tool can recover an ordinary subtile-limit case."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        grid = self._height_grid(doc, grid_id)
+        solve = relief_ball_finishing.build_standalone if _standalone else relief_ball_finishing.build
+        snapshot = solve(grid, spec, document_id, expected_revision)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "球刀精加工试算期间原工程或网格已变化。")
+        return snapshot
+
+    def _require_relief_ball_view_plan(self, snapshot, grid_id, spec, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        relief_ball_finishing.require_current(snapshot, self._height_grid(doc, grid_id), spec,
+                                              document_id, expected_revision)
+        self._write_guard(document_id, expected_revision)
+
+    def preview_relief_finishing_l_boundary(self, grid_id: str, spec: dict, corner_cutout_work_mm: list[float],
+                                            document_id: str, expected_revision: int, *, offset: int = 0,
+                                            limit: int = 50, plan_hash: str | None = None) -> dict:
+        """Independently switch to one explicitly declared L domain; still offline and read-only."""
+        def snapshot(grid_id, spec, document_id, expected_revision):
+            return self._relief_finishing_l_snapshot(grid_id, spec, corner_cutout_work_mm, document_id, expected_revision)
+        return self._page_relief_finishing(snapshot, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash)
+
+    def preview_relief_finishing_rectangular_keepout(
+            self, grid_id: str, spec: dict, keepout_work_mm: list[float], document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        """One expressly excluded internal rectangle in a single native relief grid."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+
+        def solve(grid_id, spec, document_id, expected_revision):
+            return self._relief_finishing_keepout_snapshot(grid_id, spec, keepout_work_mm, document_id, expected_revision)
+
+        page = self._page_relief_finishing(solve, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "矩形保留框试算期间原工程已变化，不返回旧页。")
+        return page
+
+    def _relief_finishing_keepout_snapshot(self, grid_id, spec, keepout_work_mm, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if type(grid_id) is not str or not 1 <= len(grid_id) <= 128:
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定单个有效的高度网格。")
+        grid = self._height_grid(doc, grid_id)
+        params = relief_finishing.parameters(spec)
+        keepout = relief_keepout.parameters(params, keepout_work_mm)
+        steps, witnesses = relief_keepout.generate(grid, params, keepout)
+        params["keepout_work_mm"] = keepout
+        scope = relief_finishing.KEEP_OUT_SCOPE
+        boundary_id = relief_finishing.boundary_identity(params)
+        count, residual = relief_keepout.cut_statistics(steps, params["stock_thickness_mm"])
+        snapshot = relief_finishing.ReliefSnapshot(doc.id, doc.revision, grid.id, boundary_id,
+                                                    json.dumps(params, allow_nan=False), "", steps, count,
+                                                    residual, scope, witnesses)
+        relief_keepout.validate_snapshot(snapshot)
+        digest = relief_finishing.plan_identity(doc.id, doc.revision, grid, scope, boundary_id, params, steps,
+                                                keepout_witnesses=witnesses)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "矩形保留框试算期间原网格或图纸已变化。")
+        return replace(snapshot, plan_hash=digest)
+
+    def _relief_finishing_l_snapshot(self, grid_id, spec, corner_cutout_work_mm, document_id, expected_revision):
+        """Sealed standalone L plan shared by desktop and registered pagination."""
+        return self._relief_finishing_snapshot(grid_id, spec, document_id, expected_revision,
+                                               _use_l_boundary=True, corner_cutout_work_mm=corner_cutout_work_mm)
+
+    def _require_relief_l_view_plan(self, snapshot, document_id, expected_revision):
+        """Verify provenance of the frozen actions without generating them again."""
+        doc = self._write_guard(document_id, expected_revision)
+        grid = self._height_grid(doc, snapshot.grid_id)
+        expected = relief_finishing.plan_identity(doc.id, doc.revision, grid, snapshot.scope, snapshot.boundary_id,
+                                                   snapshot.parameters, snapshot.steps)
+        if snapshot.plan_hash != expected:
+            raise WorkbenchError("PREVIEW_MISMATCH", "L 加工域的原生网格或实际切线不符合当前预览摘要。")
+        self._write_guard(document_id, expected_revision)
+
+    def _page_relief_finishing(self, solve, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash):
         self._write_guard(document_id, expected_revision)
         if (type(grid_id) is not str or not 1 <= len(grid_id) <= 128
                 or type(offset) is not int or not 0 <= offset <= relief_finishing.MAX_CUTS + 3 * relief_finishing.MAX_ROWS
@@ -505,7 +780,7 @@ class Commands:
                                       or any(c not in "0123456789abcdef" for c in plan_hash)):
             raise WorkbenchError("INVALID_ARGUMENT", "需要有效的精加工预览摘要。")
 
-        snapshot = self._relief_finishing_snapshot(grid_id, spec, document_id, expected_revision)
+        snapshot = solve(grid_id, spec, document_id, expected_revision)
         if offset > len(snapshot.steps):
             raise WorkbenchError("INVALID_ARGUMENT", "精加工分页偏移超过动作总数。")
         if plan_hash is not None and plan_hash != snapshot.plan_hash:
@@ -513,31 +788,194 @@ class Commands:
         return snapshot.page(offset, limit)
 
     def _relief_finishing_snapshot(self, grid_id: str, spec: dict, document_id: str,
-                                   expected_revision: int) -> relief_finishing.ReliefSnapshot:
+                                   expected_revision: int, *, _use_l_boundary=False,
+                                   corner_cutout_work_mm=None) -> relief_finishing.ReliefSnapshot:
         """Single shared validated S19 calculation, independently of any viewer."""
         doc = self._write_guard(document_id, expected_revision)
         if type(grid_id) is not str or not 1 <= len(grid_id) <= 128:
             raise WorkbenchError("INVALID_ARGUMENT", "请指定单个有效的高度网格。")
         grid = self._height_grid(doc, grid_id)
+        drawing = doc.drawing
         params = relief_finishing.parameters(spec)
-        boundary_id = "rect:" + cam.canonical_digest({"bounds_work_mm": params["bounds_work_mm"],
-                                                       "frame": params["frame"]})
-        steps = relief_finishing.generate(grid, params)
-        context = {"schema_version": 1, "scope": relief_finishing.SCOPE, "units": "mm",
-                   "document_id": doc.id, "revision": doc.revision, "grid_id": grid.id,
-                   "boundary_id": boundary_id, "parameters": params}
-        digest = cam.canonical_digest({
-            "context": context, "grid": grid.summary(), "elevations_sha256": sha256(grid.elevations).hexdigest(),
-            "steps": [step.report(i, grid.id, boundary_id) for i, step in enumerate(steps)],
-        })
+        if not _use_l_boundary:
+            scope = relief_finishing.SCOPE
+            steps = relief_finishing.generate(grid, params)
+        else:
+            corner = relief_finishing.corner_parameters(params, corner_cutout_work_mm)
+            scope = relief_finishing.L_SCOPE
+            steps = relief_finishing.generate_l_boundary(grid, params, corner)
+            params["corner_cutout_work_mm"] = corner
+        boundary_id = relief_finishing.boundary_identity(params)
+        digest = relief_finishing.plan_identity(doc.id, doc.revision, grid, scope, boundary_id, params, steps)
         cuts = tuple(step for step in steps if step.motion == "cut")
-        self._write_guard(document_id, expected_revision)
+        current = self._write_guard(document_id, expected_revision)
+        if _use_l_boundary and (current is not doc or current.drawing is not drawing):
+            raise WorkbenchError("STALE_DOCUMENT", "L 工件试算期间网格或图纸已变化，不返回部分结果。")
         return relief_finishing.ReliefSnapshot(doc.id, doc.revision, grid.id, boundary_id,
                                                 json.dumps(params, allow_nan=False), digest, steps, len(cuts),
-                                                max(step.residual_upper_mm for step in cuts))
+                                                max(step.residual_upper_mm for step in cuts), scope)
 
     def preview_relief_process(self, grid_id: str, spec: dict, document_id: str, expected_revision: int, *,
                                offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        return self._page_relief_process(self._relief_process_snapshot, grid_id, spec,
+                                         document_id, expected_revision, offset, limit, plan_hash)
+
+    def preview_relief_process_two_tools(
+            self, grid_id: str, spec: dict, phase: str, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        """One neutral page from two independently validated rectangular tool footprints."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._check_two_tool_page(phase, offset, limit, plan_hash)
+        snapshot = self._relief_two_tool_snapshot(grid_id, spec, document_id, expected_revision)
+        if plan_hash is not None and plan_hash != snapshot.plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "双刀复核组、设置或实际阶段已变化，请重新读首屏。")
+        self._two_tool_offset(snapshot, phase, offset)
+        page = snapshot.page(phase, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "双刀独立试算分页期间原工程已变化。")
+        return page
+
+    def preview_relief_process_rough_ball_finish(
+            self, grid_id: str, spec: dict, phase: str, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        """Only one page from a complete, independent flat rough / ball finish review."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._check_two_tool_page(phase, offset, limit, plan_hash)
+        snapshot = self._relief_rough_ball_snapshot(grid_id, spec, document_id, expected_revision)
+        if plan_hash is not None and plan_hash != snapshot.plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "平底粗与球刀精的复核组或设置变化，请重新读首屏。")
+        page = snapshot.page(phase, offset, limit)
+        snapshot.require_page(page, phase, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "平底粗与球刀精分页期间原工程已变化。")
+        return page
+
+    def _relief_rough_ball_snapshot(self, grid_id, spec, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+
+        def current():
+            if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+                raise WorkbenchError("STALE_DOCUMENT", "平底粗与球刀精试算期间原工程已变化。")
+
+        try:
+            relief_job.require_grid_id(grid_id)
+        except ValueError as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+        stock, material, ((rough_setup, rough_stage), (ball_setup, ball_stage)) = relief_rough_ball.parameters(spec)
+        grid = self._height_grid(doc, grid_id)
+        try:
+            flat = self._relief_finishing_snapshot(grid.id, rough_setup, document_id, expected_revision)
+            rough = relief_rough_ball.rough_phase(flat, rough_stage, grid, doc.id, expected_revision, rough_setup)
+        except WorkbenchError as error:
+            detail = relief_rectangular_bounds_hint.explain(error, grid, rough_setup)
+            raise WorkbenchError(error.code, f"平底粗相 {rough_stage.stage_id}：{detail}") from error
+        current()
+        try:
+            ball = self._relief_finishing_ball_snapshot(grid.id, ball_setup, document_id, expected_revision)
+            finish = relief_rough_ball.finish_phase(ball, ball_stage, grid, doc.id, expected_revision, ball_setup)
+        except WorkbenchError as error:
+            detail = relief_rectangular_bounds_hint.explain(error, grid, ball_setup)
+            raise WorkbenchError(error.code, f"球刀精相 {ball_stage.stage_id}：{detail}") from error
+        current()
+        result = relief_rough_ball.assemble(stock, material, rough, finish)
+        current()
+        return result
+
+    def _check_two_tool_page(self, phase, offset, limit, digest):
+        if (type(phase) is not str or phase not in relief_two_tools.PHASES
+                or type(offset) is not int or not 0 <= offset <= relief_process.MAX_STEPS
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise WorkbenchError("INVALID_ARGUMENT", "请明确选择粗或精阶段，并声明合法偏移和 1–100 步页长。")
+        if offset and digest is None:
+            raise WorkbenchError("PREVIEW_MISMATCH", "后页必须使用本次双刀复核组摘要。")
+        if digest is not None:
+            self._require_relief_hash(digest)
+
+    def _relief_two_tool_snapshot(self, grid_id, spec, document_id, expected_revision):
+        """Build both verified operands once; the desktop only pages this immutable group."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        try:
+            relief_job.require_grid_id(grid_id)
+        except ValueError as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+        stock, material, phases = relief_two_tools.parameters(spec)
+        grid = self._height_grid(doc, grid_id)
+        plans = []
+        for setup, stage in phases:
+            try:
+                source = self._relief_finishing_snapshot(grid.id, setup, document_id, expected_revision)
+                plans.append(relief_two_tools.from_source(source, stage, grid, doc.id, expected_revision, setup))
+            except WorkbenchError as error:
+                raise WorkbenchError(error.code, f"{stage.kind} 阶段 {stage.stage_id}：{error}") from error
+            if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+                raise WorkbenchError("STALE_DOCUMENT", "双刀独立试算期间原工程已变化。")
+        snapshot = relief_two_tools.assemble(stock, material, *plans)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "双刀独立试算封存期间原工程已变化。")
+        return snapshot
+
+    def preview_relief_process_l_boundary(self, grid_id: str, spec: dict, corner_cutout_work_mm: list[float],
+                                          document_id: str, expected_revision: int, *, offset: int = 0,
+                                          limit: int = 50, plan_hash: str | None = None) -> dict:
+        """Trial-only: every stage inherits the same verified L finishing source and declared frame."""
+        def snapshot(grid_id, spec, document_id, expected_revision):
+            return self._relief_process_l_snapshot(grid_id, spec, corner_cutout_work_mm, document_id, expected_revision)
+        return self._page_relief_process(snapshot, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash)
+
+    def preview_relief_process_rectangular_keepout(
+            self, grid_id: str, spec: dict, keepout_work_mm: list[float], document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        """Layer the same already verified split runs with explicit rough/finish stages."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+
+        def solve(grid_id, spec, document_id, expected_revision):
+            return self._relief_process_keepout_snapshot(grid_id, spec, keepout_work_mm, document_id, expected_revision)
+
+        page = self._page_relief_process(solve, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "矩形保留框分层期间工程已变化，不返回旧页。")
+        return page
+
+    def _relief_process_keepout_snapshot(self, grid_id, spec, keepout_work_mm, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        setup, stages = relief_process.parameters(spec)
+        keepout = relief_keepout.parameters(setup, keepout_work_mm)
+        source = self._relief_finishing_keepout_snapshot(grid_id, setup, keepout, document_id, expected_revision)
+        params = setup | {"keepout_work_mm": keepout}
+        if (not isinstance(source, relief_finishing.ReliefSnapshot) or source.scope != relief_finishing.KEEP_OUT_SCOPE
+                or (source.document_id, source.revision, source.grid_id) != (document_id, expected_revision, grid_id)
+                or source.parameters != params or source.boundary_id != relief_finishing.boundary_identity(params)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "分层须来自同一网格、工件系及明确闭保留框的已核精加工。")
+        self._require_relief_keepout_view_plan(source, document_id, expected_revision)
+        snapshot = relief_process.generate(source, stages)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "矩形保留框分层期间原工程已变化。")
+        return snapshot
+
+    def _require_relief_keepout_view_plan(self, source, document_id, expected_revision):
+        """Check the current native source and complete frozen keep-out actions without solving again."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if (not isinstance(source, relief_finishing.ReliefSnapshot) or source.scope != relief_finishing.KEEP_OUT_SCOPE
+                or (source.document_id, source.revision) != (document_id, expected_revision)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "须为当前工程的原生保留框精加工快照。")
+        relief_keepout.validate_snapshot(source)
+        expected = relief_finishing.plan_identity(
+            doc.id, doc.revision, self._height_grid(doc, source.grid_id), source.scope, source.boundary_id,
+            source.parameters, source.steps, keepout_witnesses=source.keepout_witnesses,
+        )
+        if source.plan_hash != expected:
+            raise WorkbenchError("PREVIEW_MISMATCH", "保留框的原生网格、见证或实际切线不符合当前精加工摘要。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "保留框复核期间工程已变化。")
+
+    def _page_relief_process(self, solve, grid_id, spec, document_id, expected_revision, offset, limit, plan_hash):
         self._write_guard(document_id, expected_revision)
         if (type(offset) is not int or not 0 <= offset <= relief_process.MAX_STEPS
                 or type(limit) is not int or not 1 <= limit <= 100):
@@ -548,7 +986,7 @@ class Commands:
                                       or any(c not in "0123456789abcdef" for c in plan_hash)):
             raise WorkbenchError("INVALID_ARGUMENT", "需要有效的粗精加工预览摘要。")
 
-        snapshot = self._relief_process_snapshot(grid_id, spec, document_id, expected_revision)
+        snapshot = solve(grid_id, spec, document_id, expected_revision)
         if offset > len(snapshot.steps):
             raise WorkbenchError("INVALID_ARGUMENT", "粗精加工分页偏移超过动作总数。")
         if plan_hash is not None and plan_hash != snapshot.plan_hash:
@@ -560,8 +998,29 @@ class Commands:
         self._write_guard(document_id, expected_revision)
         setup, stages = relief_process.parameters(spec)
         source = self._relief_finishing_snapshot(grid_id, setup, document_id, expected_revision)
+        if source.scope != relief_finishing.SCOPE:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原矩形粗精流程不能接收 L 工件试算来源。")
         snapshot = relief_process.generate(source, stages)
         self._write_guard(document_id, expected_revision)
+        return snapshot
+
+    def _relief_process_l_snapshot(self, grid_id: str, spec: dict, corner_cutout_work_mm: list[float],
+                                   document_id: str, expected_revision: int) -> relief_process.ProcessSnapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        setup, stages = relief_process.parameters(spec)
+        corner = relief_finishing.corner_parameters(setup, corner_cutout_work_mm)
+        source = self._relief_finishing_l_snapshot(grid_id, setup, corner, document_id, expected_revision)
+        params = setup | {"corner_cutout_work_mm": corner}
+        if (source.scope != relief_finishing.L_SCOPE
+                or (source.document_id, source.revision, source.grid_id) != (document_id, expected_revision, grid_id)
+                or source.parameters != params or source.boundary_id != relief_finishing.boundary_identity(params)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "粗精分层必须基于同一工程、同一网格和同一已核 L 边界。")
+        self._require_relief_l_view_plan(source, document_id, expected_revision)
+        snapshot = relief_process.generate(source, stages)
+        current = self._write_guard(document_id, expected_revision)
+        if current is not doc or current.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "L 工件分层试算期间工程已变化，不返回部分结果。")
         return snapshot
 
     @staticmethod
@@ -571,6 +1030,111 @@ class Commands:
 
     def cam_commit_relief_process(self, grid_id: str, spec: dict, document_id: str, expected_revision: int,
                                   plan_hash: str, request_id: str) -> dict:
+        return self._commit_relief_recipe(ReliefOperation, grid_id, spec, document_id, expected_revision,
+                                          plan_hash, request_id)
+
+    def cam_commit_relief_process_l_boundary(self, grid_id: str, spec: dict, corner_cutout_work_mm: list[float],
+                                             document_id: str, expected_revision: int, plan_hash: str,
+                                             request_id: str) -> dict:
+        """Confirm the exact L trial, never a rectangle, for offline review only."""
+        return self._commit_relief_recipe(LReliefOperation, grid_id, spec, document_id, expected_revision,
+                                          plan_hash, request_id, corner_cutout_work_mm)
+
+    def cam_commit_relief_process_rectangular_keepout(
+            self, grid_id: str, spec: dict, keepout_work_mm: list[float], document_id: str, expected_revision: int,
+            plan_hash: str, request_id: str) -> dict:
+        """Confirm this exact current S20 keep-out trial as declarations in project memory only."""
+        return self._confirm_keepout_relief_recipe(grid_id, spec, keepout_work_mm, document_id, expected_revision,
+                                                  plan_hash, request_id)
+
+    def cam_commit_relief_process_two_tools(self, grid_id: str, spec: dict, document_id: str, expected_revision: int,
+                                           plan_hash: str, request_id: str) -> dict:
+        """Confirm a complete current S20 group as one non-executable recipe, never as actions."""
+        return self._confirm_two_tool_relief_recipe(grid_id, spec, document_id, expected_revision, plan_hash,
+                                                    request_id)
+
+    def cam_commit_relief_process_rough_ball_finish(
+            self, grid_id: str, spec: dict, document_id: str, expected_revision: int, plan_hash: str,
+            request_id: str) -> dict:
+        """Confirm one complete S20 flat rough / ball finish declaration in project memory."""
+        return self._confirm_rough_ball_relief_recipe(grid_id, spec, document_id, expected_revision,
+                                                      plan_hash, request_id)
+
+    def _confirm_rough_ball_relief_recipe(self, grid_id, spec, document_id, expected_revision, plan_hash,
+                                          request_id, *, still_current=None):
+        return self._confirm_two_tool_relief_recipe(grid_id, spec, document_id, expected_revision, plan_hash,
+                                                    request_id, still_current=still_current,
+                                                    expected_type=RoughBallReliefOperation)
+
+    def _confirm_two_tool_relief_recipe(self, grid_id, spec, document_id, expected_revision, plan_hash,
+                                        request_id, *, still_current=None, expected_type=TwoToolReliefOperation):
+        doc = self._check(document_id)
+        if (type(request_id) is not str or not 1 <= len(request_id) <= 128 or not request_id.strip()
+                or type(expected_revision) is not int or expected_revision < 0):
+            raise WorkbenchError("INVALID_ARGUMENT", "需要有效的请求 ID 及非负工程版本。")
+        self._require_relief_hash(plan_hash)
+        try:
+            relief_job.require_grid_id(grid_id)
+        except ValueError as error:
+            raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
+        if expected_type is RoughBallReliefOperation:
+            encode, dependency, solve = (relief_job.rough_ball_settings_json, relief_job.rough_ball_dependency_hash,
+                                         self._solve_bound_rough_ball_relief)
+        elif expected_type is TwoToolReliefOperation:
+            encode, dependency, solve = (relief_job.two_tool_settings_json, relief_job.two_tool_dependency_hash,
+                                         self._solve_bound_two_tool_relief)
+        else:
+            raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "这不是已声明的双相离线复核类型。")
+        settings = encode(spec)
+        normalized = json.loads(settings)
+        config = dependency(grid_id, normalized)
+        for row in doc.drawing.cam_operations:
+            if row.request_id == request_id:
+                if type(row) is not expected_type or row.plan_hash != plan_hash or row.request_hash != config:
+                    raise WorkbenchError("REQUEST_CONFLICT", "请求 ID 已绑定其他预览。")
+                return {"operation_id": row.id, "revision": doc.revision, "replayed": True}
+        self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if len(drawing.cam_operations) >= MAX_SAVED_CAM_OPERATIONS:
+            raise WorkbenchError("TOO_COMPLEX", "单工程最多保存 100 个预览工序。")
+        grid = self._height_grid(doc, grid_id)
+        candidate = solve(doc, grid, normalized, expected_revision)
+        if candidate.plan_hash != plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "双刀复核组已变化，请从当前完整预览单独确认。")
+        operation = expected_type(uuid4().hex, request_id, plan_hash, relief_job.source_hash(grid),
+                                          grid_id, settings, config, config)
+        if ((still_current is not None and not still_current())
+                or self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing):
+            raise WorkbenchError("STALE_DOCUMENT", "双刀保存确认期间工程或窗口已变化。")
+        doc.edit(replace(drawing, cam_operations=(*drawing.cam_operations, operation)))
+        self._changed()
+        return {"operation_id": operation.id, "revision": doc.revision, "replayed": False}
+
+    def _solve_bound_two_tool_relief(self, doc, grid, spec, expected_revision):
+        drawing = doc.drawing
+        snapshot = self._relief_two_tool_snapshot(grid.id, spec, doc.id, expected_revision)
+        relief_two_tools.require_native_binding(snapshot, grid, spec, doc.id, expected_revision)
+        if self._write_guard(doc.id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "双刀复核期间原工程已变化。")
+        return snapshot
+
+    def _solve_bound_rough_ball_relief(self, doc, grid, spec, expected_revision):
+        drawing = doc.drawing
+        snapshot = self._relief_rough_ball_snapshot(grid.id, spec, doc.id, expected_revision)
+        relief_rough_ball.require_current(snapshot, grid, spec, doc.id, expected_revision)
+        if self._write_guard(doc.id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "平底粗与球刀精复核期间原工程已变化。")
+        return snapshot
+
+    def _confirm_keepout_relief_recipe(self, grid_id, spec, keepout_work_mm, document_id, expected_revision,
+                                       plan_hash, request_id, *, still_current=None):
+        return self._commit_relief_recipe(KeepoutReliefOperation, grid_id, spec, document_id, expected_revision,
+                                          plan_hash, request_id, keepout_work_mm=keepout_work_mm,
+                                          still_current=still_current)
+
+    def _commit_relief_recipe(self, operation_type, grid_id, spec, document_id, expected_revision,
+                               plan_hash, request_id, corner_cutout_work_mm=None, *, keepout_work_mm=None,
+                               still_current=None):
         doc = self._check(document_id)
         if (type(request_id) is not str or not 1 <= len(request_id) <= 128 or not request_id.strip()
                 or type(expected_revision) is not int or expected_revision < 0):
@@ -582,10 +1146,18 @@ class Commands:
         self._require_relief_hash(plan_hash)
         settings = relief_job.settings_json(spec)
         normalized = json.loads(settings)
-        request_hash = relief_job.dependency_hash(grid_id, normalized)
+        corner = keepout = None
+        if operation_type is LReliefOperation:
+            corner = relief_job.normalize_l_corner(normalized, corner_cutout_work_mm)
+            request_hash = relief_job.l_dependency_hash(grid_id, normalized, corner)
+        elif operation_type is KeepoutReliefOperation:
+            keepout = relief_job.normalize_keepout(normalized, keepout_work_mm)
+            request_hash = relief_job.keepout_dependency_hash(grid_id, normalized, keepout)
+        else:
+            request_hash = relief_job.dependency_hash(grid_id, normalized)
         for existing in doc.drawing.cam_operations:
             if existing.request_id == request_id:
-                if (not isinstance(existing, ReliefOperation) or existing.plan_hash != plan_hash
+                if (type(existing) is not operation_type or existing.plan_hash != plan_hash
                         or existing.request_hash != request_hash):
                     raise WorkbenchError("REQUEST_CONFLICT", "请求 ID 已绑定其他预览。")
                 return {"operation_id": existing.id, "revision": doc.revision, "replayed": True}
@@ -593,14 +1165,70 @@ class Commands:
         if len(doc.drawing.cam_operations) >= MAX_SAVED_CAM_OPERATIONS:
             raise WorkbenchError("TOO_COMPLEX", "单工程最多保存 100 个预览工序。")
         grid = self._height_grid(doc, grid_id)
-        snapshot = self._relief_process_snapshot(grid_id, normalized, document_id, expected_revision)
+        drawing = doc.drawing
+        if keepout is not None:
+            snapshot = self._solve_bound_keepout_recipe(doc, grid.id, normalized, keepout, expected_revision)
+        elif corner is not None:
+            snapshot = self._solve_bound_l_recipe(doc, grid.id, normalized, corner, expected_revision)
+        else:
+            snapshot = self._relief_process_snapshot(grid_id, normalized, document_id, expected_revision)
         if snapshot.plan_hash != plan_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "网格或浮雕配方已变化，请重新预览并确认。")
-        operation = ReliefOperation(uuid4().hex, request_id, plan_hash, relief_job.source_hash(grid),
-                                    grid_id, settings, request_hash, request_hash)
+        args = (uuid4().hex, request_id, plan_hash, relief_job.source_hash(grid), grid_id, settings, request_hash, request_hash)
+        if keepout is not None:
+            # The desktop can retire its own confirmation without editing the project (e.g. hide/show).
+            if ((still_current is not None and not still_current())
+                    or self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing):
+                raise WorkbenchError("STALE_DOCUMENT", "矩形保留框确认期间工程已变化。")
+            operation = KeepoutReliefOperation(*args, keepout_work_mm=keepout)
+        elif corner is not None:
+            operation = LReliefOperation(*args, corner_cutout_work_mm=corner)
+        else:
+            operation = ReliefOperation(*args)
         doc.edit(replace(doc.drawing, cam_operations=(*doc.drawing.cam_operations, operation)))
         self._changed()
         return {"operation_id": operation.id, "revision": doc.revision, "replayed": False}
+
+    def _solve_bound_l_recipe(self, doc, grid_id, parameters, corner, expected_revision):
+        drawing = doc.drawing
+        snapshot = self._relief_process_l_snapshot(grid_id, parameters, corner, doc.id, expected_revision)
+        if not isinstance(snapshot, relief_process.ProcessSnapshot) or not isinstance(snapshot.source, relief_finishing.ReliefSnapshot):
+            raise WorkbenchError("PREVIEW_MISMATCH", "L 工序需要完整的原生浮雕分层快照。")
+        source = snapshot.source
+        setup, stages = relief_process.parameters(parameters)
+        expected = setup | {"corner_cutout_work_mm": list(corner)}
+        if (source.scope != relief_finishing.L_SCOPE or source.parameters != expected
+                or (source.document_id, source.revision, source.grid_id) != (doc.id, expected_revision, grid_id)
+                or source.boundary_id != relief_finishing.boundary_identity(expected)
+                or tuple(plan.stage for plan in snapshot.stages) != stages):
+            raise WorkbenchError("PREVIEW_MISMATCH", "当前 L 工序与冻结网格、边界、版本或声明阶段不符。")
+        self._require_relief_l_view_plan(source, doc.id, expected_revision)
+        if snapshot.plan_hash != relief_process.plan_identity(source, snapshot.stages, snapshot.steps):
+            raise WorkbenchError("PREVIEW_MISMATCH", "L 工序的实际分层动作与冻结摘要不一致。")
+        if self._write_guard(doc.id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "L 工序复核期间工程已变化。")
+        return snapshot
+
+    def _solve_bound_keepout_recipe(self, doc, grid_id, parameters, keepout, expected_revision):
+        drawing = doc.drawing
+        snapshot = self._relief_process_keepout_snapshot(grid_id, parameters, keepout, doc.id, expected_revision)
+        if not isinstance(snapshot, relief_process.ProcessSnapshot) or not isinstance(snapshot.source, relief_finishing.ReliefSnapshot):
+            raise WorkbenchError("PREVIEW_MISMATCH", "保留框配方需要完整的原生浮雕分层快照。")
+        source = snapshot.source
+        setup, stages = relief_process.parameters(parameters)
+        expected = setup | {"keepout_work_mm": list(keepout)}
+        if (source.scope != relief_finishing.KEEP_OUT_SCOPE or source.parameters != expected
+                or (source.document_id, source.revision, source.grid_id) != (doc.id, expected_revision, grid_id)
+                or source.boundary_id != relief_finishing.boundary_identity(expected)
+                or tuple(plan.stage for plan in snapshot.stages) != stages):
+            raise WorkbenchError("PREVIEW_MISMATCH", "保留框配方与原网格、明确闭框、工程修订或阶段不符。")
+        self._require_relief_keepout_view_plan(source, doc.id, expected_revision)
+        relief_process.keepout_layer_layout(snapshot)
+        if snapshot.plan_hash != relief_process.plan_identity(source, snapshot.stages, snapshot.steps):
+            raise WorkbenchError("PREVIEW_MISMATCH", "保留框实际分层动作与冻结摘要不一致。")
+        if self._write_guard(doc.id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "保留框复核期间工程已变化。")
+        return snapshot
 
     @staticmethod
     def _relief_entry(doc, operation: ReliefOperation, grids=None, sources=None) -> tuple[dict, object | None]:
@@ -618,21 +1246,39 @@ class Commands:
                 sources[grid.id] = relief_job.source_hash(grid)
             if operation.source_hash != sources[grid.id]:
                 reasons.append("OPERATION_GRID_CHANGED")
-        current = operation.dependency_hash == relief_job.dependency_hash(operation.grid_id, parameters)
+        if isinstance(operation, LReliefOperation):
+            expected = relief_job.l_dependency_hash(operation.grid_id, parameters, operation.corner_cutout_work_mm)
+            current = operation.dependency_hash == operation.request_hash == expected
+            bounds = {"corner_cutout_work_mm": list(operation.corner_cutout_work_mm)}
+        elif isinstance(operation, KeepoutReliefOperation):
+            expected = relief_job.keepout_dependency_hash(operation.grid_id, parameters, operation.keepout_work_mm)
+            current = operation.dependency_hash == operation.request_hash == expected
+            bounds = {"keepout_work_mm": list(operation.keepout_work_mm)}
+        elif isinstance(operation, RoughBallReliefOperation):
+            expected = relief_job.rough_ball_dependency_hash(operation.grid_id, parameters)
+            current = operation.dependency_hash == operation.request_hash == expected
+            bounds = {"review_only": True, "machine_ready": False}
+        elif isinstance(operation, TwoToolReliefOperation):
+            expected = relief_job.two_tool_dependency_hash(operation.grid_id, parameters)
+            current = operation.dependency_hash == operation.request_hash == expected
+            bounds = {"review_only": True, "machine_ready": False}
+        else:
+            current = operation.dependency_hash == relief_job.dependency_hash(operation.grid_id, parameters)
+            bounds = {}
         if not current:
             reasons.append("OPERATION_DEPENDENCIES_CHANGED")
-        return {"operation_id": operation.id, "kind": relief_job.KIND, "grid_id": operation.grid_id,
+        return {"operation_id": operation.id, "kind": relief_job.kind_of(operation), "grid_id": operation.grid_id,
                 "parameters": parameters, "enabled": operation.enabled, "stale": bool(reasons),
-                "stale_reasons": reasons, "dependency_status": "current" if current else "changed"}, grid
+                "stale_reasons": reasons, "dependency_status": "current" if current else "changed", **bounds}, grid
 
-    def _saved_relief_operation(self, operation_id, document_id, expected_revision):
+    def _saved_relief_operation(self, operation_id, document_id, expected_revision, *, expected_type=ReliefOperation):
         doc = self._write_guard(document_id, expected_revision)
         if type(operation_id) is not str or not operation_id:
             raise WorkbenchError("INVALID_ARGUMENT", "请明确指定一个完整工序 ID。")
         operation = next((row for row in doc.drawing.cam_operations if row.id == operation_id), None)
         if operation is None:
             raise WorkbenchError("UNKNOWN_OPERATION", "找不到已保存工序。")
-        if not isinstance(operation, ReliefOperation):
+        if type(operation) is not expected_type:
             raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "该工序不是已保存的浮雕粗精配方。")
         if not operation.enabled:
             raise WorkbenchError("DISABLED_OPERATION", "浮雕工序已停用；不生成或读取预览。")
@@ -643,6 +1289,73 @@ class Commands:
 
     def cam_read_relief_process(self, operation_id: str, document_id: str, expected_revision: int, *,
                                 offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        return self._page_saved_relief(ReliefOperation, operation_id, document_id, expected_revision,
+                                       offset, limit, plan_hash)
+
+    def cam_read_relief_process_l_boundary(self, operation_id: str, document_id: str, expected_revision: int, *,
+                                           offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        return self._page_saved_relief(LReliefOperation, operation_id, document_id, expected_revision,
+                                       offset, limit, plan_hash)
+
+    def cam_read_relief_process_rectangular_keepout(
+            self, operation_id: str, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        return self._page_saved_relief(KeepoutReliefOperation, operation_id, document_id, expected_revision,
+                                       offset, limit, plan_hash)
+
+    def _read_saved_two_tool_relief(self, operation_id, document_id, expected_revision):
+        doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=TwoToolReliefOperation)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "双刀复核项已过期；重算双相并明确确认后才能读取。")
+        result = self._solve_bound_two_tool_relief(doc, grid, info["parameters"], expected_revision)
+        digest = relief_job.saved_plan_identity(operation, result.plan_hash, relief_job.TWO_TOOL_SAVED_SCOPE)
+        return relief_job.SavedTwoToolReliefSnapshot(result, operation.id, digest)
+
+    def cam_read_relief_process_two_tools(
+            self, operation_id: str, phase: str, document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._check_two_tool_page(phase, offset, limit, plan_hash)
+        saved = self._read_saved_two_tool_relief(operation_id, document_id, expected_revision)
+        if plan_hash is not None and plan_hash != saved.plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "已存双刀项、设置或完整组已变化，请重新读首屏。")
+        self._two_tool_offset(saved.preview, phase, offset)
+        page = saved.page(phase, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "已存双刀复核分页期间原工程已变化。")
+        return page
+
+    def _read_saved_rough_ball_relief(self, operation_id, document_id, expected_revision):
+        doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=RoughBallReliefOperation)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "平底粗与球刀精复核项已过期；重算完整两相并明确确认后才能读取。")
+        result = self._solve_bound_rough_ball_relief(doc, grid, info["parameters"], expected_revision)
+        digest = relief_job.saved_plan_identity(operation, result.plan_hash, relief_job.ROUGH_BALL_SAVED_SCOPE)
+        return relief_job.SavedRoughBallReliefSnapshot(result, operation.id, digest)
+
+    def cam_read_relief_process_rough_ball_finish(
+            self, operation_id: str, phase: str, document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._check_two_tool_page(phase, offset, limit, plan_hash)
+        saved = self._read_saved_rough_ball_relief(operation_id, document_id, expected_revision)
+        if plan_hash is not None and plan_hash != saved.plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "已存平底粗与球刀精项目或完整组已变化，请重新读首屏。")
+        page = saved.page(phase, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "已存平底粗与球刀精复核分页期间原工程已变化。")
+        return page
+
+    @staticmethod
+    def _two_tool_offset(snapshot, phase, offset):
+        if offset > len(snapshot.phases[relief_two_tools.PHASES.index(phase)].snapshot.steps):
+            raise WorkbenchError("INVALID_ARGUMENT", "分页偏移超过所选独立阶段的动作总数。")
+
+    def _page_saved_relief(self, expected_type, operation_id, document_id, expected_revision, offset, limit, plan_hash):
         if (type(offset) is not int or not 0 <= offset <= relief_process.MAX_STEPS
                 or type(limit) is not int or not 1 <= limit <= 100):
             raise WorkbenchError("INVALID_ARGUMENT", "请指定有效偏移和每页动作数（1 至 100）。")
@@ -650,39 +1363,70 @@ class Commands:
             raise WorkbenchError("PREVIEW_MISMATCH", "后页必须使用保存工序预览的摘要。")
         if plan_hash is not None:
             self._require_relief_hash(plan_hash)
-        snapshot = self._read_saved_relief_snapshot(operation_id, document_id, expected_revision)
+        doc = self._write_guard(document_id, expected_revision) if expected_type is KeepoutReliefOperation else None
+        drawing = doc.drawing if doc is not None else None
+        snapshot = self._read_saved_relief_snapshot(operation_id, document_id, expected_revision,
+                                                    expected_type=expected_type)
         if offset > len(snapshot.steps):
             raise WorkbenchError("INVALID_ARGUMENT", "保存浮雕工序的分页偏移超过动作总数。")
         if plan_hash is not None and plan_hash != snapshot.plan_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "保存工序、版本或预览已变化，请重新读首屏。")
-        return snapshot.page(offset, limit)
+        page = snapshot.page(offset, limit)
+        if doc is not None and (self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing):
+            raise WorkbenchError("STALE_DOCUMENT", "已存保留框分页期间工程已变化。")
+        return page
 
     def _read_saved_relief_snapshot(self, operation_id: str, document_id: str,
-                                   expected_revision: int) -> relief_job.SavedReliefSnapshot:
+                                   expected_revision: int, *, expected_type=ReliefOperation) -> relief_job.SavedReliefSnapshot:
         """Desktop and MCP share the exact saved-ID guard and page digest."""
-        doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision)
+        if expected_type in (TwoToolReliefOperation, RoughBallReliefOperation):
+            raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "双刀离线复核不是单个浮雕路径。")
+        doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                expected_type=expected_type)
         if info["stale"]:
             raise WorkbenchError("STALE_OPERATION", "浮雕工序已过期；请重算预览并确认。")
-        snapshot = self._relief_process_snapshot(grid.id, info["parameters"], doc.id, expected_revision)
-        digest = cam.canonical_digest({"scope": relief_job.SAVED_SCOPE, "operation_id": operation.id,
-                                       "source_hash": operation.source_hash, "dependency_hash": operation.dependency_hash,
-                                       "preview_plan_hash": snapshot.plan_hash})
-        return relief_job.SavedReliefSnapshot(snapshot, operation.id, digest)
+        if isinstance(operation, LReliefOperation):
+            scope = relief_job.L_SAVED_SCOPE
+            snapshot = self._solve_bound_l_recipe(doc, grid.id, info["parameters"],
+                                                  operation.corner_cutout_work_mm, expected_revision)
+        elif isinstance(operation, KeepoutReliefOperation):
+            scope = relief_job.KEEP_OUT_SAVED_SCOPE
+            snapshot = self._solve_bound_keepout_recipe(doc, grid.id, info["parameters"],
+                                                        operation.keepout_work_mm, expected_revision)
+        else:
+            scope = relief_job.SAVED_SCOPE
+            snapshot = self._relief_process_snapshot(grid.id, info["parameters"], doc.id, expected_revision)
+        digest = relief_job.saved_plan_identity(operation, snapshot.plan_hash, scope)
+        return relief_job.SavedReliefSnapshot(snapshot, operation.id, digest, scope)
 
-    def _refresh_saved_relief(self, operation_id, spec, document_id, expected_revision):
-        doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision)
-        settings = relief_job.settings_json(info["parameters"] if spec is None else spec)
-        recipe = json.loads(settings)
-        snapshot = self._relief_process_snapshot(grid.id, recipe, doc.id, expected_revision)
+    def _refresh_saved_relief(self, operation_id, spec, document_id, expected_revision, *, expected_type=ReliefOperation):
+        if expected_type in (TwoToolReliefOperation, RoughBallReliefOperation):
+            raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "双刀离线复核须独立重算两道。")
+        doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                expected_type=expected_type)
+        if isinstance(operation, LReliefOperation):
+            if info["dependency_status"] != "current" or spec is not None:
+                raise WorkbenchError("OPERATION_DEPENDENCIES_CHANGED", "L 工序只按原绑定声明重算；不能采纳已变的配方。")
+            scope = relief_job.L_REFRESH_SCOPE
+            settings, dependency = operation.settings_json, operation.dependency_hash
+            snapshot = self._solve_bound_l_recipe(doc, grid.id, info["parameters"],
+                                                  operation.corner_cutout_work_mm, expected_revision)
+        elif isinstance(operation, KeepoutReliefOperation):
+            if info["dependency_status"] != "current" or spec is not None:
+                raise WorkbenchError("OPERATION_DEPENDENCIES_CHANGED", "须按原绑定闭保留框和阶段重算，不采纳已变声明。")
+            scope = relief_job.KEEP_OUT_REFRESH_SCOPE
+            settings, dependency = operation.settings_json, operation.dependency_hash
+            snapshot = self._solve_bound_keepout_recipe(doc, grid.id, info["parameters"],
+                                                        operation.keepout_work_mm, expected_revision)
+        else:
+            scope = relief_job.REFRESH_SCOPE
+            settings = relief_job.settings_json(info["parameters"] if spec is None else spec)
+            recipe = json.loads(settings)
+            snapshot = self._relief_process_snapshot(grid.id, recipe, doc.id, expected_revision)
+            dependency = relief_job.dependency_hash(grid.id, recipe)
         source = relief_job.source_hash(grid)
-        dependency = relief_job.dependency_hash(grid.id, recipe)
         updated = replace(operation, settings_json=settings, source_hash=source, dependency_hash=dependency)
-        digest = cam.canonical_digest({
-            "scope": "offline_saved_relief_refresh", "operation_id": operation.id,
-            "document_id": doc.id, "revision": doc.revision, "prior_source_hash": operation.source_hash,
-            "prior_dependency_hash": operation.dependency_hash, "source_hash": source,
-            "dependency_hash": dependency, "preview_plan_hash": snapshot.plan_hash,
-        })
+        digest = relief_job.refresh_identity(operation, updated, doc.id, doc.revision, snapshot.plan_hash, scope)
         return doc, operation, updated, info, snapshot, digest
 
     def cam_refresh_relief_process_preview(self, operation_id: str, *, document_id: str, expected_revision: int,
@@ -698,6 +1442,139 @@ class Commands:
         self._require_relief_hash(refresh_hash)
         doc, operation, updated, _, _, digest = self._refresh_saved_relief(
             operation_id, spec, document_id, expected_revision)
+        return self._apply_relief_refresh(doc, operation, updated, digest, refresh_hash)
+
+    def cam_refresh_relief_process_l_boundary_preview(self, operation_id: str, *, document_id: str,
+                                                       expected_revision: int) -> dict:
+        doc, operation, updated, info, snapshot, digest = self._refresh_saved_relief(
+            operation_id, None, document_id, expected_revision, expected_type=LReliefOperation)
+        return {**info, "document_id": doc.id, "revision": doc.revision, "refresh_hash": digest,
+                "would_change": updated != operation, "preview": snapshot.page(0, 50)}
+
+    def cam_refresh_relief_process_l_boundary_commit(self, operation_id: str, *, document_id: str,
+                                                      expected_revision: int, refresh_hash: str) -> dict:
+        self._require_relief_hash(refresh_hash)
+        doc, operation, updated, _, _, digest = self._refresh_saved_relief(
+            operation_id, None, document_id, expected_revision, expected_type=LReliefOperation)
+        return self._apply_relief_refresh(doc, operation, updated, digest, refresh_hash)
+
+    def cam_refresh_relief_process_rectangular_keepout_preview(
+            self, operation_id: str, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        _, operation, updated, info, snapshot, digest = self._refresh_saved_relief(
+            operation_id, None, document_id, expected_revision, expected_type=KeepoutReliefOperation)
+        page = snapshot.page(0, 50)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "保留框重算预览期间工程已变化。")
+        return {**info, "document_id": doc.id, "revision": doc.revision, "refresh_hash": digest,
+                "would_change": updated != operation, "preview": page}
+
+    def cam_refresh_relief_process_rectangular_keepout_commit(
+            self, operation_id: str, *, document_id: str, expected_revision: int, refresh_hash: str) -> dict:
+        return self._confirm_keepout_relief_refresh(operation_id, document_id, expected_revision, refresh_hash)
+
+    def _confirm_keepout_relief_refresh(self, operation_id, document_id, expected_revision, refresh_hash, *,
+                                        still_current=None):
+        self._require_relief_hash(refresh_hash)
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        _, operation, updated, _, _, digest = self._refresh_saved_relief(
+            operation_id, None, document_id, expected_revision, expected_type=KeepoutReliefOperation)
+        if ((still_current is not None and not still_current())
+                or self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing):
+            raise WorkbenchError("STALE_DOCUMENT", "保留框重算确认期间工程已变化。")
+        return self._apply_relief_refresh(doc, operation, updated, digest, refresh_hash)
+
+    def _refresh_saved_two_tool_relief(self, operation_id, document_id, expected_revision):
+        doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=TwoToolReliefOperation)
+        if info["dependency_status"] != "current":
+            raise WorkbenchError("OPERATION_DEPENDENCIES_CHANGED", "只能沿用原双刀配方，不能重绑已改声明。")
+        snapshot = self._solve_bound_two_tool_relief(doc, grid, info["parameters"], expected_revision)
+        updated = replace(operation, source_hash=relief_job.source_hash(grid))
+        refresh = relief_job.refresh_identity(operation, updated, doc.id, expected_revision, snapshot.plan_hash,
+                                              relief_job.TWO_TOOL_REFRESH_SCOPE)
+        return operation, updated, info, snapshot, refresh
+
+    def cam_refresh_relief_process_two_tools_preview(
+            self, operation_id: str, phase: str, document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, refresh_hash: str | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._check_two_tool_page(phase, offset, limit, refresh_hash)
+        operation, updated, info, snapshot, digest = self._refresh_saved_two_tool_relief(operation_id, document_id,
+                                                                                          expected_revision)
+        if refresh_hash is not None and refresh_hash != digest:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原双刀项目、网格或候选组已变化，请重新核对。")
+        self._two_tool_offset(snapshot, phase, offset)
+        page = relief_job.two_tool_refresh_page(snapshot, operation.id, digest, phase, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "双刀重算候选分页期间原工程已变化。")
+        return {**info, "document_id": doc.id, "revision": doc.revision, "refresh_hash": digest,
+                "would_change": updated != operation, "preview": page}
+
+    def cam_refresh_relief_process_two_tools_commit(
+            self, operation_id: str, *, document_id: str, expected_revision: int, refresh_hash: str) -> dict:
+        return self._confirm_two_tool_relief_refresh(operation_id, document_id, expected_revision, refresh_hash)
+
+    def _confirm_two_tool_relief_refresh(self, operation_id, document_id, expected_revision, refresh_hash, *,
+                                        still_current=None):
+        self._require_relief_hash(refresh_hash)
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        operation, updated, _, _, digest = self._refresh_saved_two_tool_relief(operation_id, document_id,
+                                                                               expected_revision)
+        if ((still_current is not None and not still_current())
+                or self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing):
+            raise WorkbenchError("STALE_DOCUMENT", "双刀重算确认期间工程或窗口已变化。")
+        return self._apply_relief_refresh(doc, operation, updated, digest, refresh_hash)
+
+    def _refresh_saved_rough_ball_relief(self, operation_id, document_id, expected_revision):
+        doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=RoughBallReliefOperation)
+        if info["dependency_status"] != "current":
+            raise WorkbenchError("OPERATION_DEPENDENCIES_CHANGED", "只按原平底粗与球刀精声明重算，不采纳已变声明。")
+        snapshot = self._solve_bound_rough_ball_relief(doc, grid, info["parameters"], expected_revision)
+        updated = replace(operation, source_hash=relief_job.source_hash(grid))
+        digest = relief_job.refresh_identity(operation, updated, doc.id, expected_revision, snapshot.plan_hash,
+                                             relief_job.ROUGH_BALL_REFRESH_SCOPE)
+        return operation, updated, info, relief_job.SavedRoughBallReliefSnapshot(
+            snapshot, operation.id, digest, relief_job.ROUGH_BALL_REFRESH_SCOPE)
+
+    def cam_refresh_relief_process_rough_ball_finish_preview(
+            self, operation_id: str, phase: str, document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, refresh_hash: str | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._check_two_tool_page(phase, offset, limit, refresh_hash)
+        operation, updated, info, saved = self._refresh_saved_rough_ball_relief(operation_id, document_id,
+                                                                              expected_revision)
+        if refresh_hash is not None and refresh_hash != saved.plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原项目、网格或候选组已变化，请重新核对完整两相。")
+        page = saved.page(phase, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "平底粗与球刀精重算分页期间原工程已变化。")
+        return {**info, "document_id": doc.id, "revision": doc.revision, "refresh_hash": saved.plan_hash,
+                "would_change": updated != operation, "preview": page}
+
+    def cam_refresh_relief_process_rough_ball_finish_commit(
+            self, operation_id: str, *, document_id: str, expected_revision: int, refresh_hash: str) -> dict:
+        return self._confirm_rough_ball_relief_refresh(operation_id, document_id, expected_revision, refresh_hash)
+
+    def _confirm_rough_ball_relief_refresh(self, operation_id, document_id, expected_revision, refresh_hash, *,
+                                          still_current=None):
+        self._require_relief_hash(refresh_hash)
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        operation, updated, _, saved = self._refresh_saved_rough_ball_relief(operation_id, document_id,
+                                                                            expected_revision)
+        if ((still_current is not None and not still_current())
+                or self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing):
+            raise WorkbenchError("STALE_DOCUMENT", "平底粗与球刀精确认期间原工程或窗口已变化。")
+        return self._apply_relief_refresh(doc, operation, updated, saved.plan_hash, refresh_hash)
+
+    def _apply_relief_refresh(self, doc, operation, updated, digest, refresh_hash):
         if digest != refresh_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "重算的工序、配方或网格已变化，请重新预览。")
         changed = updated != operation
@@ -718,16 +1595,382 @@ class Commands:
 
     def inspect_relief_playback(self, operation_id: str, spec: dict, document_id: str,
                                expected_revision: int) -> dict:
+        return self._sampled_relief_summary(self._relief_playback_snapshot, operation_id, spec,
+                                            document_id, expected_revision)
+
+    def _sampled_relief_summary(self, solve, operation_id, spec, document_id, expected_revision):
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
-        summary = self._relief_playback_snapshot(operation_id, spec, document_id, expected_revision).summary()
+        summary = solve(operation_id, spec, document_id, expected_revision).summary()
         # The model is frozen; its response must still belong to the live drawing after projection.
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "浮雕名义样点摘要期间工程已变化。")
         return summary
 
+    def _relief_playback_explicit_points_snapshot(
+            self, operation_id, spec, source_plan_hash, document_id, expected_revision, *,
+            reviewed: relief_job.SavedReliefSnapshot | None = None,
+    ) -> relief_playback.ExplicitPlaybackSnapshot:
+        """Share current-source validation with the desktop's already reviewed v10 snapshot."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._require_relief_hash(source_plan_hash)
+        if type(spec) is not dict or spec.keys() != {"points_work_mm"}:
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确声明唯一的工件样点参数 points_work_mm。")
+        points = planar_playback.probe_coordinates(spec["points_work_mm"], max_count=relief_playback.MAX_EXPLICIT_POINTS,
+                                                    exact=True)
+        _, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "原矩形浮雕工序已过期；请按原声明重算并明确确认。")
+        setup, stages = relief_process.parameters(info["parameters"])
+        relief_playback.explicit_point_domain(points, setup["bounds_work_mm"])
+        saved = reviewed if reviewed is not None else self._read_saved_relief_snapshot(
+            operation_id, document_id, expected_revision)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "复算同刀矩形浮雕期间原工程已变化。")
+        if (type(saved) is not relief_job.SavedReliefSnapshot or saved.scope != relief_job.SAVED_SCOPE
+                or saved.operation_id != operation.id or type(saved.preview) is not relief_process.ProcessSnapshot
+                or saved.plan_hash != source_plan_hash
+                or saved.plan_hash != relief_job.saved_plan_identity(operation, saved.preview.plan_hash, saved.scope)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "明确样点须绑定同一当前原矩形已存工序的完整复算摘要。")
+        source = saved.preview.source
+        if (type(source) is not relief_finishing.ReliefSnapshot or source.scope != relief_finishing.SCOPE
+                or source.keepout_witnesses or not 1 <= len(source.steps) <= relief_process.MAX_STEPS
+                or (source.document_id, source.revision, source.grid_id) != (document_id, expected_revision, grid.id)
+                or source.parameters != setup or source.boundary_id != relief_finishing.boundary_identity(setup)
+                or tuple(plan.stage for plan in saved.preview.stages) != stages
+                or source.plan_hash != relief_finishing.plan_identity(doc.id, expected_revision, grid, source.scope,
+                                                                      source.boundary_id, setup, source.steps)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "样点原 S19 网格、工件系、同刀阶段或完整来源动作不符。")
+        result = relief_playback.build_explicit(saved, points)
+        if (type(result) is not relief_playback.ExplicitPlaybackSnapshot or result.source is not saved
+                or result.points_work_mm != points):
+            raise WorkbenchError("PREVIEW_MISMATCH", "冻结明确样点不属于当前原工序或手填工件坐标。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "计算明确工件样点期间原工程已变化。")
+        return result
+
+    def inspect_relief_playback_explicit_points(self, operation_id: str, spec: dict, source_plan_hash: str,
+                                                 document_id: str, expected_revision: int) -> dict:
+        """Only the current saved same-tool v10 original rectangular process, by explicit work XY."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        result = self._relief_playback_explicit_points_snapshot(
+            operation_id, spec, source_plan_hash, document_id, expected_revision,
+        ).summary()
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "明确工件样点摘要期间原工程已变化。")
+        return result
+
+    def _relief_playback_l_boundary_snapshot(self, operation_id: str, spec: dict, document_id: str,
+                                             expected_revision: int) -> relief_playback.LPlaybackSnapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        spacing = relief_playback.parameters(spec)
+        _, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                expected_type=LReliefOperation)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "L 浮雕工序已过期；请重算预览并确认。")
+        saved = self._read_saved_relief_snapshot(operation_id, document_id, expected_revision,
+                                                expected_type=LReliefOperation)
+        self._require_l_playback_source(saved, operation, grid, info, document_id, expected_revision)
+        playback = relief_playback.build_l(saved, spacing)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "L 浮雕样点计算期间工程已变化。")
+        if (not isinstance(playback, relief_playback.LPlaybackSnapshot) or playback.source is not saved
+                or playback.corner != operation.corner_cutout_work_mm or playback.spacing != spacing):
+            raise WorkbenchError("PREVIEW_MISMATCH", "L 浮雕样点模型不属于本次已存工序、原缺角和采样间距。")
+        return playback
+
+    def _require_l_playback_source(self, saved, operation, grid, info, document_id, expected_revision):
+        if (not isinstance(saved, relief_job.SavedReliefSnapshot) or saved.scope != relief_job.L_SAVED_SCOPE
+                or saved.operation_id != operation.id or not isinstance(saved.preview, relief_process.ProcessSnapshot)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "L 播放必须来自同一已存 L 浮雕工序。")
+        source = saved.preview.source
+        params = info["parameters"]["setup"] | {"corner_cutout_work_mm": info["corner_cutout_work_mm"]}
+        _, stages = relief_process.parameters(info["parameters"])
+        if (not isinstance(source, relief_finishing.ReliefSnapshot) or source.scope != relief_finishing.L_SCOPE
+                or (source.document_id, source.revision, source.grid_id) != (document_id, expected_revision, grid.id)
+                or source.parameters != params or source.boundary_id != relief_finishing.boundary_identity(params)
+                or tuple(plan.stage for plan in saved.preview.stages) != stages
+                or saved.plan_hash != relief_job.saved_plan_identity(operation, saved.preview.plan_hash, saved.scope)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "L 播放的工件、网格、原缺角或已存动作来源不符。")
+        self._require_relief_l_view_plan(source, document_id, expected_revision)
+
+    def _require_l_playback_view(self, snapshot, operation_id, spec, document_id, expected_revision):
+        doc, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                  expected_type=LReliefOperation)
+        drawing = doc.drawing
+        spacing = relief_playback.parameters(spec)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "L 浮雕工序已过期；请重算预览并确认。")
+        if (not isinstance(snapshot, relief_playback.LPlaybackSnapshot) or snapshot.spacing != spacing
+                or snapshot.corner != operation.corner_cutout_work_mm
+                or snapshot.bounds != tuple(info["parameters"]["setup"]["bounds_work_mm"])):
+            raise WorkbenchError("PREVIEW_MISMATCH", "冻结 L 播放不属于当前原边界或采样声明。")
+        saved = snapshot.source
+        self._require_l_playback_source(saved, operation, grid, info, document_id, expected_revision)
+        if saved.preview.plan_hash != relief_process.plan_identity(saved.preview.source, saved.preview.stages, saved.steps):
+            raise WorkbenchError("PREVIEW_MISMATCH", "冻结 L 播放的原分层动作和摘要不一致。")
+        relief_playback.require_l_view_identity(snapshot)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "L 浮雕样点显示期间工程已变化。")
+
+    def inspect_relief_playback_l_boundary(self, operation_id: str, spec: dict, document_id: str,
+                                           expected_revision: int) -> dict:
+        return self._sampled_relief_summary(self._relief_playback_l_boundary_snapshot, operation_id, spec,
+                                            document_id, expected_revision)
+
+    def _relief_playback_keepout_snapshot(self, operation_id: str, spec: dict, document_id: str,
+                                          expected_revision: int, *,
+                                          reviewed: relief_job.SavedReliefSnapshot | None = None
+                                          ) -> relief_playback.KeepoutPlaybackSnapshot:
+        """Use the same v16 checks for a fresh MCP read or a desktop's already reviewed snapshot."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if type(spec) is not dict or spec.keys() != {"points_work_mm"}:
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确声明唯一的工件样点参数 points_work_mm。")
+        points = planar_playback.probe_coordinates(spec["points_work_mm"],
+                                                    max_count=relief_playback.MAX_KEEP_OUT_POINTS, exact=True)
+        _, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=KeepoutReliefOperation)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "保留框浮雕工序已过期；请按原声明重算并明确确认。")
+        setup, stages = relief_process.parameters(info["parameters"])
+        relief_playback.explicit_point_domain(points, setup["bounds_work_mm"])
+        saved = reviewed if reviewed is not None else self._read_saved_relief_snapshot(
+            operation_id, document_id, expected_revision, expected_type=KeepoutReliefOperation)
+        if (not isinstance(saved, relief_job.SavedReliefSnapshot) or saved.scope != relief_job.KEEP_OUT_SAVED_SCOPE
+                or saved.operation_id != operation.id or not isinstance(saved.preview, relief_process.ProcessSnapshot)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "保留框播放必须来自同一已存保留框工序。")
+        source = saved.preview.source
+        declared = setup | {"keepout_work_mm": list(operation.keepout_work_mm)}
+        if (not isinstance(source, relief_finishing.ReliefSnapshot) or source.scope != relief_finishing.KEEP_OUT_SCOPE
+                or (source.document_id, source.revision, source.grid_id) != (document_id, expected_revision, grid.id)
+                or source.parameters != declared or source.boundary_id != relief_finishing.boundary_identity(declared)
+                or tuple(plan.stage for plan in saved.preview.stages) != stages
+                or saved.plan_hash != relief_job.saved_plan_identity(operation, saved.preview.plan_hash, saved.scope)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "保留框播放的网格、原声明、阶段或已存来源不符。")
+        self._require_relief_keepout_view_plan(source, document_id, expected_revision)
+        snapshot = relief_playback.build_keepout(saved, points)
+        if (not isinstance(snapshot, relief_playback.KeepoutPlaybackSnapshot) or snapshot.source is not saved
+                or snapshot.keepout != operation.keepout_work_mm or snapshot.points_work_mm != points):
+            raise WorkbenchError("PREVIEW_MISMATCH", "保留框名义样点不属于本次已存工序或明确坐标。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "保留框名义样点计算期间工程已变化。")
+        return snapshot
+
+    def inspect_relief_playback_rectangular_keepout(self, operation_id: str, spec: dict, document_id: str,
+                                                    expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        summary = self._relief_playback_keepout_snapshot(operation_id, spec, document_id, expected_revision).summary()
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "保留框名义样点摘要期间工程已变化。")
+        return summary
+
+    def _relief_playback_two_tools_snapshot(
+            self, operation_id: str, spec: dict, document_id: str, expected_revision: int, *,
+            reviewed: relief_job.SavedTwoToolReliefSnapshot | None = None
+    ) -> relief_two_tool_playback.TwoToolPlaybackSnapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if type(spec) is not dict or spec.keys() != {"points_work_mm"}:
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确声明唯一的双刀共用工件样点参数 points_work_mm。")
+        points = planar_playback.probe_coordinates(spec["points_work_mm"], max_count=relief_two_tool_playback.MAX_POINTS,
+                                                    exact=True)
+        _, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=TwoToolReliefOperation)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "双刀复核项已过期；请先重算双相并明确确认。")
+        stock_id, material_id, declarations = relief_two_tools.parameters(info["parameters"])
+        rough_setup, _ = declarations[0]
+        relief_playback.explicit_point_domain(points, rough_setup["bounds_work_mm"])
+        saved = reviewed if reviewed is not None else self._read_saved_two_tool_relief(
+            operation_id, document_id, expected_revision)
+        if (not isinstance(saved, relief_job.SavedTwoToolReliefSnapshot)
+                or saved.operation_id != operation.id or not isinstance(saved.preview, relief_two_tools.TwoToolPreview)
+                or (saved.preview.stock_id, saved.preview.material_id) != (stock_id, material_id)
+                or len(saved.preview.phases) != len(declarations)
+                or saved.plan_hash != relief_job.saved_plan_identity(operation, saved.preview.plan_hash,
+                                                                    relief_job.TWO_TOOL_SAVED_SCOPE)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "双刀播放摘要不属于同一已存复核项。")
+        # Desktop may reuse only this exact native read, rechecking its
+        # immutable two-phase evidence without solving its paths again.
+        if reviewed is not None:
+            relief_two_tools.require_native_binding(saved.preview, grid, info["parameters"], document_id,
+                                                    expected_revision)
+        for phase, (setup, stage) in zip(saved.preview.phases, declarations, strict=True):
+            source = phase.snapshot.source
+            if ((source.document_id, source.revision, source.grid_id) != (document_id, expected_revision, grid.id)
+                    or source.parameters != setup or len(phase.snapshot.stages) != 1
+                    or phase.snapshot.stages[0].stage != stage):
+                raise WorkbenchError("PREVIEW_MISMATCH", "两相样点须沿用当前原工程、网格及各自声明的刀具与阶段。")
+        snapshot = relief_two_tool_playback.build(saved, points)
+        if snapshot.source is not saved or snapshot.points_work_mm != points:
+            raise WorkbenchError("PREVIEW_MISMATCH", "冻结双刀播放不是当前原工序和明确工件 XY。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "双刀名义样点构建期间工程已变化。")
+        return snapshot
+
+    def inspect_relief_playback_two_tools(self, operation_id: str, spec: dict, document_id: str,
+                                          expected_revision: int) -> dict:
+        """Read two independent nominal histories on the same explicit workpiece XY."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        report = self._relief_playback_two_tools_snapshot(operation_id, spec, document_id, expected_revision).summary()
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "双刀名义样点摘要期间工程已变化。")
+        return report
+
+    def read_relief_playback_two_tools_frame(
+            self, operation_id: str, spec: dict, phase: str, frame_index: int, playback_hash: str,
+            document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50
+    ) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if (type(phase) is not str or phase not in relief_two_tools.PHASES
+                or type(frame_index) is not int or not 0 <= frame_index <= relief_process.MAX_LAYERS
+                or type(offset) is not int or not 0 <= offset <= relief_two_tool_playback.MAX_POINTS
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确指定一个双刀阶段、有效层帧、点偏移及每页样点数。")
+        self._require_relief_hash(playback_hash)
+        snapshot = self._relief_playback_two_tools_snapshot(operation_id, spec, document_id, expected_revision)
+        if snapshot.playback_hash != playback_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "双刀工序、原工程版本、真实路径或样点已变化。")
+        page = snapshot.page(phase, frame_index, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "双刀名义样点分页期间工程已变化。")
+        return page
+
+    def _relief_playback_rough_ball_snapshot(
+            self, operation_id: str, spec: dict, source_plan_hash: str, document_id: str, expected_revision: int, *,
+            reviewed: relief_job.SavedRoughBallReliefSnapshot | None = None
+    ) -> relief_rough_ball_playback.RoughBallPlaybackSnapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._require_relief_hash(source_plan_hash)
+        if type(spec) is not dict or spec.keys() != {"points_work_mm"}:
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确声明唯一的共用工件样点参数 points_work_mm。")
+        points = planar_playback.probe_coordinates(spec["points_work_mm"],
+                                                    max_count=relief_rough_ball_playback.MAX_POINTS, exact=True)
+        _, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=RoughBallReliefOperation)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "平底粗与球刀精复核项已过期；请先重算完整两相并明确确认。")
+        rough_setup = info["parameters"]["phases"][0]["setup"]
+        relief_playback.explicit_point_domain(points, rough_setup["bounds_work_mm"])
+        saved = (reviewed if reviewed is not None else
+                 self._read_saved_rough_ball_relief(operation_id, document_id, expected_revision))
+        if (type(saved) is not relief_job.SavedRoughBallReliefSnapshot
+                or saved.scope != relief_job.ROUGH_BALL_SAVED_SCOPE or saved.operation_id != operation.id
+                or type(saved.preview) is not relief_rough_ball.RoughBallReview
+                or saved.plan_hash != source_plan_hash
+                or saved.plan_hash != relief_job.saved_plan_identity(operation, saved.preview.plan_hash,
+                                                                     relief_job.ROUGH_BALL_SAVED_SCOPE)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "样点须绑定当前 v20 已存两相的完整复算，不接受试算或刷新候选。")
+        relief_rough_ball.require_current(saved.preview, grid, info["parameters"], document_id, expected_revision)
+        snapshot = relief_rough_ball_playback.build(saved, points)
+        if snapshot.source is not saved or snapshot.points_work_mm != points:
+            raise WorkbenchError("PREVIEW_MISMATCH", "冻结样点不是当前所选已存两相与明确工件 XY。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "两相样点构建期间工程已变化。")
+        return snapshot
+
+    def inspect_relief_rough_ball_finish_allowance(
+            self, operation_id: str, source_plan_hash: str, action_indices: list[int],
+            max_nominal_vertical_allowance_mm: float, document_id: str, expected_revision: int) -> dict:
+        """Review only selected real ball cuts against conservative nominal rough sweep certificates."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._require_relief_hash(source_plan_hash)
+        indices, cap = relief_rough_ball_allowance.arguments(action_indices, max_nominal_vertical_allowance_mm)
+        _, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=RoughBallReliefOperation)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "平底粗与球刀精复核项已过期；只接受当前已存两相。")
+        saved = self._read_saved_rough_ball_relief(operation_id, document_id, expected_revision)
+        if (type(saved) is not relief_job.SavedRoughBallReliefSnapshot
+                or saved.operation_id != operation.id or saved.scope != relief_job.ROUGH_BALL_SAVED_SCOPE
+                or saved.plan_hash != source_plan_hash or type(saved.preview) is not relief_rough_ball.RoughBallReview
+                or saved.plan_hash != relief_job.saved_plan_identity(operation, saved.preview.plan_hash,
+                                                                     relief_job.ROUGH_BALL_SAVED_SCOPE)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "名义余量须绑定当前 v20 已存且已复算的完整两相。")
+        relief_rough_ball.require_current(saved.preview, grid, info["parameters"], document_id, expected_revision)
+        result = relief_rough_ball_allowance.build(saved, indices, cap)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "名义余量证据构建期间原工程已变化，不返回旧报告。")
+        return result
+
+    def inspect_relief_playback_rough_ball_finish(self, operation_id: str, spec: dict, source_plan_hash: str,
+                                                  document_id: str, expected_revision: int) -> dict:
+        """Validate both v20 phases before returning any nominal point history."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        snapshot = self._relief_playback_rough_ball_snapshot(operation_id, spec, source_plan_hash,
+                                                             document_id, expected_revision)
+        result = snapshot.summary()
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "两相样点摘要期间工程已变化。")
+        return result
+
+    def read_relief_playback_rough_ball_finish_frame(
+            self, operation_id: str, spec: dict, source_plan_hash: str, phase: str, frame_index: int,
+            playback_hash: str, document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50
+    ) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if (type(phase) is not str or phase not in relief_rough_ball.PHASES
+                or type(frame_index) is not int or not 0 <= frame_index <= relief_process.MAX_LAYERS
+                or type(offset) is not int or not 0 <= offset <= relief_rough_ball_playback.MAX_POINTS
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确指定相、有效层帧、样点偏移和每页 1–100 点。")
+        self._require_relief_hash(playback_hash)
+        snapshot = self._relief_playback_rough_ball_snapshot(operation_id, spec, source_plan_hash,
+                                                             document_id, expected_revision)
+        if snapshot.playback_hash != playback_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原工程、v20 配方、完整动作或明确样点已变化。")
+        page = snapshot.page(phase, frame_index, offset, limit)
+        snapshot.require_frozen_page(page, phase, frame_index, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "两相样点分页期间工程已变化。")
+        return page
+
     def read_relief_playback_frame(self, operation_id: str, spec: dict, frame_index: int, playback_hash: str,
                                   document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50) -> dict:
+        return self._page_relief_playback(self._relief_playback_snapshot, operation_id, spec, frame_index, playback_hash,
+                                          document_id, expected_revision, offset, limit)
+
+    def read_relief_playback_explicit_points_frame(
+            self, operation_id: str, spec: dict, source_plan_hash: str, frame_index: int, playback_hash: str,
+            document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50) -> dict:
+        if type(offset) is not int or not 0 <= offset <= relief_playback.MAX_EXPLICIT_POINTS:
+            raise WorkbenchError("INVALID_ARGUMENT", "明确工件样点的分页偏移无效。")
+
+        def solve(operation_id, spec, document_id, expected_revision):
+            return self._relief_playback_explicit_points_snapshot(operation_id, spec, source_plan_hash,
+                                                                  document_id, expected_revision)
+
+        return self._page_relief_playback(solve, operation_id, spec, frame_index, playback_hash, document_id,
+                                          expected_revision, offset, limit,
+                                          projection_error="明确工件样点分页期间原工程已变化。")
+
+    def read_relief_playback_l_boundary_frame(self, operation_id: str, spec: dict, frame_index: int, playback_hash: str,
+                                              document_id: str, expected_revision: int, *, offset: int = 0,
+                                              limit: int = 50) -> dict:
+        return self._page_relief_playback(self._relief_playback_l_boundary_snapshot, operation_id, spec, frame_index,
+                                          playback_hash, document_id, expected_revision, offset, limit)
+
+    def read_relief_playback_rectangular_keepout_frame(
+            self, operation_id: str, spec: dict, frame_index: int, playback_hash: str, document_id: str,
+            expected_revision: int, *, offset: int = 0, limit: int = 50) -> dict:
+        return self._page_relief_playback(self._relief_playback_keepout_snapshot, operation_id, spec, frame_index,
+                                          playback_hash, document_id, expected_revision, offset, limit,
+                                          projection_error="保留框名义样点分页期间工程已变化。")
+
+    def _page_relief_playback(self, solve, operation_id, spec, frame_index, playback_hash,
+                              document_id, expected_revision, offset, limit, *,
+                              projection_error="浮雕名义样点分页期间工程已变化。"):
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         if (type(frame_index) is not int or not 0 <= frame_index <= relief_process.MAX_LAYERS
@@ -735,30 +1978,42 @@ class Commands:
                 or type(limit) is not int or not 1 <= limit <= 100):
             raise WorkbenchError("INVALID_ARGUMENT", "请指定有效的浮雕播放帧、分页偏移和每页点数（1 至 100）。")
         self._require_relief_hash(playback_hash)
-        snapshot = self._relief_playback_snapshot(operation_id, spec, document_id, expected_revision)
+        snapshot = solve(operation_id, spec, document_id, expected_revision)
         if snapshot.playback_hash != playback_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "工序、工程版本或采样设置已变化，请重新读取播放摘要。")
         if frame_index >= len(snapshot.frames) or offset > len(snapshot.frames[frame_index].points):
             raise WorkbenchError("INVALID_ARGUMENT", "帧序号或点偏移超出此播放模型。")
         page = snapshot.page(frame_index, offset, limit)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
-            raise WorkbenchError("STALE_DOCUMENT", "浮雕名义样点分页期间工程已变化。")
+            raise WorkbenchError("STALE_DOCUMENT", projection_error)
         return page
+
+    def _saved_planar_playback_source(self, operation_id: str, document_id: str,
+                                      expected_revision: int) -> planar_playback.Source:
+        """Share the saved S14 membership, S13 and S21 guards for both S22 readers."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        model, context = self._offline_toolpath_model([operation_id], document_id, expected_revision)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "已存二维工序复核期间图纸已变化。")
+        if (len(model.operations) != 1 or model.operations[0].operation_id != operation_id
+                or context.get("document_id") != document_id or context.get("revision") != expected_revision):
+            raise WorkbenchError("PREVIEW_MISMATCH", "统一刀路不属于当前选择的已存二维工序。")
+        operation, = model.operations
+        entry = next((row for row in drawing.cam_operations if row.id == operation_id), None)
+        if not isinstance(entry, CamOperation) or entry.machining_setup_json is None:
+            raise WorkbenchError("TOOLPATH_SETUP_REQUIRED", "已存二维工序没有当前声明的 S13 工件及刀具。")
+        stock = json.loads(entry.machining_setup_json)["stock"]
+        safe = json.loads(entry.settings_json)["safety_z_mm"]
+        return planar_playback.Source(document_id, expected_revision, context["model_hash"],
+                                      operation, stock["stock_id"], tuple(stock["bounds_work_mm"]),
+                                      stock["thickness_mm"], safe)
 
     def _planar_playback_snapshot(self, operation_id: str, spec: dict, document_id: str,
                                   expected_revision: int) -> planar_playback.PlanarPlaybackSnapshot:
-        doc = self._write_guard(document_id, expected_revision)
-        spacing = relief_playback.parameters(spec, error_code="INVALID_PLANAR_PLAYBACK_SETUP")
-        saved = doc.drawing.cam_operations
-        model, context = self._offline_toolpath_model([operation_id], document_id, expected_revision)
-        operation, = model.operations
         self._write_guard(document_id, expected_revision)
-        entry = next(row for row in saved if row.id == operation.operation_id)
-        stock = json.loads(entry.machining_setup_json)["stock"]
-        safe = json.loads(entry.settings_json)["safety_z_mm"]
-        source = planar_playback.Source(context["document_id"], context["revision"], context["model_hash"],
-                                        operation, stock["stock_id"], tuple(stock["bounds_work_mm"]),
-                                        stock["thickness_mm"], safe)
+        spacing = relief_playback.parameters(spec, error_code="INVALID_PLANAR_PLAYBACK_SETUP")
+        source = self._saved_planar_playback_source(operation_id, document_id, expected_revision)
         playback = planar_playback.build(source, spacing)
         self._write_guard(document_id, expected_revision)
         return playback
@@ -766,6 +2021,78 @@ class Commands:
     def inspect_planar_playback(self, operation_id: str, spec: dict, document_id: str,
                                expected_revision: int) -> dict:
         return self._planar_playback_snapshot(operation_id, spec, document_id, expected_revision).summary()
+
+    @staticmethod
+    def _guard_saved_planar_cell_ids(operation_id, model_hash):
+        if (type(operation_id) is not str or not 1 <= len(operation_id) <= 128
+                or type(model_hash) is not str or len(model_hash) != 64
+                or any(c not in "0123456789abcdef" for c in model_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供一个已存工序 ID 和当前单工序的 S14 模型摘要。")
+
+    def _saved_planar_cell_source(self, operation_id, model_hash, document_id, expected_revision):
+        source = self._saved_planar_playback_source(operation_id, document_id, expected_revision)
+        if source.model_hash != model_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "工序、版本或路径已变化，请重新读取此单工序的 S14 模型摘要。")
+        return source
+
+    def _verify_saved_planar_cell_model(self, source):
+        digest = self._offline_toolpath_hash(toolpath_model.Toolpath((source.operation,)), source.document_id, source.revision)
+        if digest != source.model_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "已存二维工序的实际 S14 动作与当前模型摘要不符。")
+
+    def inspect_planar_playback_cells(
+        self, operation_id: str, model_hash: str, cells_work_xy_mm: list[list[float]],
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Whole-cell evidence for one current, enabled, saved straight planar path."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_saved_planar_cell_ids(operation_id, model_hash)
+        cells = planar_playback.probe_cells(cells_work_xy_mm)
+        source = self._saved_planar_cell_source(operation_id, model_hash, document_id, expected_revision)
+        evidence = planar_playback.probe_saved_cells(source, cells)
+        operation = source.operation
+        self._verify_saved_planar_cell_model(source)
+        result = {
+            "scope": planar_playback.SAVED_CELL_SCOPE, "schema_version": 1, "units": "mm",
+            "document_id": document_id, "revision": expected_revision, "operation_id": operation_id,
+            "source_model_hash": model_hash, "source": operation.source.as_dict(), "tool": operation.tool.as_dict(),
+            "frame": operation.frame.as_dict(), "stock": source.stock(), "safety_z_mm": source.safety_z_mm,
+            "model": "single_cut_closed_flat_end_capsule", "coverage_verified": False,
+            "physical_verified": False, "machine_ready": False, **evidence,
+        }
+        digest = cam.canonical_digest(result)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "已存工序整格复核期间图纸已变化，不返回任何结果。")
+        return result | {"cell_probe_hash": digest}
+
+    def inspect_planar_playback_cell_union(
+        self, operation_id: str, model_hash: str, target_z_mm: float, cells_work_xy_mm: list[list[float]],
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Cover each leaf by one actual straight cut; report only complete local proofs."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_saved_planar_cell_ids(operation_id, model_hash)
+        cells = planar_cell_union.request_cells(cells_work_xy_mm)
+        target = planar_cell_union.request_depth(target_z_mm)
+        source = self._saved_planar_cell_source(operation_id, model_hash, document_id, expected_revision)
+        partition = planar_cell_union.prepare(source, cells, target)
+        self._verify_saved_planar_cell_model(source)
+        evidence = planar_cell_union.certify(partition)
+        operation = source.operation
+        result = {
+            "scope": planar_cell_union.SCOPE, "schema_version": 1, "units": "mm",
+            "document_id": document_id, "revision": expected_revision, "operation_id": operation_id,
+            "source_model_hash": model_hash, "source": operation.source.as_dict(), "tool": operation.tool.as_dict(),
+            "frame": operation.frame.as_dict(), "stock": source.stock(), "safety_z_mm": source.safety_z_mm,
+            "model": "exact_dyadic_partition_of_closed_flat_end_capsules",
+            "coverage_verified": False, "physical_verified": False, "machine_ready": False, **evidence,
+        }
+        response = planar_cell_union.bind_report(result)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "已存工序联合复核期间图纸已变化，不返回任何结果。")
+        return response
 
     def read_planar_playback_frame(self, operation_id: str, spec: dict, frame_index: int, playback_hash: str,
                                   document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50) -> dict:
@@ -1256,12 +2583,68 @@ class Commands:
             response = {"document_id": doc.id, "revision": doc.revision, "selection_epoch": doc.selection_epoch,
                         "plan_hash": ticket.plan_hash, **{key: review.report[key] for key in (
                             "changed", "affected_entity_ids", "newly_stale_operations")}}
+            if "newly_stale_project_plans" in review.report:
+                response["newly_stale_project_plans"] = review.report["newly_stale_project_plans"]
         finally:
             if self._edit_transaction_confirming is ticket:
                 self._edit_transaction_confirming = None
         if response["changed"]:
             self._changed()
         return response
+
+    def preview_drawing_batch(self, items: list[dict], document_id: str, expected_revision: int) -> dict:
+        """Review new native LINE/CIRCLE geometry together without changing the drawing."""
+        return self._drawing_batch.preview(self, items, document_id, expected_revision)
+
+    def confirm_drawing_batch(self, preview_id: str, plan_hash: str, document_id: str, expected_revision: int,
+                              expected_selection_epoch: int, confirmed: bool) -> dict:
+        """Accept only the current reviewed batch in one undoable memory edit."""
+        return self._drawing_batch.confirm(self, preview_id, plan_hash, document_id, expected_revision,
+                                           expected_selection_epoch, confirmed)
+
+    def read_drawing_batch_result(self, result_id: str, result_hash: str, document_id: str, expected_revision: int,
+                                  expected_selection_epoch: int) -> dict:
+        """Read back the matching actual objects from only the current confirmed result."""
+        return self._drawing_batch.read(self, result_id, result_hash, document_id, expected_revision,
+                                        expected_selection_epoch)
+
+    def preview_chinese_drawing_task(self, task: str, document_id: str, expected_revision: int) -> dict:
+        """Translate only the admitted explicit blank-drawing phrases into a native batch preview."""
+        return self._chinese_drawing_tasks.preview(self, task, document_id, expected_revision)
+
+    def _chinese_drawing_preview_current(self, snapshot):
+        return self._chinese_drawing_tasks.preview_current(self.document, snapshot)
+
+    def _dismiss_chinese_drawing_preview(self, snapshot):
+        self._chinese_drawing_tasks.dismiss(snapshot)
+
+    def confirm_chinese_drawing_task(self, preview_id: str, plan_hash: str, document_id: str, expected_revision: int,
+                                     expected_selection_epoch: int, confirmed: bool) -> dict:
+        """Apply only the approved current Chinese drawing batch, once and in memory."""
+        return self._chinese_drawing_tasks.confirm(self, preview_id, plan_hash, document_id, expected_revision,
+                                                   expected_selection_epoch, confirmed)
+
+    def read_chinese_drawing_result(self, result_id: str, result_hash: str, document_id: str, expected_revision: int,
+                                    expected_selection_epoch: int) -> dict:
+        return self._chinese_drawing_tasks.read(self, result_id, result_hash, document_id, expected_revision,
+                                                expected_selection_epoch)
+
+    def prepare_chinese_drawing_rectangle_profile(
+            self, result_id: str, result_hash: str, edges: list[dict], spec: dict, setup: dict, intent: str,
+            document_id: str, expected_revision: int, expected_selection_epoch: int) -> dict:
+        """Review exactly four current Chinese-drawn LINEs, not a computed toolpath."""
+        return chinese_drawing_rectangle_profile.prepare(self, result_id, result_hash, edges, spec, setup, intent,
+                                                          document_id, expected_revision, expected_selection_epoch)
+
+    def preview_chinese_drawing_rectangle_profile(
+            self, result_id: str, result_hash: str, edges: list[dict], spec: dict, setup: dict, intent: str,
+            review_hash: str, document_id: str, expected_revision: int, expected_selection_epoch: int, *,
+            offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Compute and page the separately reviewed S17 rectangle only, never a device path."""
+        return chinese_drawing_rectangle_profile.preview(
+            self, result_id, result_hash, edges, spec, setup, intent, review_hash, document_id, expected_revision,
+            expected_selection_epoch, offset, limit, model_hash,
+        )
 
     def resolve_chinese_edit_task(self, task: str, document_id: str, expected_revision: int) -> dict:
         return self._chinese_edit_tasks.resolve(self, task, document_id, expected_revision)
@@ -1280,6 +2663,34 @@ class Commands:
                                  expected_selection_epoch: int) -> dict:
         return self._chinese_edit_tasks.read(self, result_id, result_hash, document_id, expected_revision,
                                              expected_selection_epoch)
+
+    def prepare_chinese_edit_engraving_pair(
+            self, result_id: str, result_hash: str, spec: dict, document_id: str, expected_revision: int,
+            expected_selection_epoch: int) -> dict:
+        """Review explicit pair inputs against a real S30 receipt without generating paths."""
+        return chinese_edit_engraving_pair.prepare(self, result_id, result_hash, spec, document_id, expected_revision,
+                                                    expected_selection_epoch)
+
+    def preview_chinese_edit_engraving_pair(
+            self, result_id: str, result_hash: str, spec: dict, handoff_hash: str, document_id: str,
+            expected_revision: int, expected_selection_epoch: int, *, operation_index: int = 0, offset: int = 0,
+            limit: int = 50, review_hash: str | None = None) -> dict:
+        """Calculate both independent S18 lanes; page only after the entire group passes."""
+        return chinese_edit_engraving_pair.preview(self, result_id, result_hash, spec, handoff_hash, document_id,
+                                                    expected_revision, expected_selection_epoch, operation_index,
+                                                    offset, limit, review_hash)
+
+    def confirm_chinese_edit_engraving_pair_plan(
+            self, name: str, result_id: str, result_hash: str, spec: dict, handoff_hash: str, review_hash: str,
+            document_id: str, expected_revision: int, expected_selection_epoch: int, *, confirmed: bool,
+            expected_plan_id: str | None = None, expected_record_hash: str | None = None,
+    ) -> dict:
+        """Explicitly retain the current S30-reviewed pair as ordinary v19 declarations in memory."""
+        return chinese_edit_engraving_pair.confirm_plan(
+            self, name, result_id, result_hash, spec, handoff_hash, review_hash, document_id, expected_revision,
+            expected_selection_epoch, confirmed=confirmed, expected_plan_id=expected_plan_id,
+            expected_record_hash=expected_record_hash,
+        )
 
     def _dismiss_chinese_edit_task_preview(self, preview_id: str, task_hash: str) -> None:
         self._chinese_edit_tasks.dismiss_preview(self, preview_id, task_hash)
@@ -1350,6 +2761,25 @@ class Commands:
                               *, workspace: Path) -> dict:
         return self._chinese_edit_exports.read(self, workspace, result_id, result_hash, filename, export_id, file_sha256,
                                                 document_id, expected_revision, expected_selection_epoch)
+
+    def preview_chinese_drawing_dxf(self, result_id: str, result_hash: str, filename: str, entity_ids: list[str],
+                                    format: str, document_id: str, expected_revision: int, expected_selection_epoch: int,
+                                    *, workspace: Path) -> dict:
+        return self._chinese_drawing_exports.preview(self, workspace, result_id, result_hash, filename, entity_ids, format,
+                                                      document_id, expected_revision, expected_selection_epoch)
+
+    def confirm_chinese_drawing_dxf(self, result_id: str, result_hash: str, filename: str, export_preview_id: str,
+                                    export_hash: str, document_id: str, expected_revision: int, expected_selection_epoch: int,
+                                    confirmed: bool, *, workspace: Path) -> dict:
+        return self._chinese_drawing_exports.confirm(self, workspace, result_id, result_hash, filename, export_preview_id,
+                                                      export_hash, document_id, expected_revision, expected_selection_epoch,
+                                                      confirmed)
+
+    def read_chinese_drawing_dxf(self, result_id: str, result_hash: str, filename: str, export_id: str, file_sha256: str,
+                                 document_id: str, expected_revision: int, expected_selection_epoch: int,
+                                 *, workspace: Path) -> dict:
+        return self._chinese_drawing_exports.read(self, workspace, result_id, result_hash, filename, export_id, file_sha256,
+                                                   document_id, expected_revision, expected_selection_epoch)
 
     def list_entities(self, document_id: str, expected_revision: int, *, offset: int = 0, limit: int = 50,
                       layer: str | None = None) -> dict:
@@ -1587,7 +3017,7 @@ class Commands:
         from .two_arc_trace_depth import inspect_two_arc_trace
 
         if type(entity_id) is not str or not 1 <= len(entity_id) <= part_measurements.MAX_ENTITY_ID_LENGTH:
-            raise WorkbenchError("INVALID_ARGUMENT", "需要一条开放真弧—直线—真弧线稿的稳定对象 ID。")
+            raise WorkbenchError("INVALID_ARGUMENT", "需要一条开放双圆弧线稿的稳定对象 ID。")
         doc = self._write_guard(document_id, expected_revision)
         entity, = self._entities(doc, [entity_id])
         result = inspect_two_arc_trace(
@@ -1966,7 +3396,7 @@ class Commands:
         result = check_clearances(outline.geometry, (a.geometry, b.geometry), minimum_wall_mm)
         self._write_guard(document_id, expected_revision)
         return {**result, "document_id": doc.id, "revision": doc.revision, "outline_entity_id": outline.id,
-                "holes": [{"entity_id": entity.id, **row} for entity, row in zip((a, b), result["holes"], strict=True)]}
+                "holes": [{"entity_id": entity.id, **row} for entity,row in zip((a,b), result["holes"], strict=True)]}
 
     def verify_capsule_plate_offline_audit(
         self, *, workspace: Path, document_id: str, expected_revision: int, outline_entity_id: str,
@@ -2010,7 +3440,7 @@ class Commands:
         # must meet the caller's minimum wall in order to write.
         current = check_clearances(outline.geometry, (a.geometry, b.geometry), minimum_wall_mm)
         goals = (Circle(centers[0], a.geometry.radius), Circle(centers[1], b.geometry.radius))
-        edits = {e.id: replace(e, geometry=g) for e, g in zip((a, b), goals, strict=True) if e.geometry != g}
+        edits = {e.id: replace(e, geometry=g) for e,g in zip((a,b), goals, strict=True) if e.geometry != g}
         proof = check_clearances(outline.geometry, goals, minimum_wall_mm) if edits else current
         doc = self._write_guard(document_id, expected_revision)
         if not proof["fits"]:
@@ -2031,7 +3461,7 @@ class Commands:
             "holes": [
                 {"entity_id": entity.id, "original_center_mm": list(entity.geometry.center),
                  "target_center_mm": list(goal.center), **row}
-                for entity, goal, row in zip((a, b), goals, proof["holes"], strict=True)
+                for entity,goal,row in zip((a,b), goals, proof["holes"], strict=True)
             ],
         }
 
@@ -2071,7 +3501,7 @@ class Commands:
             "before_bounds_mm": before_box.as_dict(), "target_bounds_mm": target_box.as_dict(),
             "target_outline": {"type": "POLYLINE", **geometry_dict(target)},
             "holes": [{"entity_id": e.id, "center_mm": list(e.geometry.center), "radius_mm": e.geometry.radius, **row}
-                      for e, row in zip((a, b), proof["holes"], strict=True)],
+                      for e,row in zip((a,b), proof["holes"], strict=True)],
         }
 
     def preview_rounded_board_holes_then_profile(
@@ -2208,8 +3638,8 @@ class Commands:
         marks = self._entities(doc, engraving_entity_ids)
         layers = {layer.name.casefold(): layer.visible for layer in doc.drawing.layers}
         items = [("外轮廓", outline), ("孔 1", a), ("孔 2", b)]
-        items.extend((f"刻线 {i}", mark) for i, mark in enumerate(marks, 1))
-        for label, entity in items:
+        items.extend((f"刻线 {i}", mark) for i,mark in enumerate(marks,1))
+        for label,entity in items:
             if not layers[entity.layer.casefold()]:
                 raise WorkbenchError("CAPSULE_JOB_ENTITY_HIDDEN", f"{label}在隐藏图层，不能用于整件预览。")
         mark_spec, cut_spec = capsule_preview_parameters(
@@ -2217,7 +3647,7 @@ class Commands:
             engraving=engraving, profile=profile,
         )
         proof = plaque_multiline_clearance(
-            outline.geometry, (a.geometry, b.geometry), [(e.id, e.geometry) for e in marks], (a.id, b.id),
+            outline.geometry, (a.geometry, b.geometry), [(e.id,e.geometry) for e in marks], (a.id,b.id),
             mark_diameter_mm=mark_spec["tool_diameter_mm"], work_origin_mm=mark_spec["work_origin_mm"],
             minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
             minimum_between_marks_mm=minimum_between_marks_mm,
@@ -2259,7 +3689,7 @@ class Commands:
             engraving=engraving, profile=profile,
         )
         proof = plaque_polyline_clearance(
-            outline.geometry, (a.geometry, b.geometry), trace.geometry, (a.id, b.id),
+            outline.geometry, (a.geometry,b.geometry), trace.geometry, (a.id,b.id),
             mark_diameter_mm=mark_spec["tool_diameter_mm"], work_origin_mm=mark_spec["work_origin_mm"],
             minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
         )
@@ -2300,7 +3730,7 @@ class Commands:
             engraving=engraving, profile=profile,
         )
         proof = plaque_semicircle_clearance(
-            outline.geometry, (a.geometry, b.geometry), trace.geometry, (a.id, b.id),
+            outline.geometry, (a.geometry,b.geometry), trace.geometry, (a.id,b.id),
             mark_diameter_mm=mark_spec["tool_diameter_mm"], work_origin_mm=mark_spec["work_origin_mm"],
             minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
         )
@@ -2343,7 +3773,7 @@ class Commands:
             engraving=engraving, profile=profile,
         )
         proof = plaque_line_arc_clearance(
-            outline.geometry, (a.geometry, b.geometry), line.geometry, arc.geometry, mark_ids, (a.id, b.id),
+            outline.geometry, (a.geometry,b.geometry), line.geometry, arc.geometry, mark_ids, (a.id,b.id),
             mark_diameter_mm=mark_spec["tool_diameter_mm"], work_origin_mm=mark_spec["work_origin_mm"],
             minimum_wall_mm=minimum_wall_mm, minimum_mark_clearance_mm=minimum_mark_clearance_mm,
             minimum_between_marks_mm=minimum_between_marks_mm,
@@ -2638,22 +4068,24 @@ class Commands:
                 if state.visible and not state.locked:
                     edges = segments_of(item.geometry)
                     if edges and dist(edges[0].start, edges[-1].end) > EPSILON:
-                        open_paths.append((item.id, edges))
+                        open_paths.append((item.id, state.locked, edges))
 
         def connect(at, prepend):
             matches = []
-            for key, edges in open_paths:
+            for key, locked, edges in open_paths:
                 if key in consumed:
                     continue
                 if dist(at, edges[0].start) <= EPSILON:
-                    matches.append((key, edges, prepend))
+                    matches.append((key, locked, edges, prepend))
                 if dist(at, edges[-1].end) <= EPSILON:
-                    matches.append((key, edges, not prepend))
+                    matches.append((key, locked, edges, not prepend))
             if not matches:
                 return ()
             if len(matches) > 1:
                 raise ValueError("多条现有多义线共享该端点，请先确认需要连接的对象。")
-            key, edges, reverse = matches[0]
+            key, locked, edges, reverse = matches[0]
+            if locked:
+                raise WorkbenchError("LAYER_NOT_EDITABLE", "连接对象在锁定图层上。")
             consumed.append(key)
             return tuple(edge.reversed() for edge in reversed(edges)) if reverse else edges
 
@@ -2797,6 +4229,56 @@ class Commands:
         result = self._calculate(lambda: contour_diagnostics.inspect(items, number(tolerance_mm), issue_offset))
         self._check(document_id, revision)
         return {"document_id": doc.id, "revision": revision, **result}
+
+    def preview_engraving_intent(self, assignments: list[dict], document_id: str, expected_revision: int,
+                                 *, offset=0, limit=50, draft_hash: str | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        result = engraving_intent.preview(doc, assignments, offset, limit, draft_hash)
+        self._write_guard(document_id, expected_revision)
+        return result
+
+    def inspect_engraving_region(self, assignments: list[dict], draft_hash: str, pocket_id: str,
+                                 island_ids: list[str], document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        result = engraving_region.inspect(doc, assignments, draft_hash, pocket_id, island_ids)
+        self._write_guard(document_id, expected_revision)
+        return result
+
+    def inspect_engraving_orthogonal_channels(
+            self, assignments: list[dict], draft_hash: str, pocket_id: str, island_ids: list[str], region_hash: str,
+            document_id: str, expected_revision: int, *, units: str, width_axis: str, frame_id: str,
+            origin_drawing_xy_mm: list[float], cutter_diameter_mm: float) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if type(island_ids) is not list or not 1 <= len(island_ids) <= 2:
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确列出一个或两个原保留岛。")
+        result = engraving_region.inspect_orthogonal_channels(
+            doc, assignments, draft_hash, pocket_id, island_ids, region_hash, units=units, width_axis=width_axis,
+            frame_id=frame_id, origin_drawing_xy_mm=origin_drawing_xy_mm, cutter_diameter_mm=cutter_diameter_mm,
+        )
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "通道核对期间工程已变化，不返回旧几何结果。")
+        return result
+
+    def inspect_engraving_linear_island_clearance(
+            self, assignments: list[dict], draft_hash: str, pocket_id: str, island_id: str, region_hash: str,
+            document_id: str, expected_revision: int, cutter_diameter_mm: float | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        result = engraving_region.inspect_linear_island_clearance(
+            doc, assignments, draft_hash, pocket_id, island_id, region_hash, cutter_diameter_mm,
+        )
+        self._write_guard(document_id, expected_revision)
+        return result
+
+    def inspect_engraving_round_island_clearance(
+            self, assignments: list[dict], draft_hash: str, pocket_id: str, island_id: str, region_hash: str,
+            document_id: str, expected_revision: int, cutter_diameter_mm: float | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        result = engraving_region.inspect_round_island_clearance(
+            doc, assignments, draft_hash, pocket_id, island_id, region_hash, cutter_diameter_mm,
+        )
+        self._write_guard(document_id, expected_revision)
+        return result
 
     def list_contour_roles(self, document_id: str, expected_revision: int, *, offset=0, limit=50,
                            unassigned_only: bool = False) -> dict:
@@ -3060,13 +4542,13 @@ class Commands:
     def _two_islands_audit_evidence(self, preview, doc, entity_ids):
         if (preview["parameters"]["mode"] == cam_audit.PLAIN_RECTANGLE_MODE
                 and preview.get("verification") == cam_audit.TWO_ISLAND_VERIFICATION):
-            return cam_audit.two_island_evidence(preview, self._entities(doc, entity_ids))
+            return cam_audit.two_island_evidence(preview, self._cam_entities(doc, entity_ids))
         return None
 
     def _circle_island_audit_evidence(self, preview, doc, entity_ids):
         if (preview["parameters"]["mode"] == cam_audit.PLAIN_RECTANGLE_MODE
                 and preview.get("verification") == cam_audit.CIRCLE_ISLAND_VERIFICATION):
-            return cam_audit.circle_island_evidence(preview, self._entities(doc, entity_ids))
+            return cam_audit.circle_island_evidence(preview, self._cam_entities(doc, entity_ids))
         return None
 
     def _bound_audit_preview(self, entity_ids, spec, document_id, expected_revision, plan_hash) -> dict:
@@ -3119,7 +4601,7 @@ class Commands:
                         or existing.settings_json != settings):
                     raise WorkbenchError("REQUEST_CONFLICT", "请求 ID 已绑定其他预览。")
                 return {"operation_id": existing.id, "revision": doc.revision, "replayed": True}
-        if len(doc.drawing.cam_operations) >= 100:
+        if len(doc.drawing.cam_operations) >= MAX_SAVED_CAM_OPERATIONS:
             raise WorkbenchError("TOO_COMPLEX", "单工程最多保存 100 个预览工序。")
         result = self.cam_preview(entity_ids, spec, document_id, expected_revision)
         if result["plan_hash"] != plan_hash:
@@ -3144,7 +4626,7 @@ class Commands:
         })
 
     @classmethod
-    def _cam_entry(cls, doc, operation: CamOperation, *,
+    def _cam_entry(cls, doc: Document, operation: CamOperation, *,
                    index: dict[str, Entity] | None = None, roles=None) -> tuple[dict, list[Entity]]:
         if index is None:
             index = {e.id: e for e in doc.drawing.entities}
@@ -3255,6 +4737,9 @@ class Commands:
         changed = current.machining_setup_json != text
         if changed:
             updated = replace(current, machining_setup_json=text)
+            # A first explicit declaration may add verified setup to a
+            # currently bound operation. Replacement or legacy setup does
+            # not silently bless older roles/geometry or recalculate a path.
             if (current.machining_setup_json is None and current.dependency_hash is not None
                     and current.dependency_hash == self._cam_dependency_hash(doc, current)):
                 updated = replace(updated, dependency_hash=self._cam_dependency_hash(doc, updated))
@@ -3269,6 +4754,848 @@ class Commands:
                                 offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
         """Generate one bounded S14 preview from current design geometry, without saving an operation."""
         doc = self._write_guard(document_id, expected_revision)
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        operation, report = self._design_toolpath_model(doc, entity_ids, spec, setup, intent)
+        self._write_guard(document_id, expected_revision)
+        return self._page_design_toolpath(operation, report, offset, limit, model_hash)
+
+    def preview_r12_trace_toolpath(
+            self, source_id: str, source_sha256: str, ordinals: list[int], spec: dict, setup: dict, intent: str,
+            document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Preview stated R12 originals only, using current S11 on-line marks and S17 geometry."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        operation, report = self._r12_trace_toolpath_snapshot(
+            source_id, source_sha256, ordinals, spec, setup, intent, document_id, expected_revision,
+        )
+        page = self._page_design_toolpath(operation, report, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "原序沿线分页期间工程已变化，不返回旧动作。")
+        return page
+
+    def _r12_trace_toolpath_snapshot(self, source_id, source_sha256, ordinals, spec, setup, intent,
+                                    document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if type(ordinals) is not list or not 1 <= len(ordinals) <= MAX_R12_ROLE_PROPOSALS:
+            raise WorkbenchError("INVALID_ARGUMENT", f"请按试算顺序明确列出 1–{MAX_R12_ROLE_PROPOSALS} 个不同的原序号。")
+        toolpath_preview.validate_r12_trace_spec(spec, intent)
+
+        ordinals = ordinals.copy()
+        review = self.review_r12_contour_roles(
+            document_id, expected_revision, source_id=source_id, source_sha256=source_sha256,
+            proposals=[{"ordinal": ordinal, "role": "on_line"} for ordinal in ordinals])
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "核对原件期间工程已变化，不生成动作。")
+        if review["status"] == "unknown":
+            raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "没有记录的 R12 原序，不能代选沿线原件。")
+        rows = review["rows"]
+        if ((review["document_id"], review["revision"], review["source_id"], review["source_sha256"])
+                != (doc.id, expected_revision, source_id, source_sha256)
+                or [row["ordinal"] for row in rows] != ordinals
+                or any(row["proposed_role"] != "on_line" for row in rows)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "本次沿线请求与已核对的原序、来源或版本不一致。")
+        blocked = []
+        for row in rows:
+            reasons = [f"ROLE_NOT_ON_LINE ({row['current_role'] or 'unassigned'})"
+                       if code == "ROLE_NOT_ON_LINE" else code for code in toolpath_preview.r12_trace_blockers(row)]
+            if reasons:
+                blocked.append(f"#{row['ordinal']} {', '.join(reasons)}")
+        if blocked or not review["all_reviewable"]:
+            raise WorkbenchError("R12_TRACE_SOURCE_BLOCKED", "整批原件沿线核对未通过：" + "；".join(blocked))
+
+        ids = [row["current_id"] for row in rows]
+        index = drawing.r12_source_index
+        members = []
+        for row, entity in zip(rows, self._entities(doc, ids), strict=True):
+            original = index.entries[row["ordinal"] - 1]
+            if (row["geometry_status"] != "unchanged" or row["reviewable"] is not True
+                    or entity.id != row["original_id"] or entity.id != original.original_id):
+                raise WorkbenchError("PREVIEW_MISMATCH", f"原件 #{row['ordinal']} 的当前身份与核对结果不符。")
+            g = entity.geometry
+            if (type(g) not in (Line, Arc, Polyline) or geometry_type(g) != original.original_type or is_closed(g)
+                    or (type(g) is Polyline and (not g.vertices or g.vertices[0].xy == g.vertices[-1].xy))):
+                raise WorkbenchError("UNSUPPORTED_R12_TRACE_GEOMETRY",
+                                     f"原件 #{row['ordinal']} 不是支持的原生开放直线、圆弧或二维多段线。")
+            members.append({"ordinal": original.ordinal, "original_type": original.original_type,
+                            "entity_id": entity.id, "geometry_sha256": original.geometry_sha256})
+
+        evidence = {"source_id": source_id, "source_sha256": source_sha256, "authenticated": False,
+                    "ordinal_basis": review["ordinal_basis"], "index_sha256": index.wire()["index_sha256"],
+                    "members": members}
+        operation, report = self._design_toolpath_model(
+            doc, ids, spec, setup, intent, binding={"scope": "offline_r12_trace_toolpath_v1", "r12_source": evidence})
+        return operation, report | {"scope": "offline_r12_trace_toolpath", "r12_source": evidence}
+
+    def preview_capsule_contour_toolpath(
+            self, edges: list[dict], spec: dict, setup: dict, intent: str, document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Compute one explicitly ordered native four-source capsule; never join or save CAD objects."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        snapshot = self._capsule_contour_toolpath_snapshot(edges, spec, setup, intent, document_id, expected_revision)
+        page = self._page_capsule_contour_toolpath(snapshot, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "四件长圆分页期间原工程已变化，不输出旧页。")
+        return page
+
+    def preview_rectangle_contour_toolpath(
+            self, edges: list[dict], spec: dict, setup: dict, intent: str, document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Compute an explicitly ordered exact four-original-LINE profile without CAD joins or writes."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        snapshot = self._rectangle_contour_toolpath_snapshot(edges, spec, setup, intent, document_id, expected_revision)
+        page = self._page_rectangle_contour_toolpath(snapshot, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "四件矩形分页期间原工程已变化，不输出旧页。")
+        return page
+
+    def preview_convex_line_contour_toolpath(
+            self, edges: list[dict], spec: dict, setup: dict, intent: str, document_id: str, expected_revision: int,
+            *, offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Current, ordered native convex straight loop with explicit inner or outer flat-end offset."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        snapshot = self._convex_line_contour_toolpath_snapshot(edges, spec, setup, intent, document_id, expected_revision)
+        page = self._page_convex_line_contour_toolpath(snapshot, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "凸直线闭环分页期间工程已变化，不输出旧页。")
+        return page
+
+    def preview_convex_line_region_toolpath(
+            self, edges: list[dict], spec: dict, setup: dict, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Compute one explicitly ordered native convex LINE rim, no-island and preview only."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        snapshot = self._convex_line_region_toolpath_snapshot(edges, spec, setup, document_id, expected_revision)
+        page = self._page_convex_line_region_toolpath(snapshot, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "区域分页期间工程已变化，不输出旧页。")
+        return page
+
+    def preview_multispan_line_region_toolpath(
+            self, edges: list[dict], spec: dict, setup: dict, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Clear explicit same-row intervals of one concave native LINE boundary, read-only."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        ordered = pocket_multispan.order(edges)
+        parameters, declared = pocket_multispan.normalize(spec, setup)
+        ids = [key for key, _ in ordered]
+        entities = self._cam_entities(doc, ids)
+        roles = dict(drawing.contour_roles)
+        layers = {layer.name.casefold(): layer for layer in drawing.layers}
+        for entity in entities:
+            layer = layers[entity.layer.casefold()]
+            if not layer.visible or layer.locked or roles.get(entity.id) not in (None, "outline", "region"):
+                raise WorkbenchError("INVALID_MULTISPAN_POCKET_SOURCE",
+                                     f"原 LINE {entity.id} 隐藏、锁定或角色冲突。")
+        machining_setup.check_geometry(declared, entities)
+        preview, evidence = pocket_multispan.preview(entities, ordered, parameters)
+        source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
+        binding = {"scope": pocket_multispan.SCOPE, "source_edges": source_edges,
+                   "source_roles": [roles.get(key) for key in ids]}
+        witness_hash = cam.canonical_digest(binding | evidence)
+        operation, report = self._package_design_toolpath(
+            doc, ids, entities, parameters, declared, "clear_multispan_line_region",
+            toolpath_model.OFFLINE_RECIPE_SOURCE, preview,
+            binding=binding | {"scan_witness_hash": witness_hash},
+        )
+        pocket_multispan.verify_packaged(operation, evidence, ids, parameters["safety_z_mm"])
+        report |= evidence | binding | {"scan_witness_hash": witness_hash, "island_ids": [],
+                                       "boundary_path_anchor_id": ids[0], "supports_save": False,
+                                       "supports_export": False, "unresolved_process_parameters": ["feed", "spindle"]}
+        page = self._page_design_toolpath(operation, report, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "多区间区域试算期间原工程已变化，不返回旧切段。")
+        return page
+
+    def preview_slanted_line_region_toolpath(
+            self, edges: list[dict], spec: dict, setup: dict, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Explicit native LINEs around one slanted concavity, no island, read-only."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        algorithm = pocket_split_slanted
+        ordered = algorithm.order(edges)
+        parameters, declared = algorithm.normalize(spec, setup)
+        ids = [key for key, _ in ordered]
+        entities = self._cam_entities(doc, ids)
+        roles = dict(drawing.contour_roles)
+        layers = {layer.name.casefold(): layer for layer in drawing.layers}
+        for entity in entities:
+            layer = layers[entity.layer.casefold()]
+            if not layer.visible or layer.locked or roles.get(entity.id) not in (None, "outline", "region"):
+                raise WorkbenchError("INVALID_SPLIT_SLANTED_POCKET_SOURCE",
+                                     f"原 LINE {entity.id} 隐藏、锁定或角色冲突。")
+        machining_setup.check_geometry(declared, entities)
+        preview, evidence = algorithm.preview(entities, ordered, parameters)
+        source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
+        witness_hash = cam.canonical_digest({"scope": algorithm.SCOPE, "source_edges": source_edges, **evidence})
+        operation, report = self._package_design_toolpath(
+            doc, ids, entities, parameters, declared, "clear_split_slanted_region",
+            toolpath_model.OFFLINE_RECIPE_SOURCE, preview,
+            binding={"scope": algorithm.SCOPE, "source_edges": source_edges, "source_roles": [roles.get(key) for key in ids],
+                     "scan_witness_hash": witness_hash},
+        )
+        algorithm.verify_packaged(operation, evidence, ids, parameters["safety_z_mm"])
+        report |= evidence | {
+            "scope": algorithm.SCOPE, "source_edges": source_edges, "boundary_path_anchor_id": ids[0], "island_ids": [],
+            "scan_witness_hash": witness_hash, "supports_save": False, "supports_export": False,
+            "unresolved_process_parameters": ["feed", "spindle"],
+        }
+        page = self._page_design_toolpath(operation, report, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "斜凹区域试算或分页期间原工程已变化，不返回部分切段。")
+        return page
+
+    def preview_convex_line_round_island_toolpath(
+            self, edges: list[dict], island_id: str, spec: dict, setup: dict, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, model_hash: str | None = None) -> dict:
+        """Keep one original circle in an explicitly ordered slanted convex LINE rim; offline only."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        snapshot = self._convex_line_round_island_toolpath_snapshot(
+            edges, island_id, spec, setup, document_id, expected_revision,
+        )
+        page = self._page_convex_line_region_toolpath(snapshot, offset, limit, model_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "圆岛区域试算或分页期间原工程已变化，不返回部分切段。")
+        return page
+
+    def _convex_line_round_island_toolpath_snapshot(self, edges, island_id, spec, setup,
+                                                 document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        ordered = convex_line_contour_toolpath.order(edges)
+        ids = [key for key, _ in ordered]
+        if type(island_id) is not str or not 1 <= len(island_id) <= 128 or island_id in ids:
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供一个独立的原生 CIRCLE 岛 ID，不得也是外边。")
+        all_ids = [*ids, island_id]
+        entities = self._cam_entities(doc, all_ids)
+        roles = dict(drawing.contour_roles)
+        layers = {layer.name.casefold(): layer for layer in drawing.layers}
+        for entity in entities:
+            layer = layers[entity.layer.casefold()]
+            allowed = (None, "region") if entity.id == island_id else (None, "outline", "region")
+            if not layer.visible or layer.locked or roles.get(entity.id) not in allowed:
+                raise WorkbenchError("INVALID_SPLIT_CONVEX_ROUND_ISLAND_SOURCE",
+                                     f"原对象 {entity.id} 隐藏、锁定或已声明不同的工艺角色。")
+        algorithm = pocket_split_convex_round_island
+        parameters, declared = algorithm.normalize(spec, setup)
+        machining_setup.check_geometry(declared, entities)
+        preview, evidence = algorithm.preview(entities[:-1], ordered, entities[-1], parameters)
+        source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
+        scope = algorithm.SCOPE
+        witness_hash = algorithm.witness_digest(source_edges, evidence)
+        operation, report = self._package_design_toolpath(
+            doc, all_ids, entities, parameters, declared, "clear_split_convex_round_island_region",
+            toolpath_model.OFFLINE_RECIPE_SOURCE, preview,
+            binding=algorithm.source_binding(source_edges, [roles.get(key) for key in all_ids], island_id, witness_hash),
+        )
+        algorithm.verify_packaged(operation, evidence, all_ids, parameters["safety_z_mm"])
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "圆岛区域试算期间原工程已变化，不返回部分切段。")
+        return operation, report | evidence | {
+            "scope": scope, "source_edges": source_edges, "boundary_path_anchor_id": ids[0], "island_ids": [island_id],
+            "scan_witness_hash": witness_hash, "supports_save": False, "supports_export": False,
+            "unresolved_process_parameters": ["feed", "spindle"],
+        }
+
+    def inspect_convex_line_round_island_preview_points(
+        self, edges: list[dict], island_id: str, spec: dict, setup: dict, model_hash: str, scan_witness_hash: str,
+        points_work_xy_mm: list[list[float]], document_id: str, expected_revision: int,
+    ) -> dict:
+        """Only the current read-only original LINE + CIRCLE S18 single-lane preview is eligible."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(0, 1, model_hash)
+        if model_hash is None or not engraving_recipe_pair_preset.valid_record_hash(scan_witness_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "圆岛样点须提供当前实际单道的模型和扫描证据两份摘要。")
+        points = planar_playback.probe_coordinates(points_work_xy_mm, max_count=split_convex_round_island_probe.MAX_POINTS,
+                                                   exact=True)
+
+        def current():
+            if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+                raise WorkbenchError("STALE_DOCUMENT", "圆岛样点复核期间工程已变化，不返回任何帧。")
+
+        frozen = self._convex_line_round_island_toolpath_snapshot(
+            edges, island_id, spec, setup, document_id, expected_revision,
+        )
+        current()
+        algorithm = pocket_split_convex_round_island
+        parameters, declaration = algorithm.normalize(spec, setup)
+        ordered = convex_line_contour_toolpath.order(edges)
+        source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
+        ids = [key for key, _ in ordered] + [island_id]
+        entities = self._cam_entities(doc, ids)
+        roles = dict(drawing.contour_roles)
+        binding = algorithm.source_binding(source_edges, [roles.get(key) for key in ids], island_id, scan_witness_hash)
+        intent = "clear_split_convex_round_island_region"
+        request_id = self._design_toolpath_request_id(doc, cam.geometry_fingerprint(entities), parameters,
+                                                      declaration, intent, toolpath_model.OFFLINE_RECIPE_SOURCE, binding)
+        expected = {"document_id": document_id, "revision": expected_revision, "operation_id": f"preview:{request_id}",
+                    "source_edges": source_edges, "entity_ids": ids, "model_hash": model_hash,
+                    "scan_witness_hash": scan_witness_hash, "intent": intent, "parameters": parameters,
+                    **{key: declaration[key] for key in ("stock", "tool", "frame")}}
+        current()
+        result = split_convex_round_island_probe.inspect(frozen, points, expected, entities[-1])
+        current()
+        return result
+
+    def _convex_line_region_toolpath_snapshot(self, edges, spec, setup, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        ordered = convex_line_contour_toolpath.order(edges)
+        parameters, declared = pocket_split_convex.normalize(spec, setup)
+        ids = [key for key, _ in ordered]
+        entities = self._cam_entities(doc, ids)
+        roles = dict(drawing.contour_roles)
+        layers = {layer.name.casefold(): layer for layer in drawing.layers}
+        for entity in entities:
+            layer = layers[entity.layer.casefold()]
+            if not layer.visible or layer.locked or roles.get(entity.id) not in (None, "outline", "region"):
+                raise WorkbenchError("INVALID_SPLIT_CONVEX_POCKET_SOURCE",
+                                     f"原 LINE {entity.id} 隐藏、锁定或已声明不同的工艺角色。")
+        machining_setup.check_geometry(declared, entities)
+        preview, evidence = pocket_split_convex.preview(entities, ordered, parameters)
+        source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
+        scope = pocket_split_convex.SCOPE
+        operation, report = self._package_design_toolpath(
+            doc, ids, entities, parameters, declared, "clear_split_convex_region",
+            toolpath_model.OFFLINE_RECIPE_SOURCE, preview,
+            binding={"scope": scope, "source_edges": source_edges, "source_roles": [roles.get(key) for key in ids],
+                     "verification": evidence["verification"], "scan_rows": evidence["scan_rows"]},
+        )
+
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "区域试算期间工程已变化，不输出旧页。")
+        return operation, report | evidence | {
+            "scope": scope, "source_edges": source_edges, "boundary_path_anchor_id": ids[0],
+            "island_ids": [], "unresolved_process_parameters": ["feed", "spindle"],
+        }
+
+    @staticmethod
+    def _page_convex_line_region_toolpath(snapshot, offset, limit, model_hash):
+        operation, report = snapshot
+        # Multiple desktop pages share this source. No page may share mutable
+        # row metadata or machining settings with the frozen model.
+        return deepcopy(Commands._page_design_toolpath(operation, report, offset, limit, model_hash))
+
+    def _convex_line_contour_toolpath_snapshot(self, edges, spec, setup, intent, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        ordered = convex_line_contour_toolpath.order(edges)
+        parameters, declaration = convex_line_contour_toolpath.normalize_configuration(spec, setup, intent)
+        ids = [key for key, _ in ordered]
+        entities = self._cam_entities(doc, ids)
+        roles = dict(drawing.contour_roles)
+        layers = {layer.name.casefold(): layer for layer in drawing.layers}
+        for entity in entities:
+            layer = layers[entity.layer.casefold()]
+            if not layer.visible or layer.locked or roles.get(entity.id) not in (None, "outline"):
+                raise WorkbenchError("INVALID_CONVEX_LINE_PROFILE_SOURCE",
+                                     f"原件 {entity.id} 隐藏、锁定或已声明不同的工艺角色。")
+        steps, cuts, evidence = convex_line_contour_toolpath.preview(entities, ordered, parameters)
+        machining_setup.check_geometry(declaration, entities)
+        scope = convex_line_contour_toolpath.SCOPE
+        source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
+        operation, report = self._package_design_toolpath(
+            doc, ids, entities, parameters, declaration, intent, "computed_offline_preview", None,
+            binding={"scope": scope, "source_edges": source_edges}, native_steps=steps,
+        )
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "凸直线闭环试算期间工程已变化，不输出旧页。")
+        return operation, report | evidence | {"scope": scope, "source_edges": source_edges}, cuts
+
+    def _rectangle_contour_inputs(self, doc, drawing, edges, spec, setup, intent):
+        ordered = toolpath_preview.order_four_contour_edges(edges)
+        parameters, declaration = rectangle_contour_toolpath.normalize_configuration(spec, setup, intent)
+        entities = self._cam_entities(doc, [key for key, _ in ordered])
+        roles = dict(drawing.contour_roles)
+        layers = {layer.name.casefold(): layer for layer in drawing.layers}
+        for entity in entities:
+            layer = layers[entity.layer.casefold()]
+            if not layer.visible or layer.locked or roles.get(entity.id) not in (None, "outline"):
+                raise WorkbenchError("INVALID_RECTANGLE_PROFILE_SOURCE",
+                                     f"原件 {entity.id} 隐藏、锁定或已声明不同的工艺角色。")
+        return ordered, parameters, declaration, entities
+
+    def _rectangle_contour_toolpath_snapshot(self, edges, spec, setup, intent, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        ordered, parameters, declaration, entities = self._rectangle_contour_inputs(
+            doc, drawing, edges, spec, setup, intent,
+        )
+        ids = [key for key, _ in ordered]
+        steps, cuts, evidence = rectangle_contour_toolpath.preview(entities, ordered, parameters)
+        machining_setup.check_geometry(declaration, entities)
+        scope = rectangle_contour_toolpath.SCOPE
+        source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
+        operation, report = self._package_design_toolpath(
+            doc, ids, entities, parameters, declaration, intent, "computed_offline_preview", None,
+            binding={"scope": scope, "source_edges": source_edges}, native_steps=steps,
+        )
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "四件矩形预览期间原工程已变化，不输出旧页。")
+        return operation, report | evidence | {"scope": scope, "source_edges": source_edges}, cuts
+
+    def _capsule_contour_toolpath_snapshot(self, edges, spec, setup, intent, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        ordered = capsule_contour_toolpath.order(edges)
+        parameters, declaration = capsule_contour_toolpath.normalize_configuration(spec, setup, intent)
+        ids = [key for key, _ in ordered]
+        entities = self._cam_entities(doc, ids)
+        roles = dict(drawing.contour_roles)
+        layers = {layer.name.casefold(): layer for layer in drawing.layers}
+        for entity in entities:
+            layer = layers[entity.layer.casefold()]
+            if not layer.visible or layer.locked or roles.get(entity.id) not in (None, "outline"):
+                raise WorkbenchError("INVALID_CAPSULE_PROFILE_SOURCE",
+                                     f"原件 {entity.id} 隐藏、锁定或已声明不同的工艺角色。")
+        preview, pieces, evidence = capsule_contour_toolpath.preview(entities, ordered, parameters)
+        machining_setup.check_geometry(declaration, entities)
+        source_edges = [{"entity_id": key, "reverse": reverse} for key, reverse in ordered]
+        operation, report = self._package_design_toolpath(
+            doc, ids, entities, parameters, declaration, intent, "computed_offline_preview", preview,
+            binding={"scope": capsule_contour_toolpath.SCOPE, "source_edges": source_edges},
+        )
+        cuts = capsule_contour_toolpath.cut_sources(operation, pieces, ordered)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "四件长圆预览期间原工程已变化，不输出旧页。")
+        return operation, report | evidence | {"scope": capsule_contour_toolpath.SCOPE, "source_edges": source_edges}, cuts
+
+    @staticmethod
+    def _page_split_contour_toolpath(snapshot, offset, limit, model_hash):
+        operation, report, cuts = snapshot
+        result = Commands._page_design_toolpath(operation, report, offset, limit, model_hash)
+        return result | {"cut_sources": [row for row in cuts if offset <= row["action_index"] < offset + limit]}
+
+    _page_capsule_contour_toolpath = _page_split_contour_toolpath
+    _page_rectangle_contour_toolpath = _page_split_contour_toolpath
+    @staticmethod
+    def _page_convex_line_contour_toolpath(snapshot, offset, limit, model_hash):
+        # The desktop reuses its frozen source on every page. A returned page
+        # must not share writable source labels or setup lists with that source.
+        return deepcopy(Commands._page_split_contour_toolpath(snapshot, offset, limit, model_hash))
+
+    @staticmethod
+    def _capsule_plan_metadata(doc, plan, *, changed=None):
+        result = {
+            "scope": capsule_contour_plan.SCOPE, "schema_version": capsule_contour_plan.VERSION,
+            "document_id": doc.id, "revision": doc.revision, "status": "empty",
+            "plan": None, "source_issues": [], "toolpath_generated": False,
+            "active_cam_operation": False, "machine_ready": False, "supports_export": False, "writes_files": False,
+        }
+        if plan is not None:
+            issues = capsule_contour_plan.source_issues(doc.drawing, plan)
+            result.update(status="stale" if issues else "ready_to_recalculate",
+                          plan=capsule_contour_plan.entry(plan), source_issues=issues)
+        return result if changed is None else result | {"changed": changed}
+
+    @staticmethod
+    def _require_capsule_plan(drawing, plan_id, record_hash, *, name=None):
+        if not capsule_contour_plan.valid_id(plan_id) or not capsule_contour_plan.valid_hash(record_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供当前已核长圆方案的原 ID 与完整记录摘要。")
+        plan = drawing.capsule_contour_plan
+        if plan is None or plan.id != plan_id or plan.record_hash != record_hash or (name is not None and plan.name != name):
+            raise WorkbenchError("STALE_PROJECT_CAPSULE_PLAN", "当前长圆方案与明确指认的名称、身份或记录摘要不符。")
+        return plan
+
+    def inspect_project_capsule_contour_plan(self, document_id: str, expected_revision: int) -> dict:
+        """Inspect the inactive named recipe's metadata and actual source status without CAM."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        report = self._capsule_plan_metadata(doc, drawing.capsule_contour_plan)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "查看已核长圆声明期间原工程变化。")
+        return report
+
+    def confirm_project_capsule_contour_plan(
+            self, name: str, edges: list[dict], spec: dict, setup: dict, intent: str, model_hash: str,
+            document_id: str, expected_revision: int, *, confirmed: bool,
+            expected_plan_id: str | None = None, expected_record_hash: str | None = None) -> dict:
+        """Explicit compare-and-set for one currently reviewed, recipe-only slot; no disk write."""
+        return self._confirm_project_capsule_contour_plan(
+            name, edges, spec, setup, intent, model_hash, document_id, expected_revision, confirmed=confirmed,
+            expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash,
+        )
+
+    def _confirm_project_capsule_contour_plan(
+            self, name, edges, spec, setup, intent, model_hash, document_id, expected_revision, *,
+            confirmed, expected_plan_id=None, expected_record_hash=None, view_current=None):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if confirmed is not True:
+            raise WorkbenchError("CAPSULE_PLAN_CONFIRMATION_REQUIRED", "须另行确认当前长圆试算，才会存入工程内存。")
+        capsule_contour_plan.plan_name(name)
+        if not capsule_contour_plan.valid_hash(model_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前实际长圆预览的完整模型摘要。")
+        if expected_plan_id is None and expected_record_hash is None:
+            if drawing.capsule_contour_plan is not None:
+                raise WorkbenchError("PROJECT_CAPSULE_PLAN_EXISTS", "已有长圆方案，替换须明确提供原 ID 与原记录摘要。")
+            old = None
+        else:
+            old = self._require_capsule_plan(drawing, expected_plan_id, expected_record_hash)
+
+        operation, result, _ = self._capsule_contour_toolpath_snapshot(edges, spec, setup, intent, document_id, expected_revision)
+        if result["model_hash"] != model_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原件、配置或经过试算的完整模型已不同，未存入长圆方案。")
+        # Archive only the declaration actually used by the frozen preview,
+        # never client-supplied action data or the resulting model digest.
+        recipe = {"edges": result["source_edges"], "spec": result["parameters"], "intent": result["intent"],
+                  "setup": {"units": result["units"], "stock": result["stock"], "tool": operation.tool.as_dict(),
+                            "frame": operation.frame.as_dict(), "sources": dict(operation.source.parameter_sources)}}
+        candidate = capsule_contour_plan.create(uuid4().hex if old is None else old.id, name, recipe, drawing)
+        if capsule_contour_plan.source_issues(drawing, candidate):
+            raise WorkbenchError("STALE_PROJECT_CAPSULE_PLAN_SOURCE", "不能保存当前无法验证的原长圆来源。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "确认已核长圆方案期间原工程变化，未存入。")
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_CAPSULE_PLAN_VIEW", "确认窗口已停用或输入已变，未存入长圆方案。")
+        changed = candidate != old
+        if changed:
+            doc.edit(replace(drawing, capsule_contour_plan=candidate))
+        report = self._capsule_plan_metadata(doc, candidate, changed=changed)
+        if changed:
+            self._changed()
+        return report
+
+    def read_project_capsule_contour_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, review_hash: str | None = None) -> dict:
+        """Recalculate the whole currently bound native source on every request; page a distinct review."""
+        self._write_guard(document_id, expected_revision)
+        self._guard_design_toolpath_page(offset, limit, review_hash)
+        frozen = self._project_capsule_contour_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        return self._page_project_capsule_contour_plan(frozen, offset, limit, review_hash)
+
+    def _project_capsule_contour_plan_snapshot(self, plan_id, name, record_hash, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        capsule_contour_plan.plan_name(name)
+        plan = self._require_capsule_plan(drawing, plan_id, record_hash, name=name)
+        issues = capsule_contour_plan.source_issues(drawing, plan)
+        if issues:
+            reason = issues[0]
+            raise WorkbenchError("STALE_PROJECT_CAPSULE_PLAN_SOURCE",
+                                 f"已核长圆原件 {reason['entity_id']!r} 已失效：{reason['code']}。")
+        recipe = capsule_contour_plan.entry(plan)["recipe"]
+        frozen = self._capsule_contour_toolpath_snapshot(**recipe, document_id=document_id, expected_revision=expected_revision)
+        source = frozen[1]
+        identity = {"scope": capsule_contour_plan.REVIEW_SCOPE, "record_schema_version": capsule_contour_plan.VERSION,
+                    "document_id": document_id, "revision": expected_revision, "plan_id": plan_id, "name": name,
+                    "record_hash": record_hash, "current_model_hash": source["model_hash"]}
+        summary = identity | {
+            "review_hash": cam.canonical_digest(identity), "source_preview_scope": source["scope"],
+            "status": "recalculated", "toolpath_generated": True, "active_cam_operation": False, "supports_export": False,
+        }
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "读取已核长圆动作期间原工程变化，不返回旧页。")
+        return frozen, summary, doc, drawing
+
+    def _page_project_capsule_contour_plan(self, snapshot, offset, limit, review_hash):
+        frozen, summary, doc, drawing = snapshot
+        self._guard_design_toolpath_page(offset, limit, review_hash)
+        if review_hash is not None and summary["review_hash"] != review_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原记录、工程版本或实算刀路已变化，请重新读取长圆首屏。")
+        page = self._page_capsule_contour_toolpath(frozen, offset, limit, summary["current_model_hash"])
+        if self._write_guard(summary["document_id"], summary["revision"]) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "读取已核长圆动作期间原工程变化，不返回旧页。")
+        return {k: v for k, v in page.items() if k != "model_hash"} | summary
+
+    def inspect_project_capsule_contour_plan_points(
+            self, plan_id: str, name: str, record_hash: str, review_hash: str, points_work_xy_mm: list[list[float]],
+            document_id: str, expected_revision: int) -> dict:
+        """Nominal cut-only samples of the current complete S21 review, not an active CAM operation."""
+        doc = self._write_guard(document_id, expected_revision)
+        capsule_contour_plan.plan_name(name)
+        self._require_capsule_plan(doc.drawing, plan_id, record_hash, name=name)
+        if not capsule_contour_plan.valid_hash(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供当前已核长圆完整复算摘要。")
+        points = capsule_contour_probe.coordinates(points_work_xy_mm)
+        snapshot = self._project_capsule_contour_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        return self._probe_project_capsule_contour_snapshot(snapshot, points, review_hash)
+
+    def _probe_project_capsule_contour_snapshot(self, snapshot, points, review_hash):
+        """Evaluate the same already validated S21 snapshot; desktop does not regenerate its path."""
+        _, summary, doc, drawing = snapshot
+        document_id, expected_revision = summary["document_id"], summary["revision"]
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "已核长圆样点复核期间工程变化，不返回任何帧。")
+        plan = self._require_capsule_plan(drawing, summary["plan_id"], summary["record_hash"], name=summary["name"])
+        result = capsule_contour_probe.inspect(plan, snapshot, points, document_id, expected_revision, review_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "已核长圆样点复核期间工程变化，不返回任何帧。")
+        return result
+
+    def remove_project_capsule_contour_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            confirmed: bool) -> dict:
+        """Remove only the confirmed recipe slot, even if its original source is now stale."""
+        return self._remove_project_capsule_contour_plan(
+            plan_id, name, record_hash, document_id, expected_revision, confirmed=confirmed,
+        )
+
+    def _remove_project_capsule_contour_plan(
+            self, plan_id, name, record_hash, document_id, expected_revision, *, confirmed, view_current=None):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if confirmed is not True:
+            raise WorkbenchError("CAPSULE_PLAN_CONFIRMATION_REQUIRED", "须明确确认删除当前长圆方案，不删除原图。")
+        capsule_contour_plan.plan_name(name)
+        self._require_capsule_plan(drawing, plan_id, record_hash, name=name)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "删除已核长圆方案期间原工程变化。")
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_CAPSULE_PLAN_VIEW", "确认窗口已停用或输入已变，未移除长圆方案。")
+        doc.edit(replace(drawing, capsule_contour_plan=None))
+        report = self._capsule_plan_metadata(doc, None, changed=True)
+        self._changed()
+        return report
+
+    @staticmethod
+    def _convex_line_plan_metadata(doc, plan):
+        row = convex_line_contour_plan.entry(plan) if plan is not None else None
+        issues = convex_line_contour_plan.source_issues(doc.drawing, plan) if plan is not None else []
+        return {
+            "scope": convex_line_contour_plan.SCOPE, "schema_version": convex_line_contour_plan.VERSION,
+            "document_id": doc.id, "revision": doc.revision, "plan": row, "source_issues": issues,
+            "status": "empty" if plan is None else "stale" if issues else "ready_to_recalculate",
+            "toolpath_generated": False, "active_cam_operation": False, "machine_ready": False,
+            "supports_export": False, "writes_files": False,
+        }
+
+    @staticmethod
+    def _require_convex_line_plan(drawing, plan_id, record_hash, *, name=None):
+        if not convex_line_contour_plan.valid_id(plan_id) or not convex_line_contour_plan.valid_hash(record_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供当前斜边凸闭环方案 ID 与完整记录摘要。")
+        plan = drawing.convex_line_contour_plan
+        if plan is None or plan.id != plan_id or plan.record_hash != record_hash or (name is not None and plan.name != name):
+            raise WorkbenchError("STALE_PROJECT_CONVEX_LINE_PLAN", "当前斜边凸闭环方案与指定名称、ID 或记录摘要不符。")
+        return plan
+
+    def _require_current_convex_line_plan_context(self, doc, drawing, document_id, expected_revision):
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "斜边凸闭环方案复核期间原工程变化，拒绝返回或写入旧结果。")
+
+    def inspect_project_convex_line_contour_plan(self, document_id: str, expected_revision: int) -> dict:
+        """Read one recipe slot and original-source status without computing a toolpath."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        report = self._convex_line_plan_metadata(doc, drawing.convex_line_contour_plan)
+        self._require_current_convex_line_plan_context(doc, drawing, document_id, expected_revision)
+        return report
+
+    def confirm_project_convex_line_contour_plan(
+            self, name: str, edges: list[dict], spec: dict, setup: dict, intent: str, model_hash: str,
+            document_id: str, expected_revision: int, *, confirmed: bool,
+            expected_plan_id: str | None = None, expected_record_hash: str | None = None) -> dict:
+        """Confirm a complete prior S17 model; compare-and-set canonical inputs in project memory."""
+        return self._confirm_project_convex_line_contour_plan(
+            name, edges, spec, setup, intent, model_hash, document_id, expected_revision, confirmed=confirmed,
+            expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash,
+        )
+
+    def _confirm_project_convex_line_contour_plan(
+            self, name, edges, spec, setup, intent, model_hash, document_id, expected_revision, *,
+            confirmed, expected_plan_id=None, expected_record_hash=None, view_current=None):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if confirmed is not True:
+            raise WorkbenchError("CONVEX_LINE_PLAN_CONFIRMATION_REQUIRED", "须另行确认当前 S17 试算，才会存入工程内存。")
+        convex_line_contour_plan.plan_name(name)
+        if not convex_line_contour_plan.valid_hash(model_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前完整斜边凸闭环试算的模型摘要。")
+        if expected_plan_id is None and expected_record_hash is None:
+            if drawing.convex_line_contour_plan is not None:
+                raise WorkbenchError("PROJECT_CONVEX_LINE_PLAN_EXISTS", "已有斜边凸闭环方案，替换须核对原 ID 与记录摘要。")
+            old = None
+        else:
+            old = self._require_convex_line_plan(drawing, expected_plan_id, expected_record_hash)
+        operation, result, _ = self._convex_line_contour_toolpath_snapshot(
+            edges, spec, setup, intent, document_id, expected_revision)
+        if result["model_hash"] != model_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "当前原 LINE、试算设置或完整模型不符，未存入方案。")
+        recipe = {"edges": result["source_edges"], "spec": result["parameters"], "intent": result["intent"],
+                  "setup": {"units": result["units"], "stock": result["stock"], "tool": operation.tool.as_dict(),
+                            "frame": operation.frame.as_dict(), "sources": dict(operation.source.parameter_sources)}}
+        candidate = convex_line_contour_plan.create(uuid4().hex if old is None else old.id, name, recipe, drawing)
+        preview = self._convex_line_plan_metadata(doc, candidate)
+        if preview["source_issues"]:
+            raise WorkbenchError("STALE_PROJECT_CONVEX_LINE_PLAN_SOURCE", "方案原 LINE 失效，未存入。")
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_CONVEX_LINE_PLAN_VIEW", "确认窗口已停用或输入改变，未存入方案。")
+        self._require_current_convex_line_plan_context(doc, drawing, document_id, expected_revision)
+        changed = candidate != old
+        if changed:
+            doc.edit(replace(drawing, convex_line_contour_plan=candidate))
+        report = preview | {"changed": changed, "revision": doc.revision}
+        if changed:
+            self._changed()
+        return report
+
+    def read_project_convex_line_contour_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, review_hash: str | None = None) -> dict:
+        """Recalculate complete original-source geometry before giving any page of distinct S21 review."""
+        self._write_guard(document_id, expected_revision)
+        self._guard_design_toolpath_page(offset, limit, review_hash)
+        snapshot = self._project_convex_line_contour_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        return self._page_project_convex_line_contour_plan(snapshot, offset, limit, review_hash)
+
+    def _project_convex_line_contour_plan_snapshot(self, plan_id, name, record_hash, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        convex_line_contour_plan.plan_name(name)
+        plan = self._require_convex_line_plan(drawing, plan_id, record_hash, name=name)
+        recipe = convex_line_contour_plan.entry(plan)["recipe"]
+        issues = convex_line_contour_plan.source_issues(drawing, plan)
+        if issues:
+            reason = issues[0]
+            raise WorkbenchError("STALE_PROJECT_CONVEX_LINE_PLAN_SOURCE",
+                                 f"原 LINE {reason['entity_id']!r} 已失效：{reason['code']}。")
+        frozen = self._convex_line_contour_toolpath_snapshot(**recipe, document_id=document_id, expected_revision=expected_revision)
+        source = frozen[1]
+        identity = {"scope": convex_line_contour_plan.REVIEW_SCOPE,
+                    "record_schema_version": convex_line_contour_plan.VERSION, "document_id": document_id,
+                    "revision": expected_revision, "plan_id": plan_id, "name": name, "record_hash": record_hash,
+                    "current_model_hash": source["model_hash"]}
+        summary = identity | {
+            "review_hash": cam.canonical_digest(identity), "source_preview_scope": source["scope"],
+            "status": "recalculated", "toolpath_generated": True, "active_cam_operation": False,
+            "supports_export": False, "machine_ready": False, "writes_files": False,
+        }
+        self._require_current_convex_line_plan_context(doc, drawing, document_id, expected_revision)
+        return frozen, summary, doc, drawing
+
+    def _page_project_convex_line_contour_plan(self, snapshot, offset, limit, review_hash):
+        frozen, summary, doc, drawing = snapshot
+        self._guard_design_toolpath_page(offset, limit, review_hash)
+        document_id, revision = summary["document_id"], summary["revision"]
+        self._require_current_convex_line_plan_context(doc, drawing, document_id, revision)
+        if review_hash is not None and summary["review_hash"] != review_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "现有声明、工程版本或完整实算已变，请重新读取首屏。")
+        page = self._page_convex_line_contour_toolpath(frozen, offset, limit, summary["current_model_hash"])
+        self._require_current_convex_line_plan_context(doc, drawing, document_id, revision)
+        return {key: value for key, value in page.items() if key != "model_hash"} | summary
+
+    def remove_project_convex_line_contour_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            confirmed: bool) -> dict:
+        """Explicitly remove only the matching declaration, including one with obsolete sources."""
+        return self._remove_project_convex_line_contour_plan(
+            plan_id, name, record_hash, document_id, expected_revision, confirmed=confirmed,
+        )
+
+    def _remove_project_convex_line_contour_plan(
+            self, plan_id, name, record_hash, document_id, expected_revision, *, confirmed, view_current=None):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if confirmed is not True:
+            raise WorkbenchError("CONVEX_LINE_PLAN_CONFIRMATION_REQUIRED", "须明确确认删除斜边凸闭环方案，不删除原图。")
+        convex_line_contour_plan.plan_name(name)
+        self._require_convex_line_plan(drawing, plan_id, record_hash, name=name)
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_CONVEX_LINE_PLAN_VIEW", "确认窗口已停用或输入改变，未移除方案。")
+        self._require_current_convex_line_plan_context(doc, drawing, document_id, expected_revision)
+        doc.edit(replace(drawing, convex_line_contour_plan=None))
+        result = self._convex_line_plan_metadata(doc, None)
+        self._changed()
+        return result | {"changed": True}
+
+    def inspect_project_rectangle_contour_plan(self, document_id: str, expected_revision: int) -> dict:
+        return rectangle_contour_plan.inspect(self, document_id, expected_revision)
+
+    def confirm_project_rectangle_contour_plan(
+            self, name: str, edges: list[dict], spec: dict, setup: dict, intent: str, model_hash: str,
+            document_id: str, expected_revision: int, *, confirmed: bool) -> dict:
+        return self._confirm_project_rectangle_contour_plan(name, edges, spec, setup, intent, model_hash,
+                                                          document_id, expected_revision, confirmed=confirmed)
+
+    def _confirm_project_rectangle_contour_plan(self, name, edges, spec, setup, intent, model_hash,
+                                                document_id, expected_revision, *, confirmed, view_current=None):
+        # A local UI may retire mid-computation; this callable is not part of the MCP/IPC protocol.
+        return rectangle_contour_plan.confirm(self, name, edges, spec, setup, intent, model_hash,
+                                              document_id, expected_revision, confirmed, view_current=view_current)
+
+    def read_project_rectangle_contour_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, review_hash: str | None = None) -> dict:
+        return rectangle_contour_plan.recalculate(self, plan_id, name, record_hash, document_id, expected_revision,
+                                                   offset, limit, review_hash)
+
+    def inspect_project_rectangle_contour_plan_points(
+            self, plan_id: str, name: str, record_hash: str, review_hash: str, points_work_xy_mm: list[list[float]],
+            document_id: str, expected_revision: int) -> dict:
+        """Read-only nominal cut points of the exact, freshly recomputed v21 declaration."""
+        return rectangle_contour_plan.inspect_points(self, plan_id, name, record_hash, review_hash, points_work_xy_mm,
+                                                      document_id, expected_revision)
+
+    def remove_project_rectangle_contour_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            confirmed: bool) -> dict:
+        return self._remove_project_rectangle_contour_plan(plan_id, name, record_hash, document_id, expected_revision,
+                                                           confirmed=confirmed)
+
+    def _remove_project_rectangle_contour_plan(self, plan_id, name, record_hash, document_id, expected_revision, *,
+                                               confirmed, view_current=None):
+        return rectangle_contour_plan.remove(self, plan_id, name, record_hash, document_id, expected_revision,
+                                             confirmed, view_current=view_current)
+
+    def inspect_project_r12_trace_plan(self, document_id: str, expected_revision: int) -> dict:
+        return r12_trace_plan.inspect(self, document_id, expected_revision)
+
+    def confirm_project_r12_trace_plan(
+            self, name: str, source_id: str, source_sha256: str, ordinals: list[int], spec: dict, setup: dict,
+            intent: str, model_hash: str, document_id: str, expected_revision: int, *, confirmed: bool) -> dict:
+        return self._confirm_project_r12_trace_plan(name, source_id, source_sha256, ordinals, spec, setup, intent,
+                                                     model_hash, document_id, expected_revision, confirmed=confirmed)
+
+    def _confirm_project_r12_trace_plan(self, name, source_id, source_sha256, ordinals, spec, setup, intent,
+                                        model_hash, document_id, expected_revision, *, confirmed, view_current=None):
+        # Local desktop callback only; the registered Commands/MCP mutation does not accept it.
+        return r12_trace_plan.confirm(self, name, source_id, source_sha256, ordinals, spec, setup, intent,
+                                      model_hash, document_id, expected_revision, confirmed, view_current=view_current)
+
+    def read_project_r12_trace_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            offset: int = 0, limit: int = 50, review_hash: str | None = None) -> dict:
+        return r12_trace_plan.recalculate(self, plan_id, name, record_hash, document_id, expected_revision,
+                                          offset, limit, review_hash)
+
+    def inspect_project_r12_trace_plan_points(
+            self, plan_id: str, name: str, record_hash: str, review_hash: str, points_work_xy_mm: list[list[float]],
+            document_id: str, expected_revision: int) -> dict:
+        """Sample genuine cuts of the exact freshly recomputed, named original R12 trace."""
+        return r12_trace_probe.inspect(self, plan_id, name, record_hash, review_hash, points_work_xy_mm,
+                                       document_id, expected_revision)
+
+    def remove_project_r12_trace_plan(
+            self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+            confirmed: bool) -> dict:
+        return self._remove_project_r12_trace_plan(plan_id, name, record_hash, document_id, expected_revision,
+                                                    confirmed=confirmed)
+
+    def _remove_project_r12_trace_plan(self, plan_id, name, record_hash, document_id, expected_revision, *,
+                                       confirmed, view_current=None):
+        return r12_trace_plan.remove(self, plan_id, name, record_hash, document_id, expected_revision, confirmed,
+                                     view_current=view_current)
+
+    @staticmethod
+    def _guard_design_toolpath_page(offset, limit, model_hash):
         if (type(offset) is not int or not 0 <= offset <= toolpath_model.MAX_STEPS
                 or type(limit) is not int or not 1 <= limit <= 100):
             raise WorkbenchError("INVALID_ARGUMENT", "统一刀路每页需要 1 至 100 个动作及有效偏移。")
@@ -3277,60 +5604,1832 @@ class Commands:
         if model_hash is not None and (type(model_hash) is not str or len(model_hash) != 64
                                        or any(c not in "0123456789abcdef" for c in model_hash)):
             raise WorkbenchError("INVALID_ARGUMENT", "需要有效的模型摘要。")
+
+    def _design_toolpath_model(self, doc, entity_ids, spec, setup, intent, *, source_kind="computed_offline_preview",
+                               binding=None):
         if (type(entity_ids) is not list or not 1 <= len(entity_ids) <= cam.MAX_SEGMENTS
                 or any(type(key) is not str or not key for key in entity_ids)):
             raise WorkbenchError("INVALID_ARGUMENT", "请明确给出非空的设计对象 ID 列表。")
         entities = self._cam_entities(doc, entity_ids)
         self._require_unignored_cam_sources(doc, entity_ids)
-        parameters = cam.parameters(spec)
-        mode = parameters["mode"]
-        if mode not in ("on_line", "closed_profile"):
-            raise WorkbenchError("UNSUPPORTED_TOOLPATH_SOURCE", "独立设计刀路预览只接受沿线或闭环轮廓。")
-        if (type(intent) is not str or intent not in ("trace", "profile", "through_cut")
-                or (mode == "on_line") != (intent == "trace")):
-            raise WorkbenchError("INVALID_CONTOUR_INTENT", "沿线只接受 trace；闭环轮廓用 profile 或 through_cut。")
-        try:
-            declaration = machining_setup.normalize(setup, parameters)
-        except (KeyError, TypeError, ValueError, OverflowError) as error:
-            raise WorkbenchError("INVALID_MACHINING_SETUP", str(error)) from error
-        if declaration["tool"]["kind"] != "flat_end":
-            raise WorkbenchError("UNSUPPORTED_TOOLPATH_TOOL", "独立轮廓预览暂只接受声明的平底刀。")
-        depth, bottom = parameters["depth_mm"], declaration["stock"]["thickness_mm"]
-        if intent == "through_cut":
-            if depth != bottom:
-                raise WorkbenchError("INVALID_CONTOUR_DEPTH", "切穿意图的深度须正好等于声明的毛坯厚度，不补过切。")
-        elif not depth < bottom:
-            raise WorkbenchError("INVALID_CONTOUR_DEPTH", "沿线或普通轮廓的深度必须小于声明的毛坯厚度。")
-
+        parameters, declaration = toolpath_preview.normalize_design_setup(spec, setup, intent, source_kind=source_kind)
         preview = cam.preview(entities, parameters)
         machining_setup.check_geometry(declaration, entities)
-        request_id = cam.canonical_digest({
+        return self._package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview,
+                                             binding=binding)
+
+    @staticmethod
+    def _design_toolpath_request_id(doc, geometry_hash, parameters, declaration, intent, source_kind, binding):
+        return cam.canonical_digest({
             "scope": "offline_design_toolpath_preview_v1", "document_id": doc.id, "revision": doc.revision,
-            "geometry_hash": cam.geometry_fingerprint(entities), "parameters": parameters,
+            "geometry_hash": geometry_hash, "parameters": parameters,
             "machining_setup": declaration, "intent": intent,
+            **({"source_kind": source_kind} if source_kind != "computed_offline_preview" else {}),
+            **({"binding": binding} if binding is not None else {}),
         })
+
+    @staticmethod
+    def _package_design_toolpath(doc, entity_ids, entities, parameters, declaration, intent, source_kind, preview,
+                                 *, binding=None, native_steps=None):
+        request_id = Commands._design_toolpath_request_id(
+            doc, cam.geometry_fingerprint(entities), parameters, declaration, intent, source_kind, binding,
+        )
         operation_id = f"preview:{request_id}"
-        model = toolpath_preview.from_previews(((operation_id, entity_ids, declaration, preview),))
+        model = (toolpath_preview.from_previews(((operation_id, entity_ids, declaration, preview),), source_kind=source_kind)
+                 if native_steps is None else toolpath_preview.from_native_steps(
+                     operation_id, entity_ids, declaration, native_steps, source_kind=source_kind))
         encoded = model.to_json().encode("utf-8")
         if len(encoded) > toolpath_model.MAX_JSON_BYTES:
             raise WorkbenchError("TOOLPATH_LIMIT", "统一模型超过 16 MiB，请减少选区或分层。")
         bound_hash = sha256(encoded).hexdigest()
-        if model_hash is not None and model_hash != bound_hash:
-            raise WorkbenchError("PREVIEW_MISMATCH", "预览、选区、设置或意图已变化，请重新读首屏。")
         operation, = model.operations
-        if offset > len(operation.steps):
-            raise WorkbenchError("INVALID_ARGUMENT", "预览偏移超过该模型的动作总数。")
-        end = offset + limit
-        return {
+        return operation, {
             "document_id": doc.id, "revision": doc.revision, "scope": "offline_design_toolpath_preview",
             "model_scope": toolpath_model.SCOPE, "schema_version": toolpath_model.VERSION, "units": "mm",
             "model_hash": bound_hash, "operation_id": operation_id, "entity_ids": list(entity_ids),
             "intent": intent, "parameters": parameters, "stock": declaration["stock"],
             "tool": operation.tool.as_dict(), "frame": operation.frame.as_dict(), "source": operation.source.as_dict(),
-            "step_count": len(operation.steps), "offset": offset,
-            "next_offset": end if end < len(operation.steps) else None,
+            "step_count": len(operation.steps),
+        }
+
+    @staticmethod
+    def _page_design_toolpath(operation, report, offset, limit, model_hash):
+        if model_hash is not None and model_hash != report["model_hash"]:
+            raise WorkbenchError("PREVIEW_MISMATCH", "预览、选区、设置或意图已变化，请重新读首屏。")
+        if offset > len(operation.steps):
+            raise WorkbenchError("INVALID_ARGUMENT", "预览偏移超过该模型的动作总数。")
+        end = offset + limit
+        return report | {
+            "offset": offset, "next_offset": end if end < len(operation.steps) else None,
             "steps": [{"index": index, **step.as_dict()} for index, step in enumerate(operation.steps[offset:end], offset)],
         }
+
+    def inspect_engraving_recipe(self, assignments: list[dict], draft_hash: str, recipe: dict,
+                                 document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        report, _, _ = engraving_recipe.review(doc, assignments, draft_hash, recipe)
+        self._write_guard(document_id, expected_revision)
+        return report
+
+    def preview_engraving_recipe_toolpath(self, assignments: list[dict], draft_hash: str, recipe: dict,
+                                         recipe_hash: str, document_id: str, expected_revision: int, *,
+                                         offset=0, limit=50, model_hash: str | None = None) -> dict:
+        self._write_guard(document_id, expected_revision)
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        operation, report = self._engraving_recipe_toolpath_snapshot(
+            assignments, draft_hash, recipe, recipe_hash, document_id, expected_revision,
+        )
+        return self._page_design_toolpath(operation, report, offset, limit, model_hash)
+
+    def _engraving_recipe_toolpath_snapshot(self, assignments, draft_hash, recipe, recipe_hash,
+                                            document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        review, spec, setup = engraving_recipe.review(doc, assignments, draft_hash, recipe)
+        if type(recipe_hash) is not str or recipe_hash != review["recipe_hash"]:
+            raise WorkbenchError("STALE_ENGRAVING_RECIPE", "配置已改变，请重新核对全部字段。")
+        if review["missing_fields"]:
+            raise WorkbenchError("ENGRAVING_RECIPE_INCOMPLETE", "几何试算必需字段尚缺：" + "、".join(review["missing_fields"]))
+        operation, report = self._design_toolpath_model(doc, review["entity_ids"], spec, setup, "trace",
+                                                         source_kind=toolpath_model.OFFLINE_RECIPE_SOURCE)
+        self._write_guard(document_id, expected_revision)
+        context = {"draft_hash": draft_hash, "recipe_hash": recipe_hash, "machine_parameters": review["machine_parameters"]}
+        bound_hash = cam.canonical_digest(context | {"s14_model_hash": report["model_hash"]})
+        return operation, report | context | {
+            "scope": "offline_engraving_recipe_toolpath", "model_hash": bound_hash,
+            "s14_model_hash": report["model_hash"], "machine_ready": False,
+        }
+
+    def inspect_engraving_region_recipe(self, assignments: list[dict], draft_hash: str, pocket_id: str,
+                                        island_ids: list[str], region_hash: str, recipe: dict,
+                                        document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        report, _, _ = engraving_recipe.review_region(doc, assignments, draft_hash, pocket_id, island_ids,
+                                                       region_hash, recipe)
+        self._write_guard(document_id, expected_revision)
+        return report
+
+    def preview_engraving_region_toolpath(self, assignments: list[dict], draft_hash: str, pocket_id: str,
+                                          island_ids: list[str], region_hash: str, recipe: dict, recipe_hash: str,
+                                          document_id: str, expected_revision: int, *,
+                                          offset=0, limit=50, model_hash: str | None = None) -> dict:
+        self._write_guard(document_id, expected_revision)
+        self._guard_design_toolpath_page(offset, limit, model_hash)
+        operation, report = self._engraving_region_toolpath_snapshot(
+            assignments, draft_hash, pocket_id, island_ids, region_hash, recipe, recipe_hash,
+            document_id, expected_revision, _single_pass_multispan=True,
+        )
+        return self._page_design_toolpath(operation, report, offset, limit, model_hash)
+
+    def _engraving_region_toolpath_snapshot(self, assignments, draft_hash, pocket_id, island_ids, region_hash,
+                                            recipe, recipe_hash, document_id, expected_revision, *,
+                                            _single_pass_multispan=False):
+        """The legacy shared model; only the public single-pass caller may try the wider proof."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        review, spec, setup = engraving_recipe.review_region(doc, assignments, draft_hash, pocket_id, island_ids,
+                                                             region_hash, recipe)
+        if type(recipe_hash) is not str or recipe_hash != review["recipe_hash"]:
+            raise WorkbenchError("STALE_ENGRAVING_RECIPE", "当前区域配方已改变，请重新核对全部字段。")
+        if review["missing_fields"]:
+            raise WorkbenchError("ENGRAVING_RECIPE_INCOMPLETE", "几何试算必需字段尚缺：" + "、".join(review["missing_fields"]))
+        mode = spec["mode"]
+        parameters = cam.parameters(spec, allow_offline_recipe=mode in cam.OFFLINE_ISLAND_RECIPE_MODES)
+        try:
+            declared = machining_setup.normalize(setup, parameters, allow_offline_trial=True)
+        except (KeyError, TypeError, ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_MACHINING_SETUP", str(error)) from error
+        if not parameters["depth_mm"] < declared["stock"]["thickness_mm"]:
+            raise WorkbenchError("INVALID_CONTOUR_DEPTH", "清料试算深度须小于声明的毛坯厚度，不允许切穿。")
+        ids = review["entity_ids"]
+        entities = self._cam_entities(doc, ids)
+        machining_setup.check_geometry(declared, entities)
+        multispan = None
+        if mode == pocket_convex_island.MODE:
+            preview = cam.preview_convex_linear_island_recipe(entities, parameters)
+        elif mode == pocket_l_island.MODE:
+            preview = cam.preview_orthogonal_l_island_recipe(entities, parameters)
+        elif mode == pocket_u_island.MODE:
+            preview = cam.preview_orthogonal_u_island_recipe(entities, parameters)
+        elif mode in (pocket_l_perimeter.MODE, pocket_l_perimeter.PAIR_MODE):
+            preview = cam.preview_orthogonal_l_perimeter_recipe(entities, parameters)
+        elif mode == pocket_mixed_islands.MODE:
+            preview = cam.preview_mixed_linear_islands_recipe(entities, parameters)
+        elif mode in pocket_rectangular_island.OFFLINE_MODES:
+            preview = cam.preview_rectangular_island_recipe(entities, parameters)
+        else:
+            try:
+                preview = cam.preview(entities, parameters)
+            except pocket_slanted.MultipleSlantedScanBands:
+                if not (_single_pass_multispan and mode == pocket_slanted_islands.MODE and len(island_ids) == 1):
+                    raise
+                if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+                    raise WorkbenchError("STALE_DOCUMENT", "多区间试算前原圆岛或凹外环已变化。")
+                preview, multispan = pocket_multispan.preview_polyline_circle(entities, parameters)
+        binding = {}
+        if multispan is not None:
+            witness = cam.canonical_digest({"region_hash": region_hash, "recipe_hash": recipe_hash,
+                                            "source_ids": ids, **multispan})
+            multispan |= {"scan_witness_hash": witness}
+            binding = {"binding": {"scope": pocket_multispan.RIM_CIRCLE_SCOPE, "scan_witness_hash": witness}}
+        operation, report = self._package_design_toolpath(doc, ids, entities, parameters, declared, "clear_reviewed_region",
+                                                          toolpath_model.OFFLINE_RECIPE_SOURCE, preview, **binding)
+        if multispan is not None:
+            pocket_multispan.verify_polyline_circle_packaged(operation, multispan, entities, parameters)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "区域试算期间图纸已变化，不返回任何刀路。")
+        context = {"draft_hash": draft_hash, "region_hash": region_hash, "recipe_hash": recipe_hash,
+                   "machine_parameters": review["machine_parameters"]}
+        bound_hash = cam.canonical_digest(context | {"s14_model_hash": report["model_hash"]})
+        limits = multispan if multispan is not None else {}
+        if mode == pocket_convex_island.MODE:
+            limits = {"coverage_verified": False, "residual_material_possible": True,
+                      "keepout_buffer": "convex_polygon_minkowski_square"}
+        elif mode == pocket_l_island.MODE:
+            limits = {"coverage_verified": False, "residual_material_possible": True,
+                      "keepout_buffer": pocket_l_island.BUFFER, "concavity_scan_verified": True}
+        elif mode == pocket_u_island.MODE:
+            limits = {"coverage_verified": False, "residual_material_possible": True,
+                      "keepout_buffer": pocket_u_island.BUFFER, "channel_scan_verified": True}
+        elif mode == pocket_l_perimeter.MODE:
+            limits = {"coverage_verified": False, "residual_material_possible": True,
+                      "keepout_buffer": pocket_l_perimeter.BUFFER, "both_outer_arms_scanned": True}
+        elif mode == pocket_l_perimeter.PAIR_MODE:
+            limits = {"coverage_verified": False, "residual_material_possible": True,
+                      "keepout_buffer": pocket_l_perimeter.PAIR_BUFFER, "both_outer_arms_scanned": True,
+                      "two_sided_island_scan_verified_ids": list(island_ids)}
+        elif mode == pocket_mixed_islands.MODE:
+            limits = {"coverage_verified": False, "residual_material_possible": True,
+                      "keepout_buffer": pocket_mixed_islands.BUFFER,
+                      **{key: preview[key] for key in ("concavity_scan_verified", "rectangular_island_id",
+                                                      "orthogonal_l_island_id", "two_sided_island_scan_verified_ids")}}
+        return operation, report | context | limits | {
+            "scope": "offline_engraving_region_toolpath", "model_hash": bound_hash,
+            "s14_model_hash": report["model_hash"], "verification": preview["verification"],
+            "pocket_id": pocket_id, "island_ids": list(island_ids), "machine_ready": False,
+        }
+
+    def inspect_engraving_region_preview_points(
+        self, assignments: list[dict], draft_hash: str, pocket_id: str, island_ids: list[str],
+        region_hash: str, recipe: dict, recipe_hash: str, model_hash: str, points_work_xy_mm: list[list[float]],
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Nominal S22 probes for one particular eligible current S18 preview, without saving it."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_design_toolpath_page(0, 1, model_hash)
+        if model_hash is None:
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前该单道区域刀路预览的模型摘要。")
+        mode = recipe.get("mode") if type(recipe) is dict else None
+        l_perimeter = mode in (pocket_l_perimeter.MODE, pocket_l_perimeter.PAIR_MODE)
+        l_dual = mode == pocket_l_perimeter.PAIR_MODE
+        if not l_perimeter and mode != pocket_rectangular_island.PAIR_MODE:
+            raise WorkbenchError("UNSUPPORTED_PLANAR_PROBE_RECIPE", "样点复核仅支持原矩形外框双岛或正交 L 外框一至两个矩形岛。")
+        if type(island_ids) is not list or len(island_ids) != (1 if mode == pocket_l_perimeter.MODE else 2):
+            requirement = ("L 外框样点须明确提供原单个矩形岛 ID。" if mode == pocket_l_perimeter.MODE
+                           else "样点复核须明确提供原有序的两个矩形岛 ID。")
+            raise WorkbenchError("INVALID_ARGUMENT", requirement)
+        if l_perimeter:
+            engraving_region._object_ids(pocket_id, island_ids)
+        points = planar_playback.probe_coordinates(points_work_xy_mm)
+        operation, report = self._engraving_region_toolpath_snapshot(
+            assignments, draft_hash, pocket_id, island_ids, region_hash, recipe, recipe_hash, document_id, expected_revision,
+        )
+        if model_hash != report["model_hash"]:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原工件坐标、配方或预览已变化，请先读取当前刀路摘要。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "样点复核期间图纸已变化，不返回任何帧。")
+        evidence = {}
+        if l_perimeter:
+            expected = {"document_id": document_id, "revision": expected_revision, "draft_hash": draft_hash,
+                        "region_hash": region_hash, "recipe_hash": recipe_hash, "pocket_id": pocket_id,
+                        "island_ids": island_ids, "scope": "offline_engraving_region_toolpath"}
+            self._require_l_perimeter_probe_source(mode, expected, operation, report)
+            evidence = {"both_outer_arms_scanned": report["both_outer_arms_scanned"],
+                        "residual_material_possible": report["residual_material_possible"]}
+        if l_dual:
+            evidence["two_sided_island_scan_verified_ids"] = list(island_ids)
+            self._require_l_dual_probe_setup(recipe, operation, report, "样点")
+        stock = report["stock"]
+        source = planar_playback.Source(document_id, expected_revision, model_hash, operation,
+                                        stock["stock_id"], tuple(stock["bounds_work_mm"]), stock["thickness_mm"],
+                                        report["parameters"]["safety_z_mm"])
+        frames = planar_playback.probe_recipe(source, points)
+        if l_dual:
+            # Let S22 locate a malformed late action before checking the exact
+            # frozen bytes, but never return any frames of an inconsistent model.
+            self._require_region_probe_digest(operation, report, model_hash, draft_hash, region_hash, recipe_hash, "样点")
+        result = {
+            "scope": "offline_engraving_region_point_probe", "schema_version": 1, "units": "mm",
+            "document_id": document_id, "revision": expected_revision, "operation_id": operation.operation_id,
+            "draft_hash": draft_hash, "region_hash": region_hash, "recipe_hash": recipe_hash,
+            "source_model_hash": model_hash, "source": report["source"], "verification": report["verification"],
+            "pocket_id": pocket_id, "island_ids": list(island_ids), "stock": source.stock(),
+            "tool": report["tool"], "frame": report["frame"],
+            "safety_z_mm": source.safety_z_mm, "point_count": len(points),
+            "model": "conservative_nominal_flat_end_point_samples", "coverage_verified": False,
+            "physical_verified": False, "machine_ready": False,
+            **evidence, **frames,
+        }
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "样点复核期间图纸已变化，不返回任何帧。")
+        return result | {"probe_hash": cam.canonical_digest(result)}
+
+    def _guard_dual_l_region_cells(self, pocket_id, island_ids, recipe, model_hash, label):
+        self._guard_design_toolpath_page(0, 1, model_hash)
+        if model_hash is None:
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前该单道区域刀路预览的模型摘要。")
+        if type(recipe) is not dict or recipe.get("mode") != pocket_l_perimeter.PAIR_MODE:
+            raise WorkbenchError("UNSUPPORTED_PLANAR_PROBE_RECIPE", f"{label}复核暂只支持正交 L 外框与双矩形岛的单道预览。")
+        if type(island_ids) is not list or len(island_ids) != 2:
+            raise WorkbenchError("INVALID_ARGUMENT", f"{label}复核须明确提供原有序的两个矩形岛 ID。")
+        engraving_region._object_ids(pocket_id, island_ids)
+
+    def _dual_l_region_cell_source(self, assignments, draft_hash, pocket_id, island_ids, region_hash, recipe,
+                                   recipe_hash, model_hash, document_id, expected_revision, label):
+        operation, report = self._engraving_region_toolpath_snapshot(
+            assignments, draft_hash, pocket_id, island_ids, region_hash, recipe, recipe_hash, document_id, expected_revision,
+        )
+        if model_hash != report["model_hash"]:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原工件坐标、配方或预览已变化，请先读取当前刀路摘要。")
+        expected = {"document_id": document_id, "revision": expected_revision, "draft_hash": draft_hash,
+                    "region_hash": region_hash, "recipe_hash": recipe_hash, "pocket_id": pocket_id,
+                    "island_ids": island_ids, "scope": "offline_engraving_region_toolpath"}
+        self._require_l_perimeter_probe_source(pocket_l_perimeter.PAIR_MODE, expected, operation, report, label=label)
+        self._require_l_dual_probe_setup(recipe, operation, report, label)
+        stock = report["stock"]
+        source = planar_playback.Source(document_id, expected_revision, model_hash, operation,
+                                        stock["stock_id"], tuple(stock["bounds_work_mm"]), stock["thickness_mm"],
+                                        report["parameters"]["safety_z_mm"])
+        return source, report
+
+    @staticmethod
+    def _dual_l_region_cell_identity(source, report):
+        return {
+            "schema_version": 1, "units": "mm", "document_id": source.document_id, "revision": source.revision,
+            "operation_id": source.operation_id, "draft_hash": report["draft_hash"], "region_hash": report["region_hash"],
+            "recipe_hash": report["recipe_hash"], "source_model_hash": source.model_hash,
+            "s14_model_hash": report["s14_model_hash"], "source": report["source"], "verification": report["verification"],
+            "pocket_id": report["pocket_id"], "island_ids": list(report["island_ids"]), "both_outer_arms_scanned": True,
+            "two_sided_island_scan_verified_ids": list(report["two_sided_island_scan_verified_ids"]),
+            "stock": source.stock(), "tool": report["tool"], "frame": report["frame"], "safety_z_mm": source.safety_z_mm,
+            "coverage_verified": False, "physical_verified": False, "machine_ready": False,
+            "residual_material_possible": True,
+        }
+
+    def inspect_engraving_region_preview_cells(
+        self, assignments: list[dict], draft_hash: str, pocket_id: str, island_ids: list[str],
+        region_hash: str, recipe: dict, recipe_hash: str, model_hash: str, cells_work_xy_mm: list[list[float]],
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Certify only whole cells contained by one cut footprint of the current S18 preview."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_dual_l_region_cells(pocket_id, island_ids, recipe, model_hash, "整格")
+        cells = planar_playback.probe_cells(cells_work_xy_mm)
+        source, report = self._dual_l_region_cell_source(assignments, draft_hash, pocket_id, island_ids, region_hash, recipe,
+                                                          recipe_hash, model_hash, document_id, expected_revision, "整格")
+        evidence = planar_playback.probe_recipe_cells(source, cells)
+        self._require_region_probe_digest(source.operation, report, model_hash, draft_hash, region_hash, recipe_hash, "整格")
+        result = self._dual_l_region_cell_identity(source, report) | {
+            "scope": "offline_engraving_region_cell_probe", "model": "single_cut_closed_flat_end_capsule", **evidence,
+        }
+        digest = cam.canonical_digest(result)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "整格复核期间图纸已变化，不返回任何结果。")
+        return result | {"cell_probe_hash": digest}
+
+    def inspect_engraving_region_preview_cell_union(
+        self, assignments: list[dict], draft_hash: str, pocket_id: str, island_ids: list[str],
+        region_hash: str, recipe: dict, recipe_hash: str, model_hash: str, target_z_mm: float,
+        cells_work_xy_mm: list[list[float]], document_id: str, expected_revision: int,
+    ) -> dict:
+        """Certify exact leaf partitions only from one currently verified dual-island trial path."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        label = "联合整格"
+        self._guard_dual_l_region_cells(pocket_id, island_ids, recipe, model_hash, label)
+        cells = planar_cell_union.request_cells(cells_work_xy_mm)
+        target = planar_cell_union.request_depth(target_z_mm)
+        source, report = self._dual_l_region_cell_source(assignments, draft_hash, pocket_id, island_ids, region_hash, recipe,
+                                                          recipe_hash, model_hash, document_id, expected_revision, label)
+        partition = planar_cell_union.prepare(source, cells, target, saved=False)
+        self._require_region_probe_digest(source.operation, report, model_hash, draft_hash, region_hash, recipe_hash, label)
+        evidence = planar_cell_union.certify(partition)
+        result = self._dual_l_region_cell_identity(source, report) | {
+            "scope": planar_cell_union.REGION_SCOPE, "model": "exact_dyadic_partition_of_closed_flat_end_capsules", **evidence,
+        }
+        response = planar_cell_union.bind_report(result)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "联合整格复核期间图纸已变化，不返回任何结果。")
+        return response
+
+    @staticmethod
+    def _require_l_dual_probe_setup(recipe, operation, report, label):
+        declared_frame, declared_stock = recipe["frame"], recipe["stock"]
+        normalized_stock = declared_stock | {"bounds_work_mm": list(declared_stock["bounds_work_mm"])}
+        if (operation.frame.origin != tuple(declared_frame["origin_drawing_xy_mm"])
+                or operation.frame.frame_id != declared_frame["frame_id"]
+                or operation.tool.as_dict() != recipe["tool"] or report.get("stock") != normalized_stock
+                or report["parameters"].get("safety_z_mm") != recipe["safety_z_mm"]):
+            raise WorkbenchError("PREVIEW_MISMATCH", f"L 外框双岛{label}的工件坐标、平底刀、毛坯或安全平面不符。")
+
+    @staticmethod
+    def _require_region_probe_digest(operation, report, model_hash, draft_hash, region_hash, recipe_hash, label):
+        s14_hash = sha256(toolpath_model.Toolpath((operation,)).to_json().encode("utf-8")).hexdigest()
+        wrapped_hash = cam.canonical_digest({
+            "s14_model_hash": s14_hash, "draft_hash": draft_hash, "region_hash": region_hash,
+            "recipe_hash": recipe_hash, "machine_parameters": report.get("machine_parameters"),
+        })
+        if s14_hash != report.get("s14_model_hash") or wrapped_hash != model_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", f"L 外框双岛{label}的实际 S14 动作与当前冻结模型摘要不符。")
+
+    @staticmethod
+    def _require_l_perimeter_probe_source(mode, expected, operation, report, *, label="样点"):
+        """Keep this sampler on the verified, flat-end single-region preview."""
+        ids = (expected["pocket_id"], *expected["island_ids"])
+        dual = mode == pocket_l_perimeter.PAIR_MODE
+        verification = pocket_l_perimeter.PAIR_VERIFICATION if dual else pocket_l_perimeter.VERIFICATION
+        parameters = report.get("parameters")
+        if (any(report.get(key) != value for key, value in expected.items())
+                or not isinstance(operation, toolpath_model.PathOperation)
+                or type(parameters) is not dict or parameters.get("mode") != mode
+                or operation.operation_id != report.get("operation_id")
+                or operation.source.entity_ids != ids or report.get("entity_ids") != list(ids)
+                or operation.source.kind != toolpath_model.OFFLINE_RECIPE_SOURCE
+                or operation.source.as_dict() != report.get("source")
+                or operation.frame.as_dict() != report.get("frame") or operation.tool.as_dict() != report.get("tool")
+                or len(operation.steps) != report.get("step_count")):
+            raise WorkbenchError("PREVIEW_MISMATCH", f"正交 L 外框{label}须对应本次单道已核对的原对象、配方和工件坐标。")
+        if (report.get("verification") != verification or report.get("both_outer_arms_scanned") is not True
+                or report.get("coverage_verified") is not False or report.get("residual_material_possible") is not True
+                or report.get("machine_ready") is not False):
+            raise WorkbenchError("INVALID_PLANAR_PLAYBACK_PATH", "没有本次正交 L 外框两条原臂的有效离线切线证据。")
+        if dual and report.get("two_sided_island_scan_verified_ids") != list(ids[1:]):
+            raise WorkbenchError("INVALID_PLANAR_PLAYBACK_PATH", "没有与原双矩形岛 ID 顺序一致的逐岛两侧切线证据。")
+        if any(not isinstance(step, toolpath_model.Motion) or step.arc is not None or step.entity_id != ids[0]
+               for step in operation.steps):
+            raise WorkbenchError("INVALID_PLANAR_PLAYBACK_PATH", f"正交 L 外框{label}仅核对该原外框对应的单道直线动作。")
+
+    @staticmethod
+    def _engraving_recipe_pair_handoff_json(value):
+        try:
+            result = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            length = len(result.encode("utf-8"))
+        except (TypeError, ValueError, RecursionError, UnicodeError):
+            raise WorkbenchError("INVALID_ARGUMENT", "两道交接只接受有效 UTF-8 JSON 和有限数值。") from None
+        if length > engraving_recipe.MAX_PAIR_HANDOFF_BYTES:
+            raise WorkbenchError("ENGRAVING_PAIR_HANDOFF_LIMIT", "两道交接不得超过 256 KiB，不能交给现有复核窗口。")
+        return result
+
+    def prepare_engraving_recipe_pair(self, assignments: list[dict], operations: list[dict],
+                                      document_id: str, expected_revision: int) -> dict:
+        """Compile the existing handoff fields, not a toolpath or a permission."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if type(assignments) is not list:
+            raise WorkbenchError("INVALID_ARGUMENT", "两道配方须明确给出当前图纸的角色列表。")
+        self._check_engraving_recipe_pair_requests(operations, prepare=True, allow_mixed=True,
+                                                     allow_split_convex=True, allow_round_island=True)
+        # Retain one detached JSON copy through both existing read-only reviews.
+        declaration = json.loads(self._engraving_recipe_pair_handoff_json(
+            {"assignments": assignments, "operations": operations},
+        ))
+        assignments, operations = declaration["assignments"], declaration["operations"]
+
+        def current():
+            if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+                raise WorkbenchError("STALE_DOCUMENT", "准备两道配方期间图纸已变化，不返回交接。")
+
+        guard = {"document_id": document_id, "expected_revision": expected_revision}
+        intent = self.preview_engraving_intent(assignments, **guard, limit=1)
+        current()
+        context = dict(assignments=assignments, draft_hash=intent["draft_hash"], **guard)
+        rows, prepared = [], []
+        for index, request in enumerate(operations):
+            kind, recipe = request["kind"], request["recipe"]
+            row = {"operation_index": index, "kind": kind, "status": "blocked",
+                   "missing_fields": [], "issues": []}
+            updated = dict(request)
+            mixed_source = None
+            try:
+                if kind == "on_line":
+                    review = self.inspect_engraving_recipe(**context, recipe=recipe)
+                elif kind in (engraving_recipe.SPLIT_CONVEX_PAIR_KIND, pocket_split_convex_round_island.MODE):
+                    review, _, _ = engraving_recipe.review_split_convex_region(
+                        doc, assignments, intent["draft_hash"], request["edges"], recipe, island_id=request.get("island_id"),
+                    )
+                    updated["region_hash"] = review["region_hash"]
+                    if kind == pocket_split_convex_round_island.MODE:
+                        row["island_id"] = review["island_id"]
+                else:
+                    pocket_id, island_ids = self._engraving_recipe_pair_region_ids(request)
+                    region = self.inspect_engraving_region(
+                        **context, pocket_id=pocket_id, island_ids=island_ids,
+                    )
+                    current()
+                    candidate = region["s18_candidate_mode"]
+                    if region["topology_valid"] is True and candidate is not None and candidate != kind:
+                        raise WorkbenchError("ENGRAVING_REGION_MODE_MISMATCH", "区域核对得到另一种形状；不更换所声明的模式。")
+                    region_hash = region["region_hash"]
+                    updated["region_hash"] = region_hash
+                    review = self.inspect_engraving_region_recipe(
+                        **context, pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,
+                    )
+                    if kind == pocket_mixed_islands.MODE and not review["missing_fields"]:
+                        # Use the same native geometry proof, never the chooser order,
+                        # layer name, or vertex count alone to label either original.
+                        shape = pocket_mixed_islands.identify(self._cam_entities(doc, [pocket_id, *island_ids]))
+                        mixed_source = {
+                            "region_hash": region_hash,
+                            "islands": [{"entity_id": key, "shape": "rectangle" if i == shape.rectangle_index else "orthogonal_l"}
+                                        for i, key in enumerate(island_ids)],
+                        }
+            except WorkbenchError as error:
+                if error.code in {"STALE_ENGRAVING_INTENT", "STALE_ENGRAVING_REGION", "STALE_ENGRAVING_RECIPE"}:
+                    raise
+                row["issues"].append({"code": error.code, "message": str(error)})
+            else:
+                row["missing_fields"] = review["missing_fields"]
+                row["entity_ids"] = review["entity_ids"]
+                row["status"] = "incomplete" if row["missing_fields"] else "ready_for_preview"
+                if row["status"] == "ready_for_preview":
+                    if mixed_source is not None:
+                        row["mixed_island_source"] = mixed_source
+                    prepared.append(updated | {"recipe_hash": review["recipe_hash"]})
+            current()
+            rows.append(row)
+
+        handoff = handoff_json = None
+        if len(prepared) == 2:
+            if set(rows[0]["entity_ids"]).intersection(rows[1]["entity_ids"]):
+                raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "两道工序不能共用源对象，不返回交接。")
+            status = "ready_for_preview"
+            handoff = context | {"operations": prepared}
+            self._check_engraving_recipe_pair_requests(prepared, allow_mixed=True, allow_split_convex=True,
+                                                       allow_round_island=True)
+            handoff_json = self._engraving_recipe_pair_handoff_json(handoff)
+        else:
+            status = "blocked" if any(row["status"] == "blocked" for row in rows) else "incomplete"
+        current()
+        return {"scope": "offline_engraving_recipe_pair_handoff", "schema_version": 1,
+                "document_id": document_id, "revision": expected_revision, "status": status,
+                "operations": rows, "handoff": handoff, "handoff_json": handoff_json,
+                "toolpath_generated": False, "machine_ready": False, "writes_files": False,
+                "supports_save": False, "supports_export": False}
+
+    def capture_engraving_recipe_pair_preset(self, handoff: dict, document_id: str, expected_revision: int) -> dict:
+        """Keep reviewed input declarations and original geometry identity, never a plan."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if type(handoff) is not dict or handoff.keys() != {"assignments", "operations", "draft_hash",
+                                                           "document_id", "expected_revision"}:
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供核对完成的两道五字段交接。")
+        if (handoff["document_id"] != document_id or type(handoff["expected_revision"]) is not int
+                or handoff["expected_revision"] != expected_revision):
+            raise WorkbenchError("STALE_DOCUMENT", "只可从当前工程和修订的两道交接提取预设。")
+        frozen = json.loads(self._engraving_recipe_pair_handoff_json(handoff))
+        self._check_engraving_recipe_pair_requests(frozen["operations"])
+        assignments = frozen["assignments"]
+        operations = [{key: value for key, value in row.items() if key not in {"recipe_hash", "region_hash"}}
+                      for row in frozen["operations"]]
+        current = self.prepare_engraving_recipe_pair(assignments, operations, document_id, expected_revision)
+        if (current["handoff"] is None or
+                cam.canonical_digest(frozen) != cam.canonical_digest(current["handoff"])):
+            raise WorkbenchError("STALE_ENGRAVING_PAIR_PRESET", "原两道交接不完整或已变化，请先重新核对交接。")
+        sources = engraving_recipe_pair_preset.source_geometry(doc, assignments, frozen["draft_hash"])
+        preset = engraving_recipe_pair_preset.build(assignments, operations, sources)
+        preset_json = self._engraving_recipe_pair_handoff_json(preset)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "提取配方预设期间图纸已变化，不返回旧预设。")
+        return {"scope": "offline_engraving_recipe_pair_preset", "preset": preset, "preset_json": preset_json,
+                "toolpath_generated": False, "machine_ready": False, "writes_files": False,
+                "supports_save": False, "supports_export": False}
+
+    def rebind_engraving_recipe_pair_preset(self, preset_json: str, document_id: str, expected_revision: int) -> dict:
+        """Explicitly match all original stable IDs and geometry, then review the declarations anew."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        preset = engraving_recipe_pair_preset.read(preset_json)
+        assignments, operations = preset["assignments"], preset["operations"]
+        self._check_engraving_recipe_pair_requests(operations, prepare=True)
+        engraving_recipe_pair_preset.require_no_observations(operations)
+        sources = engraving_recipe_pair_preset.source_geometry(doc, assignments)
+        if sources != preset["source_geometry"]:
+            differ = next((key for key in sources if sources[key] != preset["source_geometry"].get(key)), None)
+            suffix = "" if differ is None else f"（原对象 {differ!r}）"
+            raise WorkbenchError("ENGRAVING_PAIR_PRESET_SOURCE_MISMATCH",
+                                 f"当前原对象范围或几何与预设不符{suffix}，不替换对象或返回部分交接。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "匹配配方预设期间图纸已变化，不返回旧交接。")
+        result = self.prepare_engraving_recipe_pair(assignments, operations, document_id, expected_revision)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "复核配方预设期间图纸已变化，不返回旧交接。")
+        return result | {"scope": "offline_engraving_recipe_pair_preset_rebind", "preset_hash": preset["preset_hash"]}
+
+    @staticmethod
+    def _project_recipe_pair_report(doc):
+        draft = doc.drawing.recipe_pair_draft
+        row, issues, count = None, [], 0
+        if draft is not None:
+            row = engraving_recipe_pair_preset.project_draft_row(draft)
+            issues, count = engraving_recipe_pair_preset.project_source_issues(doc, row["preset"])
+        return {
+            "scope": "offline_project_recipe_pair_draft", "schema_version": 1, "document_id": doc.id,
+            "revision": doc.revision, "draft": row,
+            "status": "empty" if row is None else "stale" if count else "ready_to_rebind",
+            "source_issues": issues, "source_issue_count": count, "requires_manual_review": True,
+            "toolpath_generated": False, "machine_ready": False, "writes_files": False,
+            "active_cam_operation": False, "supports_export": False,
+        }
+
+    def inspect_project_recipe_pair_draft(self, document_id: str, expected_revision: int) -> dict:
+        """Read the project slot and current source status, never prepare or calculate."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        result = self._project_recipe_pair_report(doc)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "核对离线草稿期间图纸已变化。")
+        return result
+
+    @staticmethod
+    def _require_project_recipe_pair_draft(drawing, draft_id, record_hash):
+        if (not engraving_recipe_pair_preset.valid_draft_id(draft_id)
+                or not engraving_recipe_pair_preset.valid_record_hash(record_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供原离线草稿 ID 和记录摘要。")
+        draft = drawing.recipe_pair_draft
+        if draft is None or draft.id != draft_id or draft.record_hash != record_hash:
+            raise WorkbenchError("STALE_PROJECT_RECIPE_DRAFT", "当前草稿不是已核对的那一份，请先重新读取。")
+        return draft
+
+    def store_project_recipe_pair_draft(
+        self, name: str, handoff: dict, preset_hash: str, document_id: str, expected_revision: int,
+        *, expected_draft_id: str | None = None, expected_record_hash: str | None = None,
+    ) -> dict:
+        """Explicitly place a captured preset in memory, with compare-and-replace only."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        engraving_recipe_pair_preset.project_draft_name(name)
+        if not engraving_recipe_pair_preset.valid_record_hash(preset_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前明确提取的当前预设摘要。")
+        if expected_draft_id is None and expected_record_hash is None:
+            if drawing.recipe_pair_draft is not None:
+                raise WorkbenchError("PROJECT_RECIPE_DRAFT_EXISTS", "当前已有一份草稿；替换须明确提供原草稿 ID 和摘要。")
+            old = None
+        else:
+            old = self._require_project_recipe_pair_draft(drawing, expected_draft_id, expected_record_hash)
+        captured = self.capture_engraving_recipe_pair_preset(handoff, document_id, expected_revision)["preset"]
+        if captured["preset_hash"] != preset_hash:
+            raise WorkbenchError("STALE_ENGRAVING_PAIR_PRESET", "交接与此前提取的预设摘要不符，未更改草稿。")
+        draft = engraving_recipe_pair_preset.new_project_draft(uuid4().hex if old is None else old.id, name, captured)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "准备存入离线草稿期间图纸已变化。")
+        changed = draft != old
+        if changed:
+            doc.edit(replace(drawing, recipe_pair_draft=draft))
+        result = self._project_recipe_pair_report(doc) | {"changed": changed}
+        if changed:
+            self._changed()
+        return result
+
+    def remove_project_recipe_pair_draft(self, draft_id: str, record_hash: str,
+                                        document_id: str, expected_revision: int) -> dict:
+        """Remove only the explicitly identified current inactive draft, in memory."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._require_project_recipe_pair_draft(drawing, draft_id, record_hash)
+        doc.edit(replace(drawing, recipe_pair_draft=None))
+        result = self._project_recipe_pair_report(doc) | {"changed": True}
+        self._changed()
+        return result
+
+    def rebind_project_recipe_pair_draft(self, draft_id: str, record_hash: str,
+                                        document_id: str, expected_revision: int) -> dict:
+        """Rebuild a fresh handoff for separate review and preview, not a saved operation."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        draft = self._require_project_recipe_pair_draft(drawing, draft_id, record_hash)
+        row = engraving_recipe_pair_preset.project_draft_row(draft)
+        issues, count = engraving_recipe_pair_preset.project_source_issues(doc, row["preset"])
+        if count:
+            reason = issues[0]
+            target = "" if reason["entity_id"] is None else f" 原对象 {reason['entity_id']!r}"
+            raise WorkbenchError("STALE_PROJECT_RECIPE_DRAFT_SOURCE", f"草稿来源不可重绑：{reason['code']}。{target}")
+        rebound = self.rebind_engraving_recipe_pair_preset(draft.preset_json, document_id, expected_revision)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "重新绑定离线草稿期间图纸已变化。")
+        return rebound | {"scope": "offline_project_recipe_pair_draft_rebind", "draft_id": draft.id,
+                          "record_hash": draft.record_hash, "requires_manual_review": True,
+                          "active_cam_operation": False}
+
+    @staticmethod
+    def _project_recipe_pair_plan_metadata(doc, row=None, *, issues=(), count=0):
+        return {
+            "scope": engraving_recipe_pair_preset.PROJECT_PLAN_SCOPE, "schema_version": 1,
+            "document_id": doc.id, "revision": doc.revision, "plan": row,
+            "status": "empty" if row is None else "stale" if count else "ready_to_recalculate",
+            "source_issues": list(issues), "source_issue_count": count, "toolpath_generated": False,
+            "machine_ready": False, "writes_files": False, "active_cam_operation": False,
+            "supports_export": False,
+        }
+
+    def inspect_project_recipe_pair_plan(self, document_id: str, expected_revision: int) -> dict:
+        """Inspect the separately named, verified offline plan and source status without calculating."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        row, issues, count = None, [], 0
+        if type(drawing.recipe_pair_plan) is SavedMixedRecipePairPlan:
+            # Legacy review and ordered comparisons must not see this as an eligible source.
+            return self._project_recipe_pair_plan_metadata(doc) | {"status": "different_variant"}
+        if drawing.recipe_pair_plan is not None:
+            row = engraving_recipe_pair_preset.project_plan_row(drawing.recipe_pair_plan)
+            issues, count = engraving_recipe_pair_preset.project_plan_source_issues(doc, row)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "核对已存离线方案期间图纸已变化。")
+        return self._project_recipe_pair_plan_metadata(doc, row, issues=issues, count=count)
+
+    @staticmethod
+    def _require_project_recipe_pair_plan(drawing, plan_id, record_hash, *, name=None):
+        if (not engraving_recipe_pair_preset.valid_draft_id(plan_id)
+                or not engraving_recipe_pair_preset.valid_record_hash(record_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供原离线方案 ID 和记录摘要。")
+        plan = drawing.recipe_pair_plan
+        if plan is None or plan.id != plan_id or plan.record_hash != record_hash or (name is not None and plan.name != name):
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN", "当前方案与已核对的身份、名称或记录摘要不符。")
+        if type(plan) is SavedMixedRecipePairPlan:
+            raise WorkbenchError("UNSUPPORTED_PROJECT_RECIPE_PLAN", "混合已核方案不属于原单矩形岛复核或有序对照范围。")
+        return plan
+
+    @staticmethod
+    def _require_project_pair_paths(snapshot, handoff):
+        """Bind both real S14 models to their exact ordered current handoff, before any page."""
+        paths, report = snapshot
+        requests = handoff["operations"]
+        summaries = report["operations"]
+        if (len(paths) != len(summaries) or len(paths) != len(requests)
+                or report["draft_hash"] != handoff["draft_hash"]
+                or report["document_id"] != handoff["document_id"]
+                or report["revision"] != handoff["expected_revision"]):
+            raise WorkbenchError("PREVIEW_MISMATCH", "并列预览的两道来源不对应当前整组交接。")
+        total_bytes = 0
+        for index, (request, path, row) in enumerate(zip(requests, paths, summaries)):
+            kind = request["kind"]
+            ids = (request["recipe"]["entity_ids"] if kind == "on_line"
+                   else [request["pocket_id"], request["island_id"]])
+            hashes = {"draft_hash": handoff["draft_hash"], "recipe_hash": request["recipe_hash"],
+                      "machine_parameters": {"feed_mm_min": None, "spindle_rpm": None}}
+            if kind != "on_line":
+                hashes["region_hash"] = request["region_hash"]
+            recipe = request["recipe"]
+            try:
+                wire = toolpath_model.Toolpath((path,)).as_dict()
+                toolpath_model.parse_toolpath(wire)
+                payload = json.dumps(wire, sort_keys=True, allow_nan=False, separators=(",", ":")).encode("utf-8")
+            except (WorkbenchError, TypeError, ValueError, OverflowError) as error:
+                raise WorkbenchError("INVALID_TOOLPATH", f"第 {index+1} 道离线动作无效：{error}") from error
+            total_bytes += len(payload)
+            if total_bytes > toolpath_model.MAX_JSON_BYTES:
+                raise WorkbenchError("TOOLPATH_LIMIT", "已核方案两道动作合计超过 16 MiB。")
+            s14_hash = sha256(payload).hexdigest()
+            if (not path.steps or path.source.kind != toolpath_model.OFFLINE_RECIPE_SOURCE
+                    or tuple(ids) != path.source.entity_ids or row["source"] != path.source.as_dict()
+                    or row["operation_index"] != index or row["kind"] != kind or row["entity_ids"] != ids
+                    or row["operation_id"] != path.operation_id or row["step_count"] != len(path.steps)
+                    or row["tool"] != path.tool.as_dict() or row["tool"] != recipe["tool"]
+                    or row["frame"] != path.frame.as_dict() or row["frame"] != recipe["frame"]
+                    or row["stock"] != recipe["stock"]
+                    or any(row.get(key) != value for key, value in hashes.items())
+                    or row["s14_model_hash"] != s14_hash
+                    or row["model_hash"] != cam.canonical_digest(hashes | {"s14_model_hash": s14_hash})):
+                raise WorkbenchError("PREVIEW_MISMATCH", f"第 {index+1} 道离线动作与实际原对象、声明或模型摘要不匹配。")
+        identity = {key: report[key] for key in ("scope", "schema_version", "document_id", "revision", "draft_hash")}
+        actual = cam.canonical_digest(identity | {
+            "models": [{"kind": row["kind"], "model_hash": row["model_hash"]} for row in summaries]})
+        if (actual != report["batch_hash"] or report["step_count"] != sum(len(path.steps) for path in paths)
+                or report["machine_ready"] is not False or report["inter_operation_motions_generated"] is not False):
+            raise WorkbenchError("PREVIEW_MISMATCH", "整组离线预览的有序摘要或动作总数不匹配。")
+
+    def confirm_project_recipe_pair_plan(
+        self, name: str, handoff: dict, batch_hash: str, document_id: str, expected_revision: int, *,
+        confirmed: bool, expected_plan_id: str | None = None, expected_record_hash: str | None = None,
+    ) -> dict:
+        """Confirm the actual current two-lane preview into one undoable, non-CAM project slot."""
+        return self._confirm_project_recipe_pair_plan(
+            name, handoff, batch_hash, document_id, expected_revision, confirmed=confirmed,
+            expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash,
+        )
+
+    def _confirm_project_recipe_pair_plan(
+        self, name, handoff, batch_hash, document_id, expected_revision, *, confirmed,
+        expected_plan_id=None, expected_record_hash=None, view_current=None,
+    ):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if confirmed is not True:
+            raise WorkbenchError("PROJECT_RECIPE_PLAN_CONFIRMATION_REQUIRED", "保存已核离线方案前须明确确认，不会自行存入。")
+        engraving_recipe_pair_preset.project_plan_name(name)
+        if not engraving_recipe_pair_preset.valid_record_hash(batch_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前实际两道预览的完整整组摘要。")
+        if expected_plan_id is None and expected_record_hash is None:
+            if drawing.recipe_pair_plan is not None:
+                raise WorkbenchError("PROJECT_RECIPE_PLAN_EXISTS", "已有已核离线方案；替换须明确提供原方案 ID 和摘要。")
+            old = None
+        else:
+            old = self._require_project_recipe_pair_plan(drawing, expected_plan_id, expected_record_hash)
+        if type(handoff) is not dict:
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前两道预览的五字段交接。")
+        frozen = json.loads(self._engraving_recipe_pair_handoff_json(handoff))
+        operations = frozen.get("operations")
+        self._check_engraving_recipe_pair_requests(operations)
+        engraving_recipe_pair_preset.check_project_plan_trial(operations)
+        captured = self.capture_engraving_recipe_pair_preset(frozen, document_id, expected_revision)["preset"]
+        candidate = engraving_recipe_pair_preset.new_project_plan(
+            uuid4().hex if old is None else old.id, name, captured, dict(drawing.contour_roles),
+        )
+        row = engraving_recipe_pair_preset.project_plan_row(candidate)
+        issues, count = engraving_recipe_pair_preset.project_plan_source_issues(doc, row)
+        if count:
+            error = issues[0]
+            raise WorkbenchError("UNSUPPORTED_PROJECT_RECIPE_PLAN",
+                                 f"已核方案不能存入该原对象：{error['code']}，{error['entity_id']!r}。")
+        snapshot = self._engraving_recipe_pair_snapshot(
+            frozen["assignments"], frozen["draft_hash"], operations, document_id, expected_revision,
+        )
+        self._require_project_pair_paths(snapshot, frozen)
+        if snapshot[1]["batch_hash"] != batch_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "当前两道刀路与明确复核的整组摘要不同，未存入方案。")
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_CONFIRMATION", "原确认窗口已失效，未存入方案。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "存入已核方案期间图纸已变化。")
+        changed = candidate != old
+        if changed:
+            doc.edit(replace(drawing, recipe_pair_plan=candidate))
+        result = self._project_recipe_pair_plan_metadata(doc, row) | {"changed": changed}
+        if changed:
+            self._changed()
+        return result
+
+    def read_project_recipe_pair_plan(
+        self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+        operation_index=0, offset=0, limit=50, review_hash: str | None = None,
+    ) -> dict:
+        """Recalculate both original lanes, including after reopen, before returning either page."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_engraving_recipe_pair_page(operation_index, offset, limit, review_hash)
+        frozen = self._project_recipe_pair_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        page = self._page_project_recipe_pair_plan(frozen, operation_index, offset, limit, review_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "重算已核方案期间图纸已变化，不返回部分动作。")
+        return page
+
+    def _project_recipe_pair_plan_snapshot(self, plan_id, name, record_hash, document_id, expected_revision):
+        """Build the actual current whole-pair source once for one read-only desktop view."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        engraving_recipe_pair_preset.project_plan_name(name)
+        plan = self._require_project_recipe_pair_plan(drawing, plan_id, record_hash, name=name)
+        row = engraving_recipe_pair_preset.project_plan_row(plan)
+        issues, count = engraving_recipe_pair_preset.project_plan_source_issues(doc, row)
+        if count:
+            reason = issues[0]
+            source = "" if reason["entity_id"] is None else f" 原对象 {reason['entity_id']!r}"
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE", f"已核方案来源已变化：{reason['code']}。{source}")
+        rebound = self.rebind_engraving_recipe_pair_preset(plan.preset_json, document_id, expected_revision)
+        handoff = rebound["handoff"]
+        if handoff is None:
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE", "原两道声明当前无法绑定，不返回任何动作。")
+        snapshot = self._engraving_recipe_pair_snapshot(
+            handoff["assignments"], handoff["draft_hash"], handoff["operations"], document_id, expected_revision,
+        )
+        self._require_project_pair_paths(snapshot, handoff)
+        identity = {
+            "scope": "offline_project_recipe_pair_plan_review", "schema_version": 1,
+            "document_id": doc.id, "revision": doc.revision, "plan_id": plan.id, "name": plan.name,
+            "record_hash": plan.record_hash, "current_batch_hash": snapshot[1]["batch_hash"],
+        }
+        result = identity | {
+            "review_hash": cam.canonical_digest(identity), "status": "recalculated", "units": "mm",
+            "toolpath_generated": True, "operations": snapshot[1]["operations"], "step_count": snapshot[1]["step_count"],
+            "same_declared_context": snapshot[1]["same_declared_context"], "inter_operation_motions_generated": False,
+            "machine_ready": False, "writes_files": False, "active_cam_operation": False, "supports_export": False,
+        }
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "重算已核方案期间图纸已变化，不返回部分动作。")
+        return snapshot, result
+
+    @classmethod
+    def _page_project_recipe_pair_plan(cls, frozen, operation_index, offset, limit, review_hash):
+        cls._guard_engraving_recipe_pair_page(operation_index, offset, limit, review_hash)
+        snapshot, result = frozen
+        identity = {key: result[key] for key in ("scope", "schema_version", "document_id", "revision",
+                                                 "plan_id", "name", "record_hash", "current_batch_hash")}
+        if (result["review_hash"] != cam.canonical_digest(identity)
+                or result["current_batch_hash"] != snapshot[1]["batch_hash"]
+                or result["operations"] != snapshot[1]["operations"]
+                or (review_hash is not None and review_hash != result["review_hash"])):
+            raise WorkbenchError("PREVIEW_MISMATCH", "旧页的方案、工程修订或两道动作已变化，请重新读首屏。")
+        page = cls._page_engraving_recipe_pair(snapshot, operation_index, offset, limit, result["current_batch_hash"])
+        return result | {"page": page["page"]}
+
+    def remove_project_recipe_pair_plan(self, plan_id: str, name: str, record_hash: str,
+                                        document_id: str, expected_revision: int) -> dict:
+        """Remove only the explicitly verified current plan slot, not its sources or draft."""
+        return self._remove_project_recipe_pair_plan(plan_id, name, record_hash, document_id, expected_revision)
+
+    def _remove_project_recipe_pair_plan(self, plan_id, name, record_hash, document_id, expected_revision, *,
+                                        view_current=None):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        engraving_recipe_pair_preset.project_plan_name(name)
+        self._require_project_recipe_pair_plan(drawing, plan_id, record_hash, name=name)
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_CONFIRMATION", "原确认窗口已失效，未移除方案。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "移除已核方案期间图纸已变化。")
+        doc.edit(replace(drawing, recipe_pair_plan=None))
+        result = self._project_recipe_pair_plan_metadata(doc) | {"changed": True}
+        self._changed()
+        return result
+
+    @staticmethod
+    def _project_mixed_pair_metadata(doc, row=None, *, issues=(), count=0, occupied=False):
+        return {
+            "scope": mixed_recipe_pair_plan.SCOPE, "schema_version": 1,
+            "document_id": doc.id, "revision": doc.revision, "plan": row,
+            "status": ("different_variant" if occupied else "empty" if row is None
+                       else "stale" if count else "ready_to_recalculate"),
+            "source_issues": list(issues), "source_issue_count": count, "toolpath_generated": False,
+            "machine_ready": False, "writes_files": False, "active_cam_operation": False,
+            "supports_export": False,
+        }
+
+    def inspect_project_mixed_recipe_pair_plan(self, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        plan = drawing.recipe_pair_plan
+        if type(plan) is not SavedMixedRecipePairPlan:
+            return self._project_mixed_pair_metadata(doc, occupied=plan is not None)
+        row = mixed_recipe_pair_plan.entry(plan)
+        issues, count = mixed_recipe_pair_plan.source_issues(doc, row)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "核对混合已核方案期间原图已变化。")
+        return self._project_mixed_pair_metadata(doc, row, issues=issues, count=count)
+
+    @staticmethod
+    def _require_project_mixed_pair(drawing, plan_id, record_hash, *, name=None):
+        archive = engraving_recipe_pair_preset
+        if not archive.valid_draft_id(plan_id) or not archive.valid_record_hash(record_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供原混合方案 ID 和原记录摘要。")
+        plan = drawing.recipe_pair_plan
+        if plan is None or (plan.id, plan.record_hash) != (plan_id, record_hash) or (name is not None and plan.name != name):
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN", "当前混合方案身份、名称或记录摘要不符。")
+        if type(plan) is not SavedMixedRecipePairPlan:
+            raise WorkbenchError("UNSUPPORTED_PROJECT_RECIPE_PLAN", "此原方案不是矩形／正交 L 混合双岛方案，不能相互替换。")
+        return plan
+
+    def _verified_project_mixed_pair(self, doc, handoff, entities, islands):
+        """Verify both real source-bound lanes and reproduce the mixed per-layer witnesses."""
+        snapshot = self._engraving_recipe_pair_snapshot(**handoff)
+        if type(snapshot) is not tuple or len(snapshot) != 2 or type(snapshot[1]) is not dict:
+            raise WorkbenchError("INVALID_TOOLPATH", "混合方案须有真实的两道离线模型。")
+        paths, summary = snapshot
+        summaries = summary.get("operations")
+        identity = {"scope": "offline_engraving_recipe_pair", "schema_version": 1, "document_id": doc.id,
+                    "revision": doc.revision, "draft_hash": handoff["draft_hash"]}
+        if (type(paths) is not tuple or len(paths) != 2 or any(type(path) is not toolpath_model.PathOperation for path in paths)
+                or type(summaries) is not list or len(summaries) != 2 or any(type(row) is not dict for row in summaries)
+                or any(summary.get(k) != v for k, v in identity.items())
+                or summary.get("step_count") != sum(len(p.steps) for p in paths)
+                or summary["step_count"] > toolpath_model.MAX_STEPS
+                or any(summary.get(key) is not False for key in ("machine_ready", "inter_operation_motions_generated",
+                                                               "supports_save", "supports_export"))):
+            raise WorkbenchError("PREVIEW_MISMATCH", "混合已核方案须有完整两道原离线模型。")
+        total_bytes = 0
+        context = {key: handoff[key] for key in ("draft_hash", "document_id", "expected_revision")}
+        for index, (op, path, report) in enumerate(zip(handoff["operations"], paths, summaries, strict=True)):
+            recipe, recipe_hash, kind = op["recipe"], op["recipe_hash"], op["kind"]
+            if (report.get("operation_index"), report.get("kind")) != (index, kind):
+                raise WorkbenchError("PREVIEW_MISMATCH", "混合已核方案的实际原工序顺序不符。")
+            if kind == "on_line":
+                total_bytes += engraving_recipe.require_trial_pair_model(context, recipe, recipe_hash, kind, path, report)
+                continue
+            mixed_context = context | {key: op[key] for key in ("pocket_id", "island_ids", "region_hash")}
+            roles = {item["entity_id"]: item["shape"] for item in islands}
+            total_bytes += engraving_recipe.require_mixed_island_snapshot(mixed_context, recipe, recipe_hash, path, report, roles)
+            witness = {
+                "scope": "offline_mixed_island_pair_cut_witnesses", "schema_version": 1,
+                "source_model_hash": report["model_hash"], "island_ids": op["island_ids"],
+                "rectangular_island_id": report["rectangular_island_id"], "orthogonal_l_island_id": report["orthogonal_l_island_id"],
+                "layers": pocket_mixed_islands.require_pair_cut_witnesses(
+                    entities, path, report["stock"], report["parameters"]["safety_z_mm"]),
+            }
+            if (report.get("mixed_island_pair_witnesses") != witness
+                    or report.get("mixed_island_pair_witness_hash") != cam.canonical_digest(witness)):
+                raise WorkbenchError("PREVIEW_MISMATCH", "逐层实际切段已无法证明原同排三段和 L 岛凹角。")
+        if total_bytes > toolpath_model.MAX_JSON_BYTES:
+            raise WorkbenchError("TOOLPATH_LIMIT", "混合已核方案的完整模型超过 16 MiB。")
+        if self._engraving_recipe_pair_batch_digest(identity, summary["operations"]) != summary["batch_hash"]:
+            raise WorkbenchError("PREVIEW_MISMATCH", "混合已核方案的真实整组模型摘要不符。")
+        return snapshot
+
+    def confirm_project_mixed_recipe_pair_plan(
+        self, name: str, handoff: dict, batch_hash: str, document_id: str, expected_revision: int, *,
+        confirmed: bool, expected_plan_id: str | None = None, expected_record_hash: str | None = None,
+    ) -> dict:
+        return self._confirm_project_mixed_recipe_pair_plan(
+            name, handoff, batch_hash, document_id, expected_revision, confirmed=confirmed,
+            expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash,
+        )
+
+    def _confirm_project_mixed_recipe_pair_plan(
+        self, name, handoff, batch_hash, document_id, expected_revision, *, confirmed,
+        expected_plan_id=None, expected_record_hash=None, view_current=None,
+    ):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        archive = engraving_recipe_pair_preset
+        if confirmed is not True:
+            raise WorkbenchError("PROJECT_RECIPE_PLAN_CONFIRMATION_REQUIRED", "混合已核方案须对当前两道试算另行明确确认。")
+        archive.project_plan_name(name)
+        if not archive.valid_record_hash(batch_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供当前完整混合两道试算摘要。")
+        if expected_plan_id is None and expected_record_hash is None:
+            if drawing.recipe_pair_plan is not None:
+                raise WorkbenchError("PROJECT_RECIPE_PLAN_EXISTS", "已核方案槽非空，不能自动覆盖或跨种类替换。")
+            old = None
+        else:
+            old = self._require_project_mixed_pair(drawing, expected_plan_id, expected_record_hash)
+        if type(handoff) is not dict or handoff.keys() != {"assignments", "draft_hash", "operations",
+                                                            "document_id", "expected_revision"}:
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供混合方案的完整原五字段交接。")
+        frozen = json.loads(self._engraving_recipe_pair_handoff_json(handoff))
+        if (frozen["document_id"] != document_id or type(frozen["expected_revision"]) is not int
+                or frozen["expected_revision"] != expected_revision):
+            raise WorkbenchError("STALE_DOCUMENT", "原混合交接不属于当前工程或修订。")
+        mixed_recipe_pair_plan.check_pair(frozen["operations"])
+        op = mixed_recipe_pair_plan.mixed_operation(frozen["operations"])
+        entities = self._cam_entities(doc, [op["pocket_id"], *op["island_ids"]])
+        islands = mixed_recipe_pair_plan.island_sources(entities)
+        sources = archive.source_geometry(doc, frozen["assignments"], frozen["draft_hash"])
+        plan = mixed_recipe_pair_plan.build(old.id if old else uuid4().hex, name, frozen, sources,
+                                            dict(drawing.contour_roles), islands)
+        row = mixed_recipe_pair_plan.entry(plan)
+        issues, count = mixed_recipe_pair_plan.source_issues(doc, row)
+        if count:
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE", f"混合方案原对象不能存入：{issues[0]['code']}。")
+        snapshot = self._verified_project_mixed_pair(doc, frozen, entities, islands)
+        if batch_hash != snapshot[1]["batch_hash"]:
+            raise WorkbenchError("PREVIEW_MISMATCH", "当前真实两道模型或逐层见证不同，未存入混合方案。")
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_CONFIRMATION", "原混合方案确认窗口已失效，未存入方案。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "确认混合已核方案期间原图已变化。")
+        changed = plan != old
+        if changed:
+            doc.edit(replace(drawing, recipe_pair_plan=plan))
+        result = self._project_mixed_pair_metadata(doc, row) | {"changed": changed}
+        if changed:
+            self._changed()
+        return result
+
+    def read_project_mixed_recipe_pair_plan(
+        self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+        operation_index=0, offset=0, limit=50, review_hash: str | None = None,
+    ) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_engraving_recipe_pair_page(operation_index, offset, limit, review_hash)
+        frozen = self._project_mixed_recipe_pair_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        page = self._page_project_mixed_recipe_pair_plan(frozen, operation_index, offset, limit, review_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "分页期间原混合方案的工程已改变，不返回任何一页。")
+        return page
+
+    def _project_mixed_recipe_pair_plan_snapshot(self, plan_id, name, record_hash, document_id, expected_revision):
+        """One frozen full-pair recalculation for both MCP and the current desktop view."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        engraving_recipe_pair_preset.project_plan_name(name)
+        plan = self._require_project_mixed_pair(drawing, plan_id, record_hash, name=name)
+        row = mixed_recipe_pair_plan.entry(plan)
+        issues, count = mixed_recipe_pair_plan.source_issues(doc, row)
+        if count:
+            error = issues[0]
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE",
+                                 f"混合方案原对象 {error['entity_id']!r} 已失效 [{error['code']}]。")
+        prepared = self.prepare_engraving_recipe_pair(row["assignments"], row["operations"], document_id, expected_revision)
+        handoff = prepared["handoff"]
+        if handoff is None:
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE", "当前两道原配置不能重绑，不返回任何一页。")
+        if (handoff.get("document_id") != document_id or handoff.get("expected_revision") != expected_revision
+                or handoff.get("assignments") != row["assignments"]
+                or [{k: v for k, v in op.items() if k not in ("recipe_hash", "region_hash")}
+                    for op in handoff["operations"]] != row["operations"]):
+            raise WorkbenchError("PREVIEW_MISMATCH", "重绑必须保留已核原对象、两道顺序与配方，未返回任何一页。")
+        op = mixed_recipe_pair_plan.mixed_operation(handoff["operations"])
+        entities = self._cam_entities(doc, [op["pocket_id"], *op["island_ids"]])
+        snapshot = self._verified_project_mixed_pair(doc, handoff, entities, row["islands"])
+        _, summary = snapshot
+        identity = {"scope": mixed_recipe_pair_plan.REVIEW_SCOPE, "schema_version": 1,
+                    "document_id": document_id, "revision": expected_revision, "plan_id": plan_id, "name": name,
+                    "record_hash": record_hash, "current_batch_hash": summary["batch_hash"]}
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "复算混合已核方案期间原图已变化，不返回任何一页。")
+        result = identity | {
+            "review_hash": cam.canonical_digest(identity), "status": "recalculated", "units": "mm", "toolpath_generated": True,
+            "operations": summary["operations"], "step_count": summary["step_count"],
+            "same_declared_context": summary["same_declared_context"], "inter_operation_motions_generated": False,
+            "machine_ready": False, "writes_files": False, "active_cam_operation": False, "supports_export": False,
+        }
+        return snapshot, result
+
+    @classmethod
+    def _page_project_mixed_recipe_pair_plan(cls, frozen, operation_index, offset, limit, review_hash):
+        if frozen[1].get("scope") != mixed_recipe_pair_plan.REVIEW_SCOPE:
+            raise WorkbenchError("PREVIEW_MISMATCH", "复算快照不是混合已核方案，未显示旧动作。")
+        return cls._page_project_recipe_pair_plan(frozen, operation_index, offset, limit, review_hash)
+
+    def inspect_project_mixed_recipe_pair_plan_points(
+        self, plan_id: str, name: str, record_hash: str, review_hash: str, lanes: list[dict],
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Check nominal cut-only points, independently in both actual stored-plan work frames."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        engraving_recipe_pair_preset.project_plan_name(name)
+        self._require_project_mixed_pair(drawing, plan_id, record_hash, name=name)
+        if not engraving_recipe_pair_preset.valid_record_hash(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供当前完整混合方案的实算复核摘要。")
+        queries = mixed_recipe_pair_probe.requests(lanes)
+        frozen = self._project_mixed_recipe_pair_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "两道样点复核期间原工程已变化，不返回部分样点。")
+        return self._probe_project_mixed_recipe_pair_snapshot(frozen, queries, review_hash)
+
+    def _probe_project_mixed_recipe_pair_snapshot(self, frozen, queries, review_hash):
+        """Desktop and MCP judge the same already verified two-lane snapshot."""
+        _, summary = frozen
+        document_id, expected_revision = summary["document_id"], summary["revision"]
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        plan = self._require_project_mixed_pair(drawing, summary["plan_id"], summary["record_hash"], name=summary["name"])
+        # Same complete, ordered batch and current actual lane hashes as the S21 reader.
+        self._page_project_mixed_recipe_pair_plan(frozen, 0, 0, 1, review_hash)
+        result = mixed_recipe_pair_probe.inspect(plan, frozen, queries, document_id, expected_revision, review_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "两道样点复核期间原工程已变化，不返回部分样点。")
+        return result
+
+    def remove_project_mixed_recipe_pair_plan(self, plan_id: str, name: str, record_hash: str,
+                                              document_id: str, expected_revision: int) -> dict:
+        return self._remove_project_mixed_recipe_pair_plan(plan_id, name, record_hash, document_id, expected_revision)
+
+    def _remove_project_mixed_recipe_pair_plan(self, plan_id, name, record_hash, document_id, expected_revision, *,
+                                               view_current=None):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        engraving_recipe_pair_preset.project_plan_name(name)
+        self._require_project_mixed_pair(drawing, plan_id, record_hash, name=name)
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_CONFIRMATION", "原混合方案移除窗口已失效，未移除记录。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "移除混合已核方案期间原图已变化。")
+        doc.edit(replace(drawing, recipe_pair_plan=None))
+        result = self._project_mixed_pair_metadata(doc) | {"changed": True}
+        self._changed()
+        return result
+
+    @staticmethod
+    def _split_convex_pair_plan_metadata(doc, row=None, *, issues=(), count=0):
+        return {"scope": split_convex_recipe_pair_plan.SCOPE, "schema_version": 1, "document_id": doc.id,
+                "revision": doc.revision, "plan": row,
+                "status": "empty" if row is None else "stale" if count else "ready_to_recalculate",
+                "source_issues": list(issues), "source_issue_count": count, "toolpath_generated": False,
+                "machine_ready": False, "writes_files": False, "active_cam_operation": False, "supports_export": False}
+
+    def _split_convex_pair_plan_current(self, doc, drawing, document_id, revision):
+        if self._write_guard(document_id, revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "核对斜凸双道方案期间原工程已变化，不返回部分结果。")
+
+    @staticmethod
+    def _require_split_convex_pair_plan(drawing, plan_id, record_hash, *, name=None):
+        archive = engraving_recipe_pair_preset
+        if not archive.valid_draft_id(plan_id) or not archive.valid_record_hash(record_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供斜凸双道方案的原 ID 和原记录摘要。")
+        plan = drawing.split_convex_recipe_pair_plan
+        if (type(plan) is not SavedSplitConvexRecipePairPlan or (plan.id, plan.record_hash) != (plan_id, record_hash)
+                or name is not None and plan.name != name):
+            raise WorkbenchError("STALE_PROJECT_SPLIT_CONVEX_RECIPE_PLAN", "斜凸双道方案的原 ID、名称或记录摘要不符。")
+        return plan
+
+    def inspect_project_split_convex_recipe_pair_plan(self, document_id: str, expected_revision: int) -> dict:
+        """Read source status, without reconstructing either lane or activating an operation."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        plan = drawing.split_convex_recipe_pair_plan
+        if plan is None:
+            return self._split_convex_pair_plan_metadata(doc)
+        row = split_convex_recipe_pair_plan.entry(plan)
+        issues, count = split_convex_recipe_pair_plan.source_issues(doc, row)
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return self._split_convex_pair_plan_metadata(doc, row, issues=issues, count=count)
+
+    def _verify_split_convex_pair_plan_trial(self, handoff, *, batch_hash=None, snapshot=None):
+        try:
+            if snapshot is None:
+                snapshot = self._engraving_recipe_pair_snapshot(**handoff)
+            # The temporary whole-pair model/digest verifier checks both
+            # complete typed paths, not just the first page.
+            self._page_engraving_recipe_pair(snapshot, 0, 0, 1, batch_hash)
+            return snapshot, split_convex_recipe_pair_plan.verify_replay_evidence(snapshot, handoff)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, RecursionError) as error:
+            raise WorkbenchError("PREVIEW_MISMATCH", "原双道或扫描证据不完整，不返回部分动作或存入方案。") from error
+
+    def confirm_project_split_convex_recipe_pair_plan(
+        self, name: str, handoff: dict, batch_hash: str, document_id: str, expected_revision: int, *,
+        confirmed: bool, expected_plan_id: str | None = None, expected_record_hash: str | None = None,
+    ) -> dict:
+        """Explicitly retain one genuine current split-rim pair in an undoable separate slot."""
+        return self._confirm_project_split_convex_recipe_pair_plan(
+            name, handoff, batch_hash, document_id, expected_revision, confirmed=confirmed,
+            expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash,
+        )
+
+    def _confirm_project_split_convex_recipe_pair_plan(
+        self, name, handoff, batch_hash, document_id, expected_revision, *, confirmed,
+        expected_plan_id=None, expected_record_hash=None, view_current=None, offline_snapshot=None, receipt_current=None,
+    ):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        archive = engraving_recipe_pair_preset
+        if confirmed is not True:
+            raise WorkbenchError("PROJECT_RECIPE_PLAN_CONFIRMATION_REQUIRED", "斜凸双道方案须对真实当前试算另行明确确认。")
+        archive.project_plan_name(name)
+        if not archive.valid_record_hash(batch_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供之前对照的真实完整双道试算摘要。")
+        if expected_plan_id is None and expected_record_hash is None:
+            if drawing.split_convex_recipe_pair_plan is not None:
+                raise WorkbenchError("PROJECT_RECIPE_PLAN_EXISTS", "专用斜凸双道方案已存在；替换须同原 ID 和记录摘要。")
+            old = None
+        else:
+            old = self._require_split_convex_pair_plan(drawing, expected_plan_id, expected_record_hash)
+        if type(handoff) is not dict or handoff.keys() != {"assignments", "draft_hash", "operations",
+                                                            "document_id", "expected_revision"}:
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确原五字段临时交接。")
+        current = json.loads(self._engraving_recipe_pair_handoff_json(handoff))
+        if current["document_id"] != document_id or type(current["expected_revision"]) is not int or (
+                current["expected_revision"] != expected_revision):
+            raise WorkbenchError("STALE_DOCUMENT", "原斜凸双道交接不属于此工程或修订。")
+        split_convex_recipe_pair_plan.check_pair(current["operations"])
+        sources = archive.source_geometry(doc, current["assignments"], current["draft_hash"])
+        _, evidence = self._verify_split_convex_pair_plan_trial(current, batch_hash=batch_hash, snapshot=offline_snapshot)
+        candidate = split_convex_recipe_pair_plan.build(
+            old.id if old else uuid4().hex, name, current, sources, dict(drawing.contour_roles), evidence,
+        )
+        row = split_convex_recipe_pair_plan.entry(candidate)
+        issues, count = split_convex_recipe_pair_plan.source_issues(doc, row)
+        if count:
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE",
+                                 f"斜凸双道方案的原对象 {issues[0]['entity_id']!r} 不可用 [{issues[0]['code']}]。")
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_CONFIRMATION", "原斜凸双道确认窗口已失效，未存入方案。")
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        if receipt_current is not None:
+            receipt_current()  # Includes the original S30 selection and same-revision receipt identity.
+        changed = candidate != old
+        if changed:
+            doc.edit(replace(drawing, split_convex_recipe_pair_plan=candidate))
+        result = self._split_convex_pair_plan_metadata(doc, row) | {"changed": changed}
+        if changed:
+            self._changed()
+        return result
+
+    def read_project_split_convex_recipe_pair_plan(
+        self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *,
+        operation_index=0, offset=0, limit=50, review_hash: str | None = None,
+    ) -> dict:
+        """Read only after both independently recalculated lanes match recorded evidence."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_engraving_recipe_pair_page(operation_index, offset, limit, review_hash)
+        frozen = self._project_split_convex_recipe_pair_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        result = self._page_project_split_convex_recipe_pair_plan(frozen, operation_index, offset, limit, review_hash)
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return result
+
+    def _project_split_convex_recipe_pair_plan_snapshot(self, plan_id, name, record_hash, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        engraving_recipe_pair_preset.project_plan_name(name)
+        plan = self._require_split_convex_pair_plan(drawing, plan_id, record_hash, name=name)
+        row = split_convex_recipe_pair_plan.entry(plan)
+        issues, count = split_convex_recipe_pair_plan.source_issues(doc, row)
+        if count:
+            problem = issues[0]
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE",
+                                 f"斜凸双道方案原对象 {problem['entity_id']!r} 已失效 [{problem['code']}]。")
+        preparation = self.prepare_engraving_recipe_pair(row["assignments"], row["operations"], document_id, expected_revision)
+        handoff = preparation["handoff"]
+        if handoff is None:
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE", "原两道声明不能完整重绑，不返回任何一页。")
+        if (handoff.get("document_id") != document_id or handoff.get("expected_revision") != expected_revision
+                or handoff.get("assignments") != row["assignments"]
+                or split_convex_recipe_pair_plan.declarations(handoff["operations"]) != row["operations"]):
+            raise WorkbenchError("PREVIEW_MISMATCH", "重绑必须保留已核原角色、原 LINE、方向、两道顺序与配置。")
+        snapshot, digest = self._verify_split_convex_pair_plan_trial(handoff)
+        if digest != row["replay_evidence_hash"]:
+            raise WorkbenchError("PROJECT_SPLIT_CONVEX_RECIPE_EVIDENCE_CHANGED",
+                                 "按原声明复算的真实两道证据已不同，须明确重新核对及确认，未返回动作。")
+        summary = snapshot[1]
+        identity = {"scope": split_convex_recipe_pair_plan.REVIEW_SCOPE, "schema_version": 1,
+                    "document_id": document_id, "revision": expected_revision,
+                    "plan_id": plan_id, "name": name, "record_hash": record_hash,
+                    "current_batch_hash": summary["batch_hash"], "replay_evidence_hash": digest}
+        result = identity | {"review_hash": cam.canonical_digest(identity), "status": "recalculated", "units": "mm",
+                             "toolpath_generated": True, "operations": summary["operations"],
+                             "step_count": summary["step_count"], "same_declared_context": summary["same_declared_context"],
+                             "inter_operation_motions_generated": False, "machine_ready": False, "writes_files": False,
+                             "active_cam_operation": False, "supports_export": False}
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return snapshot, result, handoff
+
+    def inspect_project_split_convex_recipe_pair_plan_points(
+        self, plan_id: str, name: str, record_hash: str, review_hash: str, lanes: list[dict],
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Check only explicitly selected points in the two original frames of one current v19 replay."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if not engraving_recipe_pair_preset.valid_record_hash(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供当前 v19 斜凸双道已核方案的完整复算摘要。")
+        queries = recipe_pair_probe.requests(lanes)
+        try:
+            frozen = self._project_split_convex_recipe_pair_plan_snapshot(
+                plan_id, name, record_hash, document_id, expected_revision,
+            )
+            self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+            result = self._probe_project_split_convex_recipe_pair_snapshot(
+                frozen, queries, plan_id=plan_id, name=name, record_hash=record_hash, review_hash=review_hash,
+                document_id=document_id, expected_revision=expected_revision,
+            )
+        except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError, RecursionError) as error:
+            raise WorkbenchError("PREVIEW_MISMATCH", "已存 v19 两道样点的完整复算或原动作证据不符。") from error
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return result
+
+    def _require_project_split_convex_recipe_pair_point_source(
+        self, frozen, *, plan_id, name, record_hash, review_hash, document_id, expected_revision,
+    ):
+        """Authenticate the complete current archived replay without solving either lane again."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        engraving_recipe_pair_preset.project_plan_name(name)
+        if not engraving_recipe_pair_preset.valid_record_hash(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供当前 v19 斜凸双道已核方案的完整复算摘要。")
+        plan = self._require_split_convex_pair_plan(drawing, plan_id, record_hash, name=name)
+        row = split_convex_recipe_pair_plan.entry(plan)
+        issues, count = split_convex_recipe_pair_plan.source_issues(doc, row)
+        if count:
+            problem = issues[0]
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_SOURCE",
+                                 f"斜凸双道方案原对象 {problem['entity_id']!r} 已失效 [{problem['code']}]。")
+        # Even the one-action page verifies both complete typed paths.
+        checked = self._page_project_split_convex_recipe_pair_plan(frozen, 0, 0, 1, review_hash)
+        if any(checked.get(key) != value for key, value in {
+            "plan_id": plan_id, "name": name, "record_hash": record_hash, "review_hash": review_hash,
+            "document_id": document_id, "revision": expected_revision, "replay_evidence_hash": row["replay_evidence_hash"],
+        }.items()):
+            raise WorkbenchError("PREVIEW_MISMATCH", "样点不属于明确指定的当前 v19 已存方案。")
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return checked
+
+    def _probe_project_split_convex_recipe_pair_snapshot(
+        self, frozen, queries, *, plan_id, name, record_hash, review_hash, document_id, expected_revision,
+    ):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        checked = self._require_project_split_convex_recipe_pair_point_source(
+            frozen, plan_id=plan_id, name=name, record_hash=record_hash, review_hash=review_hash,
+            document_id=document_id, expected_revision=expected_revision,
+        )
+        snapshot, _, handoff = frozen
+        points = self._probe_engraving_split_convex_recipe_pair_snapshot(
+            snapshot, queries, handoff, checked["current_batch_hash"],
+        )
+        result = split_convex_recipe_pair_probe.bind_saved_report(points, checked)
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return result
+
+    @classmethod
+    def _page_project_split_convex_recipe_pair_plan(cls, frozen, operation_index, offset, limit, review_hash):
+        cls._guard_engraving_recipe_pair_page(operation_index, offset, limit, review_hash)
+        snapshot, result, handoff = frozen
+        identity = {key: result[key] for key in ("scope", "schema_version", "document_id", "revision", "plan_id", "name",
+                                                 "record_hash", "current_batch_hash", "replay_evidence_hash")}
+        if (result.get("scope") != split_convex_recipe_pair_plan.REVIEW_SCOPE
+                or result.get("review_hash") != cam.canonical_digest(identity)
+                or (review_hash is not None and review_hash != result["review_hash"])
+                or result["current_batch_hash"] != snapshot[1]["batch_hash"]
+                or any(result[key] != snapshot[1][key] for key in (
+                    "document_id", "revision", "operations", "step_count", "same_declared_context"))
+                or any(result.get(key) is not False for key in (
+                    "inter_operation_motions_generated", "machine_ready", "writes_files", "active_cam_operation", "supports_export"))
+                or result["replay_evidence_hash"] != split_convex_recipe_pair_plan.verify_replay_evidence(snapshot, handoff)):
+            raise WorkbenchError("PREVIEW_MISMATCH", "旧页、方案或完整两道复算证据不符，请重新读首屏。")
+        page = cls._page_engraving_recipe_pair(snapshot, operation_index, offset, limit, result["current_batch_hash"])
+        return deepcopy(result | {"page": page["page"]})
+
+    def remove_project_split_convex_recipe_pair_plan(
+        self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, *, confirmed: bool,
+    ) -> dict:
+        """Remove only the exact confirmed slot, including its stale declaration; ordinary Save remains separate."""
+        return self._remove_project_split_convex_recipe_pair_plan(
+            plan_id, name, record_hash, document_id, expected_revision, confirmed=confirmed,
+        )
+
+    def _remove_project_split_convex_recipe_pair_plan(
+        self, plan_id, name, record_hash, document_id, expected_revision, *, confirmed, view_current=None,
+    ):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if confirmed is not True:
+            raise WorkbenchError("PROJECT_RECIPE_PLAN_CONFIRMATION_REQUIRED", "须明确确认仅移除原斜凸双道方案。")
+        engraving_recipe_pair_preset.project_plan_name(name)
+        self._require_split_convex_pair_plan(drawing, plan_id, record_hash, name=name)
+        if view_current is not None and not view_current():
+            raise WorkbenchError("STALE_PROJECT_RECIPE_PLAN_CONFIRMATION", "原斜凸双道确认窗口已失效，未移除方案。")
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        doc.edit(replace(drawing, split_convex_recipe_pair_plan=None))
+        result = self._split_convex_pair_plan_metadata(doc) | {"changed": True}
+        self._changed()
+        return result
+
+    def preview_engraving_recipe_pair(self, assignments: list[dict], draft_hash: str, operations: list[dict],
+                                      document_id: str, expected_revision: int, *, operation_index=0,
+                                      offset=0, limit=50, batch_hash: str | None = None) -> dict:
+        """Review two separately calculated offline recipes from one current drawing."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_engraving_recipe_pair_page(operation_index, offset, limit, batch_hash)
+        # Only this temporary public route may opt into the circle variant.
+        round_request = type(operations) is list and any(
+            type(row) is dict and row.get("kind") == pocket_split_convex_round_island.MODE for row in operations
+        )
+        snapshot = self._engraving_recipe_pair_snapshot(assignments, draft_hash, operations, document_id,
+                                                       expected_revision, **({"allow_round_island": True} if round_request else {}))
+        page = self._page_engraving_recipe_pair(snapshot, operation_index, offset, limit, batch_hash)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "两道分页期间工程已变化，不返回部分结果。")
+        return page
+
+    def inspect_engraving_recipe_pair_eng_requirements(
+        self, assignments: list[dict], draft_hash: str, operations: list[dict], document_id: str,
+        expected_revision: int, batch_hash: str,
+    ) -> dict:
+        """Diagnose the current temporary pair without making it eligible for saved preflight."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._guard_engraving_recipe_pair_page(0, 0, 1, batch_hash)
+        if batch_hash is None:
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前两道离线配方预览的整组摘要。")
+        self._check_engraving_recipe_pair_requests(operations)
+        paths, summary = self._engraving_recipe_pair_snapshot(assignments, draft_hash, operations, document_id,
+                                                             expected_revision)
+        if batch_hash != summary["batch_hash"]:
+            raise WorkbenchError("PREVIEW_MISMATCH", "整组复核的工序、顺序或配方已变化，请先读取当前摘要。")
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "写出缺项复核期间图纸已变化，不返回部分报告。")
+        result = eng_write_preflight.describe_trial_pair(document_id, expected_revision, batch_hash, paths,
+                                                         summary["operations"])
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "写出缺项复核期间图纸已变化，不返回部分报告。")
+        return result
+
+    @classmethod
+    def _guard_engraving_recipe_pair_page(cls, operation_index, offset, limit, batch_hash):
+        if type(operation_index) is not int or not 0 <= operation_index < 2:
+            raise WorkbenchError("INVALID_ARGUMENT", "离线复核工序索引须为 0 或 1。")
+        cls._guard_design_toolpath_page(offset, limit, batch_hash)
+        if batch_hash is None and operation_index:
+            raise WorkbenchError("PREVIEW_MISMATCH", "换道须使用首屏的整组摘要。")
+
+    _check_engraving_recipe_pair_requests = staticmethod(engraving_recipe.check_pair_requests)
+    _engraving_recipe_pair_region_ids = staticmethod(engraving_recipe.pair_region_ids)
+
+    @classmethod
+    def _engraving_recipe_pair_region_args(cls, request):
+        return *cls._engraving_recipe_pair_region_ids(request), request["region_hash"]
+
+    @staticmethod
+    def _require_pair_l_perimeter_two_source(request, draft_hash, document_id, revision, operation, report):
+        """The two original keepout witnesses belong to this separately calculated region model."""
+        ids = [request["pocket_id"], *request["island_ids"]]
+        hashes = {"draft_hash": draft_hash, "region_hash": request["region_hash"], "recipe_hash": request["recipe_hash"]}
+        expected = hashes | {"scope": "offline_engraving_region_toolpath", "document_id": document_id,
+                             "revision": revision, "entity_ids": ids, "pocket_id": ids[0], "island_ids": ids[1:]}
+        parameters, frame = report.get("parameters"), request["recipe"]["frame"]
+        if (any(report.get(key) != value for key, value in expected.items())
+                or not isinstance(operation, toolpath_model.PathOperation)
+                or report.get("operation_id") != operation.operation_id or report.get("step_count") != len(operation.steps)
+                or operation.source.entity_ids != tuple(ids) or operation.source.kind != toolpath_model.OFFLINE_RECIPE_SOURCE
+                or report.get("source") != operation.source.as_dict()
+                or report.get("frame") != operation.frame.as_dict() or operation.frame.frame_id != frame["frame_id"]
+                or operation.frame.origin != tuple(frame["origin_drawing_xy_mm"])
+                or report.get("tool") != operation.tool.as_dict() or operation.tool.as_dict() != request["recipe"]["tool"]
+                or type(parameters) is not dict or parameters.get("mode") != pocket_l_perimeter.PAIR_MODE
+                or report.get("model_hash") != cam.canonical_digest(
+                    hashes | {"machine_parameters": report.get("machine_parameters"),
+                              "s14_model_hash": report.get("s14_model_hash")},
+                )):
+            raise WorkbenchError("PREVIEW_MISMATCH", "正交 L 外框双岛的切线不属于本次原对象、工件坐标或配方摘要。")
+        if (report.get("verification") != pocket_l_perimeter.PAIR_VERIFICATION
+                or report.get("both_outer_arms_scanned") is not True
+                or report.get("two_sided_island_scan_verified_ids") != ids[1:]
+                or report.get("coverage_verified") is not False or report.get("residual_material_possible") is not True
+                or report.get("machine_ready") is not False):
+            raise WorkbenchError("INVALID_TOOLPATH", "未取得两条原臂和两原矩形岛各自两侧、有序 ID 的可靠切线证据。")
+
+    def _split_convex_pair_lane(self, doc, assignments, draft_hash, request, document_id, expected_revision):
+        """Reuse the admitted S18 calculation and verify its exact original-edge binding."""
+        edges = request["edges"]
+        review, spec, setup = engraving_recipe.review_split_convex_region(
+            doc, assignments, draft_hash, edges, request["recipe"], region_hash=request["region_hash"],
+        )
+        if request["recipe_hash"] != review["recipe_hash"]:
+            raise WorkbenchError("STALE_ENGRAVING_RECIPE", "无岛斜凸清料的当前声明已变，须重新准备。")
+        if review["missing_fields"]:
+            raise WorkbenchError("ENGRAVING_RECIPE_INCOMPLETE", "无岛清料缺少明确设置：" + "、".join(review["missing_fields"]))
+        parameters, declared = pocket_split_convex.normalize(spec, setup)
+        operation, report = self._convex_line_region_toolpath_snapshot(edges, spec, setup, document_id, expected_revision)
+        ids = review["entity_ids"]
+        if not isinstance(operation, toolpath_model.PathOperation) or not operation.steps:
+            raise WorkbenchError("PREVIEW_MISMATCH", "无岛斜凸清料没有完整的 S14 实际动作。")
+        roles = dict(doc.drawing.contour_roles)
+        binding = {"scope": pocket_split_convex.SCOPE, "source_edges": edges, "source_roles": [roles.get(key) for key in ids],
+                   "verification": pocket_split_convex.VERIFICATION, "scan_rows": report.get("scan_rows")}
+        intent, kind = "clear_split_convex_region", toolpath_model.OFFLINE_RECIPE_SOURCE
+        request_id = self._design_toolpath_request_id(
+            doc, review["outer_geometry_hash"], parameters, declared, intent, kind, binding,
+        )
+        expected = {"scope": pocket_split_convex.SCOPE, "document_id": document_id, "revision": expected_revision,
+                    "intent": intent, "operation_id": f"preview:{request_id}", "entity_ids": ids,
+                    "source_edges": edges, "island_ids": [], "boundary_path_anchor_id": ids[0],
+                    "outer_geometry_hash": review["outer_geometry_hash"], "outer_winding": review["outer_winding"],
+                    "parameters": parameters, "frame": declared["frame"], "stock": declared["stock"], "tool": declared["tool"],
+                    "source": operation.source.as_dict(), "step_count": len(operation.steps), "machine_ready": False,
+                    "unresolved_process_parameters": ["feed", "spindle"]}
+        model = toolpath_model.Toolpath((operation,))
+        wire = model.as_dict()
+        toolpath_model.parse_toolpath(wire)
+        s14_hash = cam.canonical_digest(wire)
+        if (any(report.get(key) != value for key, value in expected.items())
+                or operation.operation_id != expected["operation_id"]
+                or operation.source.kind != kind or operation.source.entity_ids != tuple(ids)
+                or dict(operation.source.parameter_sources) != declared["sources"]
+                or operation.tool.as_dict() != declared["tool"] or operation.frame.as_dict() != declared["frame"]
+                or report.get("model_hash") != s14_hash):
+            raise WorkbenchError("PREVIEW_MISMATCH", "原 LINE、工件坐标、扫描端来源或完整模型摘要不匹配。")
+        engraving_recipe.verify_split_convex_witness(operation, report)
+        context = {key: review[key] for key in ("draft_hash", "region_hash", "recipe_hash", "machine_parameters")}
+        bound = report | context | {"s14_model_hash": s14_hash,
+                                    "model_hash": cam.canonical_digest(context | {"s14_model_hash": s14_hash})}
+        bound["split_convex_pair_witness_hash"] = engraving_recipe.split_convex_witness_hash(bound)
+        return operation, bound, len(model.to_json().encode("utf-8"))
+
+    def _round_island_pair_lane(self, doc, assignments, draft_hash, request, document_id, expected_revision):
+        algorithm = pocket_split_convex_round_island
+        edges, island_id = request["edges"], request["island_id"]
+        review, spec, setup = engraving_recipe.review_split_convex_region(
+            doc, assignments, draft_hash, edges, request["recipe"], region_hash=request["region_hash"], island_id=island_id,
+        )
+        if request["recipe_hash"] != review["recipe_hash"]:
+            raise WorkbenchError("STALE_ENGRAVING_RECIPE", "圆岛清料的当前声明已变，须重新准备。")
+        if review["missing_fields"]:
+            raise WorkbenchError("ENGRAVING_RECIPE_INCOMPLETE", "圆岛清料缺少明确设置：" + "、".join(review["missing_fields"]))
+        parameters, declared = algorithm.normalize(spec, setup)
+        operation, report = self._convex_line_round_island_toolpath_snapshot(
+            edges, island_id, spec, setup, document_id, expected_revision,
+        )
+        ids = review["entity_ids"]
+        if type(operation) is not toolpath_model.PathOperation:
+            raise WorkbenchError("PREVIEW_MISMATCH", "圆岛清料须使用完整单道原 S14 实际动作。")
+        entities = self._cam_entities(doc, ids)
+        roles = dict(doc.drawing.contour_roles)
+        circle = entities[-1].geometry
+        raw_island = {"entity_id": island_id, "type": "CIRCLE", "radius_mm": circle.radius,
+                      "drawing_center_mm": list(circle.center),
+                      "work_center_mm": [c - o for c, o in zip(circle.center, declared["frame"]["origin_drawing_xy_mm"],
+                                                              strict=True)]}
+        source = toolpath_model.OFFLINE_RECIPE_SOURCE
+        intent = "clear_split_convex_round_island_region"
+        model = toolpath_model.Toolpath((operation,))
+        wire = model.as_dict()
+        toolpath_model.parse_toolpath(wire)
+        s14_hash = cam.canonical_digest(wire)
+        try:
+            scan_hash = algorithm.witness_digest(edges, report)
+        except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as error:
+            raise WorkbenchError("PREVIEW_MISMATCH", "圆岛区域缺少完整逐段扫描见证。") from error
+        binding = algorithm.source_binding(edges, [roles.get(key) for key in ids], island_id, scan_hash)
+        request_id = self._design_toolpath_request_id(doc, cam.geometry_fingerprint(entities), parameters, declared,
+                                                      intent, source, binding)
+        expected = {"scope": algorithm.SCOPE, "document_id": document_id, "revision": expected_revision,
+                    "intent": intent, "operation_id": f"preview:{request_id}", "entity_ids": ids,
+                    "source_edges": edges, "island_ids": [island_id], "island": raw_island, "boundary_path_anchor_id": ids[0],
+                    **{key: review[key] for key in ("outer_geometry_hash", "outer_winding", "island_geometry_hash")},
+                    **{key: declared[key] for key in ("frame", "stock", "tool")}, "parameters": parameters,
+                    "source": operation.source.as_dict(), "step_count": len(operation.steps), "model_hash": s14_hash,
+                    "scan_witness_hash": scan_hash, "verification": algorithm.VERIFICATION,
+                    "residual_material_possible": True, "unresolved_process_parameters": ["feed", "spindle"]}
+        if (any(report.get(key) != value for key, value in expected.items())
+                or any(report.get(key) is not False for key in ("coverage_verified", "machine_ready", "writes_files",
+                                                              "toolpath_exportable", "supports_save", "supports_export"))
+                or operation.operation_id != expected["operation_id"]
+                or operation.source.kind != source or operation.source.entity_ids != tuple(ids)
+                or dict(operation.source.parameter_sources) != declared["sources"]
+                or operation.tool.as_dict() != declared["tool"] or operation.frame.as_dict() != declared["frame"]):
+            raise WorkbenchError("PREVIEW_MISMATCH", "原 LINE、原圆、工件设置或完整扫描动作不匹配。")
+        try:
+            algorithm.verify_packaged(operation, report, ids, parameters["safety_z_mm"])
+        except (KeyError, TypeError, ValueError, OverflowError) as error:
+            raise WorkbenchError("INVALID_TOOLPATH", "完整圆岛切段与逐层实际动作不符。") from error
+        context = {key: review[key] for key in ("draft_hash", "region_hash", "recipe_hash", "machine_parameters")}
+        bound = report | context | {"s14_model_hash": s14_hash,
+                                    "model_hash": cam.canonical_digest(context | {"s14_model_hash": s14_hash})}
+        bound["round_island_pair_witness_hash"] = engraving_recipe.round_island_pair_witness_hash(bound)
+        return operation, bound, len(model.to_json().encode("utf-8"))
+
+    def _engraving_recipe_pair_snapshot(self, assignments, draft_hash, operations, document_id, expected_revision, *,
+                                        allow_round_island=False):
+        """Calculate two typed paths once; no geometry, context or movement is shared across them."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._check_engraving_recipe_pair_requests(operations, allow_mixed=True, allow_split_convex=True,
+                                                   allow_round_island=allow_round_island)
+        snapshots, reports = [], []
+        used_ids = set()
+        split_kind = engraving_recipe.SPLIT_CONVEX_PAIR_KIND
+        round_kind = pocket_split_convex_round_island.MODE
+        verify_both = any(row["kind"] in (pocket_mixed_islands.MODE, split_kind, round_kind) for row in operations)
+        if verify_both:
+            detached = json.loads(self._engraving_recipe_pair_handoff_json({
+                "assignments": assignments, "operations": operations, "draft_hash": draft_hash,
+                "document_id": document_id, "expected_revision": expected_revision,
+            }))
+            assignments, operations = detached["assignments"], detached["operations"]
+        total_bytes = 0
+        for index, request in enumerate(operations):
+            kind = request["kind"]
+            tail = request["recipe"], request["recipe_hash"], document_id, expected_revision
+            try:
+                if kind == "on_line":
+                    operation, report = self._engraving_recipe_toolpath_snapshot(assignments, draft_hash, *tail)
+                elif kind == split_kind:
+                    operation, report, size = self._split_convex_pair_lane(
+                        doc, assignments, draft_hash, request, document_id, expected_revision,
+                    )
+                elif kind == round_kind:
+                    operation, report, size = self._round_island_pair_lane(
+                        doc, assignments, draft_hash, request, document_id, expected_revision,
+                    )
+                else:
+                    operation, report = self._engraving_region_toolpath_snapshot(
+                        assignments, draft_hash, *self._engraving_recipe_pair_region_args(request), *tail,
+                    )
+                    if kind == pocket_l_island.MODE and (report.get("concavity_scan_verified") is not True
+                            or report.get("verification") != pocket_l_island.VERIFICATION):
+                        raise WorkbenchError("INVALID_TOOLPATH", "未证实本次正交 L 岛切线进入原凹角。")
+                    if kind == pocket_u_island.MODE:
+                        context = {"document_id": document_id, "expected_revision": expected_revision,
+                                   "draft_hash": draft_hash, "region_hash": request["region_hash"],
+                                   "pocket_id": request["pocket_id"], "island_ids": [request["island_id"]]}
+                        engraving_recipe.require_u_island_snapshot(
+                            context, request["recipe"], request["recipe_hash"], operation, report,
+                        )
+                        pocket_u_island.require_channel_cut_layers(
+                            self._cam_entities(doc, [request["pocket_id"], request["island_id"]]), operation,
+                        )
+                    if kind == pocket_l_perimeter.MODE:
+                        region_ids = [request["pocket_id"], request["island_id"]]
+                        if (report.get("region_hash") != request["region_hash"]
+                                or report.get("recipe_hash") != request["recipe_hash"] or report.get("draft_hash") != draft_hash
+                                or report.get("entity_ids") != region_ids
+                                or operation.source.entity_ids != tuple(region_ids)):
+                            raise WorkbenchError("PREVIEW_MISMATCH", "正交 L 外框清料的证据不属于本次原对象或区域。")
+                        if (report.get("both_outer_arms_scanned") is not True
+                                or report.get("verification") != pocket_l_perimeter.VERIFICATION
+                                or report.get("coverage_verified") is not False
+                                or report.get("residual_material_possible") is not True):
+                            raise WorkbenchError("INVALID_TOOLPATH", "未取得本次正交 L 外框两条原臂的可靠离线切线证据。")
+                    if kind == pocket_l_perimeter.PAIR_MODE:
+                        self._require_pair_l_perimeter_two_source(
+                            request, draft_hash, document_id, expected_revision, operation, report,
+                        )
+                if verify_both:
+                    context = {"document_id": document_id, "expected_revision": expected_revision, "draft_hash": draft_hash}
+                    if kind in (split_kind, round_kind):
+                        total_bytes += size
+                    elif kind == pocket_mixed_islands.MODE:
+                        ids = [request["pocket_id"], *request["island_ids"]]
+                        context |= {key: request[key] for key in ("pocket_id", "island_ids", "region_hash")}
+                        entities = self._cam_entities(doc, ids)
+                        shape = pocket_mixed_islands.identify(entities)
+                        roles = {ids[1 + shape.rectangle_index]: "rectangle", ids[2 - shape.rectangle_index]: "orthogonal_l"}
+                        total_bytes += engraving_recipe.require_mixed_island_snapshot(
+                            context, request["recipe"], request["recipe_hash"], operation, report, roles,
+                        )
+                        layers = pocket_mixed_islands.require_pair_cut_witnesses(
+                            entities, operation, report["stock"], report["parameters"]["safety_z_mm"],
+                        )
+                        witness = {"scope": "offline_mixed_island_pair_cut_witnesses", "schema_version": 1,
+                                   "source_model_hash": report["model_hash"], "island_ids": ids[1:],
+                                   "rectangular_island_id": report["rectangular_island_id"],
+                                   "orthogonal_l_island_id": report["orthogonal_l_island_id"], "layers": layers}
+                        report = report | {"mixed_island_pair_witnesses": witness,
+                                           "mixed_island_pair_witness_hash": cam.canonical_digest(witness)}
+                    else:
+                        total_bytes += engraving_recipe.require_trial_pair_model(
+                            context, request["recipe"], request["recipe_hash"], kind, operation, report,
+                        )
+                    if total_bytes > toolpath_model.MAX_JSON_BYTES:
+                        raise WorkbenchError("TOOLPATH_LIMIT", "两道实际模型合计超过 16 MiB。")
+            except WorkbenchError as error:
+                raise WorkbenchError(error.code, f"第 {index+1} 道（{kind}）：{error}") from error
+            entity_ids = report["entity_ids"]
+            if used_ids.intersection(entity_ids):
+                raise WorkbenchError("INVALID_ENGRAVING_RECIPE", "两道工序不能共用源对象，不返回部分结果。")
+            used_ids.update(entity_ids)
+            snapshots.append(operation)
+            reports.append({"operation_index": index, "kind": kind, **report})
+
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "复核期间图纸已变化，不返回部分结果。")
+        step_count = sum(row["step_count"] for row in reports)
+        if step_count > toolpath_model.MAX_STEPS:
+            raise WorkbenchError("TOOLPATH_LIMIT", "两道复核的动作总数超过离线查看上限，不返回部分结果。")
+        identity = {
+            "scope": "offline_engraving_recipe_pair", "schema_version": 1, "document_id": doc.id,
+            "revision": doc.revision, "draft_hash": draft_hash,
+        }
+        digest = self._engraving_recipe_pair_batch_digest(identity, reports)
+        return tuple(snapshots), identity | {
+            "batch_hash": digest, "units": "mm", "step_count": step_count, "operations": reports,
+            "same_declared_context": {key: reports[0][key] == reports[1][key] for key in ("stock", "tool", "frame")},
+            "machine_ready": False, "supports_save": False, "supports_export": False,
+            "inter_operation_motions_generated": False,
+        }
+
+    @staticmethod
+    def _engraving_recipe_pair_batch_digest(identity, reports):
+        models = []
+        round_bound = any(row["kind"] == pocket_split_convex_round_island.MODE for row in reports)
+        for row in reports:
+            lane = {"kind": row["kind"], "model_hash": row["model_hash"]}
+            if row["kind"] == pocket_mixed_islands.MODE:
+                witness = row.get("mixed_island_pair_witnesses")
+                digest = row.get("mixed_island_pair_witness_hash")
+                if (not isinstance(witness, dict) or witness.get("source_model_hash") != lane["model_hash"]
+                        or cam.canonical_digest(witness) != digest):
+                    raise WorkbenchError("PREVIEW_MISMATCH", "混合岛真实切线见证已失效，未返回任何道的动作。")
+                lane["mixed_island_pair_witness_hash"] = digest
+            elif row["kind"] == engraving_recipe.SPLIT_CONVEX_PAIR_KIND:
+                digest = engraving_recipe.split_convex_witness_hash(row)
+                if row.get("split_convex_pair_witness_hash") != digest:
+                    raise WorkbenchError("PREVIEW_MISMATCH", "无岛斜凸区域的原线或扫描见证已失效。")
+                lane["split_convex_pair_witness_hash"] = digest
+            elif row["kind"] == pocket_split_convex_round_island.MODE:
+                digest = engraving_recipe.round_island_pair_witness_hash(row)
+                if row.get("round_island_pair_witness_hash") != digest:
+                    raise WorkbenchError("PREVIEW_MISMATCH", "圆岛区域原件及实际扫描见证已失效。")
+                lane["round_island_pair_witness_hash"] = digest
+            if round_bound:
+                # These are the two independent *displayed* declarations and
+                # their exact sources. A valid path digest must not authorize
+                # replacing either lane's tool/stock/frame or observations.
+                keys = ("operation_index", "operation_id", "entity_ids", "source", "scope", "intent", "tool", "stock",
+                        "frame", "parameters", "recipe_hash", "machine_parameters", "s14_model_hash")
+                if not all(key in row for key in keys):
+                    raise WorkbenchError("PREVIEW_MISMATCH", "两道临时复核缺少独立来源或工件设置。")
+                lane["context_hash"] = cam.canonical_digest({key: row[key] for key in keys})
+            models.append(lane)
+        return cam.canonical_digest(identity | {"models": models})
+
+    @classmethod
+    def _page_engraving_recipe_pair(cls, snapshot, operation_index, offset, limit, batch_hash):
+        cls._guard_engraving_recipe_pair_page(operation_index, offset, limit, batch_hash)
+        snapshots, summary = snapshot
+        if batch_hash is not None and batch_hash != summary["batch_hash"]:
+            raise WorkbenchError("PREVIEW_MISMATCH", "整组复核的工序、顺序或配方已变化，请重新读首屏。")
+        split = any(row["kind"] in (engraving_recipe.SPLIT_CONVEX_PAIR_KIND, pocket_split_convex_round_island.MODE)
+                    for row in summary["operations"])
+        if split or any(row["kind"] == pocket_mixed_islands.MODE for row in summary["operations"]):
+            identity = {key: summary[key] for key in ("scope", "schema_version", "document_id", "revision", "draft_hash")}
+            if cls._engraving_recipe_pair_batch_digest(identity, summary["operations"]) != summary["batch_hash"]:
+                raise WorkbenchError("PREVIEW_MISMATCH", "整组见证或道序已变化，未返回任何动作。")
+        if split and (len(snapshots) != 2 or len(summary["operations"]) != 2 or any(
+                summary.get(key) is not False for key in ("machine_ready", "supports_save", "supports_export",
+                                                          "inter_operation_motions_generated")) or any(
+                cam.canonical_digest(toolpath_model.Toolpath((path,)).as_dict()) != row.get("s14_model_hash")
+                for path, row in zip(snapshots, summary["operations"], strict=True))):
+            raise WorkbenchError("PREVIEW_MISMATCH", "原两道动作与当前完整离线模型不匹配。")
+        operation = summary["operations"][operation_index]
+        page = cls._page_design_toolpath(snapshots[operation_index], operation, offset, limit, operation["model_hash"])
+        result = summary | {
+            "page": {key: page[key] for key in ("operation_index", "model_hash", "offset", "next_offset", "steps")},
+        }
+        return deepcopy(result) if split else result
+
+    def inspect_engraving_split_convex_recipe_pair_points(
+        self, assignments: list[dict], draft_hash: str, operations: list[dict], document_id: str,
+        expected_revision: int, batch_hash: str, lanes: list[dict],
+    ) -> dict:
+        """Check explicit points in both original work frames of one temporary split-LINE batch."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if not engraving_recipe_pair_preset.valid_record_hash(batch_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前实际试算的完整当前两道摘要。")
+        self._check_engraving_recipe_pair_requests(operations, allow_split_convex=True)
+        if not any(row["kind"] == engraving_recipe.SPLIT_CONVEX_PAIR_KIND for row in operations):
+            raise WorkbenchError("UNSUPPORTED_PLANAR_PROBE_RECIPE", "此样点入口仅支持真沿线与斜凸原 LINE 无岛清料。")
+        queries = recipe_pair_probe.requests(lanes)
+        arguments = json.loads(self._engraving_recipe_pair_handoff_json(
+            {"assignments": assignments, "draft_hash": draft_hash, "operations": operations,
+             "document_id": document_id, "expected_revision": expected_revision},
+        ))
+
+        snapshot = self._engraving_recipe_pair_snapshot(**arguments)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "两道样点复核期间原图已变化，不返回部分样点。")
+        return self._probe_engraving_split_convex_recipe_pair_snapshot(snapshot, queries, arguments, batch_hash)
+
+    def _probe_engraving_split_convex_recipe_pair_snapshot(self, snapshot, queries, handoff, batch_hash):
+        """Review the same full temporary batch from the desktop or MCP, never a stored plan."""
+        document_id, expected_revision = handoff["document_id"], handoff["expected_revision"]
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        operations = handoff["operations"]
+        self._check_engraving_recipe_pair_requests(operations, allow_split_convex=True)
+        if not any(row["kind"] == engraving_recipe.SPLIT_CONVEX_PAIR_KIND for row in operations):
+            raise WorkbenchError("UNSUPPORTED_PLANAR_PROBE_RECIPE", "此样点入口仅支持真沿线与斜凸原 LINE 无岛清料。")
+        if not engraving_recipe_pair_preset.valid_record_hash(batch_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供此前实际试算的完整当前两道摘要。")
+
+        def current():
+            if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+                raise WorkbenchError("STALE_DOCUMENT", "两道样点复核期间原图已变化，不返回部分样点。")
+
+        # Rebind actual roles and exact snapshot identity before accepting any
+        # sample; paging checks both complete typed models and the scan digest.
+        engraving_intent.snapshot(doc, handoff["assignments"], handoff["draft_hash"])
+        current()
+        self._page_engraving_recipe_pair(snapshot, 0, 0, 1, batch_hash)
+        result = split_convex_recipe_pair_probe.inspect(
+            snapshot, queries, operations, document_id=document_id, revision=expected_revision,
+            draft_hash=handoff["draft_hash"], batch_hash=batch_hash,
+        )
+        current()
+        return result
 
     def _offline_toolpath_model(self, operation_ids: list[str], document_id: str, expected_revision: int):
         doc = self._write_guard(document_id, expected_revision)
@@ -3365,15 +7464,18 @@ class Commands:
         records = ((op.id, op.entity_ids, setup, cam.preview(entities, params))
                    for op, entities, setup, params in entries)
         model = toolpath_preview.from_previews(records)
-        content = model.to_json()
-        encoded = content.encode("utf-8")
-        if len(encoded) > toolpath_model.MAX_JSON_BYTES:
-            raise WorkbenchError("TOOLPATH_LIMIT", "统一模型超过 16 MiB，请减少工序。")
-        model_hash = cam.canonical_digest({"document_id": doc.id, "revision": doc.revision,
-                                           "content_sha256": sha256(encoded).hexdigest()})
+        model_hash = self._offline_toolpath_hash(model, doc.id, doc.revision)
         request = {"document_id": doc.id, "revision": doc.revision, "model_hash": model_hash,
                    "scope": toolpath_model.SCOPE, "units": "mm", "schema_version": toolpath_model.VERSION}
         return model, request
+
+    @staticmethod
+    def _offline_toolpath_hash(model, document_id, revision):
+        encoded = model.to_json().encode("utf-8")
+        if len(encoded) > toolpath_model.MAX_JSON_BYTES:
+            raise WorkbenchError("TOOLPATH_LIMIT", "统一模型超过 16 MiB，请减少工序。")
+        return cam.canonical_digest({"document_id": document_id, "revision": revision,
+                                     "content_sha256": sha256(encoded).hexdigest()})
 
     def inspect_toolpath_model(self, operation_ids: list[str], document_id: str, expected_revision: int) -> dict:
         model, context = self._offline_toolpath_model(operation_ids, document_id, expected_revision)
@@ -3404,6 +7506,210 @@ class Commands:
                 "next_offset": end if end < len(op.steps) else None,
                 "steps": [{"index": i, **row.as_dict()} for i, row in enumerate(op.steps[offset:end], offset)]}
 
+    def _ordered_job_planar(self, operation_id, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        matches = [entry for entry in doc.drawing.cam_operations if entry.id == operation_id]
+        if len(matches) > 1:
+            raise WorkbenchError("INVALID_ORDERED_JOB_SOURCE", "原工程存在重复二维工序 ID。")
+        model, context = self._offline_toolpath_model([operation_id], document_id, expected_revision)
+        saved, = matches
+        path, = model.operations
+        parameters = json.loads(saved.settings_json)
+        setup = machining_setup.normalize(json.loads(saved.machining_setup_json), parameters)
+        sha = cam.canonical_digest(model.as_dict())
+        expected = {"document_id": document_id, "revision": expected_revision, "scope": toolpath_model.SCOPE,
+                    "schema_version": toolpath_model.VERSION, "units": "mm",
+                    "model_hash": cam.canonical_digest({"document_id": document_id, "revision": expected_revision,
+                                                        "content_sha256": sha})}
+        if (context != expected or path.operation_id != saved.id or path.source.entity_ids != saved.entity_ids
+                or dict(path.source.parameter_sources) != setup["sources"]
+                or path.tool.as_dict() != setup["tool"] or path.frame.as_dict() != setup["frame"]
+                or not all(ordered_job_review.valid_digest(hash_) for hash_ in (saved.source_hash, saved.dependency_hash))):
+            raise WorkbenchError("INVALID_ORDERED_JOB_SOURCE", "二维刀路与确切工序、设置或模型摘要不符。")
+        warnings = machining_setup.describe(setup, parameters)["warning_codes"]
+        lane = ordered_job_review.Lane(path, parameters["mode"], toolpath_model.SCOPE, context["model_hash"],
+                                       sha, setup["stock"], parameters, tuple(warnings))
+        return ordered_job_review.Group(
+            ordered_job_review.PLANAR, saved.id, context["scope"], context["model_hash"],
+            {"geometry_sha256": saved.source_hash, "dependencies_sha256": saved.dependency_hash, "model_sha256": sha},
+            (lane,),
+        )
+
+    def _ordered_job_pair(self, plan_id, name, record_hash, document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        plan = self._require_project_recipe_pair_plan(doc.drawing, plan_id, record_hash, name=name)
+        row = engraving_recipe_pair_preset.project_plan_row(plan)
+        frozen = self._project_recipe_pair_plan_snapshot(plan_id, name, record_hash, document_id, expected_revision)
+        raw, report = frozen
+        paths, batch = raw
+        requests = row["preset"]["operations"]
+        summaries = report["operations"]
+        identity = {key: report[key] for key in ("scope", "schema_version", "document_id", "revision",
+                                                 "plan_id", "name", "record_hash", "current_batch_hash")}
+        known = {"scope": "offline_project_recipe_pair_plan_review", "schema_version": 1,
+                 "document_id": document_id, "revision": expected_revision, "plan_id": plan_id, "name": name,
+                 "record_hash": record_hash, "current_batch_hash": batch["batch_hash"]}
+        if (identity != known or report["review_hash"] != cam.canonical_digest(known)
+                or report["status"] != "recalculated" or report["units"] != "mm"
+                or report["active_cam_operation"] is not False or report["machine_ready"] is not False
+                or report["inter_operation_motions_generated"] is not False or summaries != batch["operations"]
+                or len(paths) != 2 or len(summaries) != 2 or len(requests) != 2):
+            raise WorkbenchError("INVALID_ORDERED_JOB_SOURCE", "两道复算不是当前指定的已核方案与整组快照。")
+        handoff = {"document_id": document_id, "expected_revision": expected_revision, "draft_hash": batch["draft_hash"],
+                   "operations": [request | {"recipe_hash": original["recipe_hash"]} |
+                                  ({"region_hash": original["region_hash"]} if request["kind"] != "on_line" else {})
+                                  for request, original in zip(requests, summaries, strict=True)]}
+        self._require_project_pair_paths(raw, handoff)
+        lanes = []
+        for index, (path, original) in enumerate(zip(paths, summaries, strict=True)):
+            scope = "offline_engraving_recipe_toolpath" if requests[index]["kind"] == "on_line" else "offline_engraving_region_toolpath"
+            if (original["scope"] != scope or original["model_scope"] != toolpath_model.SCOPE
+                    or original["units"] != "mm" or original["machine_ready"] is not False):
+                raise WorkbenchError("INVALID_ORDERED_JOB_SOURCE", f"第 {index+1} 道的原独立离线范围未保留。")
+            lanes.append(ordered_job_review.Lane(path, original["kind"], scope, original["model_hash"],
+                                                original["s14_model_hash"], original["stock"], original["parameters"]))
+        return ordered_job_review.Group(
+            ordered_job_review.PAIR, plan_id, report["scope"], report["review_hash"],
+            {"name": name, "record_hash": record_hash, "preset_hash": row["preset"]["preset_hash"],
+             "current_batch_hash": report["current_batch_hash"]},
+            tuple(lanes),
+        )
+
+    def _ordered_offline_job(self, planar_operation_id, plan_id, name, record_hash, source_order,
+                             document_id, expected_revision):
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        order = ordered_job_review.order_of(source_order)
+        if not ordered_job_review.valid_id(planar_operation_id):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供真实已存二维工序 ID。")
+        engraving_recipe_pair_preset.project_plan_name(name)
+        self._require_project_recipe_pair_plan(drawing, plan_id, record_hash, name=name)
+        if planar_operation_id == plan_id:
+            raise WorkbenchError("INVALID_ORDERED_JOB_SOURCE", "两个来源不能使用同一记录身份。")
+        sources = []
+        for kind in order:
+            try:
+                source = (self._ordered_job_planar(planar_operation_id, document_id, expected_revision)
+                          if kind == ordered_job_review.PLANAR else
+                          self._ordered_job_pair(plan_id, name, record_hash, document_id, expected_revision))
+            except WorkbenchError as error:
+                label = planar_operation_id if kind == ordered_job_review.PLANAR else plan_id
+                raise WorkbenchError(error.code, f"来源 {kind} {label!r}：{error}") from error
+            except (AttributeError, KeyError, OverflowError, TypeError, ValueError) as error:
+                raise WorkbenchError("INVALID_ORDERED_JOB_SOURCE", f"来源 {kind} 不含完整原工序和离线声明。") from error
+            sources.append(source)
+        report = ordered_job_review.build(document_id, expected_revision, sources)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "整组复核期间原工程已变化，不返回部分来源。")
+        return report
+
+    def inspect_ordered_offline_job(
+        self, planar_operation_id: str, plan_id: str, name: str, record_hash: str, source_order: list[str],
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Review the full ordered group without combining its independent actions."""
+        return self._ordered_offline_job(planar_operation_id, plan_id, name, record_hash, source_order,
+                                         document_id, expected_revision).summary()
+
+    def read_ordered_offline_job_steps(
+        self, planar_operation_id: str, plan_id: str, name: str, record_hash: str, source_order: list[str],
+        document_id: str, expected_revision: int, operation_id: str, review_hash: str, *, offset=0, limit=50,
+    ) -> dict:
+        """Read one original lane after revalidating all three and the ordered whole-review digest."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        ordered_job_review.guard_page(operation_id, review_hash, offset, limit)
+        report = self._ordered_offline_job(planar_operation_id, plan_id, name, record_hash, source_order,
+                                           document_id, expected_revision)
+        page = report.page(operation_id, review_hash, offset, limit)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "动作页形成期间原工程已变化，不返回旧页。")
+        return page
+
+    def inspect_ordered_offline_job_eng_requirements(
+        self, planar_operation_id: str, plan_id: str, name: str, record_hash: str, source_order: list[str],
+        document_id: str, expected_revision: int, review_hash: str,
+    ) -> dict:
+        """Describe missing evidence for three real lanes, not a writable CAM or ENG selection."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if not ordered_job_review.valid_digest(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供当前 S14 三道顺序复核的完整摘要。")
+        frozen = self._ordered_offline_job(planar_operation_id, plan_id, name, record_hash, source_order,
+                                           document_id, expected_revision)
+        result = eng_write_preflight.describe_ordered_job(document_id, expected_revision, review_hash, frozen)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "三道证据诊断期间原工程已变化，不返回旧报告。")
+        return result
+
+    def inspect_project_split_convex_recipe_pair_eng_requirements(
+        self, plan_id: str, name: str, record_hash: str, document_id: str, expected_revision: int, review_hash: str,
+    ) -> dict:
+        """Locate actual v19 evidence and export prerequisites without accessing a reference or writer."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if not engraving_recipe_pair_preset.valid_record_hash(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须使用当前 S21 斜凸双道已核方案的复算摘要。")
+        try:
+            frozen = self._project_split_convex_recipe_pair_plan_snapshot(
+                plan_id, name, record_hash, document_id, expected_revision,
+            )
+            # This verifies both whole models, not only the selected page.
+            checked = self._page_project_split_convex_recipe_pair_plan(frozen, 0, 0, 1, review_hash)
+        except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError, RecursionError) as error:
+            raise WorkbenchError("INVALID_ENG_PREFLIGHT_SOURCE", "斜凸双道的原动作或完整复算证据不符。") from error
+        result = eng_write_preflight.describe_split_convex_recipe_pair(document_id, expected_revision, review_hash,
+                                                                      frozen, checked)
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return result
+
+    def inspect_relief_process_rough_ball_finish_eng_requirements(
+        self, operation_id: str, source_plan_hash: str, preview_plan_hash: str,
+        document_id: str, expected_revision: int,
+    ) -> dict:
+        """Report why this confirmed independent v20 review is not a controller program."""
+        return self._rough_ball_eng_requirements(operation_id, source_plan_hash, preview_plan_hash,
+                                                 document_id, expected_revision)
+
+    def _rough_ball_eng_requirements(self, operation_id, source_plan_hash, preview_plan_hash,
+                                     document_id, expected_revision, *, reviewed=None):
+        """An in-process saved window may reuse its exact already calculated group."""
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._require_relief_hash(source_plan_hash)
+        self._require_relief_hash(preview_plan_hash)
+        if not eng_write_preflight.valid_id(operation_id):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供一个当前已存 v20 工序 ID。")
+        found = [i for i, row in enumerate(drawing.cam_operations) if row.id == operation_id]
+        if len(found) > 1:
+            raise WorkbenchError("INVALID_ENG_PREFLIGHT_SOURCE", "工程记录身份重复，不能绑定唯一 v20 来源。")
+        loc = eng_write_preflight.Location(operation_id, found[0] if found else None)
+        try:
+            _, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                     expected_type=RoughBallReliefOperation)
+            if info["stale"]:
+                raise WorkbenchError("STALE_OPERATION", "v20 平底粗与球刀精已过期，不能核对写出缺项。")
+            saved = (reviewed if reviewed is not None else
+                     self._read_saved_rough_ball_relief(operation_id, document_id, expected_revision))
+            if (type(saved) is not relief_job.SavedRoughBallReliefSnapshot
+                    or saved.scope != relief_job.ROUGH_BALL_SAVED_SCOPE or saved.operation_id != operation.id
+                    or type(saved.preview) is not relief_rough_ball.RoughBallReview
+                    or saved.plan_hash != source_plan_hash or saved.preview.plan_hash != preview_plan_hash
+                    or saved.plan_hash != relief_job.saved_plan_identity(operation, preview_plan_hash, saved.scope)):
+                raise WorkbenchError("PREVIEW_MISMATCH", "须提供同一当前已存 v20 的组摘要和实际复算摘要；不接受试算或刷新候选。")
+            result = eng_write_preflight.describe_saved_rough_ball(document_id, expected_revision, loc.operation_index,
+                                                                  saved, grid, info["parameters"])
+        except eng_write_preflight.EngPreflightError:
+            raise
+        except WorkbenchError as error:
+            raise eng_write_preflight.EngPreflightError(error.code, str(error), loc) from error
+        except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError, RecursionError) as error:
+            raise eng_write_preflight.EngPreflightError("INVALID_ENG_PREFLIGHT_SOURCE",
+                                                       "未能完整读取原 v20 来源。", loc) from error
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "v20 缺项核对期间原工程已变化，不返回部分报告。")
+        return result
+
     def _eng_write_preflight(self, operation_ids: list[str], document_id: str,
                               expected_revision: int) -> eng_write_preflight.Snapshot:
         doc = self._write_guard(document_id, expected_revision)
@@ -3428,6 +7734,12 @@ class Commands:
                         row, = model.operations
                         yield eng_write_preflight.planar(index, op.id, row, context,
                                                         json.loads(op.machining_setup_json), json.loads(op.settings_json))
+                    elif isinstance(op, LReliefOperation):
+                        raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "已存 L 形浮雕仅供专用离线复核，不用于 ENG 核对。")
+                    elif isinstance(op, KeepoutReliefOperation):
+                        raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "已存矩形保留框仅供专用离线复核，不用于 ENG 核对。")
+                    elif isinstance(op, (TwoToolReliefOperation, RoughBallReliefOperation)):
+                        raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "双刀条目仅供离线复核，不是设备路径来源。")
                     elif isinstance(op, ReliefOperation):
                         saved = self._read_saved_relief_snapshot(op.id, document_id, expected_revision)
                         yield eng_write_preflight.relief(index, op.id, saved)
@@ -3465,8 +7777,11 @@ class Commands:
 
     def _eng_comparison(self, path: Path | str, spec: dict, document_id: str, expected_revision: int,
                         *, workspace: Path) -> eng_reference_compare.Snapshot:
-        self._write_guard(document_id, expected_revision)
+        doc = self._write_guard(document_id, expected_revision)
         configuration = eng_reference_compare.parameters(spec)
+        if any(isinstance(row, (TwoToolReliefOperation, RoughBallReliefOperation)) and row.id in configuration.operation_ids
+               for row in doc.drawing.cam_operations):
+            raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "双刀离线复核项不是原设备对照的路径来源。")
         reference = eng_reference_compare.read_reference(workspace, path)
         source = self._eng_write_preflight(configuration.operation_ids, document_id, expected_revision)
         comparison = eng_reference_compare.build(reference, source, configuration)
@@ -3491,6 +7806,247 @@ class Commands:
             raise WorkbenchError("PREVIEW_MISMATCH", "参考文件、工序/工程或明确映射已变化，请重新读取摘要。")
         return comparison.page(offset, limit)
 
+    def _project_r12_trace_eng_comparison_snapshot(
+        self, path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash, *,
+        workspace, view_current=None,
+    ) -> eng_reference_compare.Snapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+
+        def current():
+            r12_trace_plan._current(self, doc, drawing, expected_revision)
+            if view_current is not None:
+                if not view_current():
+                    raise WorkbenchError("STALE_R12_TRACE_COMPARE_VIEW", "原序对照窗口、选择或明确映射已变化。")
+                r12_trace_plan._current(self, doc, drawing, expected_revision)
+
+        current()
+        if not eng_reference_compare.hash_value(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供当前原序沿线声明的完整复算摘要。")
+        mapping = eng_reference_compare.parameters(spec)
+        try:
+            operation, report, record, identity, digest = r12_trace_plan._recalculated_snapshot(
+                self, doc, drawing, plan_id, name, record_hash, expected_revision, review_hash,
+            )
+            source = eng_reference_compare.bind_r12_trace_source(operation, report, record, identity, digest, mapping)
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError, RecursionError) as error:
+            raise WorkbenchError("INVALID_ENG_COMPARE_SOURCE", "未能完整核对当前原序沿线原件及动作。") from error
+        current()
+        reference = eng_reference_compare.read_reference(workspace, path)
+        current()
+        comparison = eng_reference_compare.build_r12_trace(reference, source, mapping)
+        current()
+        return comparison
+
+    def _project_r12_trace_eng_comparison(
+        self, path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash, *,
+        workspace, pagination=None,
+    ) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        comparison = self._project_r12_trace_eng_comparison_snapshot(
+            path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash, workspace=workspace,
+        )
+        if pagination is None:
+            response = comparison.summary()
+        else:
+            comparison_hash, offset, limit = pagination
+            if comparison.comparison_hash != comparison_hash:
+                raise WorkbenchError("PREVIEW_MISMATCH", "参考文件、原序沿线复算或明确映射已变化，请重新比较。")
+            response = comparison.page(offset, limit)
+        comparison.assert_current()
+        r12_trace_plan._current(self, doc, drawing, expected_revision)
+        return response
+
+    def compare_eng_reference_to_project_r12_trace_plan(
+        self, path: Path | str, spec: dict, plan_id: str, name: str, record_hash: str, document_id: str,
+        expected_revision: int, review_hash: str, *, workspace: Path,
+    ) -> dict:
+        """Compare explicit reference slices to the current named R12 trace, without writing."""
+        return self._project_r12_trace_eng_comparison(
+            path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash, workspace=workspace,
+        )
+
+    def read_project_r12_trace_eng_comparison_rows(
+        self, path: Path | str, spec: dict, plan_id: str, name: str, record_hash: str, document_id: str,
+        expected_revision: int, review_hash: str, comparison_hash: str, *, workspace: Path,
+        offset: int = 0, limit: int = 50,
+    ) -> dict:
+        """Page the exact named comparison only after recomputing its source and re-reading the reference."""
+        if (not eng_reference_compare.hash_value(comparison_hash)
+                or type(offset) is not int or not 0 <= offset <= eng_reference_compare.MAX_ROWS
+                or type(limit) is not int or not 1 <= limit <= eng_reference_compare.MAX_PAGE):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供原序沿线比较摘要、合法行偏移和每页 1 至 100 行。")
+        return self._project_r12_trace_eng_comparison(
+            path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash,
+            workspace=workspace, pagination=(comparison_hash, offset, limit),
+        )
+
+    def _ordered_job_eng_comparison(
+        self, path, spec, planar_operation_id, plan_id, name, record_hash, source_order,
+        document_id, expected_revision, review_hash, *, workspace,
+    ) -> eng_reference_compare.Snapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if not eng_reference_compare.hash_value(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须使用当前 S14 三道顺序复核摘要。")
+        configuration = eng_reference_compare.ordered_parameters(spec)
+        frozen = self._ordered_offline_job(planar_operation_id, plan_id, name, record_hash, source_order,
+                                           document_id, expected_revision)
+        source = eng_reference_compare.bind_ordered_source(
+            frozen, configuration, document_id, expected_revision, review_hash,
+        )
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "对照原工序期间原工程已变化。")
+        reference = eng_reference_compare.read_reference(workspace, path)
+        result = eng_reference_compare.build_ordered(reference, source, configuration)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "对照期间原工程已变化，不返回任何结果。")
+        result.assert_current()
+        return result
+
+    def compare_eng_reference_to_ordered_job(
+        self, path: Path | str, spec: dict, planar_operation_id: str, plan_id: str, name: str, record_hash: str,
+        source_order: list[str], document_id: str, expected_revision: int, review_hash: str, *, workspace: Path,
+    ) -> dict:
+        """Compare only explicitly chosen supported records to the three original neutral lanes."""
+        comparison = self._ordered_job_eng_comparison(
+            path, spec, planar_operation_id, plan_id, name, record_hash, source_order,
+            document_id, expected_revision, review_hash, workspace=workspace,
+        )
+        return comparison.summary()
+
+    def read_ordered_job_eng_comparison_rows(
+        self, path: Path | str, spec: dict, planar_operation_id: str, plan_id: str, name: str, record_hash: str,
+        source_order: list[str], document_id: str, expected_revision: int, review_hash: str, comparison_hash: str,
+        *, workspace: Path, offset: int = 0, limit: int = 50,
+    ) -> dict:
+        """Page the exact complete comparison without reusing prior identities or results."""
+        if (not eng_reference_compare.hash_value(comparison_hash)
+                or type(offset) is not int or not 0 <= offset <= eng_reference_compare.MAX_ROWS
+                or type(limit) is not int or not 1 <= limit <= eng_reference_compare.MAX_PAGE):
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定三道比较摘要、合法行偏移和每页 1 至 100 行。")
+        comparison = self._ordered_job_eng_comparison(
+            path, spec, planar_operation_id, plan_id, name, record_hash, source_order,
+            document_id, expected_revision, review_hash, workspace=workspace,
+        )
+        if comparison.comparison_hash != comparison_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "参考文件、原三道顺序或明确映射已变化，请重新读取摘要。")
+        return comparison.page(offset, limit)
+
+    def _split_convex_recipe_pair_eng_comparison(
+        self, path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash, *, workspace,
+    ) -> eng_reference_compare.Snapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        if not eng_reference_compare.hash_value(review_hash):
+            raise WorkbenchError("INVALID_ARGUMENT", "须使用当前 S21 斜凸双道已核方案的复算摘要。")
+        configuration = eng_reference_compare.split_convex_parameters(spec)
+        try:
+            frozen = self._project_split_convex_recipe_pair_plan_snapshot(
+                plan_id, name, record_hash, document_id, expected_revision,
+            )
+            # This existing S21 verifier checks both whole typed models, even
+            # though we request just one row. The reference is still unopened.
+            checked = self._page_project_split_convex_recipe_pair_plan(frozen, 0, 0, 1, review_hash)
+            source = eng_reference_compare.bind_split_convex_source(
+                frozen, checked, configuration, document_id, expected_revision, review_hash,
+            )
+        except (AttributeError, KeyError, IndexError, ValueError, TypeError, OverflowError, RecursionError) as error:
+            raise WorkbenchError("INVALID_ENG_COMPARE_SOURCE", "斜凸双道的原动作或复算出处不完整。") from error
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        reference = eng_reference_compare.read_reference(workspace, path)
+        result = eng_reference_compare.build_split_convex(reference, source, configuration)
+        result.assert_current()
+        self._split_convex_pair_plan_current(doc, drawing, document_id, expected_revision)
+        return result
+
+    def compare_eng_reference_to_split_convex_recipe_pair(
+        self, path: Path | str, spec: dict, plan_id: str, name: str, record_hash: str, document_id: str,
+        expected_revision: int, review_hash: str, *, workspace: Path,
+    ) -> dict:
+        """Read-only comparison of two disjoint slices against current confirmed v19 geometry."""
+        return self._split_convex_recipe_pair_eng_comparison(
+            path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash, workspace=workspace,
+        ).summary()
+
+    def read_split_convex_recipe_pair_eng_comparison_rows(
+        self, path: Path | str, spec: dict, plan_id: str, name: str, record_hash: str, document_id: str,
+        expected_revision: int, review_hash: str, comparison_hash: str, *, workspace: Path, offset: int = 0, limit: int = 50,
+    ) -> dict:
+        """Read only rows of a revalidated current v19 source and unchanged reference and mapping."""
+        if (not eng_reference_compare.hash_value(comparison_hash)
+                or type(offset) is not int or not 0 <= offset <= eng_reference_compare.MAX_ROWS
+                or type(limit) is not int or not 1 <= limit <= eng_reference_compare.MAX_PAGE):
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定斜凸双道比较摘要、合法行偏移和每页 1 至 100 行。")
+        comparison = self._split_convex_recipe_pair_eng_comparison(
+            path, spec, plan_id, name, record_hash, document_id, expected_revision, review_hash, workspace=workspace,
+        )
+        if comparison.comparison_hash != comparison_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "参考文件、已核双道复算或明确映射已变化，请重新读取摘要。")
+        return comparison.page(offset, limit)
+
+    def _rough_ball_relief_eng_comparison(
+        self, path, spec, operation_id, source_plan_hash, preview_plan_hash, document_id, expected_revision, *, workspace, reviewed=None,
+    ) -> eng_reference_compare.Snapshot:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        self._require_relief_hash(source_plan_hash)
+        self._require_relief_hash(preview_plan_hash)
+        if not eng_write_preflight.valid_id(operation_id):
+            raise WorkbenchError("INVALID_ARGUMENT", "须明确提供当前已存混刀工序 ID。")
+        mapping = eng_reference_compare.rough_ball_parameters(spec)
+        found = [i for i, item in enumerate(drawing.cam_operations) if item.id == operation_id]
+        if len(found) > 1:
+            raise WorkbenchError("INVALID_ENG_COMPARE_SOURCE", "工程工序身份重复，不能绑定已存混刀组。")
+        _, operation, grid, info = self._saved_relief_operation(operation_id, document_id, expected_revision,
+                                                                 expected_type=RoughBallReliefOperation)
+        if info["stale"]:
+            raise WorkbenchError("STALE_OPERATION", "平底粗与球刀精复核项已过期，不能对照参考。")
+        # A saved desktop view may reuse its exact frozen group; it still
+        # passes the same native ownership, hashes and complete source verifier.
+        saved = (reviewed if reviewed is not None else
+                 self._read_saved_rough_ball_relief(operation_id, document_id, expected_revision))
+        source = eng_reference_compare.bind_rough_ball_source(
+            saved, operation, found[0], grid, info["parameters"], mapping, document_id, expected_revision,
+            source_plan_hash, preview_plan_hash,
+        )
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "原工程已变化，不打开参考文件。")
+        reference = eng_reference_compare.read_reference(workspace, path)
+        result = eng_reference_compare.build_rough_ball(reference, source, mapping)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "混刀参考对照期间原工程已变化，不返回部分报告。")
+        return result
+
+    def compare_eng_reference_to_relief_process_rough_ball_finish(
+        self, path: Path | str, spec: dict, operation_id: str, source_plan_hash: str, preview_plan_hash: str,
+        document_id: str, expected_revision: int, *, workspace: Path,
+    ) -> dict:
+        """Read-only selected reference records vs two current native-v20 action intervals."""
+        return self._rough_ball_relief_eng_comparison(
+            path, spec, operation_id, source_plan_hash, preview_plan_hash, document_id, expected_revision,
+            workspace=workspace,
+        ).summary()
+
+    def read_rough_ball_relief_eng_comparison_rows(
+        self, path: Path | str, spec: dict, operation_id: str, source_plan_hash: str, preview_plan_hash: str,
+        document_id: str, expected_revision: int, comparison_hash: str, *, workspace: Path,
+        offset: int = 0, limit: int = 50,
+    ) -> dict:
+        """Read original rows only after revalidating the native two phases, mapping and reference."""
+        if (not eng_reference_compare.hash_value(comparison_hash)
+                or type(offset) is not int or not 0 <= offset <= eng_reference_compare.MAX_ROWS
+                or type(limit) is not int or not 1 <= limit <= eng_reference_compare.MAX_PAGE):
+            raise WorkbenchError("INVALID_ARGUMENT", "须提供混刀参考对照摘要、合法行偏移和每页 1 至 100 行。")
+        comparison = self._rough_ball_relief_eng_comparison(
+            path, spec, operation_id, source_plan_hash, preview_plan_hash, document_id, expected_revision,
+            workspace=workspace,
+        )
+        if comparison.comparison_hash != comparison_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "参考文件、两相原动作或明确映射已变化，请重新读取摘要。")
+        return comparison.page(offset, limit)
+
     def cam_check_setup(self, *, document_id: str, expected_revision: int) -> dict:
         doc = self._write_guard(document_id, expected_revision)
         operations = doc.drawing.cam_operations
@@ -3510,7 +8066,7 @@ class Commands:
         for operation in operations:
             if isinstance(operation, ReliefOperation):
                 info, _ = self._relief_entry(doc, operation, grids=grids, sources=grid_sources)
-                entries.append({"operation_id": operation.id, "kind": relief_job.KIND, "mode": relief_job.KIND,
+                entries.append({"operation_id": operation.id, "kind": info["kind"], "mode": info["kind"],
                                 "setup": None, "mismatch_codes": [], "warning_codes": [],
                                 **{key: info[key] for key in ("enabled", "stale", "stale_reasons", "dependency_status")}})
                 continue
@@ -3520,6 +8076,7 @@ class Commands:
             setup["tool_diameter_mm"] = parameters["tool_diameter_mm"]
             if reference is None:
                 reference, reference_id = setup, operation.id
+            # Compare stored millimetres without merging frames or generating a path.
             mismatch_codes = [code for key, code in fields if setup[key] != reference[key]]
             warning_codes = (["TOOL_DIAMETER_DIFFERS"]
                              if setup["tool_diameter_mm"] != reference["tool_diameter_mm"] else [])
@@ -3527,6 +8084,7 @@ class Commands:
                             "setup": setup, "mismatch_codes": mismatch_codes, "warning_codes": warning_codes,
                             **{key: info[key] for key in ("enabled", "stale", "stale_reasons", "dependency_status")}})
 
+        # Fixed order, independent of which operation first exhibits an issue.
         blockers = []
         if not entries:
             blockers.append("NO_SAVED_OPERATIONS")
@@ -3536,7 +8094,7 @@ class Commands:
             blockers.append("DISABLED_OPERATION")
         if any(row["dependency_status"] == "unknown" for row in entries):
             blockers.append("UNKNOWN_OPERATION_DEPENDENCIES")
-        if any(row["kind"] == relief_job.KIND for row in entries):
+        if any(row["kind"] != relief_job.PLANAR for row in entries):
             blockers.append("UNSUPPORTED_OPERATION_TYPE")
         blockers.extend(code for _, code in fields if any(code in row["mismatch_codes"] for row in entries))
         warnings = ["TOOL_DIAMETER_DIFFERS"] if any(row["warning_codes"] for row in entries) else []
@@ -3632,6 +8190,7 @@ class Commands:
             raise WorkbenchError("PREVIEW_MISMATCH", "工序或重算预览已变化，请重新计算。")
         changed = operation.source_hash != source_hash or operation.dependency_hash != dependency_hash
         if changed:
+            # The original plan and request ID still identify its creation for replay.
             refreshed = replace(operation, source_hash=source_hash, dependency_hash=dependency_hash)
             operations = tuple(refreshed if item.id == operation.id else item for item in doc.drawing.cam_operations)
             doc.edit(replace(doc.drawing, cam_operations=operations))
@@ -4229,7 +8788,8 @@ class Commands:
             if name in FILE_TOOLS:
                 # Compare paths in the same canonical form, including Windows directory aliases.
                 workspace = workspace.resolve()
-                fields = ("jdp_path", "dxf_path") if name in DUAL_FILE_TOOLS else ("path",)
+                fields = (("jdp_path", "dxf_path") if name in DUAL_FILE_TOOLS
+                          else ("path",))
                 for field in fields:
                     supplied = params[field]
                     if not isinstance(supplied, str) or not supplied.strip():

@@ -14,6 +14,7 @@ from .geometry import geometry_dict, geometry_type
 MAX_BYTES = 32 * 1024 * 1024
 MAX_ROWS = 16_384
 MAX_QUERY = 32
+MAX_ROLE_REVIEW_ROWS = 12
 NATIVE = frozenset(("LINE", "ARC", "CIRCLE", "POLYLINE"))
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 _ID = re.compile(r"[0-9a-f]{32}\Z")

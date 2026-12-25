@@ -1,20 +1,118 @@
 """Lossless adapter from the existing software preview, not a path generator."""
 
-from .segments import Segment, segments_of
+from dataclasses import dataclass
+from fractions import Fraction as F
+from math import inf, nextafter
+
+from . import cam, machining_setup, toolpath_model
+from .cam import preview_segments
 from .document import WorkbenchError
-from .geometry import Arc, ArcSpan, arc_span, geometry_from_dict
+from .geometry import Point, geometry_from_dict
 from .toolpath_model import MAX_OPERATIONS, MAX_STEPS, SCOPE, VERSION, parse_toolpath
 
 
-def preview_segments(geometry) -> tuple[Segment, ...]:
-    """Preserve the preview starting angle even for a non-cardinal full-turn ARC."""
-    if isinstance(geometry, Arc):
-        span = arc_span(geometry)
-        if span.sweep == 360:
-            first, middle = span.at(span.start), span.at(span.start + 180)
-            return (Segment(first, middle, ArcSpan(span.center, span.radius, span.start, 180)),
-                    Segment(middle, first, ArcSpan(span.center, span.radius, span.start + 180, 180)))
-    return segments_of(geometry)
+def validate_r12_trace_spec(spec, intent):
+    fields = {"mode", "compensation", "work_origin_mm", "stock_bounds_mm",
+              "tool_diameter_mm", "depth_mm", "max_stepdown_mm", "safety_z_mm"}
+    if type(spec) is not dict or spec.keys() != fields:
+        raise WorkbenchError("INVALID_ARGUMENT", "请明确填写沿线参数、工件原点和边界，不使用默认值或其他加工模式参数。")
+    if intent != "trace" or spec["mode"] != "on_line" or spec["compensation"] != "none":
+        raise WorkbenchError("INVALID_CONTOUR_INTENT", "按 R12 原序只接受 trace、on_line 与明确不补偿。")
+
+
+def r12_trace_blockers(row):
+    """S11 can review unassigned roles; S17 tracing requires an existing on_line role."""
+    reasons = [reason for reason in row["blockers"] if reason != "ROLE_CONFLICT"]
+    if row["current_id"] is not None and row["current_role"] != "on_line":
+        reasons.append("ROLE_NOT_ON_LINE")
+    return reasons
+
+
+def normalize_design_setup(spec, setup, intent, *, source_kind="computed_offline_preview"):
+    """Normalize the explicit S13 declaration and check S17 contour intent/depth."""
+    parameters = cam.parameters(spec)
+    mode = parameters["mode"]
+    if mode not in ("on_line", "closed_profile"):
+        raise WorkbenchError("UNSUPPORTED_TOOLPATH_SOURCE", "独立设计刀路预览只接受沿线或闭环轮廓。")
+    if (type(intent) is not str or intent not in ("trace", "profile", "through_cut")
+            or (mode == "on_line") != (intent == "trace")):
+        raise WorkbenchError("INVALID_CONTOUR_INTENT", "沿线只接受 trace；闭环轮廓用 profile 或 through_cut。")
+    try:
+        declaration = machining_setup.normalize(setup, parameters,
+                                                allow_offline_trial=source_kind == toolpath_model.OFFLINE_RECIPE_SOURCE)
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
+        raise WorkbenchError("INVALID_MACHINING_SETUP", str(error)) from error
+    if declaration["tool"]["kind"] != "flat_end":
+        raise WorkbenchError("UNSUPPORTED_TOOLPATH_TOOL", "独立轮廓预览暂只接受声明的平底刀。")
+    depth, bottom = parameters["depth_mm"], declaration["stock"]["thickness_mm"]
+    if intent == "through_cut":
+        if depth != bottom:
+            raise WorkbenchError("INVALID_CONTOUR_DEPTH", "切穿意图的深度须正好等于声明的毛坯厚度，不补过切。")
+    elif not depth < bottom:
+        raise WorkbenchError("INVALID_CONTOUR_DEPTH", "沿线或普通轮廓的深度必须小于声明的毛坯厚度。")
+
+    return parameters, declaration
+
+
+def order_four_contour_edges(edges):
+    if (type(edges) is not list or len(edges) != 4 or any(
+        type(row) is not dict or row.keys() != {"entity_id", "reverse"}
+        or not isinstance(row["entity_id"], str) or not 1 <= len(row["entity_id"]) <= 128
+        or type(row["reverse"]) is not bool for row in edges
+    ) or len({row["entity_id"] for row in edges}) != 4):
+        raise WorkbenchError("INVALID_ARGUMENT", "须按明确闭环顺序逐一声明 4 个不同的原对象 ID 与 reverse 布尔值。")
+    return tuple((row["entity_id"], row["reverse"]) for row in edges)
+
+
+@dataclass(frozen=True, slots=True)
+class SplitContourCut:
+    start: Point
+    end: Point
+    edge_indices: tuple[int, ...]
+    center: Point | None = None
+    start_angle: float = 0.
+    sweep: float = 0.
+
+
+def split_contour_depths(parameters, *, precision_code, label):
+    target = -parameters["depth_mm"]
+    limit = F(parameters["max_stepdown_mm"])
+    actual = 0.
+    # The material-layer increment excludes travel from the virtual plane.
+    for _ in range(cam.MAX_DEPTH_LEVELS):
+        exact = max(F(target), F(actual) - limit)
+        following = float(exact)
+        if F(following) < exact:
+            following = nextafter(following, inf)
+        if following >= actual:
+            raise WorkbenchError(precision_code, "在已声明的下切上限内不能表示下一层。")
+        yield following
+        if following == target:
+            return
+        actual = following
+    raise WorkbenchError("TOO_COMPLEX", f"{label}预览超过分层上限。")
+
+
+def split_contour_steps(cuts, ordered, radius, safety_z, depths):
+    steps, sources = [], []
+    for layer, z in enumerate(depths):
+        first = cuts[0].start
+        lane = {"entity_id": ordered[0][0], "path_ref": [layer, 0], "path_closed": True}
+        steps.append(dict(type="line", motion="approach", start_mm=(*first, safety_z), end_mm=(*first, z), **lane))
+        for cut in cuts:
+            arc = cut.center is not None
+            sources.append({"action_index": len(steps), "source_kind": "rounded_corner" if arc else "parallel_edge",
+                            "edge_indices": list(cut.edge_indices),
+                            "entity_ids": [ordered[i][0] for i in cut.edge_indices],
+                            "reversals": [ordered[i][1] for i in cut.edge_indices]})
+            row = dict(type="arc" if arc else "line", motion="cut",
+                       start_mm=(*cut.start, z), end_mm=(*cut.end, z), **lane)
+            if arc:
+                row.update(center_mm=(*cut.center, z), radius_mm=radius,
+                           start_angle_deg=cut.start_angle, sweep_deg=cut.sweep)
+            steps.append(row)
+        steps.append(dict(type="line", motion="retract", start_mm=(*first, z), end_mm=(*first, safety_z), **lane))
+    return steps, sources
 
 
 def _steps(preview, remaining):
@@ -62,7 +160,20 @@ def _steps(preview, remaining):
                                start_mm=item["from_mm"], end_mm=item["to_mm"], **source)
 
 
-def from_previews(records):
+def _operation_row(operation_id, entities, setup, steps, source_kind):
+    return {"operation_id": operation_id, "tool": setup["tool"], "frame": setup["frame"],
+            "source": {"kind": source_kind, "record_id": operation_id,
+                       "entity_ids": list(entities), "parameter_sources": setup["sources"]},
+            "steps": steps}
+
+
+def from_native_steps(operation_id, entities, setup, steps, *, source_kind="computed_offline_preview"):
+    """Package a native analytic producer without converting true arcs to bulges and back."""
+    row = _operation_row(operation_id, entities, setup, steps, source_kind)
+    return parse_toolpath({"schema_version": VERSION, "scope": SCOPE, "units": "mm", "operations": [row]})
+
+
+def from_previews(records, *, source_kind="computed_offline_preview"):
     """Adapt (operation id, entity IDs, declared S13 setup, existing preview) in supplied order."""
     rows = []
     remaining = MAX_STEPS
@@ -71,8 +182,5 @@ def from_previews(records):
             raise WorkbenchError("TOOLPATH_LIMIT", "工序数量过多，请减少选区。")
         steps = list(_steps(preview, remaining))
         remaining -= len(steps)
-        rows.append({"operation_id": operation_id, "tool": setup["tool"], "frame": setup["frame"],
-                     "source": {"kind": "computed_offline_preview", "record_id": operation_id,
-                                "entity_ids": list(entities), "parameter_sources": setup["sources"]},
-                     "steps": steps})
+        rows.append(_operation_row(operation_id, entities, setup, steps, source_kind))
     return parse_toolpath({"schema_version": VERSION, "scope": SCOPE, "units": "mm", "operations": rows})

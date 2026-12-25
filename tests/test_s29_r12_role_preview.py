@@ -262,7 +262,6 @@ class R12ContourRoleEditTests(unittest.TestCase):
         self.assertEqual(changed_selection.exception.code, "STALE_SELECTION")
         self.assertFalse(c.document.drawing.contour_roles)
 
-    @unittest.skip("deferred until Wave-2 rectangle_contour_plan / f5c5da5 lands")
     def test_ordinary_preview_and_confirmation_report_newly_stale_saved_plan(self):
         c = self.c
         dxf = ezdxf.new("R12")

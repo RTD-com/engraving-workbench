@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+- 新增 Wave 2 离线雕刻意图、区域拓扑、多岛口袋与配方对归档（工程 `v11` 草稿、`v13` 已核配方对、`v15` 混合岛配方对）。涵盖矩形/双矩形/凸直边/正交 L/U 岛与 L 外框口袋、混合线性保留岛、单多段线+圆及多跨度 LINE 区域扫描、整格单元合并证明，以及配方对预检、存档与桌面管理面板。
+- 新增 Wave 2 浮雕扩展、高度网格 Z 基准与 JDP 浮雕选择（工程 `v12` L 边界、`v16` 矩形保留框、`v17` 独立双刀、`v20` 平底粗+球刀精）。涵盖球刀连续精加工与留量校验、各形态浮雕分页回放与显式点复核、JDP 浮雕网格绑定确认，以及 `v20` 与 ENG 参考区间只读对比。
+- 新增 Wave 2 命名轮廓与 R12 原序描线方案（工程 `v14` 四件长圆、`v18` 斜边凸闭环、`v19` 分段凸边配方对、`v21` 四线矩形、`v23` 具名原序沿线方案）及中文空白起图与 DXF 交接。均保留外层 `v22` 原序索引与 S13/S14 校验，且不替代外部 JDSimu 实体仿真。
+- 修复 S29/S30 批量编辑或中文编辑使已存命名方案失效时未显式预警的问题（`f5c5da5`）。在预览、确认与独立回读中分别报告 `newly_stale_project_plans`，并恢复 S29 R12 角色移交全部测试覆盖。
+- 修复桌面高度网格选择器难以区分同名浮雕网格的问题（`3f7c7ee`），引入 `height_grid_picker` 显式展示网格标识信息。
+- 修复 S20 浮雕边界舍入提示（`4530f8f`）与 S18 有限边间隙和未证实内缩余量的区分（`b0da362`），并补齐 `v22` 浮雕回放显式点、L 边界投影过期守卫及半角圆弧关联 R12 描线测试。
+- 修复 Windows 紧凑窗口下四件长圆/斜边凸闭环预览右侧摘要标签包含 64 位摘要串时最小宽度过大、挤压左侧参数滚动区的问题，调整摘要标签水平尺寸策略为 `Ignored` 保证双栏正常可滚。
+
 - 新增 S33 离线安装候选包构建、校验与每用户版本保护（`scripts/install_candidate.py`、`docs/s33-install-candidate.md`），Windows 普通用户入口与回滚/撤用指南（`workbench-user.ps1`、`scripts/windows_candidate.py`、`docs/s33-windows-user.md`、`docs/s33-existing-manager.md`），以及离线便携 Python/Qt 运行环境构建器（`scripts/build_windows_runtime.py`、`scripts/runtime_requirements.py`、`docs/s33-offline-runtime.md`、`docs/s33-inputs-win-amd64-py312.json`）。
 - 修复 S33 便携 Windows 运行环境缺少必需 Qt GUI 模块（`QtCore.pyd`、`QtGui.pyd`、`QtWidgets.pyd`）时未被拦截的问题。校验清单强制检查这三个 x64 模块存在性。
 - 修复 S33 离线运行环境构建时未逐件锁定官方来源、误装 `fonttools` 手册、Qt 分包共享成员与非目标缓存文件未校验的问题。增加固定源 SHA-256 与官方目录核对（`.gitattributes` 锁定清单 LF），校验但不安装 `fonttools` 手册，独立核验上游 Qt 分包一致成员（`scripts/runtime_qt_shared.py`）并校验丢弃两个非目标 Qt 缓存文件。

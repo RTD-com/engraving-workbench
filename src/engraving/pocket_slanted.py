@@ -17,6 +17,10 @@ _XY_LIMIT = 1_000_000
 _EPS = Fraction(EPSILON)
 
 
+class MultipleSlantedScanBands(WorkbenchError):
+    """The sole legacy single-band topology refusal an explicit wider solver may handle."""
+
+
 def _point(xy):
     return tuple(map(Fraction, xy))
 
@@ -160,7 +164,8 @@ def _y_strips(rays):
         pair = tuple(e for e in edges if min(e.start[1], e.end[1]) <= low
                      and max(e.start[1], e.end[1]) >= high)
         if len(pair) != 2:
-            raise WorkbenchError("SLANTED_POCKET_TOPOLOGY", "补偿区域不能保证每个纵向区间内均为单一连续扫描带。")
+            error = MultipleSlantedScanBands if len(pair) >= 4 and len(pair) % 2 == 0 else WorkbenchError
+            raise error("SLANTED_POCKET_TOPOLOGY", "补偿区域不能保证每个纵向区间内均为单一连续扫描带。")
         if all(edge.arc is None for edge in pair):
             # The signed width is affine throughout a two-line strip. Check
             # both exact event levels; opposite signs would certify a crossing
