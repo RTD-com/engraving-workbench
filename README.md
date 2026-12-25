@@ -240,6 +240,7 @@ MCP `check_part_measurements` 可[复核二维图纸尺寸与手填实测值](do
 - [S28：明确选区候选绑定](docs/s28-selection-candidates.md)可在「视图与选择」或「编辑」菜单打开，经 MCP `query_selection_candidates`、`read_selection_candidates`、`confirm_selection_candidates` 按当前工程、修订与选区代数分页核对并替换选区。
 - [S29：原子批量编辑与 R12 新增角色预览](docs/s29-edit-transaction.md)可经 `preview_edit_transaction` / `preview_r12_contour_role_edit` / `confirm_edit_transaction` 或桌面菜单审阅影响范围与将过期工序，确认后作为单步可撤销编辑写入。
 - [S30：本地中文编辑任务与无覆盖 R12 交接](docs/s30-chinese-edit-task.md)可按固定句式解析、消歧、确认并新建 R12 DXF（含开放带凸度多义线），不覆盖已有文件；[授权模型建议](docs/model-suggestion.md)仅在桌面单次明确授权后发出请求。
+- [S33：离线候选包与每用户版本保护](docs/s33-install-candidate.md)支持离线构建与校验 SHA-256/逐文件清单，并在独立安装根登记或复核版本。[Windows 普通用户手册](docs/s33-windows-user.md)说明便携环境核对、安装、启动、回滚与撤用；[制作便携环境](docs/s33-offline-runtime.md)与[固定 Windows x64 来源清单](docs/s33-pinned-windows-sources.md)不联网、不执行包内代码，并强制检查 `QtCore.pyd`、`QtGui.pyd`、`QtWidgets.pyd`。已装 CPython 3.12.0 x64 的用户可[就地核对管理解释器](docs/s33-existing-manager.md)。
 - [S13：工序毛坯、刀具与坐标](docs/s13-machining-setup.md)可为已有二维离线工序声明工件边界、厚度、刀形、图纸上的工件原点和参数来源。先预览再确认，支持撤销和工程重开。未声明的旧工序显示未知。
 - [S11：轮廓诊断、修整与角色](docs/s11-contour-repair.md)：定位断口、重复和交叉；拼接、修剪和偏移须预览确认。在「编辑 → 轮廓 → 定位未分类轮廓…」逐项选中漏标对象，明确指定沿线、区域、外框或忽略。记录原序后还可以用「文件 → 核对 R12 角色提议…」只读比对。
 - [S10：R12 双幅二维图](docs/s10-r12-import.md)无单位时明确选毫米并保留图层状态；原位导入真弧、凸度、开闭，不自动拼接、居中或丢对象。纸空间图元和不支持的模型对象会阻止整次导入。若标注使用原图序号，可另开「文件 → 导入 R12 并记录原序号…」，明确毫米、预检再确认；之后在「核对 R12 原序号…」选导入实例、填独立核对的完整原文件 SHA-256 和原序号。[桌面和 Commands／MCP 共用索引](docs/s10-r12-import.md#按原模型空间序号核对)，不把拼接后的列表行号当原件，不修改选区或图纸，普通导入不记录。

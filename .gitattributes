@@ -1,0 +1,2 @@
+# This manifest's exact UTF-8/LF bytes are used by the offline runtime builder.
+docs/s33-inputs-win-amd64-py312.json text eol=lf
