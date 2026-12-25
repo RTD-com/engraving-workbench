@@ -24,6 +24,7 @@ from .geometry import (
 from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, regions, storage, toolpath_model, toolpath_preview
 from . import r12_source_index
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
+from .eng_reference import ENG_PAGE
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
 from .height_grid import HEIGHT_GRID_NAME_LIMIT, MAX_HEIGHT_GRIDS, MAX_HEIGHT_SAMPLES
 from .precision import (
@@ -46,7 +47,7 @@ DUAL_FILE_TOOLS = {
 }
 FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "inspect_jdp_curve_record", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_relief_grid",
-               "inspect_jdp_reference_path", "import_jdp_height_grid", "import_gray_height_grid"}
+               "inspect_jdp_reference_path", "inspect_eng_reference", "inspect_eng_block_motion", "import_jdp_height_grid", "import_gray_height_grid"}
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
     "save_mixed_trace_v_groove_width_plan", "inspect_saved_mixed_trace_v_groove_width_plan",
@@ -340,6 +341,31 @@ class Commands:
         from .jdp_sections import inspect_jdp_sections
 
         return inspect_jdp_sections(Path(path), offset=offset, limit=limit)
+
+    def inspect_eng_reference(self, path: Path | str, *, offset=0, limit=ENG_PAGE,
+                              require_motion: bool = False, snapshot_id: str | None = None) -> dict:
+        from .eng_reference import inspect_eng_reference
+
+        return inspect_eng_reference(path, offset=offset, limit=limit, require_motion=require_motion,
+                                     snapshot_id=snapshot_id)
+
+    def inspect_eng_block_motion(self, path: Path | str, block_index: int, *, offset=0, limit=ENG_PAGE,
+                                 snapshot_id: str | None = None) -> dict:
+        from .eng_reference import inspect_eng_block_motion
+
+        return inspect_eng_block_motion(path, block_index, offset=offset, limit=limit, snapshot_id=snapshot_id)
+
+    def read_eng_motion_snapshot(self, path: Path | str, block_index: int, *, snapshot_id: str | None = None):
+        """Retain one decoded reference block for immutable desktop pages."""
+        from .eng_reference import read_eng_motion_block
+
+        return read_eng_motion_block(path, block_index, snapshot_id=snapshot_id)
+
+    def read_eng_reference_snapshot(self, path: Path | str):
+        """Retain a bounded, immutable structure report for an open desktop dialog."""
+        from .eng_reference import read_eng_envelope
+
+        return read_eng_envelope(path)
 
     def inspect_jdp_relief_grid(self, path: Path | str, index: int, *, offset=0, limit=JDP_PAGE_DEFAULT) -> dict:
         from .jdp_sections import inspect_jdp_relief_grid
