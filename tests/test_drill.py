@@ -123,8 +123,12 @@ class DrillTests(unittest.TestCase):
             try:
                 window.commands.open_project(project, **window.commands.guard())
                 window.show()
-                choice = f"1. {saved['operation_id'][:8]}"
-                with patch("engraving.desktop.QInputDialog.getItem", return_value=(choice, True)):
+                def choose(_parent, _title, _prompt, items, *, editable):
+                    self.assertFalse(editable)
+                    self.assertEqual(items, [f"1. {saved['operation_id'][:8]} · 已启用"])
+                    return items[0], True
+
+                with patch("engraving.desktop.QInputDialog.getItem", side_effect=choose):
                     window.open_saved_cam_preview()
                 self.assertEqual(len(window.canvas._cam_paths), 2)
                 self.assertIn("钻孔投影", window._cam_status.text())

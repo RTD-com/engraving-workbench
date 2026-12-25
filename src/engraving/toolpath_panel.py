@@ -3,6 +3,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialogButtonBox, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit
 
+from .cam_operation_panel import operation_mode_text, operation_status_text
 from .document import WorkbenchError
 
 MENU_TITLE = "查看统一离线刀路…"
@@ -26,7 +27,7 @@ def open_toolpath_panel(window):
     choices = QListWidget(objectName="toolpathOperationChoices")
     for i, row in enumerate(stored, 1):
         op = row["operation_id"]
-        item = QListWidgetItem(f"{i} · {row['parameters']['mode']} · {op}")
+        item = QListWidgetItem(f"{i} · {operation_mode_text(row)} · {op} · {operation_status_text(row)}")
         item.setToolTip(op)
         item.setData(Qt.ItemDataRole.UserRole, op)
         item.setCheckState(Qt.CheckState.Unchecked)

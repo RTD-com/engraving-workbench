@@ -71,7 +71,15 @@ class S13MachiningSetupTests(unittest.TestCase):
         ids, one, params = self.sample()
         v3 = self.root / "legacy.cad.json"
         c.save_project_as(v3, **c.guard())
-        self.assertEqual(json.loads(v3.read_text())["schema_version"], 3)
+        # Construct the earlier schema on disk rather than dropping new bindings from the writer.
+        older = json.loads(v3.read_text())
+        older["schema_version"] = 3
+        for field in ("groups", "sources", "height_grids", "contour_roles"):
+            del older[field]
+        for item in older["cam_operations"]:
+            for field in ("machining_setup", "enabled", "dependency_hash"):
+                del item[field]
+        v3.write_text(json.dumps(older), encoding="utf-8")
         c.open_project(v3, **c.guard())
         unknown = c.get_machining_setup(one, **c.guard())
         self.assertEqual((unknown["status"], unknown["setup"]), ("unknown", None))
@@ -117,7 +125,7 @@ class S13MachiningSetupTests(unittest.TestCase):
         c.save_project_as(out, **c.guard())
         old = json.loads(v3.read_text())
         new = json.loads(out.read_text())
-        self.assertEqual(new["schema_version"], 8)
+        self.assertEqual(new["schema_version"], 9)
         self.assertEqual(old["cam_operations"][0]["parameters"], new["cam_operations"][1]["parameters"])
         c.open_project(out, **c.guard())
         self.assertEqual([row["operation_id"] for row in c.cam_list(c.document.id)["operations"]], [two, one])
@@ -225,7 +233,7 @@ class S13MachiningSetupTests(unittest.TestCase):
         file = self.root / "setup.cad.json"
         c.save_project_as(file, **c.guard())
         data = json.loads(file.read_bytes())
-        self.assertEqual((data["schema_version"], data["design_schema_version"]), (22, 8))
+        self.assertEqual((data["schema_version"], data["design_schema_version"]), (22, 9))
         path.unlink()
         c.open_project(file, **c.guard())
         index = c.inspect_r12_source_index(**c.guard())

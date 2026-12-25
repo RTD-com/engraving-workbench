@@ -1,17 +1,25 @@
 """Review the bounded S20 snapshot on desktop without building a second plan."""
 
+from dataclasses import dataclass
+import json
+from uuid import uuid4
+
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
+from shiboken6 import isValid
 
+from .cam_operation_panel import operation_status_text
 from .document import WorkbenchError
 from .relief_finishing_panel import _FIELDS, _FormVisibility, _settings, _text
+from .relief_job import KIND, SavedReliefSnapshot
 from .relief_process import CONNECTION, ProcessSnapshot
 
 MENU_TITLE = "浮雕粗精分层预览…"
-DIALOG_TITLE = "浮雕粗精分层预览（只读）"
+DIALOG_TITLE = "浮雕粗精分层预览"
+SAVED_TITLE = "保存的浮雕工序（只读）"
 PAGE_SIZE = 25
 _PHASES = {"rough": "粗加工", "finish": "精加工"}
 _MOTIONS = {"approach": "垂直进入", "cut": "切削预览", "retract": "虚拟抬刀", "connect": "虚拟横移"}
@@ -25,7 +33,7 @@ class ProcessReview(QWidget):
     def __init__(self, is_current):
         super().__init__(objectName="reliefProcessReview")
         self._is_current = is_current
-        self.snapshot: ProcessSnapshot | None = None
+        self.snapshot: ProcessSnapshot | SavedReliefSnapshot | None = None
         self.offset: int | None = None
         self.summary = _text("reliefProcessSummary")
         self.layers = QComboBox(objectName="reliefProcessLayers")
@@ -71,7 +79,7 @@ class ProcessReview(QWidget):
         for control in (self.layers, self.previous, self.next):
             control.setEnabled(False)
 
-    def show_snapshot(self, snapshot: ProcessSnapshot):
+    def show_snapshot(self, snapshot: ProcessSnapshot | SavedReliefSnapshot):
         if not self._is_current():
             return
         self.clear()
@@ -170,6 +178,49 @@ def _stage_value(choice, identifier, limit, allowance):
     return values
 
 
+@dataclass(frozen=True, slots=True)
+class _ReliefDraft:
+    grid_id: str
+    parameters_json: str
+    snapshot: ProcessSnapshot
+    request_id: str
+
+
+def _active(window, dialog):
+    return (window._form_is_current(dialog) and dialog.isVisible()
+            and not dialog.isMinimized() and not window.isMinimized())
+
+
+def _ownership(window, dialog, clear, review, *controls):
+    widgets = (dialog, review, review.table, review.summary, review.page_text, review.layers,
+               review.previous, review.next, *controls)
+
+    def clear_live():
+        # While a parent window is being destroyed Qt can send its final
+        # hide event after it has already deleted one of this form's widgets.
+        if all(isValid(widget) for widget in widgets):
+            clear()
+
+    dialog._repair_reset = clear_live
+    dialog.preview_hidden.connect(clear_live)
+    visibility = _FormVisibility(dialog, window, clear_live)
+    dialog._relief_process_visibility = visibility
+
+    def detach(_):
+        if isValid(window):
+            window.removeEventFilter(visibility)
+        dialog.removeEventFilter(visibility)
+
+    dialog.finished.connect(detach)
+
+
+def _button(box, name, caption):
+    control = box.addButton(caption, QDialogButtonBox.ButtonRole.ActionRole)
+    control.setObjectName(name)
+    control.setAutoDefault(False)
+    return control
+
+
 def open_relief_process(window):
     commands = window.commands
     guard = commands.guard()
@@ -217,49 +268,67 @@ def open_relief_process(window):
     layout.addWidget(_text("reliefProcessScope", "名义下切是相对同足迹上一层（或原料顶）的下降上界。"
                            "垂直进入的坐标包含空气行程，此段空气不计下切。预览不是实际去料或运行安全证明。"))
 
-    def is_active():
-        return (window._form_is_current(dialog) and dialog.isVisible()
-                and not dialog.isMinimized() and not window.isMinimized())
-
-    review = ProcessReview(is_active)
+    review = ProcessReview(lambda: _active(window, dialog))
     layout.addWidget(review, 1)
     error = _text("error")
     layout.addWidget(error)
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-    preview = buttons.addButton("计算离线分层预览", QDialogButtonBox.ButtonRole.ActionRole)
-    preview.setObjectName("reliefProcessPreview")
-    preview.setAutoDefault(False)
+    preview = _button(buttons, "reliefProcessPreview", "计算离线分层预览")
+    save = _button(buttons, "reliefProcessSave", "保存为浮雕工序")
+    save.setToolTip("确认当前预览并添加到工程；不写盘，仍可撤销。")
+    save.setEnabled(False)
     buttons.rejected.connect(dialog.reject)
     layout.addWidget(buttons)
+    pending: _ReliefDraft | None = None
 
     def clear(*_):
+        nonlocal pending
+        pending = None
         review.clear()
         error.clear()
+        save.setEnabled(False)
 
     def calculate():
-        if not is_active():
+        nonlocal pending
+        if not _active(window, dialog):
             return
         clear()
         try:
-            if picker.currentData() is None:
+            grid_id = picker.currentData()
+            if grid_id is None:
                 raise ValueError("请明确选择一个原生高度网格。")
             enabled = [stage for controls in stages if (stage := _stage_value(*controls)) is not None]
             if not enabled:
                 raise ValueError("请明确勾选至少一道粗加工或精加工工序。")
             spec = {"setup": _settings(fields), "connection": CONNECTION, "stages": enabled}
-            snapshot = commands._relief_process_snapshot(picker.currentData(), spec, **guard)
+            snapshot = commands._relief_process_snapshot(grid_id, spec, **guard)
         except WorkbenchError as issue:
             error.setText(f"{issue.code}：{issue}")
             return
         except (ValueError, OverflowError) as issue:
             error.setText(str(issue))
             return
-        if is_active():
+        if _active(window, dialog):
             review.show_snapshot(snapshot)
+            pending = _ReliefDraft(grid_id, json.dumps(spec, allow_nan=False), snapshot, uuid4().hex)
+            save.setEnabled(True)
 
-    dialog._repair_reset = clear
-    dialog.preview_hidden.connect(clear)
-    dialog._relief_process_visibility = _FormVisibility(dialog, window, clear)
+    def save_confirmed():
+        if not _active(window, dialog) or pending is None or review.snapshot is not pending.snapshot:
+            return
+        draft = pending
+        clear()  # Consume the offer before any callback can issue another confirmation.
+        try:
+            commands.cam_commit_relief_process(draft.grid_id, json.loads(draft.parameters_json), **guard,
+                                               plan_hash=draft.snapshot.plan_hash, request_id=draft.request_id)
+        except WorkbenchError as issue:
+            error.setText(f"{issue.code}：{issue}")
+            return
+        if window._operation_form is dialog:
+            dialog.accept()
+            window.status.setText("已将浮雕配方加入当前工程，可撤销；请另行保存工程文件。")
+
+    _ownership(window, dialog, clear, review, error, save)
     picker.currentIndexChanged.connect(clear)
     for entry in fields.values():
         entry.textChanged.connect(clear)
@@ -269,4 +338,109 @@ def open_relief_process(window):
             if entry is not None:
                 entry.textChanged.connect(clear)
     preview.clicked.connect(calculate)
+    save.clicked.connect(save_confirmed)
     dialog.open()
+
+_SAVED_REASONS = {
+    "MISSING_OPERATION_GRID": "原高度网格缺失，不能使用另一网格代替。",
+    "OPERATION_GRID_CHANGED": "已引用的网格采样或基准已变化。",
+    "OPERATION_DEPENDENCIES_CHANGED": "保存的配置与原配方摘要不一致。",
+}
+
+
+def open_saved_relief_process(window, row, guard):
+    """Open the selected stored relief row, never a saved planar overlay."""
+    commands = window.commands
+    if row["kind"] != KIND or commands.guard() != guard:
+        return
+    widgets = window._command_form(SAVED_TITLE)
+    if widgets is None:
+        return
+    dialog, layout, form = widgets
+    dialog.resize(940, 460)
+    operation_id = row["operation_id"]
+    form.addRow("浮雕工序 ID", _text("reliefProcessOperationId", operation_id))
+    form.addRow("原高度网格 ID", _text("reliefProcessSavedGrid", row["grid_id"]))
+    initial = operation_status_text(row)
+    if not row["enabled"]:
+        initial += "。请先在工序列表中明确启用；不会自动重算。"
+    for reason in row["stale_reasons"]:
+        initial += " " + _SAVED_REASONS.get(reason, "保存的工序依赖已变化。")
+    status = _text("reliefProcessSavedStatus", initial)
+    layout.addWidget(status)
+    layout.addWidget(_text("reliefProcessScope", "只读分层复核。不模拟去料，不写设备文件。"))
+    review = ProcessReview(lambda: _active(window, dialog))
+    layout.addWidget(review, 1)
+    error = _text("error")
+    layout.addWidget(error)
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+    load = _button(buttons, "reliefProcessLoadSaved", "读取已存预览")
+    recalc = _button(buttons, "reliefProcessRefresh", "重算预览")
+    apply = _button(buttons, "reliefProcessApply", "确认更新原工序")
+    can_load = row["enabled"] and not row["stale"]
+    can_recalc = row["enabled"] and row["stale"] and "MISSING_OPERATION_GRID" not in row["stale_reasons"]
+    load.setEnabled(can_load)
+    recalc.setEnabled(can_recalc)
+    apply.setEnabled(False)
+    buttons.rejected.connect(dialog.reject)
+    layout.addWidget(buttons)
+    pending: tuple[ProcessSnapshot, str] | None = None
+
+    def clear(*_):
+        nonlocal pending
+        pending = None
+        review.clear()
+        error.clear()
+        status.setText(initial)
+        apply.setEnabled(False)
+
+    def read():
+        if not can_load or not _active(window, dialog):
+            return
+        clear()
+        try:
+            snapshot = commands._read_saved_relief_snapshot(operation_id, **guard)
+        except WorkbenchError as issue:
+            error.setText(f"{issue.code}：{issue}")
+            return
+        if _active(window, dialog):
+            review.show_snapshot(snapshot)
+
+    def refresh():
+        nonlocal pending
+        if not can_recalc or not _active(window, dialog):
+            return
+        clear()
+        try:
+            _, old, updated, _, snapshot, digest = commands._refresh_saved_relief(operation_id, None, **guard)
+        except WorkbenchError as issue:
+            error.setText(f"{issue.code}：{issue}")
+            return
+        if _active(window, dialog):
+            review.show_snapshot(snapshot)
+            if updated != old:
+                pending = snapshot, digest
+                apply.setEnabled(True)
+                status.setText("原配方已重算供核对，尚未更新工序。")
+
+    def confirm():
+        if not _active(window, dialog) or pending is None or review.snapshot is not pending[0]:
+            return
+        _, token = pending
+        clear()
+        try:
+            commands.cam_refresh_relief_process_commit(operation_id, **guard, refresh_hash=token)
+        except WorkbenchError as issue:
+            error.setText(f"{issue.code}：{issue}")
+            return
+        if window._operation_form is dialog:
+            dialog.accept()
+            window.status.setText("已更新原浮雕工序，可撤销；重新打开可查看已存预览。")
+
+    _ownership(window, dialog, clear, review, error, status, apply)
+    load.clicked.connect(read)
+    recalc.clicked.connect(refresh)
+    apply.clicked.connect(confirm)
+    dialog.open()
+    if can_load:
+        read()

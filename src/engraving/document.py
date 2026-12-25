@@ -58,6 +58,26 @@ class CamOperation:
     entity_ids: tuple[str, ...]
     settings_json: str
     machining_setup_json: str | None = None
+    enabled: bool = True
+    dependency_hash: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReliefOperation:
+    """Saved S20 configuration, never cached coordinates or verifier evidence."""
+
+    id: str
+    request_id: str
+    plan_hash: str
+    source_hash: str
+    grid_id: str
+    settings_json: str
+    dependency_hash: str
+    request_hash: str
+    enabled: bool = True
+
+
+type SavedCamOperation = CamOperation | ReliefOperation
 
 
 type AffineXY = tuple[float, float, float, float, float, float]
@@ -100,7 +120,7 @@ class DrawingSource:
 class Drawing:
     layers: tuple[Layer, ...] = (Layer("0"),)
     entities: tuple[Entity, ...] = ()
-    cam_operations: tuple[CamOperation, ...] = ()
+    cam_operations: tuple[SavedCamOperation, ...] = ()
     groups: tuple[DrawingGroup, ...] = ()
     sources: tuple[DrawingSource, ...] = ()
     height_grids: tuple[HeightGrid, ...] = ()

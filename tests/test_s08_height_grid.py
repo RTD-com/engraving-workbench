@@ -98,7 +98,7 @@ class S08HeightGridTests(unittest.TestCase):
         name = self.root / "height-native.cad.json"
         self.c.save_project_as(name, **self.c.guard())
         grid_file = json.loads(name.read_bytes())
-        self.assertEqual(grid_file["schema_version"], 6)
+        self.assertEqual(grid_file["schema_version"], 9)  # Bound CAM state needs v9; the grid schema is unchanged.
         row, = grid_file["height_grids"]
         self.assertEqual(b64decode(row["elevations_base64"]), ELEVATIONS)
         self.assertEqual(b64decode(row["color_triplets_base64"]), COLORS)

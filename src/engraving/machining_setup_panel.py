@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
 )
 
 from .document import WorkbenchError
+from .relief_job import PLANAR
 from .machining_setup import PARAMETER_SOURCES, TOOL_KINDS
 
 MENU_TITLE = "工序毛坯、刀具与坐标…"
@@ -42,7 +43,7 @@ def _combo(name, hint, values):
 def open_machining_setup(window):
     commands = window.commands
     guard = commands.guard()
-    operations = commands.cam_list(guard["document_id"])["operations"]
+    operations = [row for row in commands.cam_list(guard["document_id"])["operations"] if row["kind"] == PLANAR]
     if not operations:
         window.status.setText("请先保存一项离线预览工序。")
         return
