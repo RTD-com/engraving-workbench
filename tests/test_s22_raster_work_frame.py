@@ -1,19 +1,16 @@
 """Saved, identical local point frames remain interpretable in different design frames."""
 
-import asyncio
 from dataclasses import replace
 import json
 from struct import pack
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from PySide6.QtWidgets import QLineEdit
 
 from engraving import cam
-from engraving.local_ipc import LocalCommandServer
-from engraving.mcp_bridge import make_server
 from test_s20_relief_process import grid_at, specification
+import test_s22_l_relief_playback as registered
 import test_s22_playback_desktop as gui
 
 _SPACING = {"sample_spacing_mm": [1.25, .94]}
@@ -26,21 +23,7 @@ class RasterWorkFrameTests(unittest.TestCase):
     setUp, install, save, state = base.setUp, base.install, base.save, base.state
     action, open, review, choose, button = base.action, base.open, base.review, base.choose, base.button
     control = staticmethod(base.control)
-    def call(self, name, args, *, error=False):
-        def dispatch(workspace, tool, arguments):
-            payload = json.dumps({"tool": tool, "arguments": arguments}).encode()
-            return LocalCommandServer._execute(SimpleNamespace(workspace=workspace, commands=self.c), payload)
-
-        async def run():
-            with patch("engraving.mcp_bridge.request_tool", side_effect=dispatch):
-                return (await make_server(self.root).call_tool(name, args)).structured_content
-
-        body = asyncio.run(run())
-        if error:
-            self.assertFalse(body["ok"], body)
-            return body["error"]
-        self.assertTrue(body["ok"], body)
-        return body["result"]
+    call = registered.S22LReliefPlaybackTests.call
 
     @classmethod
     def setUpClass(cls):
@@ -100,8 +83,11 @@ class RasterWorkFrameTests(unittest.TestCase):
                 request = query | {"playback_hash": summary["playback_hash"]}
                 first = self.mcp(_READ, **request, frame_index=0, limit=3)
                 end = self.mcp(_READ, **request, frame_index=summary["frame_count"]-1, limit=100)
+                explicit = self.mcp("inspect_relief_playback_explicit_points", operation_id=oid,
+                                    source_plan_hash=native["plan_hash"],
+                                    spec={"points_work_mm": [end["samples"][0]["xy_mm"]]})
                 self.assertEqual(summary["source_plan_hash"], native["plan_hash"])
-                for report in (summary, first, end):
+                for report in (summary, first, end, explicit):
                     self.assertEqual(report["work_frame"], frame)
                     self.assertEqual(report["safety_z_mm"], params["safety_z_mm"])
                     self.assertEqual(report["units"], "mm")

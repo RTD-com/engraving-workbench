@@ -9,6 +9,8 @@ from .document import WorkbenchError
 from .relief_finishing import ReliefSnapshot, ReliefStep
 
 SCOPE = "offline_relief_rough_finish_preview"
+L_SCOPE = "offline_relief_l_boundary_rough_finish_preview"
+KEEP_OUT_SCOPE = "offline_relief_rectangular_keepout_rough_finish_preview"
 CONNECTION = "virtual_safe_plane"
 MAX_LAYERS = 64
 MAX_STEPS = 20_000
@@ -16,6 +18,16 @@ type XY = tuple[float, float]
 type StageKind = Literal["rough", "finish"]
 _DROP_BASIS = "prior_identical_nominal_sweep_or_stock_top"
 _LIMIT_CODE = "RELIEF_PROCESS_LIMIT"
+
+
+def _process_scope(source: ReliefSnapshot) -> str:
+    if source.scope == relief_finishing.SCOPE:
+        return SCOPE
+    if source.scope == relief_finishing.L_SCOPE:
+        return L_SCOPE
+    if source.scope == relief_finishing.KEEP_OUT_SCOPE:
+        return KEEP_OUT_SCOPE
+    raise WorkbenchError("PREVIEW_MISMATCH", "该精加工来源不属于受支持的粗精分层预览。")
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,18 +94,28 @@ class ProcessSnapshot:
     def page(self, offset: int, limit: int) -> dict:
         end = offset + limit
         source = self.source
-        return {"schema_version": 1, "scope": SCOPE, "units": "mm",
-                "document_id": source.document_id, "revision": source.revision,
-                "grid_id": source.grid_id, "boundary_id": source.boundary_id,
-                "setup": source.parameters, "source_plan_hash": source.plan_hash, "plan_hash": self.plan_hash,
-                "connection": CONNECTION, "stepdown_basis": _DROP_BASIS, "physical_verified": False,
-                "stages": [plan.report() for plan in self.stages], "step_count": len(self.steps),
-                "offset": offset, "next_offset": end if end < len(self.steps) else None,
-                "steps": [step.report(i, source.grid_id, source.boundary_id)
-                          for i, step in enumerate(self.steps[offset:end], start=offset)]}
+        scope = _process_scope(source)
+        report = {"schema_version": 1, "scope": scope, "units": "mm",
+                  "document_id": source.document_id, "revision": source.revision,
+                  "grid_id": source.grid_id, "boundary_id": source.boundary_id,
+                  "setup": source.parameters, "source_plan_hash": source.plan_hash, "plan_hash": self.plan_hash,
+                  "connection": CONNECTION, "stepdown_basis": _DROP_BASIS, "physical_verified": False,
+                  "stages": [plan.report() for plan in self.stages], "step_count": len(self.steps),
+                  "offset": offset, "next_offset": end if end < len(self.steps) else None,
+                  "steps": [step.report(i, source.grid_id, source.boundary_id)
+                            for i, step in enumerate(self.steps[offset:end], start=offset)]}
+        if scope == L_SCOPE:
+            report.update(source_scope=source.scope, boundary_verification=relief_finishing.L_BOUNDARY_VERIFICATION,
+                          both_outer_arms_scanned=True, coverage_verified=False, machine_ready=False)
+        if scope == KEEP_OUT_SCOPE:
+            report.update(source_scope=source.scope, boundary_verification=relief_finishing.KEEP_OUT_VERIFICATION,
+                          source_keepout_witness_action_indices=dict(zip(
+                              relief_finishing.KEEP_OUT_WITNESS_NAMES, source.keepout_witnesses, strict=True)),
+                          coverage_verified=False, machine_ready=False, writes_files=False)
+        return report
 
 
-def parameters(spec) -> tuple[dict, tuple[Stage, ...]]:
+def parameters(spec, *, _tool_kind="flat_end") -> tuple[dict, tuple[Stage, ...]]:
     """No inferred stage list, allowance, or transition policy."""
     try:
         if type(spec) is not dict or spec.keys() != {"setup", "connection", "stages"}:
@@ -127,7 +149,7 @@ def parameters(spec) -> tuple[dict, tuple[Stage, ...]]:
             raise ValueError("至少显式启用一道工序。")
     except (KeyError, TypeError, ValueError, OverflowError) as error:
         raise WorkbenchError("INVALID_RELIEF_PROCESS_SETUP", str(error)) from error
-    return relief_finishing.parameters(spec["setup"]), tuple(result)
+    return relief_finishing.parameters(spec["setup"], _tool_kind=_tool_kind), tuple(result)
 
 
 def _drop(start: tuple[float, float], end: tuple[float, float], stage: Stage) -> float:
@@ -166,8 +188,105 @@ def _rough_floors(targets: dict[XY, float], stage: Stage):
         floor = following
 
 
+def plan_identity(source: ReliefSnapshot, stages: tuple[StagePlan, ...], steps: tuple[ProcessStep, ...]) -> str:
+    """Bind the actual process rows to the same finishing source without recalculating them."""
+    return cam.canonical_digest({
+        "schema_version": 1, "scope": _process_scope(source), "connection": CONNECTION, "stepdown_basis": _DROP_BASIS,
+        "source_plan_hash": source.plan_hash, "stages": [plan.report() for plan in stages],
+        "steps": [row.report(i, source.grid_id, source.boundary_id) for i, row in enumerate(steps)],
+    })
+
+
+def _layer_step(line, stage, index, previous, actual, floor):
+    a, b = line.start_mm, line.end_mm
+    axy, bxy = a[:2], b[:2]
+    prior = drop = None
+    if line.motion == "cut":
+        prior = previous[axy], previous[bxy]
+        current = actual[axy], actual[bxy]
+        drop = _drop(prior, current, stage)
+        if floor is not None:
+            # The S19 lower bound may be rounded down, so this upper
+            # gap remains conservative at the same certified sweep.
+            gap = max(map(Fraction, current)) - Fraction(line.surface_z_bounds_mm[0])
+            line = replace(line, start_mm=(*axy, current[0]), end_mm=(*bxy, current[1]),
+                           residual_upper_mm=relief_finishing._up(gap))
+    elif line.motion == "approach":
+        prior = (previous[bxy],) * 2
+        drop = _drop(prior, (actual[bxy],) * 2, stage)
+        line = replace(line, end_mm=(*bxy, actual[bxy]))
+    elif line.motion == "retract":
+        line = replace(line, start_mm=(*axy, actual[axy]))
+    return ProcessStep(line, stage, index, prior, drop)
+
+
+def keepout_layer_layout(snapshot):
+    """Recheck every frozen keep-out layer against the authentic source, without any XY solve."""
+    return _source_layer_layout(snapshot, relief_finishing.KEEP_OUT_SCOPE, "保留框")
+
+
+def rectangular_single_stage_layout(snapshot):
+    """The mixed-tool review's operand must be a complete standalone rectangular stage."""
+    if len(snapshot.stages) != 1:
+        raise WorkbenchError("PREVIEW_MISMATCH", "矩形单刀阶段须明确使用单独的一条工序。")
+    return _source_layer_layout(snapshot, relief_finishing.SCOPE, "矩形单刀阶段")
+
+
+def rectangular_process_layer_layout(snapshot):
+    """Recheck the one-tool rectangular process across all its declared stages."""
+    return _source_layer_layout(snapshot, relief_finishing.SCOPE, "同刀矩形工序")
+
+
+def _source_layer_layout(snapshot, expected_scope, label):
+    source = snapshot.source
+    if source.scope != expected_scope or not source.steps:
+        raise WorkbenchError("PREVIEW_MISMATCH", f"{label}分层需要同一完整原生精加工来源。")
+    if not snapshot.steps or len(snapshot.steps) > MAX_STEPS:
+        raise WorkbenchError("PREVIEW_MISMATCH", f"{label}分层动作为空或超限。")
+    first = source.steps[0].start_mm
+    safe = source.parameters["safety_z_mm"]
+    design = {p[:2]: p[2] for line in source.steps if line.motion == "cut" for p in (line.start_mm, line.end_mm)}
+    previous = dict.fromkeys(design, 0.)
+    layers, cursor = {}, 0
+    end_marker = object()
+    for plan in snapshot.stages:
+        stage = plan.stage
+        if stage.enabled != bool(plan.layers):
+            raise WorkbenchError("PREVIEW_MISMATCH", f"{label}工序启用状态与实际层不符。")
+        if not stage.enabled:
+            continue
+        targets = _rough_targets(design, stage) if stage.kind == "rough" else design
+        floors = iter(_rough_floors(targets, stage) if stage.kind == "rough" else (None,))
+        for index, layer in enumerate(plan.layers):
+            floor = next(floors, end_marker)
+            end = (snapshot.steps[cursor-1].line.end_mm if cursor else first)
+            lead = int(end != first)
+            count = len(source.steps) + lead
+            if (len(layers) >= MAX_LAYERS or floor is end_marker or cursor + count > len(snapshot.steps)
+                    or layer != Layer(index, floor, cursor, count)):
+                raise WorkbenchError("PREVIEW_MISMATCH", f"{label}的实际层、深度或动作范围不符。")
+            if lead:
+                connection = ProcessStep(ReliefStep("connect", end, first, 0), stage, index)
+                if end[2] != safe or first[2] != safe or snapshot.steps[cursor] != connection:
+                    raise WorkbenchError("PREVIEW_MISMATCH", f"{label}跨层只能在声明安全平面虚拟连接。")
+            actual = design if floor is None else {xy: max(z, floor) for xy, z in targets.items()}
+            accepted = snapshot.steps[cursor + lead:cursor + count]
+            if any(candidate != _layer_step(line, stage, index, previous, actual, floor)
+                   for candidate, line in zip(accepted, source.steps, strict=True)):
+                raise WorkbenchError("PREVIEW_MISMATCH", f"{label}真实分层动作与冻结来源或声明名义 Z 不符。")
+            layers[cursor] = (plan, layer, lead)
+            cursor += count
+            previous = actual
+        if next(floors, end_marker) is not end_marker:
+            raise WorkbenchError("PREVIEW_MISMATCH", f"{label}分层缺少声明的最后一层。")
+    if not layers or cursor != len(snapshot.steps):
+        raise WorkbenchError("PREVIEW_MISMATCH", f"{label}的分层动作不完整，不能返回局部结果。")
+    return layers
+
+
 def generate(source: ReliefSnapshot, stages: tuple[Stage, ...]) -> ProcessSnapshot:
     """Reuse every certified S19 span; never infer swept stock from other plans."""
+    _process_scope(source)
     safe = source.parameters["safety_z_mm"]
     design = {p[:2]: p[2] for step in source.steps if step.motion == "cut" for p in (step.start_mm, step.end_mm)}
     previous = dict.fromkeys(design, 0.)  # Any finish-only stage starts at the original stock top.
@@ -196,27 +315,7 @@ def generate(source: ReliefSnapshot, stages: tuple[Stage, ...]) -> ProcessSnapsh
                     raise WorkbenchError("RELIEF_PROCESS_CONNECTION", "层间或工序间只能在已声明的虚拟安全 Z 连接。")
                 rows.append(ProcessStep(ReliefStep("connect", last, first, 0), stage, index))
 
-            for line in source.steps:
-                a, b = line.start_mm, line.end_mm
-                axy, bxy = a[:2], b[:2]
-                prior = drop = None
-                if line.motion == "cut":
-                    prior = previous[axy], previous[bxy]
-                    current = actual[axy], actual[bxy]
-                    drop = _drop(prior, current, stage)
-                    if floor is not None:
-                        # The S19 lower bound may be rounded down, so this upper
-                        # gap remains conservative at the same certified sweep.
-                        gap = max(map(Fraction, current)) - Fraction(line.surface_z_bounds_mm[0])
-                        line = replace(line, start_mm=(*axy, current[0]), end_mm=(*bxy, current[1]),
-                                       residual_upper_mm=relief_finishing._up(gap))
-                elif line.motion == "approach":
-                    prior = (previous[bxy],) * 2
-                    drop = _drop(prior, (actual[bxy],) * 2, stage)
-                    line = replace(line, end_mm=(*bxy, actual[bxy]))
-                elif line.motion == "retract":
-                    line = replace(line, start_mm=(*axy, actual[axy]))
-                rows.append(ProcessStep(line, stage, index, prior, drop))
+            rows.extend(_layer_step(line, stage, index, previous, actual, floor) for line in source.steps)
 
             layers.append(Layer(index, floor, start_index, len(rows) - start_index))
             previous = actual
@@ -226,9 +325,5 @@ def generate(source: ReliefSnapshot, stages: tuple[Stage, ...]) -> ProcessSnapsh
             raise WorkbenchError("RELIEF_PROCESS_EMPTY_STAGE", f"工序 {stage.stage_id} 无可声明的下切层。")
         plans.append(StagePlan(stage, tuple(layers)))
 
-    digest = cam.canonical_digest({
-        "schema_version": 1, "scope": SCOPE, "connection": CONNECTION, "stepdown_basis": _DROP_BASIS,
-        "source_plan_hash": source.plan_hash, "stages": [plan.report() for plan in plans],
-        "steps": [row.report(i, source.grid_id, source.boundary_id) for i, row in enumerate(rows)],
-    })
-    return ProcessSnapshot(source, digest, tuple(plans), tuple(rows))
+    sealed_plans, sealed_rows = tuple(plans), tuple(rows)
+    return ProcessSnapshot(source, plan_identity(source, sealed_plans, sealed_rows), sealed_plans, sealed_rows)

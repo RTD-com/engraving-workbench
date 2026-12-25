@@ -124,10 +124,13 @@ class Canvas(QGraphicsView):
         self._snap_marker = None
         self._accept_pick = None
         self._preview = ()
+        self._preview_references = ()
         self._cam_paths = ()
         self._cam_travel = ()
         self._marked = ()
         self.selection_candidate_marks = ()
+        self.orthogonal_channel_mark = None
+        self._orthogonal_channel_owner = None
         self._frame = None
         self._trace_image = None
         self._trace_image_transform = None
@@ -173,8 +176,9 @@ class Canvas(QGraphicsView):
         self._set_snap_marker(None)
         self.viewport().unsetCursor()
 
-    def set_preview(self, geometries=(), *, fit=False):
+    def set_preview(self, geometries=(), *, fit=False, references=()):
         self._preview = tuple(drawing_path(geometry) for geometry in geometries)
+        self._preview_references = tuple(drawing_path(geometry) for geometry in references)
         if fit and self._preview:
             bounds = self._preview[0].boundingRect()
             for path in self._preview[1:]:
@@ -188,8 +192,10 @@ class Canvas(QGraphicsView):
     def clear_command_preview(self):
         """Clear transient CAD overlays, not the frame, trace or selected items."""
         self._preview = ()
+        self._preview_references = ()
         self._marked = ()
         self.set_selection_candidate_marks()
+        self.clear_orthogonal_channel_mark()
         self.clear_snap_marker()
         self.viewport().update()
 
@@ -207,6 +213,18 @@ class Canvas(QGraphicsView):
         marks = tuple(marks)
         if marks != self.selection_candidate_marks:
             self.selection_candidate_marks = marks
+            self.viewport().update()
+
+    def set_orthogonal_channel_mark(self, owner, mark):
+        """Display one geometric witness without creating pickable scene items."""
+        self._orthogonal_channel_owner = owner
+        self.orthogonal_channel_mark = mark
+        self.viewport().update()
+
+    def clear_orthogonal_channel_mark(self, owner=None):
+        if self.orthogonal_channel_mark is not None and (owner is None or owner is self._orthogonal_channel_owner):
+            self._orthogonal_channel_owner = None
+            self.orthogonal_channel_mark = None
             self.viewport().update()
 
     def set_trace_image(self, image=None, transform=None, *, opacity=0.55, fit=False):
@@ -437,9 +455,15 @@ class Canvas(QGraphicsView):
                 for path in paths:
                     painter.drawPath(path)
             painter.restore()
-        if self._preview or self._frame or self._marked:
+        if self._preview or self._preview_references or self._frame or self._marked:
             painter.save()
             painter.setBrush(Qt.BrushStyle.NoBrush)
+            if self._preview_references:
+                pen = QPen(QColor("#ac5b14"), 2.2, Qt.PenStyle.DotLine)
+                pen.setCosmetic(True)
+                painter.setPen(pen)
+                for path in self._preview_references:
+                    painter.drawPath(path)
             pen = QPen(QColor("#0e8075"), 1.8, Qt.PenStyle.DashLine)
             pen.setCosmetic(True)
             painter.setPen(pen)
@@ -454,6 +478,8 @@ class Canvas(QGraphicsView):
             for point in self._marked:
                 painter.drawEllipse(point, radius, radius)
             painter.restore()
+        if self.orthogonal_channel_mark is not None:
+            self._draw_orthogonal_channel_mark(painter)
         if self.selection_candidate_marks:
             self._draw_selection_candidate_marks(painter)
         if self._snap_marker is None:
@@ -477,6 +503,35 @@ class Canvas(QGraphicsView):
             painter.drawLine(center + QPointF(radius, -radius), center + QPointF(-radius, radius))
         else:
             painter.drawEllipse(center, radius, radius)
+        painter.restore()
+
+    def _draw_orthogonal_channel_mark(self, painter):
+        status, (left, bottom, right, top), walls, center = self.orthogonal_channel_mark
+        color, style = {
+            "locally_closed": ("#af4019", Qt.PenStyle.DashLine),
+            "candidate": ("#3458a2", Qt.PenStyle.DashDotLine),
+            "unknown": ("#686575", Qt.PenStyle.DotLine),
+        }[status]
+        painter.save()
+        pen = QPen(QColor(color), 1.5, style)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        # Only a provably closed band is shaded. The candidate rectangle
+        # locates a checked open band, not an area proved to fit a cutter.
+        shade = QColor(color)
+        shade.setAlpha(35)
+        painter.setBrush(shade if status == "locally_closed" else Qt.BrushStyle.NoBrush)
+        painter.drawRect(QRectF(_pt((left, top)), _pt((right, bottom))))
+        pen = QPen(QColor(color), 3.0)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for a, b in walls:
+            painter.drawLine(_pt(a), _pt(b))
+        if center is not None:
+            radius = 3.5 / self.transform().m11()
+            painter.setBrush(QColor(color))
+            painter.drawEllipse(_pt(center), radius, radius)
         painter.restore()
 
     def _draw_selection_candidate_marks(self, painter):

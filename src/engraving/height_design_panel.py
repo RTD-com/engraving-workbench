@@ -37,7 +37,7 @@ def open_gray_grid(window):
     dialog.open()
 
 
-def _grid_form(window, title):
+def _grid_form(window, title, *, explicit_picker_name=None):
     guard = window.commands.guard()
     grids = window.commands.list_height_grids(guard["document_id"])["height_grids"]
     if not grids:
@@ -47,8 +47,11 @@ def _grid_form(window, title):
     if widget is None:
         return None
     dialog, layout, form = widget
-    picker = QComboBox(objectName="heightGridPick")
+    picker = QComboBox(objectName=explicit_picker_name or "heightGridPick")
     add_grid_picker(form, "高度网格", picker, grids, id_only=False)
+    if explicit_picker_name is not None:
+        picker.setPlaceholderText("请明确选择一个已在工程内的网格")
+        picker.setCurrentIndex(-1)
     return guard, dialog, layout, form, picker
 
 

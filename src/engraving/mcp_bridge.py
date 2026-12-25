@@ -13,12 +13,20 @@ from PySide6.QtCore import QCoreApplication
 from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT, MAX_R12_ROLE_PROPOSALS
 from .document import CONTOUR_ROLES
-from .eng_reference import ENG_MAX_BLOCKS, ENG_MAX_MOTION_OFFSET, ENG_PAGE
-from .r12_source_index import MAX_ROWS as MAX_R12_SOURCE_ROWS
-from .geometry import MAX_EDIT_VERTICES
+from .capsule_contour_plan import NAME_LIMIT as CAPSULE_CONTOUR_NAME_LIMIT
+from .convex_line_contour_plan import NAME_LIMIT as CONVEX_LINE_PLAN_NAME_LIMIT
+from .capsule_contour_probe import MAX_POINTS as MAX_CAPSULE_CONTOUR_PROBE_POINTS
+from .chinese_drawing_task import MAX_TASK_CHARS as MAX_CHINESE_DRAWING_CHARS
 from .chinese_edit_task import MAX_CLAUSES, TASK_MAX_CHARS
 from .chinese_edit_dxf import MAX_ENTITY_IDS as MAX_CHINESE_DXF_IDS, MAX_FILENAME_CHARS
+from .drawing_batch import MAX_ITEMS as MAX_DRAWING_BATCH
+from .eng_reference import ENG_MAX_BLOCKS, ENG_MAX_MOTION_OFFSET, ENG_PAGE
+from .engraving_recipe import MAX_PAIR_HANDOFF_BYTES
+from .engraving_recipe_pair_preset import PROJECT_DRAFT_NAME_LIMIT
+from .engraving_intent import EndpointIntent, IntentRole, MAX_ASSIGNMENTS, MAX_PAGE as MAX_INTENT_PAGE
+from .engraving_region import MAX_ISLANDS as MAX_REGION_ISLANDS
 from .edit_transaction import MAX_STEPS as MAX_EDIT_STEPS, MAX_STEP_TARGETS, MAX_XY_MM as MAX_TRANSACTION_XY_MM
+from .geometry import MAX_EDIT_VERTICES
 from .selection_candidates import MAX_CANDIDATES, MAX_CHOICES, MAX_LAYER_CHARS, EntityType, LayerState, Role, SourceScope
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE, JDP_BLOCKER_MAX_OFFSET, JDP_BLOCKER_MAX_PAGE, JDP_LAYER_NAME_LIMIT
 from .jdp_sections import JDP_PAGE_DEFAULT, JDP_PAGE_INDEX, JDP_PAGE_LIMIT
@@ -31,21 +39,25 @@ from .jdp_rounded_evidence import MAX_PATH_CHARS as REFERENCE_MAX_PATH_CHARS
 from .line_depth_profile import MAX_DEPTH_ANCHORS, MAX_DEPTH_SAMPLES, MAX_GEOMETRY_MM
 from .segments import EPSILON
 from .local_ipc import request_tool
+from .rectangle_contour_plan import MAX_PROBE_POINTS as MAX_RECTANGLE_PLAN_PROBE_POINTS
+from .rectangle_contour_plan import NAME_LIMIT as RECTANGLE_PLAN_NAME_LIMIT
+from .recipe_pair_probe import MAX_POINTS_PER_LANE as MAX_RECIPE_PAIR_PROBE_POINTS
+from .r12_source_index import MAX_ROWS as MAX_R12_SOURCE_ROWS
+from .r12_trace_plan import NAME_LIMIT as R12_TRACE_PLAN_NAME_LIMIT
+from .r12_trace_probe import MAX_POINTS as MAX_R12_TRACE_PROBE_POINTS
+from .relief_playback import MAX_EXPLICIT_POINTS as MAX_RELIEF_EXPLICIT_POINTS
+from .relief_rough_ball_allowance import MAX_ACTIONS as MAX_RELIEF_ALLOWANCE_ACTIONS
 from .mixed_v_groove_width import MAX_V_ANGLE_DEG, MIN_EFFECTIVE_DIAMETER_MM, MIN_V_ANGLE_DEG
 from .mixed_v_groove_width_batch import MAX_WIDTH_BATCH_CASES
 from .mixed_v_groove_width_check import MAX_WIDTH_CHECKS, MAX_WIDTH_TOLERANCE_MM, MIN_WIDTH_TOLERANCE_MM
 from .part_measurements import (
     MAX_ENTITY_ID_LENGTH, MAX_LENGTH_MM, MAX_MEASUREMENT_CHECKS, MAX_TOLERANCE_MM, MIN_LENGTH_MM, MeasurementKind,
 )
+from .planar_cell_union import MAX_CELLS as MAX_UNION_CELLS
+from .planar_playback import MAX_PROBE_CELLS, MAX_PROBE_POINTS
+from .split_convex_round_island_probe import MAX_POINTS as MAX_CONVEX_ROUND_PROBE_POINTS
 from .precision import AlignMode, SnapKind
 from .relief import MAX_BATCH_LEVELS
-
-class R12RoleProposalInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    ordinal: Annotated[StrictInt, Field(ge=1, le=MAX_R12_SOURCE_ROWS)]
-    role: Literal[*CONTOUR_ROLES] | None
-
 
 type Position = list[StrictFloat]
 type TracePixelPoint = Annotated[Position, Field(min_length=2, max_length=2)]
@@ -55,8 +67,7 @@ type JdpIndex = Annotated[StrictInt, Field(ge=0, le=JDP_PAGE_INDEX)]
 type JdpLimit = Annotated[StrictInt, Field(ge=1, le=JDP_PAGE_LIMIT)]
 type CamMode = Literal["on_line", "closed_profile", "pocket_raster", "round_pocket",
                        "annular_pocket", "eccentric_pocket", "convex_pocket", "notched_pocket",
-                       "corner_pocket", "drill_points", "cutout_island_pocket", "nested_cutout_pocket",
-                       "slanted_pocket", "slanted_island_pocket"]
+                       "corner_pocket", "drill_points", "cutout_island_pocket", "nested_cutout_pocket", "slanted_pocket", "slanted_island_pocket"]
 
 
 type DepthFraction = Annotated[StrictFloat, Field(ge=0, le=1, allow_inf_nan=False)]
@@ -65,11 +76,207 @@ type DepthCoordinate = Annotated[StrictFloat, Field(ge=-MAX_GEOMETRY_MM, le=MAX_
 
 
 type DraftingId = Annotated[StrictStr, Field(min_length=1, max_length=128)]
+type ProjectRecipeDraftId = Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{32}$")]
+type ProjectRecipeDigest = Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")]
 type GroupName = Annotated[StrictStr, Field(min_length=1, max_length=160)]
 type GroupPageLimit = Annotated[StrictInt, Field(ge=1, le=ENTITY_PAGE_LIMIT)]
 type FiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
 type DraftingXY = Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)]
+type ExactWorkXY = Annotated[list[StrictInt | FiniteFloat], Field(min_length=2, max_length=2)]
+type WorkCellBounds = Annotated[list[StrictInt | FiniteFloat], Field(min_length=4, max_length=4)]
 type PolylineVertexInput = Annotated[list[FiniteFloat], Field(min_length=2, max_length=3)]
+
+
+class R12RoleProposalInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ordinal: Annotated[StrictInt, Field(ge=1, le=MAX_R12_SOURCE_ROWS)]
+    role: Literal[*CONTOUR_ROLES] | None
+
+
+class ReliefExplicitPointsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    points_work_mm: Annotated[list[ExactWorkXY], Field(min_length=1, max_length=MAX_RELIEF_EXPLICIT_POINTS)]
+
+
+class CapsuleContourEdgeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entity_id: DraftingId
+    reverse: StrictBool
+
+
+class EngravingIntentInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entity_id: DraftingId
+    role: IntentRole
+    endpoint_intent: EndpointIntent = "keep"
+    max_gap_mm: PositiveFiniteFloat | None = None
+
+
+class EngravingPairOnLineInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["on_line"]
+    recipe: dict[str, Any]
+    recipe_hash: StrictStr
+
+
+class EngravingPairRectangleInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["rectangular_island_pocket"]
+    pocket_id: DraftingId
+    island_id: DraftingId
+    region_hash: StrictStr
+    recipe: dict[str, Any]
+    recipe_hash: StrictStr
+
+
+class EngravingPairOrthogonalLInput(EngravingPairRectangleInput):
+    kind: Literal["orthogonal_l_island_pocket"]
+
+
+class EngravingPairOrthogonalUInput(EngravingPairRectangleInput):
+    kind: Literal["orthogonal_u_island_pocket"]
+
+
+class EngravingPairOrthogonalLPerimeterInput(EngravingPairRectangleInput):
+    kind: Literal["orthogonal_l_perimeter_rectangular_island_pocket"]
+
+
+class EngravingPairTwoRectanglesInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["two_rectangular_islands_pocket"]
+    pocket_id: DraftingId
+    island_ids: Annotated[list[DraftingId], Field(min_length=2, max_length=2)]
+    region_hash: StrictStr
+    recipe: dict[str, Any]
+    recipe_hash: StrictStr
+
+
+class EngravingPairOrthogonalLPerimeterTwoRectanglesInput(EngravingPairTwoRectanglesInput):
+    kind: Literal["orthogonal_l_perimeter_two_rectangular_islands_pocket"]
+
+
+type EngravingPairOperationInput = Annotated[
+    EngravingPairOnLineInput | EngravingPairRectangleInput | EngravingPairTwoRectanglesInput | EngravingPairOrthogonalLInput
+    | EngravingPairOrthogonalUInput | EngravingPairOrthogonalLPerimeterInput
+    | EngravingPairOrthogonalLPerimeterTwoRectanglesInput,
+    Field(discriminator="kind"),
+]
+
+
+class EngravingTrialPairMixedIslandsInput(EngravingPairTwoRectanglesInput):
+    kind: Literal["mixed_rectangular_l_islands_pocket"]
+
+
+class EngravingTrialPairSplitConvexInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["split_convex_line_pocket"]
+    edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=3, max_length=16)]
+    region_hash: ProjectRecipeDigest
+    recipe: dict[str, Any]
+    recipe_hash: ProjectRecipeDigest
+
+
+class EngravingTrialPairRoundIslandInput(EngravingTrialPairSplitConvexInput):
+    kind: Literal["split_convex_line_round_island_pocket"]
+    island_id: DraftingId
+
+
+type EngravingTrialPairOperationInput = Annotated[
+    EngravingPairOnLineInput | EngravingPairRectangleInput | EngravingPairTwoRectanglesInput | EngravingPairOrthogonalLInput
+    | EngravingPairOrthogonalUInput | EngravingPairOrthogonalLPerimeterInput
+    | EngravingPairOrthogonalLPerimeterTwoRectanglesInput | EngravingTrialPairMixedIslandsInput | EngravingTrialPairSplitConvexInput
+    | EngravingTrialPairRoundIslandInput,
+    Field(discriminator="kind"),
+]
+
+
+type EngravingSplitConvexProbeOperationInput = Annotated[
+    EngravingPairOnLineInput | EngravingTrialPairSplitConvexInput, Field(discriminator="kind"),
+]
+
+
+class EngravingPairHandoffInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)]
+    operations: Annotated[list[EngravingPairOperationInput], Field(min_length=2, max_length=2)]
+    draft_hash: StrictStr
+    document_id: StrictStr
+    expected_revision: NonNegativeInt
+
+
+type EngravingMixedPlanOperationInput = Annotated[
+    EngravingPairOnLineInput | EngravingTrialPairMixedIslandsInput, Field(discriminator="kind"),
+]
+
+
+class EngravingMixedPlanHandoffInput(EngravingPairHandoffInput):
+    operations: Annotated[list[EngravingMixedPlanOperationInput], Field(min_length=2, max_length=2)]
+
+
+class EngravingSplitConvexPlanHandoffInput(EngravingPairHandoffInput):
+    operations: Annotated[list[EngravingSplitConvexProbeOperationInput], Field(min_length=2, max_length=2)]
+
+
+class MixedPlanProbeFrameInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    frame_id: DraftingId
+    origin_drawing_xy_mm: ExactWorkXY
+    xy_axes: Literal["drawing_xy_aligned"]
+    z_zero: Literal["stock_top"]
+
+
+class MixedPlanProbeLaneInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation_index: Annotated[StrictInt, Field(ge=0, le=1)]
+    operation_id: DraftingId
+    model_hash: ProjectRecipeDigest
+    entity_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_ASSIGNMENTS)]
+    frame: MixedPlanProbeFrameInput
+    points_work_xy_mm: Annotated[list[ExactWorkXY], Field(min_length=1, max_length=MAX_RECIPE_PAIR_PROBE_POINTS)]
+
+
+class EngravingPairOnLineDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["on_line"]
+    recipe: dict[str, Any]
+
+
+class EngravingPairSingleIslandDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["rectangular_island_pocket", "orthogonal_l_island_pocket", "orthogonal_u_island_pocket",
+                  "orthogonal_l_perimeter_rectangular_island_pocket"]
+    pocket_id: DraftingId
+    island_id: DraftingId
+    recipe: dict[str, Any]
+
+
+class EngravingPairTwoRectanglesDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["two_rectangular_islands_pocket", "orthogonal_l_perimeter_two_rectangular_islands_pocket",
+                  "mixed_rectangular_l_islands_pocket"]
+    pocket_id: DraftingId
+    island_ids: Annotated[list[DraftingId], Field(min_length=2, max_length=2)]
+    recipe: dict[str, Any]
+
+
+class EngravingPairSplitConvexDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["split_convex_line_pocket"]
+    edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=3, max_length=16)]
+    recipe: dict[str, Any]
+
+
+class EngravingPairRoundIslandDraft(EngravingPairSplitConvexDraft):
+    kind: Literal["split_convex_line_round_island_pocket"]
+    island_id: DraftingId
+
+
+type EngravingPairDraftInput = Annotated[
+    EngravingPairOnLineDraft | EngravingPairSingleIslandDraft | EngravingPairTwoRectanglesDraft | EngravingPairSplitConvexDraft
+    | EngravingPairRoundIslandDraft,
+    Field(discriminator="kind"),
+]
 
 
 class SelectionCandidateQuery(BaseModel):
@@ -107,6 +314,32 @@ class TransactionAssignInput(BaseModel):
 
 
 type TransactionStepInput = Annotated[TransactionMoveInput | TransactionAssignInput, Field(discriminator="operation")]
+
+
+type DrawingBatchLayer = Annotated[StrictStr, Field(min_length=1, max_length=MAX_LAYER_CHARS)]
+type DrawingBatchRadius = Annotated[StrictFloat, Field(gt=0, le=MAX_TRANSACTION_XY_MM, allow_inf_nan=False)]
+
+
+class DrawingBatchLineInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["line"]
+    layer: DrawingBatchLayer
+    start_mm: TransactionXY
+    end_mm: TransactionXY
+
+
+class DrawingBatchCircleInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["circle"]
+    layer: DrawingBatchLayer
+    center_mm: TransactionXY
+    radius_mm: DrawingBatchRadius
+
+
+type DrawingBatchInput = Annotated[DrawingBatchLineInput | DrawingBatchCircleInput, Field(discriminator="kind")]
+
+
+type ChineseDrawingText = Annotated[StrictStr, Field(min_length=1, max_length=MAX_CHINESE_DRAWING_CHARS)]
 type ChineseEditText = Annotated[StrictStr, Field(min_length=1, max_length=TASK_MAX_CHARS)]
 type ChineseEditId = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{32}$")]
 type ChineseEditHash = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -252,6 +485,68 @@ class CamPreviewInput(BaseModel):
     work_origin_mm: TracePixelPoint = Field(default_factory=lambda: [0.0, 0.0])
 
 
+R12TraceOrdinals = Annotated[
+    list[Annotated[StrictInt, Field(ge=1, le=MAX_R12_SOURCE_ROWS)]],
+    Field(min_length=1, max_length=MAX_R12_ROLE_PROPOSALS),
+]
+R12TracePlanName = Annotated[StrictStr, Field(min_length=1, max_length=R12_TRACE_PLAN_NAME_LIMIT)]
+
+
+class R12TraceSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    mode: Literal["on_line"]
+    compensation: Literal["none"]
+    tool_diameter_mm: PositiveFiniteFloat
+    depth_mm: PositiveFiniteFloat
+    max_stepdown_mm: PositiveFiniteFloat
+    safety_z_mm: PositiveFiniteFloat
+    stock_bounds_mm: WorkCellBounds
+    work_origin_mm: DraftingXY
+
+
+class SplitCapsuleContourSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    mode: Literal["closed_profile"]
+    compensation: Literal["inside", "outside"]
+    direction: Literal["preserve", "clockwise", "counterclockwise"] = "preserve"
+    tool_diameter_mm: PositiveFiniteFloat
+    depth_mm: PositiveFiniteFloat
+    max_stepdown_mm: PositiveFiniteFloat
+    safety_z_mm: PositiveFiniteFloat
+    stock_bounds_mm: WorkCellBounds
+    work_origin_mm: DraftingXY
+
+
+class ChineseDrawingRectangleSpec(SplitCapsuleContourSpec):
+    direction: Literal["clockwise", "counterclockwise"]
+
+
+class ConvexLineRegionSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    mode: Literal["convex_pocket"]
+    compensation: Literal["none"] = "none"
+    tool_diameter_mm: PositiveFiniteFloat
+    stepover_mm: PositiveFiniteFloat
+    depth_mm: PositiveFiniteFloat
+    max_stepdown_mm: PositiveFiniteFloat
+    safety_z_mm: PositiveFiniteFloat
+    stock_bounds_mm: WorkCellBounds
+    work_origin_mm: DraftingXY
+
+
+class SlantedLineRegionSpec(ConvexLineRegionSpec):
+    mode: Literal["slanted_pocket"]
+
+
+class MultispanLineRegionSpec(ConvexLineRegionSpec):
+    mode: Literal["multispan_line_pocket"]
+
+
+class ConvexLineRoundIslandSpec(ConvexLineRegionSpec):
+    mode: Literal["split_convex_line_round_island_pocket"]
+
+
 class CapsuleCamStageInput(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -386,7 +681,7 @@ def make_server(workspace: Path) -> MCPServer:
 
     @server.strict_tool
     def inspect_r12_source_index(document_id: StrictStr, expected_revision: NonNegativeInt,
-                                 source_id: StrictStr | None = None, source_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")] | None = None,
+                                 source_id: StrictStr | None = None, source_sha256: ProjectRecipeDigest | None = None,
                                  ordinals: Annotated[list[StrictInt], Field(min_length=1, max_length=32)] | None = None) -> dict[str, Any]:
         """只读原 R12 来源。先不带查询字段读摘要；再同时传实例 ID、原 SHA 和 1 基原序号。"""
         return call("inspect_r12_source_index", document_id=document_id, expected_revision=expected_revision,
@@ -433,25 +728,6 @@ def make_server(workspace: Path) -> MCPServer:
         return call("inspect_jdp_sections", path=path, offset=offset, limit=limit)
 
     @server.strict_tool
-    def import_jdp_design_only(path: StrictStr, document_id: StrictStr,
-                               expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """仅导入有依据的二维 JDP 图形和组，不加载浮雕或已有路径，不写工序。"""
-        return call("import_jdp_design_only", path=path, document_id=document_id, expected_revision=expected_revision)
-
-    @server.strict_tool
-    def inspect_jdp_relief_grid(path: StrictStr, index: JdpIndex, offset: JdpIndex = 0,
-                                limit: JdpLimit = JDP_PAGE_DEFAULT) -> dict[str, Any]:
-        """只读已含浮雕网格的尺寸、原点、间距和分页采样，不写工程。"""
-        return call("inspect_jdp_relief_grid", path=path, index=index, offset=offset, limit=limit)
-
-    @server.strict_tool
-    def inspect_jdp_reference_path(path: StrictStr, index: JdpIndex, record_index: JdpIndex | None = None,
-                                   offset: JdpIndex = 0, limit: JdpLimit = JDP_PAGE_DEFAULT) -> dict[str, Any]:
-        """单独只读已有路径和记录，不创建工程图元、加工工序或设备输出。"""
-        return call("inspect_jdp_reference_path", path=path, index=index, record_index=record_index,
-                    offset=offset, limit=limit)
-
-    @server.strict_tool
     def inspect_eng_reference(
         path: StrictStr,
         offset: Annotated[StrictInt, Field(ge=0, le=ENG_MAX_BLOCKS)] = 0,
@@ -476,6 +752,25 @@ def make_server(workspace: Path) -> MCPServer:
                     limit=limit, snapshot_id=snapshot_id)
 
     @server.strict_tool
+    def import_jdp_design_only(path: StrictStr, document_id: StrictStr,
+                               expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """仅导入有依据的二维 JDP 图形和组，不加载浮雕或已有路径，不写工序。"""
+        return call("import_jdp_design_only", path=path, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_jdp_relief_grid(path: StrictStr, index: JdpIndex, offset: JdpIndex = 0,
+                                limit: JdpLimit = JDP_PAGE_DEFAULT) -> dict[str, Any]:
+        """只读已含浮雕网格的尺寸、原点、间距和分页采样，不写工程。"""
+        return call("inspect_jdp_relief_grid", path=path, index=index, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def inspect_jdp_reference_path(path: StrictStr, index: JdpIndex, record_index: JdpIndex | None = None,
+                                   offset: JdpIndex = 0, limit: JdpLimit = JDP_PAGE_DEFAULT) -> dict[str, Any]:
+        """单独只读已有路径和记录，不创建工程图元、加工工序或设备输出。"""
+        return call("inspect_jdp_reference_path", path=path, index=index, record_index=record_index,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
     def import_jdp_height_grid(path: StrictStr, index: JdpIndex, document_id: StrictStr,
                                expected_revision: NonNegativeInt,
                                name: Annotated[StrictStr, Field(min_length=1, max_length=HEIGHT_GRID_NAME_LIMIT)] | None = None,
@@ -483,6 +778,30 @@ def make_server(workspace: Path) -> MCPServer:
         """把一个 JDP 浮雕网格追加到当前设计；可记录设计 Z 基准，不平移原高度。"""
         return call("import_jdp_height_grid", path=path, index=index, document_id=document_id,
                     expected_revision=expected_revision, name=name, z_datum_mm=z_datum_mm)
+
+    @server.strict_tool
+    def inspect_jdp_relief_sources(path: StrictStr, document_id: StrictStr,
+                                   expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读核对工作区内稳定 JDP 浮雕来源目录与原序；不选网格或导入。"""
+        return call("inspect_jdp_relief_sources", path=path, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def preview_jdp_height_grid_import(
+        path: StrictStr, source_hash: ProjectRecipeDigest, index: JdpIndex,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=HEIGHT_GRID_NAME_LIMIT)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """从当前已核 JDP 来源明确选原序号和名称，查看冻结原样点；此步不追加。"""
+        return call("preview_jdp_height_grid_import", path=path, source_hash=source_hash, index=index, name=name,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_jdp_height_grid_import(preview_id: ProjectRecipeDraftId, plan_hash: ProjectRecipeDigest,
+                                       confirmed: StrictBool, document_id: StrictStr,
+                                       expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """明确确认时只追加原选网格到当前内存工程；false 撤销预览，均不写文件或声明基准。"""
+        return call("confirm_jdp_height_grid_import", preview_id=preview_id, plan_hash=plan_hash, confirmed=confirmed,
+                    document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
     def list_height_grids(document_id: StrictStr) -> dict[str, Any]:
@@ -519,6 +838,24 @@ def make_server(workspace: Path) -> MCPServer:
                     preview=preview, plan_hash=plan_hash)
 
     @server.strict_tool
+    def preview_height_grid_design_datum(
+        grid_id: DraftingId, z_datum_mm: StrictInt | FiniteFloat, basis: Literal["operator_confirmed", "drawing_reviewed"],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """核对已载入网格的设计 Z 基准声明，只看前后值，不改样点或设置工件零点。"""
+        return call("preview_height_grid_design_datum", grid_id=grid_id, z_datum_mm=z_datum_mm, basis=basis,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_height_grid_design_datum(
+        grid_id: DraftingId, preview_id: ProjectRecipeDraftId, plan_hash: ProjectRecipeDigest, confirmed: StrictBool,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """另行确认（仅改工程内存、可撤销）或明确取消同一设计基准预览；不写盘。"""
+        return call("confirm_height_grid_design_datum", grid_id=grid_id, preview_id=preview_id, plan_hash=plan_hash,
+                    confirmed=confirmed, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def preview_relief_finishing(
         grid_id: DraftingId, spec: dict[str, Any], document_id: StrictStr, expected_revision: NonNegativeInt,
         offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
@@ -529,6 +866,40 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
 
     @server.strict_tool
+    def preview_relief_finishing_ball_end(
+        grid_id: DraftingId, spec: dict[str, Any], document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """独立复核矩形域、明确球头刀和原生网格的连续球尖包络；只读分页，不保存或输出。"""
+        return call("preview_relief_finishing_ball_end", grid_id=grid_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
+    def preview_relief_finishing_l_boundary(
+        grid_id: DraftingId, spec: dict[str, Any], corner_cutout_work_mm: WorkCellBounds,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """从原生浮雕网格及明确的 L 形工件域做只读三维分段预览，不保存或写设备文件。"""
+        return call("preview_relief_finishing_l_boundary", grid_id=grid_id, spec=spec,
+                    corner_cutout_work_mm=corner_cutout_work_mm, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
+    def preview_relief_finishing_rectangular_keepout(
+        grid_id: DraftingId, spec: dict[str, Any], keepout_work_mm: WorkCellBounds,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        plan_hash: str | None = None,
+    ) -> dict[str, Any]:
+        """从单个原生高度网格及明确内部闭保留矩形，做不触岛的离线三维精加工试算。"""
+        return call("preview_relief_finishing_rectangular_keepout", grid_id=grid_id, spec=spec,
+                    keepout_work_mm=keepout_work_mm, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
     def preview_relief_process(
         grid_id: DraftingId, spec: dict[str, Any], document_id: StrictStr, expected_revision: NonNegativeInt,
         offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
@@ -536,6 +907,52 @@ def make_server(workspace: Path) -> MCPServer:
     ) -> dict[str, Any]:
         """仅按显式粗精列表对同一浮雕网格、矩形和刀具做只读分层预览；不保存工序或运行设备。"""
         return call("preview_relief_process", grid_id=grid_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
+    def preview_relief_process_two_tools(
+        grid_id: DraftingId, spec: dict[str, Any], phase: Literal["rough", "finish"], document_id: StrictStr,
+        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """两把明确平底刀各自计算矩形浮雕粗、精阶段。只查询一个独立阶段，无换刀或跨阶段连接。"""
+        return call("preview_relief_process_two_tools", grid_id=grid_id, spec=spec, phase=phase,
+                    document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
+    def preview_relief_process_rough_ball_finish(
+        grid_id: DraftingId, spec: dict[str, Any], phase: Literal["rough", "finish"], document_id: StrictStr,
+        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """分别核对平底分层粗相与球刀精相；不借前序去料、不保存或执行。"""
+        return call("preview_relief_process_rough_ball_finish", grid_id=grid_id, spec=spec, phase=phase,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    plan_hash=plan_hash)
+
+    @server.strict_tool
+    def preview_relief_process_l_boundary(
+        grid_id: DraftingId, spec: dict[str, Any], corner_cutout_work_mm: WorkCellBounds,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """共用同一已核 L 域精加工来源和显式粗精列表。只读分页，不保存工序或写设备文件。"""
+        return call("preview_relief_process_l_boundary", grid_id=grid_id, spec=spec,
+                    corner_cutout_work_mm=corner_cutout_work_mm, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
+    def preview_relief_process_rectangular_keepout(
+        grid_id: DraftingId, spec: dict[str, Any], keepout_work_mm: WorkCellBounds,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        plan_hash: str | None = None,
+    ) -> dict[str, Any]:
+        """同一矩形保留框精加工来源的显式粗精分层试算。只读，不保存工序或写文件。"""
+        return call("preview_relief_process_rectangular_keepout", grid_id=grid_id, spec=spec,
+                    keepout_work_mm=keepout_work_mm, document_id=document_id,
                     expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
 
     @server.strict_tool
@@ -571,11 +988,271 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, spec=spec, refresh_hash=refresh_hash)
 
     @server.strict_tool
+    def cam_commit_relief_process_l_boundary(
+        grid_id: DraftingId, spec: dict[str, Any], corner_cutout_work_mm: WorkCellBounds,
+        document_id: StrictStr, expected_revision: NonNegativeInt, plan_hash: StrictStr, request_id: StrictStr,
+    ) -> dict[str, Any]:
+        """确认当前 L 形试算，只把输入和来源加入工程工序列表；不写盘、不存刀路。"""
+        return call("cam_commit_relief_process_l_boundary", grid_id=grid_id, spec=spec,
+                    corner_cutout_work_mm=corner_cutout_work_mm, document_id=document_id,
+                    expected_revision=expected_revision, plan_hash=plan_hash, request_id=request_id)
+
+    @server.strict_tool
+    def cam_read_relief_process_l_boundary(
+        operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """离线复核启用且依赖匹配的已存 L 形粗精工序。只读分页，不供设备输出。"""
+        return call("cam_read_relief_process_l_boundary", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_l_boundary_preview(
+        operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按已存 L 形工序的原网格和原配方重算供核对；不自动确认。"""
+        return call("cam_refresh_relief_process_l_boundary_preview", operation_id=operation_id,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_l_boundary_commit(
+        operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt, refresh_hash: StrictStr,
+    ) -> dict[str, Any]:
+        """确认核过的同版本 L 工序重算；保留原 ID、顺序和创建请求，不写盘。"""
+        return call("cam_refresh_relief_process_l_boundary_commit", operation_id=operation_id,
+                    document_id=document_id, expected_revision=expected_revision, refresh_hash=refresh_hash)
+
+    @server.strict_tool
+    def cam_commit_relief_process_rectangular_keepout(
+        grid_id: DraftingId, spec: dict[str, Any], keepout_work_mm: WorkCellBounds,
+        document_id: StrictStr, expected_revision: NonNegativeInt, plan_hash: StrictStr, request_id: StrictStr,
+    ) -> dict[str, Any]:
+        """按当前保留框试算摘要确认，只将原声明加入工程内存，不保存轨迹或写盘。"""
+        return call("cam_commit_relief_process_rectangular_keepout", grid_id=grid_id, spec=spec,
+                    keepout_work_mm=keepout_work_mm, document_id=document_id,
+                    expected_revision=expected_revision, plan_hash=plan_hash, request_id=request_id)
+
+    @server.strict_tool
+    def cam_read_relief_process_rectangular_keepout(
+        operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """独立复算已启用且依赖匹配的矩形保留框工序；不提供设备输出。"""
+        return call("cam_read_relief_process_rectangular_keepout", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, plan_hash=plan_hash)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_rectangular_keepout_preview(
+        operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按原高度网格、原闭保留框及原阶段重算复核；不自动更新。"""
+        return call("cam_refresh_relief_process_rectangular_keepout_preview", operation_id=operation_id,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_rectangular_keepout_commit(
+        operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt, refresh_hash: StrictStr,
+    ) -> dict[str, Any]:
+        """确认精确匹配的本次保留框重算；只改原工序来源指纹，保持原 ID 与顺序，不写盘。"""
+        return call("cam_refresh_relief_process_rectangular_keepout_commit", operation_id=operation_id,
+                    document_id=document_id, expected_revision=expected_revision, refresh_hash=refresh_hash)
+
+    @server.strict_tool
+    def cam_commit_relief_process_two_tools(
+        grid_id: DraftingId, spec: dict[str, Any], document_id: StrictStr, expected_revision: NonNegativeInt,
+        plan_hash: StrictStr, request_id: StrictStr,
+    ) -> dict[str, Any]:
+        """确认完整双刀组；只将同一网格上两道原声明作为离线复核项加入工程内存。"""
+        return call("cam_commit_relief_process_two_tools", grid_id=grid_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision, plan_hash=plan_hash, request_id=request_id)
+
+    @server.strict_tool
+    def cam_read_relief_process_two_tools(
+        operation_id: StrictStr, phase: Literal["rough", "finish"], document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """重新核对这项已存双刀的全部相；仅在全部有效时分页所选相。"""
+        return call("cam_read_relief_process_two_tools", operation_id=operation_id, phase=phase,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    plan_hash=plan_hash)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_two_tools_preview(
+        operation_id: StrictStr, phase: Literal["rough", "finish"], document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        refresh_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """按原网格和原双刀声明只读重算，返回完整组的专用确认摘要。"""
+        return call("cam_refresh_relief_process_two_tools_preview", operation_id=operation_id, phase=phase,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    refresh_hash=refresh_hash)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_two_tools_commit(
+        operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt, refresh_hash: StrictStr,
+    ) -> dict[str, Any]:
+        """确认精确匹配的完整重算；只更新原网格依赖，不写盘或产生设备动作。"""
+        return call("cam_refresh_relief_process_two_tools_commit", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision, refresh_hash=refresh_hash)
+
+    @server.strict_tool
+    def cam_commit_relief_process_rough_ball_finish(
+        grid_id: DraftingId, spec: dict[str, Any], document_id: StrictStr, expected_revision: NonNegativeInt,
+        plan_hash: StrictStr, request_id: StrictStr,
+    ) -> dict[str, Any]:
+        """确认完整平底粗与球刀精组；只将同一网格上两道原声明作为离线复核项加入工程内存。"""
+        return call("cam_commit_relief_process_rough_ball_finish", grid_id=grid_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision, plan_hash=plan_hash, request_id=request_id)
+
+    @server.strict_tool
+    def cam_read_relief_process_rough_ball_finish(
+        operation_id: StrictStr, phase: Literal["rough", "finish"], document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, plan_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """重新核对这项已存平底粗与球刀精的全部相；仅在全部有效时分页所选相。"""
+        return call("cam_read_relief_process_rough_ball_finish", operation_id=operation_id, phase=phase,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    plan_hash=plan_hash)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_rough_ball_finish_preview(
+        operation_id: StrictStr, phase: Literal["rough", "finish"], document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        refresh_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """按原网格和原平底粗与球刀精声明只读重算，返回完整组的专用确认摘要。"""
+        return call("cam_refresh_relief_process_rough_ball_finish_preview", operation_id=operation_id, phase=phase,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    refresh_hash=refresh_hash)
+
+    @server.strict_tool
+    def cam_refresh_relief_process_rough_ball_finish_commit(
+        operation_id: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt, refresh_hash: StrictStr,
+    ) -> dict[str, Any]:
+        """确认精确匹配的完整重算；只更新原网格依赖，不写盘或产生设备动作。"""
+        return call("cam_refresh_relief_process_rough_ball_finish_commit", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision, refresh_hash=refresh_hash)
+
+    @server.strict_tool
     def inspect_relief_playback(operation_id: StrictStr, spec: dict[str, Any], document_id: StrictStr,
                                 expected_revision: NonNegativeInt) -> dict[str, Any]:
         """只读计算有效保存浮雕工序的名义圆刀采样点逐层播放，并回显已核工件坐标；不模拟实物或运行设备。"""
         return call("inspect_relief_playback", operation_id=operation_id, spec=spec, document_id=document_id,
                     expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_relief_playback_explicit_points(
+        operation_id: StrictStr, spec: ReliefExplicitPointsInput, source_plan_hash: ProjectRecipeDigest,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按当前已存同刀矩形浮雕摘要与明确工件 XY 给出名义逐层样点，非设备仿真。"""
+        return call("inspect_relief_playback_explicit_points", operation_id=operation_id, spec=spec.model_dump(),
+                    source_plan_hash=source_plan_hash, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_relief_playback_explicit_points_frame(
+        operation_id: StrictStr, spec: ReliefExplicitPointsInput, source_plan_hash: ProjectRecipeDigest,
+        frame_index: NonNegativeInt, playback_hash: ProjectRecipeDigest, document_id: StrictStr,
+        expected_revision: NonNegativeInt,
+        offset: Annotated[StrictInt, Field(ge=0, le=MAX_RELIEF_EXPLICIT_POINTS)] = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """读明确工件 XY 的同一当前矩形名义样点帧及真实 S20/S19 动作来源。"""
+        return call("read_relief_playback_explicit_points_frame", operation_id=operation_id, spec=spec.model_dump(),
+                    source_plan_hash=source_plan_hash, frame_index=frame_index, playback_hash=playback_hash,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def inspect_relief_playback_l_boundary(
+        operation_id: StrictStr, spec: dict[str, Any], document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只读已存 L 形浮雕的名义样点逐层复核；闭缺角无料面值，不运行设备。"""
+        return call("inspect_relief_playback_l_boundary", operation_id=operation_id, spec=spec,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_relief_playback_l_boundary_frame(
+        operation_id: StrictStr, spec: dict[str, Any], frame_index: NonNegativeInt, playback_hash: StrictStr,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """按已存 L 形播放摘要分页，只读同一工序的当前层样点与未评估缺角。"""
+        return call("read_relief_playback_l_boundary_frame", operation_id=operation_id, spec=spec,
+                    frame_index=frame_index, playback_hash=playback_hash, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def inspect_relief_playback_rectangular_keepout(
+        operation_id: StrictStr, spec: dict[str, Any], document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只读已存矩形保留框浮雕的明确工件 XY 样点逐层摘要。闭框不评估，不输出设备路径。"""
+        return call("inspect_relief_playback_rectangular_keepout", operation_id=operation_id, spec=spec,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_relief_playback_rectangular_keepout_frame(
+        operation_id: StrictStr, spec: dict[str, Any], frame_index: NonNegativeInt, playback_hash: StrictStr,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """按严格播放摘要取同一 v16 工序的明确样点帧，列可核对的原始层动作。"""
+        return call("read_relief_playback_rectangular_keepout_frame", operation_id=operation_id, spec=spec,
+                    frame_index=frame_index, playback_hash=playback_hash, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def inspect_relief_playback_two_tools(
+        operation_id: StrictStr, spec: dict[str, Any], document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """在一组明确工件 XY 上，比较有效已存双刀各自从原料顶开始的名义样点；不叠加两刀。"""
+        return call("inspect_relief_playback_two_tools", operation_id=operation_id, spec=spec,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_relief_playback_two_tools_frame(
+        operation_id: StrictStr, spec: dict[str, Any], phase: Literal["rough", "finish"], frame_index: NonNegativeInt,
+        playback_hash: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """两相有效才可按同组摘要分页；每个接触/降深动作及 S19 索引均来自所选独立相。"""
+        return call("read_relief_playback_two_tools_frame", operation_id=operation_id, spec=spec, phase=phase,
+                    frame_index=frame_index, playback_hash=playback_hash, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def inspect_relief_rough_ball_finish_allowance(
+        operation_id: StrictStr, source_plan_hash: StrictStr,
+        action_indices: Annotated[list[NonNegativeInt], Field(min_length=1, max_length=MAX_RELIEF_ALLOWANCE_ACTIONS)],
+        max_nominal_vertical_allowance_mm: StrictInt | FiniteFloat,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """仅核当前 v20 所选球刀切段的完整局部名义余量界；不改工序或放行设备。"""
+        return call("inspect_relief_rough_ball_finish_allowance", operation_id=operation_id,
+                    source_plan_hash=source_plan_hash, action_indices=action_indices,
+                    max_nominal_vertical_allowance_mm=max_nominal_vertical_allowance_mm,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_relief_playback_rough_ball_finish(
+        operation_id: StrictStr, spec: dict[str, Any], source_plan_hash: StrictStr, document_id: StrictStr,
+        expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """以当前 v20 已存两相摘要审核同一明确工件 XY，只给各相独立的名义样点，不累计去料。"""
+        return call("inspect_relief_playback_rough_ball_finish", operation_id=operation_id, spec=spec,
+                    source_plan_hash=source_plan_hash, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_relief_playback_rough_ball_finish_frame(
+        operation_id: StrictStr, spec: dict[str, Any], source_plan_hash: StrictStr, phase: Literal["rough", "finish"],
+        frame_index: NonNegativeInt, playback_hash: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """两相完整验证才读所选相的名义 Z、球面高度界及真实动作；不写出。"""
+        return call("read_relief_playback_rough_ball_finish_frame", operation_id=operation_id, spec=spec,
+                    source_plan_hash=source_plan_hash, phase=phase, frame_index=frame_index,
+                    playback_hash=playback_hash, document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit)
 
     @server.strict_tool
     def read_relief_playback_frame(
@@ -594,6 +1271,27 @@ def make_server(workspace: Path) -> MCPServer:
         """只读复核一道可用的已存二维平底刀工序，计算名义离散样点逐层播放，不操作设备。"""
         return call("inspect_planar_playback", operation_id=operation_id, spec=spec, document_id=document_id,
                     expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_planar_playback_cells(
+        operation_id: DraftingId, model_hash: StrictStr,
+        cells_work_xy_mm: Annotated[list[WorkCellBounds], Field(min_length=1, max_length=MAX_PROBE_CELLS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """逐格复核一道有效已存直线工序；只有同一真实切线的平底刀名义足迹能包住整格才有证据。"""
+        return call("inspect_planar_playback_cells", operation_id=operation_id, model_hash=model_hash,
+                    cells_work_xy_mm=cells_work_xy_mm, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_planar_playback_cell_union(
+        operation_id: DraftingId, model_hash: StrictStr, target_z_mm: StrictInt | FiniteFloat,
+        cells_work_xy_mm: Annotated[list[WorkCellBounds], Field(min_length=1, max_length=MAX_UNION_CELLS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """把明确的小矩形作精确二分，每个叶格仅用同一实际定深直线作证；无完整证据就保留未知。"""
+        return call("inspect_planar_playback_cell_union", operation_id=operation_id, model_hash=model_hash,
+                    target_z_mm=target_z_mm, cells_work_xy_mm=cells_work_xy_mm,
+                    document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
     def read_planar_playback_frame(
@@ -962,7 +1660,7 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def preview_r12_contour_role_edit(
         document_id: StrictStr, expected_revision: NonNegativeInt,
-        source_id: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{32}$")], source_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")],
+        source_id: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{32}$")], source_sha256: ProjectRecipeDigest,
         proposals: Annotated[list[R12RoleProposalInput], Field(min_length=1, max_length=MAX_R12_ROLE_PROPOSALS)],
     ) -> dict[str, Any]:
         """按独立核对的原 SHA、导入实例、原序和明确提议复核，只预览新增角色。绝不覆盖、清除或应用。"""
@@ -979,6 +1677,81 @@ def make_server(workspace: Path) -> MCPServer:
         return call("confirm_edit_transaction", preview_id=preview_id, plan_hash=plan_hash, document_id=document_id,
                     expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch,
                     confirmed=confirmed)
+
+    @server.strict_tool
+    def preview_drawing_batch(items: Annotated[list[DrawingBatchInput], Field(min_length=1, max_length=MAX_DRAWING_BATCH)],
+                              document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读展示即将加入现有图层的原生直线或圆；不写图、不存盘。"""
+        return call("preview_drawing_batch", items=[item.model_dump() for item in items],
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_drawing_batch(preview_id: ChineseEditId, plan_hash: ChineseEditHash, document_id: StrictStr,
+                              expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+                              confirmed: StrictBool) -> dict[str, Any]:
+        """人工审阅后另行确认整批绘制，一次改图、可一次撤销，不改变选区或写文件。"""
+        return call("confirm_drawing_batch", preview_id=preview_id, plan_hash=plan_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch,
+                    confirmed=confirmed)
+
+    @server.strict_tool
+    def read_drawing_batch_result(result_id: ChineseEditId, result_hash: ChineseEditHash, document_id: StrictStr,
+                                  expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt) -> dict[str, Any]:
+        """从当前图纸复核本次批绘制的真实原生对象，不重跑编辑。"""
+        return call("read_drawing_batch_result", result_id=result_id, result_hash=result_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
+    def preview_chinese_drawing_task(task: ChineseDrawingText, document_id: StrictStr,
+                                     expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """从空白工作台按固定句式预览原生直线／圆，不在预览时写图。"""
+        return call("preview_chinese_drawing_task", task=task, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_chinese_drawing_task(preview_id: ChineseEditId, plan_hash: ChineseEditHash, document_id: StrictStr,
+                                     expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+                                     confirmed: StrictBool) -> dict[str, Any]:
+        """审阅固定中文绘制预览后另行确认，一笔内存操作，不改文件。"""
+        return call("confirm_chinese_drawing_task", preview_id=preview_id, plan_hash=plan_hash,
+                    document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch, confirmed=confirmed)
+
+    @server.strict_tool
+    def read_chinese_drawing_result(result_id: ChineseEditId, result_hash: ChineseEditHash, document_id: StrictStr,
+                                    expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt) -> dict[str, Any]:
+        """复核本次中文批绘制的现有真实对象，不再次绘制或导出。"""
+        return call("read_chinese_drawing_result", result_id=result_id, result_hash=result_hash,
+                    document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
+    def prepare_chinese_drawing_rectangle_profile(
+        result_id: ChineseEditId, result_hash: ChineseEditHash,
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=4, max_length=4)],
+        spec: ChineseDrawingRectangleSpec, setup: dict[str, Any], intent: Literal["profile", "through_cut"],
+        document_id: StrictStr, expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只核定本次定稿明确的 S17 四线矩形、排除件及加工参数，不生成刀路。"""
+        return call("prepare_chinese_drawing_rectangle_profile", result_id=result_id, result_hash=result_hash,
+                    edges=[edge.model_dump() for edge in edges], spec=spec.model_dump(), setup=setup, intent=intent,
+                    document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
+    def preview_chinese_drawing_rectangle_profile(
+        result_id: ChineseEditId, result_hash: ChineseEditHash,
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=4, max_length=4)],
+        spec: ChineseDrawingRectangleSpec, setup: dict[str, Any], intent: Literal["profile", "through_cut"],
+        review_hash: ChineseEditHash, document_id: StrictStr, expected_revision: NonNegativeInt,
+        expected_selection_epoch: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, model_hash: ChineseEditHash | None = None,
+    ) -> dict[str, Any]:
+        """提交同一定稿审阅摘要后，只读试算原 S17 矩形，分页不保存或连设备。"""
+        return call("preview_chinese_drawing_rectangle_profile", result_id=result_id, result_hash=result_hash,
+                    edges=[edge.model_dump() for edge in edges], spec=spec.model_dump(), setup=setup, intent=intent,
+                    review_hash=review_hash, document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch, offset=offset, limit=limit, model_hash=model_hash)
 
     @server.strict_tool
     def resolve_chinese_edit_task(task: ChineseEditText, document_id: StrictStr,
@@ -1012,6 +1785,43 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
 
     @server.strict_tool
+    def prepare_chinese_edit_engraving_pair(
+        result_id: ChineseEditId, result_hash: ChineseEditHash, spec: dict[str, Any], document_id: StrictStr,
+        expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """从实际确认过的当前中文编辑结果核对明确沿线及斜凸原 LINE 无岛配方；不改图、不计算或写出。"""
+        return call("prepare_chinese_edit_engraving_pair", result_id=result_id, result_hash=result_hash, spec=spec,
+                    document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
+    def preview_chinese_edit_engraving_pair(
+        result_id: ChineseEditId, result_hash: ChineseEditHash, spec: dict[str, Any], handoff_hash: ChineseEditHash,
+        document_id: StrictStr, expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+        operation_index: Annotated[StrictInt, Field(ge=0, le=1)] = 0, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50, review_hash: ChineseEditHash | None = None,
+    ) -> dict[str, Any]:
+        """仅凭同一定稿身份、原声明和专用交接摘要另行试算两道，整组有效才分页，不保存或输出。"""
+        return call("preview_chinese_edit_engraving_pair", result_id=result_id, result_hash=result_hash, spec=spec,
+                    handoff_hash=handoff_hash, document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch, operation_index=operation_index,
+                    offset=offset, limit=limit, review_hash=review_hash)
+
+    @server.strict_tool
+    def confirm_chinese_edit_engraving_pair_plan(
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        result_id: ChineseEditId, result_hash: ChineseEditHash, spec: dict[str, Any], handoff_hash: ChineseEditHash,
+        review_hash: ChineseEditHash, document_id: StrictStr, expected_revision: NonNegativeInt,
+        expected_selection_epoch: NonNegativeInt, confirmed: StrictBool,
+        expected_plan_id: ProjectRecipeDraftId | None = None, expected_record_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """另行明确确认当前 S30 双道复核，只将原配方存为 v19 工程内存声明，不写出或启用加工。"""
+        return call("confirm_chinese_edit_engraving_pair_plan", name=name, result_id=result_id, result_hash=result_hash,
+                    spec=spec, handoff_hash=handoff_hash, review_hash=review_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch, confirmed=confirmed,
+                    expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash)
+
+    @server.strict_tool
     def preview_chinese_edit_dxf(result_id: ChineseEditId, result_hash: ChineseEditHash, filename: ChineseDxfFilename,
                                  entity_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_CHINESE_DXF_IDS)],
                                  format: Literal["dxf-r12"], document_id: StrictStr,
@@ -1038,6 +1848,36 @@ def make_server(workspace: Path) -> MCPServer:
                               expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt) -> dict[str, Any]:
         """以原结果和真实文件身份/哈希只读复核 R12 模型空间，不触发新导出或设备。"""
         return call("read_chinese_edit_dxf", result_id=result_id, result_hash=result_hash, filename=filename,
+                    export_id=export_id, file_sha256=file_sha256, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
+    def preview_chinese_drawing_dxf(result_id: ChineseEditId, result_hash: ChineseEditHash, filename: ChineseDxfFilename,
+                                    entity_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_CHINESE_DXF_IDS)],
+                                    format: Literal["dxf-r12"], document_id: StrictStr,
+                                    expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt) -> dict[str, Any]:
+        """核对本次中文绘制定稿的全部原生直线、圆及新工作区根文件名；不写磁盘。"""
+        return call("preview_chinese_drawing_dxf", result_id=result_id, result_hash=result_hash, filename=filename,
+                    entity_ids=entity_ids, format=format, document_id=document_id, expected_revision=expected_revision,
+                    expected_selection_epoch=expected_selection_epoch)
+
+    @server.strict_tool
+    def confirm_chinese_drawing_dxf(result_id: ChineseEditId, result_hash: ChineseEditHash, filename: ChineseDxfFilename,
+                                    export_preview_id: ChineseEditId, export_hash: ChineseEditHash, document_id: StrictStr,
+                                    expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+                                    confirmed: StrictBool) -> dict[str, Any]:
+        """另行明确授权后新建已核定的 R12 文件，不覆盖并独立读回，不触发设备。"""
+        return call("confirm_chinese_drawing_dxf", result_id=result_id, result_hash=result_hash, filename=filename,
+                    export_preview_id=export_preview_id, export_hash=export_hash, document_id=document_id,
+                    expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch,
+                    confirmed=confirmed)
+
+    @server.strict_tool
+    def read_chinese_drawing_dxf(result_id: ChineseEditId, result_hash: ChineseEditHash, filename: ChineseDxfFilename,
+                                 export_id: ChineseEditId, file_sha256: ChineseEditHash, document_id: StrictStr,
+                                 expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt) -> dict[str, Any]:
+        """只读核对同一次绘制、文件身份和哈希，不重新输出。"""
+        return call("read_chinese_drawing_dxf", result_id=result_id, result_hash=result_hash, filename=filename,
                     export_id=export_id, file_sha256=file_sha256, document_id=document_id,
                     expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
 
@@ -1591,6 +2431,419 @@ def make_server(workspace: Path) -> MCPServer:
                     issue_offset=issue_offset, expected_revision=expected_revision)
 
     @server.strict_tool
+    def preview_engraving_intent(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        document_id: str, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50, draft_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """逐对象复核离线工艺意图及自身端点，不修改图纸，不生成刀路。续页需要相同草案摘要。"""
+        return call("preview_engraving_intent", assignments=[row.model_dump(exclude_unset=True) for row in assignments],
+                    document_id=document_id, expected_revision=expected_revision, offset=offset,
+                    limit=limit, draft_hash=draft_hash)
+
+    @server.strict_tool
+    def inspect_engraving_region(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId,
+        island_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_REGION_ISLANDS)],
+        document_id: str, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只读复核明确外框与圆岛、单直边岛，或矩形外框和两个原生矩形岛；不补线或生成刀路。"""
+        return call("inspect_engraving_region", assignments=[row.model_dump(exclude_unset=True) for row in assignments],
+                    draft_hash=draft_hash, pocket_id=pocket_id, island_ids=island_ids,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_engraving_orthogonal_channels(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId, island_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=2)],
+        region_hash: StrictStr, document_id: str, expected_revision: NonNegativeInt,
+        units: Literal["mm"], width_axis: Literal["x", "y"], frame_id: DraftingId,
+        origin_drawing_xy_mm: DraftingXY, cutter_diameter_mm: PositiveFiniteFloat,
+    ) -> dict[str, Any]:
+        """只读辨别已核正交原边间局部窄带；明确刀径和工件原点，不证明可进入或出刀路。"""
+        return call("inspect_engraving_orthogonal_channels",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, document_id=document_id,
+                    expected_revision=expected_revision, units=units, width_axis=width_axis, frame_id=frame_id,
+                    origin_drawing_xy_mm=origin_drawing_xy_mm, cutter_diameter_mm=cutter_diameter_mm)
+
+    @server.strict_tool
+    def inspect_engraving_linear_island_clearance(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId, island_id: DraftingId,
+        region_hash: StrictStr, document_id: str, expected_revision: NonNegativeInt,
+        cutter_diameter_mm: PositiveFiniteFloat | None = None,
+    ) -> dict[str, Any]:
+        """只测量一对严格包含的原生直边环的最小有限边净距；可比较声明刀径，不核可达性或出刀路。"""
+        return call("inspect_engraving_linear_island_clearance",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    pocket_id=pocket_id, island_id=island_id, region_hash=region_hash,
+                    document_id=document_id, expected_revision=expected_revision, cutter_diameter_mm=cutter_diameter_mm)
+
+    @server.strict_tool
+    def inspect_engraving_round_island_clearance(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId, island_id: DraftingId,
+        region_hash: StrictStr, document_id: str, expected_revision: NonNegativeInt,
+        cutter_diameter_mm: PositiveFiniteFloat | None = None,
+    ) -> dict[str, Any]:
+        """只测量一个已核实严格包含的原生圆岛与外框间的图纸距离；可比较刀径，不核可达性或出刀路。"""
+        return call("inspect_engraving_round_island_clearance",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    pocket_id=pocket_id, island_id=island_id, region_hash=region_hash,
+                    document_id=document_id, expected_revision=expected_revision, cutter_diameter_mm=cutter_diameter_mm)
+
+    @server.strict_tool
+    def inspect_engraving_region_recipe(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId,
+        island_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_REGION_ISLANDS)],
+        region_hash: StrictStr, recipe: dict[str, Any], document_id: str, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """复核支持的闭合 S18 区域和明确的离线扫描配置，列出缺项，不试算。"""
+        return call("inspect_engraving_region_recipe",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def preview_engraving_region_toolpath(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId,
+        island_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=MAX_REGION_ISLANDS)],
+        region_hash: StrictStr, recipe: dict[str, Any], recipe_hash: StrictStr,
+        document_id: str, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50, model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """对已核闭合区域用原 S18 生成离线扫描预览；不保存工序、文件或控制设备。"""
+        return call("preview_engraving_region_toolpath",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,
+                    recipe_hash=recipe_hash, document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit, model_hash=model_hash)
+
+    @server.strict_tool
+    def inspect_engraving_region_preview_points(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId,
+        island_ids: Annotated[list[DraftingId], Field(min_length=1, max_length=2)],
+        region_hash: StrictStr, recipe: dict[str, Any], recipe_hash: StrictStr, model_hash: StrictStr,
+        points_work_xy_mm: Annotated[list[DraftingXY], Field(min_length=1, max_length=MAX_PROBE_POINTS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """以当前矩形外框双岛或正交 L 外框一至两个矩形岛的单道模型摘要复核工件 XY 样点；逐层名义点，不保存或操作设备。"""
+        return call("inspect_engraving_region_preview_points",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,
+                    recipe_hash=recipe_hash, model_hash=model_hash, points_work_xy_mm=points_work_xy_mm,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_engraving_region_preview_cells(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId,
+        island_ids: Annotated[list[DraftingId], Field(min_length=2, max_length=2)],
+        region_hash: StrictStr, recipe: dict[str, Any], recipe_hash: StrictStr, model_hash: StrictStr,
+        cells_work_xy_mm: Annotated[list[WorkCellBounds], Field(min_length=1, max_length=MAX_PROBE_CELLS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只证明当前正交 L 外框双矩形岛单道预览中的一条真实切线足迹包住整格；未知不等于未切。"""
+        return call("inspect_engraving_region_preview_cells",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,
+                    recipe_hash=recipe_hash, model_hash=model_hash, cells_work_xy_mm=cells_work_xy_mm,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_engraving_region_preview_cell_union(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, pocket_id: DraftingId,
+        island_ids: Annotated[list[DraftingId], Field(min_length=2, max_length=2)],
+        region_hash: StrictStr, recipe: dict[str, Any], recipe_hash: StrictStr, model_hash: StrictStr,
+        target_z_mm: StrictInt | FiniteFloat,
+        cells_work_xy_mm: Annotated[list[WorkCellBounds], Field(min_length=1, max_length=MAX_UNION_CELLS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只读当前双矩形岛单道离线试算的整格联合证据；完整子格证明才返回名义覆盖。"""
+        return call("inspect_engraving_region_preview_cell_union",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    pocket_id=pocket_id, island_ids=island_ids, region_hash=region_hash, recipe=recipe,
+                    recipe_hash=recipe_hash, model_hash=model_hash, target_z_mm=target_z_mm,
+                    cells_work_xy_mm=cells_work_xy_mm, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_engraving_recipe(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, recipe: dict[str, Any], document_id: str, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """审查一组明确沿线对象和离线配方，列齐空缺的几何参数；从不试算或写入。"""
+        return call("inspect_engraving_recipe", assignments=[row.model_dump(exclude_unset=True) for row in assignments],
+                    draft_hash=draft_hash, recipe=recipe, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def preview_engraving_recipe_toolpath(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, recipe: dict[str, Any], recipe_hash: StrictStr, document_id: str,
+        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50, model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """用已核对的明确配方计算原始沿线的 S17 离线动作，不保存、不输出文件。"""
+        return call("preview_engraving_recipe_toolpath",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments],
+                    draft_hash=draft_hash, recipe=recipe, recipe_hash=recipe_hash, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, model_hash=model_hash)
+
+    @server.strict_tool
+    def prepare_engraving_recipe_pair(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        operations: Annotated[list[EngravingPairDraftInput], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """准备两道离线配方交接：须明确角色、对象、顺序及配方。原线斜凸单圆岛仅供 Commands／MCP 临时试算，不保存或导出。"""
+        return call("prepare_engraving_recipe_pair",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments],
+                    operations=[row.model_dump(exclude_unset=True) for row in operations],
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def capture_engraving_recipe_pair_preset(
+        handoff: EngravingPairHandoffInput, document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """从当前已核对交接提取可手工保管的两道配方预设文本；不保存文件、路径或工程。"""
+        return call("capture_engraving_recipe_pair_preset", handoff=handoff.model_dump(exclude_unset=True),
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def rebind_engraving_recipe_pair_preset(
+        preset_json: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PAIR_HANDOFF_BYTES)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """原对象 ID 和几何完全匹配当前图纸才重新核对预设，得到新交接，不试算或写出。"""
+        return call("rebind_engraving_recipe_pair_preset", preset_json=preset_json,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_project_recipe_pair_draft(document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """读取当前工程单个离线配方草稿与来源状态；不重绑、不算刀路。"""
+        return call("inspect_project_recipe_pair_draft", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def store_project_recipe_pair_draft(
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        handoff: EngravingPairHandoffInput, preset_hash: ProjectRecipeDigest,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        expected_draft_id: ProjectRecipeDraftId | None = None, expected_record_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """明确存入已提取的离线草稿；替换须原 ID 与摘要。在内存可撤销，不写文件或工序。"""
+        return call("store_project_recipe_pair_draft", name=name, handoff=handoff.model_dump(exclude_unset=True),
+                    preset_hash=preset_hash, document_id=document_id, expected_revision=expected_revision,
+                    expected_draft_id=expected_draft_id, expected_record_hash=expected_record_hash)
+
+    @server.strict_tool
+    def remove_project_recipe_pair_draft(
+        draft_id: ProjectRecipeDraftId, record_hash: ProjectRecipeDigest,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只移除明确核对的当前离线草稿；不删除文件、实体或工序。"""
+        return call("remove_project_recipe_pair_draft", draft_id=draft_id, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def rebind_project_recipe_pair_draft(
+        draft_id: ProjectRecipeDraftId, record_hash: ProjectRecipeDigest,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """明确重绑草稿原对象到当前工程，仅生成待人工复核的新交接，不算刀路。"""
+        return call("rebind_project_recipe_pair_draft", draft_id=draft_id, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_project_recipe_pair_plan(document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """读取本工程已核两道离线方案及来源状态，不计算路径、写文件或启用加工。"""
+        return call("inspect_project_recipe_pair_plan", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_project_recipe_pair_plan(
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        handoff: EngravingPairHandoffInput, batch_hash: ProjectRecipeDigest, document_id: StrictStr,
+        expected_revision: NonNegativeInt, confirmed: StrictBool, expected_plan_id: ProjectRecipeDraftId | None = None,
+        expected_record_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """明确确认本次真实试算的两道离线方案，仅存入可撤销工程内存；不存动作或允许设备输出。"""
+        return call("confirm_project_recipe_pair_plan", name=name, handoff=handoff.model_dump(exclude_unset=True),
+                    batch_hash=batch_hash, document_id=document_id, expected_revision=expected_revision,
+                    confirmed=confirmed, expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash)
+
+    @server.strict_tool
+    def read_project_recipe_pair_plan(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        operation_index: Annotated[StrictInt, Field(ge=0, le=1)] = 0, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50,
+        review_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """重新计算已核方案内两道独立模型后才读指定动作页；不拼接、不出文件。"""
+        return call("read_project_recipe_pair_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, operation_index=operation_index,
+                    offset=offset, limit=limit, review_hash=review_hash)
+
+    @server.strict_tool
+    def remove_project_recipe_pair_plan(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """明确移除准确指定的已核方案槽；不删图纸、草稿、工序或磁盘文件。"""
+        return call("remove_project_recipe_pair_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_project_mixed_recipe_pair_plan(document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """读取混合双岛已核方案原声明与失效状态，不重算或写出。"""
+        return call("inspect_project_mixed_recipe_pair_plan", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_project_mixed_recipe_pair_plan(
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        handoff: EngravingMixedPlanHandoffInput, batch_hash: ProjectRecipeDigest, document_id: StrictStr,
+        expected_revision: NonNegativeInt, confirmed: StrictBool, expected_plan_id: ProjectRecipeDraftId | None = None,
+        expected_record_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """对真实两道混合试算另行确认，只存原配方声明到当前工程内存。"""
+        return call("confirm_project_mixed_recipe_pair_plan", name=name, handoff=handoff.model_dump(exclude_unset=True),
+                    batch_hash=batch_hash, document_id=document_id, expected_revision=expected_revision,
+                    confirmed=confirmed, expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash)
+
+    @server.strict_tool
+    def read_project_mixed_recipe_pair_plan(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        operation_index: Annotated[StrictInt, Field(ge=0, le=1)] = 0, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50,
+        review_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """重新计算两道原离线模型和逐层混合岛见证；完整通过后才读一页。"""
+        return call("read_project_mixed_recipe_pair_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, operation_index=operation_index,
+                    offset=offset, limit=limit, review_hash=review_hash)
+
+    @server.strict_tool
+    def inspect_project_mixed_recipe_pair_plan_points(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, review_hash: ProjectRecipeDigest,
+        lanes: Annotated[list[MixedPlanProbeLaneInput], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按已核原次序检查两道在各自工件系中手填的名义样点，仅计真实切段。"""
+        return call("inspect_project_mixed_recipe_pair_plan_points", plan_id=plan_id, name=name,
+                    record_hash=record_hash, review_hash=review_hash,
+                    lanes=[lane.model_dump(exclude_unset=True) for lane in lanes],
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def remove_project_mixed_recipe_pair_plan(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按明确混合方案身份移除内存记录，不删原图、旧草稿、工序或文件。"""
+        return call("remove_project_mixed_recipe_pair_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_project_split_convex_recipe_pair_plan(document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """查看独立的沿线与斜凸原 LINE 已核方案及来源状态，不生成刀路。"""
+        return call("inspect_project_split_convex_recipe_pair_plan", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_project_split_convex_recipe_pair_plan(
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        handoff: EngravingSplitConvexPlanHandoffInput, batch_hash: ProjectRecipeDigest, document_id: StrictStr,
+        expected_revision: NonNegativeInt, confirmed: StrictBool, expected_plan_id: ProjectRecipeDraftId | None = None,
+        expected_record_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """明确确认真实当前斜凸双道试算，只将原声明和摘要存入工程内存。"""
+        return call("confirm_project_split_convex_recipe_pair_plan", name=name, handoff=handoff.model_dump(exclude_unset=True),
+                    batch_hash=batch_hash, document_id=document_id, expected_revision=expected_revision,
+                    confirmed=confirmed, expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash)
+
+    @server.strict_tool
+    def read_project_split_convex_recipe_pair_plan(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        operation_index: Annotated[StrictInt, Field(ge=0, le=1)] = 0, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50, review_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """完整复算两道原离线模型，并核对跨重开的证据摘要后才返回指定页。"""
+        return call("read_project_split_convex_recipe_pair_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, operation_index=operation_index,
+                    offset=offset, limit=limit, review_hash=review_hash)
+
+    @server.strict_tool
+    def inspect_project_split_convex_recipe_pair_plan_points(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, review_hash: ProjectRecipeDigest,
+        lanes: Annotated[list[MixedPlanProbeLaneInput], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按当前已存 v19 方案的完整复算审核两道各自工件 XY 样点；只计本道真实切段。"""
+        return call("inspect_project_split_convex_recipe_pair_plan_points", plan_id=plan_id, name=name,
+                    record_hash=record_hash, review_hash=review_hash,
+                    lanes=[lane.model_dump(exclude_unset=True) for lane in lanes],
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def remove_project_split_convex_recipe_pair_plan(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt, confirmed: StrictBool,
+    ) -> dict[str, Any]:
+        """按明确原身份及确认仅移除专用已核方案，不删图、旧槽或磁盘工程。"""
+        return call("remove_project_split_convex_recipe_pair_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
+
+    @server.strict_tool
+    def preview_engraving_recipe_pair(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr,
+        operations: Annotated[list[EngravingTrialPairOperationInput], Field(min_length=2, max_length=2)],
+        document_id: str, expected_revision: NonNegativeInt,
+        operation_index: Annotated[StrictInt, Field(ge=0, le=1)] = 0, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_PAGE)] = 50, batch_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """同图并列一道沿线及一道受支持离线区域配方，包括原线斜凸与单原圆岛；没有跨工序动作、保存或导出。"""
+        return call("preview_engraving_recipe_pair",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    operations=[row.model_dump(exclude_unset=True) for row in operations],
+                    document_id=document_id, expected_revision=expected_revision, operation_index=operation_index,
+                    offset=offset, limit=limit, batch_hash=batch_hash)
+
+    @server.strict_tool
+    def inspect_engraving_split_convex_recipe_pair_points(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: ProjectRecipeDigest,
+        operations: Annotated[list[EngravingSplitConvexProbeOperationInput], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt, batch_hash: ProjectRecipeDigest,
+        lanes: Annotated[list[MixedPlanProbeLaneInput], Field(min_length=2, max_length=2)],
+    ) -> dict[str, Any]:
+        """在各自工件系中复核临时真沿线与斜凸原 LINE 无岛清料样点；只计本道真实切段。"""
+        return call("inspect_engraving_split_convex_recipe_pair_points",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    operations=[row.model_dump(exclude_unset=True) for row in operations],
+                    document_id=document_id, expected_revision=expected_revision, batch_hash=batch_hash,
+                    lanes=[lane.model_dump(exclude_unset=True) for lane in lanes])
+
+    @server.strict_tool
+    def inspect_engraving_recipe_pair_eng_requirements(
+        assignments: Annotated[list[EngravingIntentInput], Field(min_length=1, max_length=MAX_ASSIGNMENTS)],
+        draft_hash: StrictStr, operations: Annotated[list[EngravingPairOperationInput], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt, batch_hash: StrictStr,
+    ) -> dict[str, Any]:
+        """解释当前临时两道配方的写出缺项；不是已存工序，不提供写出、动作页或设备授权。"""
+        return call("inspect_engraving_recipe_pair_eng_requirements",
+                    assignments=[row.model_dump(exclude_unset=True) for row in assignments], draft_hash=draft_hash,
+                    operations=[row.model_dump(exclude_unset=True) for row in operations],
+                    document_id=document_id, expected_revision=expected_revision, batch_hash=batch_hash)
+
+    @server.strict_tool
     def preview_contour_repair(spec: dict[str, Any], document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """预览拼接、修剪或偏移，不写工程；返回与参数、几何、文档版本及桌面选区绑定的确认令牌。"""
         return call("preview_contour_repair", spec=spec, document_id=document_id, expected_revision=expected_revision)
@@ -1612,7 +2865,7 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def review_r12_contour_roles(
         document_id: StrictStr, expected_revision: NonNegativeInt,
-        source_id: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{32}$")], source_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")],
+        source_id: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{32}$")], source_sha256: ProjectRecipeDigest,
         proposals: Annotated[list[R12RoleProposalInput], Field(min_length=1, max_length=MAX_R12_ROLE_PROPOSALS)],
     ) -> dict[str, Any]:
         """按原 DXF SHA-256、导入实例和原序号核对明确提议的 S11 角色。只读，可能阻碍或冲突，绝不应用、不返回确认令牌。"""
@@ -1628,11 +2881,10 @@ def make_server(workspace: Path) -> MCPServer:
                     expected_revision=expected_revision)
 
     @server.strict_tool
-    def cam_inspect(
-        entity_ids: list[str], document_id: str, expected_revision: NonNegativeInt,
-        mode: CamMode = "closed_profile",
-        window_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=8)] | None = None,
-    ) -> dict[str, Any]:
+    def cam_inspect(entity_ids: list[str], document_id: str, expected_revision: NonNegativeInt,
+                    mode: CamMode = "closed_profile",
+                    window_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=8)] | None = None,
+                    ) -> dict[str, Any]:
         """只读预检刀路选区；嵌套凹口袋须明确给出已选中的回开圆 window_ids，不会从套叠关系猜测。"""
         selection = {} if window_ids is None else {"window_ids": window_ids}
         return call("cam_inspect", entity_ids=entity_ids, document_id=document_id,
@@ -1641,7 +2893,7 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def cam_preview(entity_ids: list[str], spec: CamPreviewInput, document_id: str,
                     expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """生成离线刀心与分层预览。闭环可指定走向和起点；不写工程、不生成控制器程序。"""
+        """生成离线刀心与分层预览；选入已存忽略对象时整批拒绝。闭环可指定走向和起点；不写工程、不生成控制器程序。"""
         return call("cam_preview", entity_ids=entity_ids, document_id=document_id,
                     expected_revision=expected_revision, spec=spec.model_dump(exclude_none=True, exclude_unset=True))
 
@@ -1678,24 +2930,13 @@ def make_server(workspace: Path) -> MCPServer:
 
     @server.strict_tool
     def cam_get(document_id: str, operation_id: str) -> dict[str, Any]:
-        """重算可用的已保存预览；依赖几何已改变时只回报过期。"""
+        """重算可用的已保存预览；依赖变化或已存来源被忽略时只回报过期。"""
         return call("cam_get", document_id=document_id, operation_id=operation_id)
 
     @server.strict_tool
     def cam_list(document_id: str) -> dict[str, Any]:
         """列出当前工程的离线加工工序及其过期状态。"""
         return call("cam_list", document_id=document_id)
-
-    @server.strict_tool
-    def cam_check_setup(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """只读对照第一道已存工序的原点、毛坯和虚拟安全高度；标记过期，不重算或验证上机安全。"""
-        return call("cam_check_setup", document_id=document_id, expected_revision=expected_revision)
-
-    @server.strict_tool
-    def cam_reorder(operation_ids: list[str], document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """以完整 ID 顺序重排已保存的离线工序，不改变刀路几何。"""
-        return call("cam_reorder", operation_ids=operation_ids, document_id=document_id,
-                    expected_revision=expected_revision)
 
     @server.strict_tool
     def check_part_measurements(
@@ -1885,91 +3126,6 @@ def make_server(workspace: Path) -> MCPServer:
                     cases=[row.model_dump() for row in cases])
 
     @server.strict_tool
-    def preview_design_toolpath(
-        entity_ids: list[str], spec: CamPreviewInput, setup: dict[str, Any],
-        intent: Literal["trace", "profile", "through_cut"], document_id: str, expected_revision: NonNegativeInt,
-        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
-        model_hash: str | None = None,
-    ) -> dict[str, Any]:
-        """从明确选中的设计和声明设置生成有序的只读 S14 线弧；含已存“忽略”角色时整批拒绝。续页需要同一 model_hash。"""
-        return call("preview_design_toolpath", entity_ids=entity_ids,
-                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
-                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
-                    model_hash=model_hash)
-
-    @server.strict_tool
-    def inspect_toolpath_model(operation_ids: list[str], document_id: str,
-                               expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """读取已声明设置的若干工序的统一离线路径摘要，采用工程中的工序顺序，不生成设备程序。"""
-        return call("inspect_toolpath_model", operation_ids=operation_ids, document_id=document_id,
-                    expected_revision=expected_revision)
-
-    @server.strict_tool
-    def read_toolpath_model_steps(operation_ids: list[str], operation_id: str, model_hash: str, document_id: str,
-                                  expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
-                                  limit: StrictInt = 50) -> dict[str, Any]:
-        """按同一模型摘要分页读取工作坐标中的线弧、连接和动作，不写工程。"""
-        return call("read_toolpath_model_steps", operation_ids=operation_ids, operation_id=operation_id,
-                    model_hash=model_hash, document_id=document_id, expected_revision=expected_revision,
-                    offset=offset, limit=limit)
-
-    @server.strict_tool
-    def inspect_eng_write_preflight(operation_ids: list[StrictStr], document_id: StrictStr,
-                                    expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """只读列出已存当前工序尚缺的 ENG 写出证据，保持工程顺序。该入口不能写出文件。"""
-        return call("inspect_eng_write_preflight", operation_ids=operation_ids, document_id=document_id,
-                    expected_revision=expected_revision)
-
-    @server.strict_tool
-    def read_eng_write_preflight_steps(
-        operation_ids: list[StrictStr], operation_id: StrictStr, preflight_hash: StrictStr,
-        document_id: StrictStr, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
-        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
-    ) -> dict[str, Any]:
-        """按同一预检摘要查看单一工序的原始中立动作证据，不写文件或接受写出承诺。"""
-        return call("read_eng_write_preflight_steps", operation_ids=operation_ids, operation_id=operation_id,
-                    preflight_hash=preflight_hash, document_id=document_id, expected_revision=expected_revision,
-                    offset=offset, limit=limit)
-
-    @server.strict_tool
-    def compare_eng_reference(path: StrictStr, spec: dict[str, Any], document_id: StrictStr,
-                              expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """只读比较明确按序配对的 ENG 参考位置/真弧和已存工序，不推定设备运动。"""
-        return call("compare_eng_reference", path=path, spec=spec, document_id=document_id,
-                    expected_revision=expected_revision)
-
-    @server.strict_tool
-    def read_eng_comparison_rows(
-        path: StrictStr, spec: dict[str, Any], comparison_hash: StrictStr, document_id: StrictStr,
-        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
-        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
-    ) -> dict[str, Any]:
-        """按同一文件/工程/映射摘要读原序比较行，不跳过不匹配项或生成文件。"""
-        return call("read_eng_comparison_rows", path=path, spec=spec, comparison_hash=comparison_hash,
-                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit)
-
-    @server.strict_tool
-    def get_machining_setup(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """读逐工序的毛坯、刀具、工件坐标与声明来源；历史记录未声明时返回 unknown。"""
-        return call("get_machining_setup", operation_id=operation_id, document_id=document_id,
-                    expected_revision=expected_revision)
-
-    @server.strict_tool
-    def preview_machining_setup(operation_id: str, spec: dict[str, Any], document_id: str,
-                                expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """核对工序设置与原有参数和独立几何，返回精确绑定的确认令牌，不生成刀路。"""
-        return call("preview_machining_setup", operation_id=operation_id, spec=spec, document_id=document_id,
-                    expected_revision=expected_revision)
-
-    @server.strict_tool
-    def commit_machining_setup(operation_id: str, spec: dict[str, Any], confirmation_token: str,
-                               document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """确认相同的逐工序设置预览；只保存配置，保持工序 ID、原参数、几何和顺序。"""
-        return call("commit_machining_setup", operation_id=operation_id, spec=spec,
-                    confirmation_token=confirmation_token, document_id=document_id, expected_revision=expected_revision)
-
-
-    @server.strict_tool
     def inspect_saved_mixed_trace_v_groove_width_plan(
         path: Annotated[StrictStr, Field(min_length=1, max_length=120)],
         document_id: Annotated[StrictStr, Field(min_length=1)], expected_revision: NonNegativeInt,
@@ -2022,6 +3178,580 @@ def make_server(workspace: Path) -> MCPServer:
         return call("verify_part_measurement_report", path=path, expected_sha256=expected_sha256)
 
     @server.strict_tool
+    def preview_design_toolpath(
+        entity_ids: list[str], spec: CamPreviewInput, setup: dict[str, Any],
+        intent: Literal["trace", "profile", "through_cut"], document_id: str, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        model_hash: str | None = None,
+    ) -> dict[str, Any]:
+        """从明确选中的设计和声明设置生成有序的只读 S14 线弧。选入已存忽略对象时整批拒绝。续页需要同一 model_hash；不保存工序或生成机床文件。"""
+        return call("preview_design_toolpath", entity_ids=entity_ids,
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    model_hash=model_hash)
+
+    @server.strict_tool
+    def preview_r12_trace_toolpath(
+        source_id: ProjectRecipeDraftId, source_sha256: ProjectRecipeDigest, ordinals: R12TraceOrdinals,
+        spec: R12TraceSpec, setup: dict[str, Any], intent: Literal["trace"],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        model_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """只按明确排序的 R12 原序和独立核对的 SHA，试算已有沿线角色的开放原件；不代选，不写工序或文件。"""
+        return call("preview_r12_trace_toolpath", source_id=source_id, source_sha256=source_sha256, ordinals=ordinals,
+                    spec=spec.model_dump(), setup=setup, intent=intent, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, model_hash=model_hash)
+
+    @server.strict_tool
+    def inspect_project_r12_trace_plan(document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """读取当前工程原序沿线声明和来源失效原因；不试算或修改。"""
+        return call("inspect_project_r12_trace_plan", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_project_r12_trace_plan(
+        name: R12TracePlanName, source_id: ProjectRecipeDraftId, source_sha256: ProjectRecipeDigest,
+        ordinals: R12TraceOrdinals, spec: R12TraceSpec, setup: dict[str, Any], intent: Literal["trace"],
+        model_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt, confirmed: StrictBool,
+    ) -> dict[str, Any]:
+        """审阅当前 S17 原序试算后另行明确确认，只存具名声明到工程内存，不覆盖。"""
+        return call("confirm_project_r12_trace_plan", name=name, source_id=source_id, source_sha256=source_sha256,
+                    ordinals=ordinals, spec=spec.model_dump(), setup=setup, intent=intent, model_hash=model_hash,
+                    document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
+
+    @server.strict_tool
+    def read_project_r12_trace_plan(
+        plan_id: ProjectRecipeDraftId, name: R12TracePlanName, record_hash: ProjectRecipeDigest,
+        document_id: StrictStr, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, review_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """重新核对同一 R12 原件及当前角色，从已存声明完整复算，只读分页。"""
+        return call("read_project_r12_trace_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    review_hash=review_hash)
+
+    @server.strict_tool
+    def inspect_project_r12_trace_plan_points(
+        plan_id: ProjectRecipeDraftId, name: R12TracePlanName, record_hash: ProjectRecipeDigest,
+        review_hash: ProjectRecipeDigest,
+        points_work_xy_mm: Annotated[list[ExactWorkXY], Field(min_length=1, max_length=MAX_R12_TRACE_PROBE_POINTS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """按当前已核具名 R12 原序沿线声明复核明确工件 XY 样点，只计切段、不改工程或输出。"""
+        return call("inspect_project_r12_trace_plan_points", plan_id=plan_id, name=name, record_hash=record_hash,
+                    review_hash=review_hash, points_work_xy_mm=points_work_xy_mm,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def remove_project_r12_trace_plan(
+        plan_id: ProjectRecipeDraftId, name: R12TracePlanName, record_hash: ProjectRecipeDigest,
+        document_id: StrictStr, expected_revision: NonNegativeInt, confirmed: StrictBool,
+    ) -> dict[str, Any]:
+        """明确移除匹配的工程内存声明，可撤销；不删除原图或文件。"""
+        return call("remove_project_r12_trace_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
+
+    @server.strict_tool
+    def preview_capsule_contour_toolpath(
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=4, max_length=4)],
+        spec: SplitCapsuleContourSpec, setup: dict[str, Any], intent: Literal["profile", "through_cut"],
+        document_id: str, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """只读计算明确四段原件的轴向长圆内/外轮廓；不连接原图、不保存或写出刀路。"""
+        return call("preview_capsule_contour_toolpath", edges=[edge.model_dump() for edge in edges],
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    model_hash=model_hash)
+
+    @server.strict_tool
+    def preview_rectangle_contour_toolpath(
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=4, max_length=4)],
+        spec: SplitCapsuleContourSpec, setup: dict[str, Any], intent: Literal["profile", "through_cut"],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """明确四个原生独立 LINE 的顺序和方向，计算轴向矩形内／外刀心；不拼接原图或保存输出。"""
+        return call("preview_rectangle_contour_toolpath", edges=[edge.model_dump() for edge in edges],
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    model_hash=model_hash)
+
+    @server.strict_tool
+    def preview_convex_line_contour_toolpath(
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=3, max_length=16)],
+        spec: SplitCapsuleContourSpec, setup: dict[str, Any], intent: Literal["profile", "through_cut"],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """只读按指定原 LINE 顺序及方向计算严格凸斜边闭环补偿；不拼接原图、不存工序或输出。"""
+        return call("preview_convex_line_contour_toolpath", edges=[edge.model_dump() for edge in edges],
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    model_hash=model_hash)
+
+    @server.strict_tool
+    def preview_convex_line_region_toolpath(
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=3, max_length=16)],
+        spec: ConvexLineRegionSpec, setup: dict[str, Any], document_id: StrictStr,
+        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """按原 LINE 明确顺序计算严格凸斜边无岛区域的离线扫描线，不拼 CAD、不保存、不输出。"""
+        return call("preview_convex_line_region_toolpath", edges=[edge.model_dump() for edge in edges],
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset,
+                    limit=limit, model_hash=model_hash)
+
+    @server.strict_tool
+    def preview_multispan_line_region_toolpath(
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=4, max_length=16)],
+        spec: MultispanLineRegionSpec, setup: dict[str, Any], document_id: StrictStr,
+        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """由一个明确凹原线外环只读生成同排多个独立切段，保留原边；不猜岛、不写出。"""
+        return call("preview_multispan_line_region_toolpath", edges=[edge.model_dump() for edge in edges],
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset,
+                    limit=limit, model_hash=model_hash)
+
+    @server.strict_tool
+    def preview_slanted_line_region_toolpath(
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=4, max_length=16)],
+        spec: SlantedLineRegionSpec, setup: dict[str, Any], document_id: StrictStr,
+        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """按明确顺序及方向的独立原 LINE 只读试算斜凹区无岛清料；不拼 CAD、不保存、不输出。"""
+        return call("preview_slanted_line_region_toolpath", edges=[edge.model_dump() for edge in edges],
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset,
+                    limit=limit, model_hash=model_hash)
+
+    @server.strict_tool
+    def preview_convex_line_round_island_toolpath(
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=3, max_length=16)], island_id: DraftingId,
+        spec: ConvexLineRoundIslandSpec, setup: dict[str, Any], document_id: StrictStr,
+        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50, model_hash: StrictStr | None = None,
+    ) -> dict[str, Any]:
+        """按明确原 LINE 和一个原 CIRCLE 生成只读离线清料，保留扫描端来源；不保存或输出。"""
+        return call("preview_convex_line_round_island_toolpath", edges=[edge.model_dump() for edge in edges],
+                    island_id=island_id, spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    model_hash=model_hash)
+
+    @server.strict_tool
+    def inspect_convex_line_round_island_preview_points(
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=3, max_length=16)], island_id: DraftingId,
+        spec: ConvexLineRoundIslandSpec, setup: dict[str, Any], model_hash: StrictStr, scan_witness_hash: StrictStr,
+        points_work_xy_mm: Annotated[list[ExactWorkXY], Field(min_length=1, max_length=MAX_CONVEX_ROUND_PROBE_POINTS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """当前斜凸原 LINE＋单圆岛离线清料的明确工件 XY 名义样点；原圆边界及内部不评估。"""
+        return call("inspect_convex_line_round_island_preview_points", edges=[edge.model_dump() for edge in edges],
+                    island_id=island_id, spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup,
+                    model_hash=model_hash, scan_witness_hash=scan_witness_hash, points_work_xy_mm=points_work_xy_mm,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_project_capsule_contour_plan(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读查看单个工程四件长圆声明及当前原件状态，不计算刀路。"""
+        return call("inspect_project_capsule_contour_plan", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_project_capsule_contour_plan(
+        name: Annotated[StrictStr, Field(min_length=1, max_length=CAPSULE_CONTOUR_NAME_LIMIT)],
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=4, max_length=4)],
+        spec: SplitCapsuleContourSpec, setup: dict[str, Any], intent: Literal["profile", "through_cut"],
+        model_hash: ProjectRecipeDigest, document_id: str, expected_revision: NonNegativeInt, confirmed: StrictBool,
+        expected_plan_id: ProjectRecipeDraftId | None = None, expected_record_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """确认真实 S17 试算后，向工程内存存一个原件声明。替换须核旧 ID/摘要；不保存动作或文件。"""
+        return call("confirm_project_capsule_contour_plan", name=name, edges=[edge.model_dump() for edge in edges],
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent, model_hash=model_hash,
+                    document_id=document_id, expected_revision=expected_revision, confirmed=confirmed,
+                    expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash)
+
+    @server.strict_tool
+    def read_project_capsule_contour_plan(
+        plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=CAPSULE_CONTOUR_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: str, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        review_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """重算确切的原四件及配置；续页需本次复核摘要。只读，不足以输出或连接设备。"""
+        return call("read_project_capsule_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    review_hash=review_hash)
+
+    @server.strict_tool
+    def inspect_project_capsule_contour_plan_points(
+        plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=CAPSULE_CONTOUR_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, review_hash: ProjectRecipeDigest,
+        points_work_xy_mm: Annotated[list[ExactWorkXY], Field(min_length=1, max_length=MAX_CAPSULE_CONTOUR_PROBE_POINTS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """在当前已核长圆的实际四段线弧上检查明确工件毫米样点，不计进退、不保存或操作设备。"""
+        return call("inspect_project_capsule_contour_plan_points", plan_id=plan_id, name=name, record_hash=record_hash,
+                    review_hash=review_hash, points_work_xy_mm=points_work_xy_mm,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def remove_project_capsule_contour_plan(
+        plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=CAPSULE_CONTOUR_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: str, expected_revision: NonNegativeInt, confirmed: StrictBool,
+    ) -> dict[str, Any]:
+        """明确删除匹配的长圆声明槽，可撤销；不会改原图、其它工序或文件。"""
+        return call("remove_project_capsule_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
+
+    @server.strict_tool
+    def inspect_project_convex_line_contour_plan(document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """查看一个具名斜边凸闭环离线方案和原件状态，不计算、不输出。"""
+        return call("inspect_project_convex_line_contour_plan", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_project_convex_line_contour_plan(
+        name: Annotated[StrictStr, Field(min_length=1, max_length=CONVEX_LINE_PLAN_NAME_LIMIT)],
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=3, max_length=16)],
+        spec: SplitCapsuleContourSpec, setup: dict[str, Any], intent: Literal["profile", "through_cut"],
+        model_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt, confirmed: StrictBool,
+        expected_plan_id: ProjectRecipeDraftId | None = None, expected_record_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """明确确认完整当前 S17 试算后，只存原 LINE 及配置声明到内存，不存动作或写文件。"""
+        return call("confirm_project_convex_line_contour_plan", name=name, edges=[edge.model_dump() for edge in edges],
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
+                    model_hash=model_hash, document_id=document_id, expected_revision=expected_revision, confirmed=confirmed,
+                    expected_plan_id=expected_plan_id, expected_record_hash=expected_record_hash)
+
+    @server.strict_tool
+    def read_project_convex_line_contour_plan(
+        plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=CONVEX_LINE_PLAN_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        review_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """以确切身份复算全部原 LINE 和设置；以本次复核摘要续页，从不输出或控制设备。"""
+        return call("read_project_convex_line_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    review_hash=review_hash)
+
+    @server.strict_tool
+    def remove_project_convex_line_contour_plan(
+        plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=CONVEX_LINE_PLAN_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt, confirmed: StrictBool,
+    ) -> dict[str, Any]:
+        """确认只移除匹配的斜边凸闭环内存声明，可撤销；不改原图或文件。"""
+        return call("remove_project_convex_line_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
+
+    @server.strict_tool
+    def inspect_project_rectangle_contour_plan(document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """读取具名四线矩形声明和来源状态，不计算或写出。"""
+        return call("inspect_project_rectangle_contour_plan", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def confirm_project_rectangle_contour_plan(
+        name: Annotated[StrictStr, Field(min_length=1, max_length=RECTANGLE_PLAN_NAME_LIMIT)],
+        edges: Annotated[list[CapsuleContourEdgeInput], Field(min_length=4, max_length=4)],
+        spec: SplitCapsuleContourSpec, setup: dict[str, Any], intent: Literal["profile", "through_cut"],
+        model_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt, confirmed: StrictBool,
+    ) -> dict[str, Any]:
+        """审阅 S17 完整试算后另行确认，只保存原四线、工件配置与来源摘要，不自动写盘或覆盖。"""
+        return call("confirm_project_rectangle_contour_plan", name=name, edges=[edge.model_dump() for edge in edges],
+                    spec=spec.model_dump(exclude_none=True, exclude_unset=True), setup=setup, intent=intent,
+                    model_hash=model_hash, document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
+
+    @server.strict_tool
+    def read_project_rectangle_contour_plan(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=RECTANGLE_PLAN_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+        review_hash: ProjectRecipeDigest | None = None,
+    ) -> dict[str, Any]:
+        """从真实原四线和工件配置整体复算，只读给当前轮廓动作和来源。"""
+        return call("read_project_rectangle_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit,
+                    review_hash=review_hash)
+
+    @server.strict_tool
+    def inspect_project_rectangle_contour_plan_points(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=RECTANGLE_PLAN_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, review_hash: ProjectRecipeDigest,
+        points_work_xy_mm: Annotated[list[ExactWorkXY], Field(min_length=1, max_length=MAX_RECTANGLE_PLAN_PROBE_POINTS)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """用当前已核四线矩形的完整复算复核明确工件 XY 样点；只计实际切段，不改图、不输出。"""
+        return call("inspect_project_rectangle_contour_plan_points", plan_id=plan_id, name=name, record_hash=record_hash,
+                    review_hash=review_hash, points_work_xy_mm=points_work_xy_mm,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def remove_project_rectangle_contour_plan(
+        plan_id: ProjectRecipeDraftId, name: Annotated[StrictStr, Field(min_length=1, max_length=RECTANGLE_PLAN_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt, confirmed: StrictBool,
+    ) -> dict[str, Any]:
+        """明确移除匹配的内存矩形工艺声明，能撤销；不删除原图或文件。"""
+        return call("remove_project_rectangle_contour_plan", plan_id=plan_id, name=name, record_hash=record_hash,
+                    document_id=document_id, expected_revision=expected_revision, confirmed=confirmed)
+
+    @server.strict_tool
+    def inspect_toolpath_model(operation_ids: list[str], document_id: str,
+                               expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """读取已声明设置的若干工序的统一离线路径摘要，采用工程中的工序顺序，不生成设备程序。"""
+        return call("inspect_toolpath_model", operation_ids=operation_ids, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_toolpath_model_steps(operation_ids: list[str], operation_id: str, model_hash: str, document_id: str,
+                                  expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+                                  limit: StrictInt = 50) -> dict[str, Any]:
+        """按同一模型摘要分页读取工作坐标中的线弧、连接和动作，不写工程。"""
+        return call("read_toolpath_model_steps", operation_ids=operation_ids, operation_id=operation_id,
+                    model_hash=model_hash, document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
+    def inspect_ordered_offline_job(
+        planar_operation_id: DraftingId, plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest,
+        source_order: Annotated[list[Literal["saved_planar", "reviewed_pair"]], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """仅按明确顺序复核一条当前已存二维与一份已核两道方案；不拼接动作、不输出。"""
+        return call("inspect_ordered_offline_job", planar_operation_id=planar_operation_id, plan_id=plan_id,
+                    name=name, record_hash=record_hash, source_order=source_order, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_ordered_offline_job_steps(
+        planar_operation_id: DraftingId, plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest,
+        source_order: Annotated[list[Literal["saved_planar", "reviewed_pair"]], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt, operation_id: DraftingId,
+        review_hash: ProjectRecipeDigest, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """按本工程整组摘要读某原工序的毫米动作页；后一道失效也不返回先前动作。"""
+        return call("read_ordered_offline_job_steps", planar_operation_id=planar_operation_id, plan_id=plan_id,
+                    name=name, record_hash=record_hash, source_order=source_order, document_id=document_id,
+                    expected_revision=expected_revision, operation_id=operation_id, review_hash=review_hash,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
+    def inspect_ordered_offline_job_eng_requirements(
+        planar_operation_id: DraftingId, plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest,
+        source_order: Annotated[list[Literal["saved_planar", "reviewed_pair"]], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt, review_hash: ProjectRecipeDigest,
+    ) -> dict[str, Any]:
+        """只列当前三道独立原动作的 ENG 格式及转接缺证，不合并、不写出或授权设备。"""
+        return call("inspect_ordered_offline_job_eng_requirements", planar_operation_id=planar_operation_id,
+                    plan_id=plan_id, name=name, record_hash=record_hash, source_order=source_order,
+                    document_id=document_id, expected_revision=expected_revision, review_hash=review_hash)
+
+    @server.strict_tool
+    def inspect_project_split_convex_recipe_pair_eng_requirements(
+        plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        review_hash: ProjectRecipeDigest,
+    ) -> dict[str, Any]:
+        """只列当前已核斜凸双道的原动作证据与 ENG 缺项；不读取参考、写出文件或授权设备。"""
+        return call("inspect_project_split_convex_recipe_pair_eng_requirements", plan_id=plan_id, name=name,
+                    record_hash=record_hash, document_id=document_id, expected_revision=expected_revision,
+                    review_hash=review_hash)
+
+    @server.strict_tool
+    def inspect_relief_process_rough_ball_finish_eng_requirements(
+        operation_id: DraftingId, source_plan_hash: ProjectRecipeDigest, preview_plan_hash: ProjectRecipeDigest,
+        document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """只读列出已存 v20 的平底粗、球刀精及相间缺证；不写文件、提供动作页或授予设备权限。"""
+        return call("inspect_relief_process_rough_ball_finish_eng_requirements", operation_id=operation_id,
+                    source_plan_hash=source_plan_hash, preview_plan_hash=preview_plan_hash,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_eng_write_preflight(operation_ids: list[StrictStr], document_id: StrictStr,
+                                    expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读列出已存当前工序尚缺的 ENG 写出证据，保持工程顺序。该入口不能写出文件。"""
+        return call("inspect_eng_write_preflight", operation_ids=operation_ids, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_eng_write_preflight_steps(
+        operation_ids: list[StrictStr], operation_id: StrictStr, preflight_hash: StrictStr,
+        document_id: StrictStr, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """按同一预检摘要查看单一工序的原始中立动作证据，不写文件或接受写出承诺。"""
+        return call("read_eng_write_preflight_steps", operation_ids=operation_ids, operation_id=operation_id,
+                    preflight_hash=preflight_hash, document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
+    def compare_eng_reference(path: StrictStr, spec: dict[str, Any], document_id: StrictStr,
+                              expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读比较明确按序配对的 ENG 参考位置/真弧和已存工序，不推定设备运动。"""
+        return call("compare_eng_reference", path=path, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_eng_comparison_rows(
+        path: StrictStr, spec: dict[str, Any], comparison_hash: StrictStr, document_id: StrictStr,
+        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """按同一文件/工程/映射摘要读原序比较行，不跳过不匹配项或生成文件。"""
+        return call("read_eng_comparison_rows", path=path, spec=spec, comparison_hash=comparison_hash,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def compare_eng_reference_to_project_r12_trace_plan(
+        path: StrictStr, spec: dict[str, Any], plan_id: ProjectRecipeDraftId, name: R12TracePlanName,
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        review_hash: ProjectRecipeDigest,
+    ) -> dict[str, Any]:
+        """按明确区间只读对照当前具名 R12 的实际切段，保留原序和真弧，不写出设备文件。"""
+        return call("compare_eng_reference_to_project_r12_trace_plan", path=path, spec=spec, plan_id=plan_id,
+                    name=name, record_hash=record_hash, document_id=document_id, expected_revision=expected_revision,
+                    review_hash=review_hash)
+
+    @server.strict_tool
+    def read_project_r12_trace_eng_comparison_rows(
+        path: StrictStr, spec: dict[str, Any], plan_id: ProjectRecipeDraftId, name: R12TracePlanName,
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        review_hash: ProjectRecipeDigest, comparison_hash: ProjectRecipeDigest, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """重新核对同一当前复算、参考文件和明确区间后只读分页，不推定进退或块间运动。"""
+        return call("read_project_r12_trace_eng_comparison_rows", path=path, spec=spec, plan_id=plan_id,
+                    name=name, record_hash=record_hash, document_id=document_id, expected_revision=expected_revision,
+                    review_hash=review_hash, comparison_hash=comparison_hash, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def compare_eng_reference_to_ordered_job(
+        path: StrictStr, spec: dict[str, Any], planar_operation_id: DraftingId, plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest,
+        source_order: Annotated[list[Literal["saved_planar", "reviewed_pair"]], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt, review_hash: ProjectRecipeDigest,
+    ) -> dict[str, Any]:
+        """只读比较当前三道独立原动作与明示的三个参考切片，不导入、不推定设备运动。"""
+        return call("compare_eng_reference_to_ordered_job", path=path, spec=spec, planar_operation_id=planar_operation_id,
+                    plan_id=plan_id, name=name, record_hash=record_hash, source_order=source_order,
+                    document_id=document_id, expected_revision=expected_revision, review_hash=review_hash)
+
+    @server.strict_tool
+    def read_ordered_job_eng_comparison_rows(
+        path: StrictStr, spec: dict[str, Any], planar_operation_id: DraftingId, plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest,
+        source_order: Annotated[list[Literal["saved_planar", "reviewed_pair"]], Field(min_length=2, max_length=2)],
+        document_id: StrictStr, expected_revision: NonNegativeInt, review_hash: ProjectRecipeDigest,
+        comparison_hash: ProjectRecipeDigest, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """按同一三道来源和字面参考的摘要逐行读取，不补零、不补动作或写文件。"""
+        return call("read_ordered_job_eng_comparison_rows", path=path, spec=spec, planar_operation_id=planar_operation_id,
+                    plan_id=plan_id, name=name, record_hash=record_hash, source_order=source_order,
+                    document_id=document_id, expected_revision=expected_revision, review_hash=review_hash,
+                    comparison_hash=comparison_hash, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def compare_eng_reference_to_split_convex_recipe_pair(
+        path: StrictStr, spec: dict[str, Any], plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        review_hash: ProjectRecipeDigest,
+    ) -> dict[str, Any]:
+        """按原已核 v19 的两道分别对照参考位置和真弧，不验证虚拟空移、加工或输出。"""
+        return call("compare_eng_reference_to_split_convex_recipe_pair", path=path, spec=spec, plan_id=plan_id,
+                    name=name, record_hash=record_hash, document_id=document_id, expected_revision=expected_revision,
+                    review_hash=review_hash)
+
+    @server.strict_tool
+    def read_split_convex_recipe_pair_eng_comparison_rows(
+        path: StrictStr, spec: dict[str, Any], plan_id: ProjectRecipeDraftId,
+        name: Annotated[StrictStr, Field(min_length=1, max_length=PROJECT_DRAFT_NAME_LIMIT)],
+        record_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        review_hash: ProjectRecipeDigest, comparison_hash: ProjectRecipeDigest, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """以同一工程、明确两道映射、本次复算和参考文件摘要读取原行；不写文件。"""
+        return call("read_split_convex_recipe_pair_eng_comparison_rows", path=path, spec=spec, plan_id=plan_id,
+                    name=name, record_hash=record_hash, document_id=document_id, expected_revision=expected_revision,
+                    review_hash=review_hash, comparison_hash=comparison_hash, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def compare_eng_reference_to_relief_process_rough_ball_finish(
+        path: StrictStr, spec: dict[str, Any], operation_id: DraftingId, source_plan_hash: ProjectRecipeDigest,
+        preview_plan_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """明示已存 v20 粗、精区间各比参考 XYZ；不校准、不验证刀型和相间动作，不写文件。"""
+        return call("compare_eng_reference_to_relief_process_rough_ball_finish", path=path, spec=spec,
+                    operation_id=operation_id, source_plan_hash=source_plan_hash, preview_plan_hash=preview_plan_hash,
+                    document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_rough_ball_relief_eng_comparison_rows(
+        path: StrictStr, spec: dict[str, Any], operation_id: DraftingId, source_plan_hash: ProjectRecipeDigest,
+        preview_plan_hash: ProjectRecipeDigest, document_id: StrictStr, expected_revision: NonNegativeInt,
+        comparison_hash: ProjectRecipeDigest, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """再验同一已存混刀组、明确映射和参考文件后按原序读页；不补动作、不写文件。"""
+        return call("read_rough_ball_relief_eng_comparison_rows", path=path, spec=spec, operation_id=operation_id,
+                    source_plan_hash=source_plan_hash, preview_plan_hash=preview_plan_hash, document_id=document_id,
+                    expected_revision=expected_revision, comparison_hash=comparison_hash, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def get_machining_setup(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """读逐工序的毛坯、刀具、工件坐标与声明来源；历史记录未声明时返回 unknown。"""
+        return call("get_machining_setup", operation_id=operation_id, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def preview_machining_setup(operation_id: str, spec: dict[str, Any], document_id: str,
+                                expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """核对工序设置与原有参数和独立几何，返回精确绑定的确认令牌，不生成刀路。"""
+        return call("preview_machining_setup", operation_id=operation_id, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def commit_machining_setup(operation_id: str, spec: dict[str, Any], confirmation_token: str,
+                               document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """确认相同的逐工序设置预览；只保存配置，保持工序 ID、原参数、几何和顺序。"""
+        return call("commit_machining_setup", operation_id=operation_id, spec=spec,
+                    confirmation_token=confirmation_token, document_id=document_id, expected_revision=expected_revision)
+
+
+    @server.strict_tool
+    def cam_check_setup(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读对照第一道已存工序的原点、毛坯和虚拟安全高度；标记过期，不重算或验证上机安全。"""
+        return call("cam_check_setup", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def cam_reorder(operation_ids: list[str], document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """以完整 ID 顺序重排已保存的离线工序，不改变刀路几何。"""
+        return call("cam_reorder", operation_ids=operation_ids, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
     def cam_set_enabled(operation_id: DraftingId, enabled: StrictBool,
                         document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """明确启用或停用已存二维工序；不自动重算，不改排序，支持撤销。"""
@@ -2036,7 +3766,7 @@ def make_server(workspace: Path) -> MCPServer:
 
     @server.strict_tool
     def cam_refresh_preview(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """用现存引用几何及已存参数重算离线预览，不写工程。"""
+        """用现存引用几何及已存参数重算离线预览；已忽略来源拒绝重算，不写工程。"""
         return call("cam_refresh_preview", operation_id=operation_id, document_id=document_id,
                     expected_revision=expected_revision)
 

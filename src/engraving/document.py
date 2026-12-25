@@ -1,6 +1,6 @@
 """Document identity, selection and edit history."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -77,7 +77,117 @@ class ReliefOperation:
     enabled: bool = True
 
 
+@dataclass(frozen=True, slots=True)
+class LReliefOperation(ReliefOperation):
+    """Explicit L boundary recipe, not a rectangular operation or saved motion."""
+
+    corner_cutout_work_mm: tuple[float, float, float, float] = field(kw_only=True)
+
+
+
+@dataclass(frozen=True, slots=True)
+class KeepoutReliefOperation(ReliefOperation):
+    """Explicit internal keep-out; declarations only, not a saved path or a rectangle/L alias."""
+
+    keepout_work_mm: tuple[float, float, float, float] = field(kw_only=True)
+
+
+@dataclass(frozen=True, slots=True)
+class TwoToolReliefOperation(ReliefOperation):
+    """One confirmed pair of independent offline declarations, never a runnable path."""
+
+
+@dataclass(frozen=True, slots=True)
+class RoughBallReliefOperation(ReliefOperation):
+    """Independent flat rough and ball finish declarations, not a path or v17."""
+
+
 type SavedCamOperation = CamOperation | ReliefOperation
+
+
+@dataclass(frozen=True, slots=True)
+class SavedRecipePairDraft:
+    """One named, inactive archive of input declarations; not a CAM operation."""
+
+    id: str
+    name: str
+    preset_json: str
+    record_hash: str
+
+
+@dataclass(frozen=True, slots=True)
+class SavedRecipePairPlan:
+    """One explicitly reviewed offline process; recipes, never cached motion."""
+
+    id: str
+    name: str
+    preset_json: str
+    stored_roles: tuple[tuple[str, str | None], ...]
+    record_hash: str
+
+
+@dataclass(frozen=True, slots=True)
+class SavedMixedRecipePairPlan:
+    """Isolated S21 record in the same slot; no portable preset or cached motion."""
+
+    id: str
+    name: str
+    declaration_json: str
+    record_hash: str
+
+
+@dataclass(frozen=True, slots=True)
+class SavedSplitConvexRecipePairPlan:
+    """Confirmed split-LINE clearing and trace, separate from both old paired plan variants."""
+
+    id: str
+    name: str
+    declaration_json: str
+    record_hash: str
+
+
+@dataclass(frozen=True, slots=True)
+class SavedCapsuleContourPlan:
+    """One verified offline four-source recipe, never cached motion or active CAM."""
+
+    id: str
+    name: str
+    recipe_json: str
+    sources: tuple[tuple[str, str, str | None], ...]
+    record_hash: str
+
+
+@dataclass(frozen=True, slots=True)
+class SavedConvexLineContourPlan:
+    """One separately confirmed original-LINE declaration, never cached motion or active CAM."""
+
+    id: str
+    name: str
+    recipe_json: str
+    sources: tuple[tuple[str, str, str | None], ...]
+    record_hash: str
+
+
+@dataclass(frozen=True, slots=True)
+class SavedRectangleContourPlan:
+    """One separately confirmed native axis-aligned LINE recipe, never cached motion."""
+
+    id: str
+    name: str
+    recipe_json: str
+    sources: tuple[tuple[str, str, str | None], ...]
+    record_hash: str
+
+
+@dataclass(frozen=True, slots=True)
+class SavedR12TracePlan:
+    """One named original-order trial, with reference identities and settings only."""
+
+    id: str
+    name: str
+    recipe_json: str
+    source_json: str
+    record_hash: str
 
 
 type AffineXY = tuple[float, float, float, float, float, float]
@@ -125,7 +235,14 @@ class Drawing:
     sources: tuple[DrawingSource, ...] = ()
     height_grids: tuple[HeightGrid, ...] = ()
     contour_roles: tuple[tuple[str, str], ...] = ()
+    recipe_pair_draft: SavedRecipePairDraft | None = None
+    recipe_pair_plan: SavedRecipePairPlan | SavedMixedRecipePairPlan | None = None
+    capsule_contour_plan: SavedCapsuleContourPlan | None = None
+    convex_line_contour_plan: SavedConvexLineContourPlan | None = None
+    split_convex_recipe_pair_plan: SavedSplitConvexRecipePairPlan | None = None
+    rectangle_contour_plan: SavedRectangleContourPlan | None = None
     r12_source_index: "R12SourceIndex | None" = None
+    r12_trace_plan: SavedR12TracePlan | None = None
 
     def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
                            to_project_mm: AffineXY = IDENTITY_XY) -> "Drawing":
@@ -167,6 +284,23 @@ def validate_project_metadata(drawing: Drawing) -> None:
         from . import r12_source_index
         r12_source_index.validate(drawing)
     validate_grids(drawing.height_grids, (item.id for item in drawing.entities))
+    if drawing.recipe_pair_draft is not None and not isinstance(drawing.recipe_pair_draft, SavedRecipePairDraft):
+        raise ValueError("工程离线配方草稿记录无效。")
+    if (drawing.recipe_pair_plan is not None
+            and not isinstance(drawing.recipe_pair_plan, (SavedRecipePairPlan, SavedMixedRecipePairPlan))):
+        raise ValueError("工程已核离线方案记录无效。")
+    if drawing.capsule_contour_plan is not None and not isinstance(drawing.capsule_contour_plan, SavedCapsuleContourPlan):
+        raise ValueError("工程四件长圆离线方案记录无效。")
+    if drawing.convex_line_contour_plan is not None and type(drawing.convex_line_contour_plan) is not SavedConvexLineContourPlan:
+        raise ValueError("工程斜边凸闭环离线方案记录无效。")
+    if (drawing.split_convex_recipe_pair_plan is not None
+            and type(drawing.split_convex_recipe_pair_plan) is not SavedSplitConvexRecipePairPlan):
+        raise ValueError("工程沿线与斜凸原 LINE 已核方案记录无效。")
+    if drawing.rectangle_contour_plan is not None and type(drawing.rectangle_contour_plan) is not SavedRectangleContourPlan:
+        raise ValueError("工程四线矩形离线声明无效。")
+    if (drawing.r12_trace_plan is not None
+            and (type(drawing.r12_trace_plan) is not SavedR12TracePlan or drawing.r12_source_index is None)):
+        raise ValueError("原序沿线离线声明须随原 R12 来源索引保存。")
     if (type(drawing.groups) is not tuple or type(drawing.sources) is not tuple
             or max(len(drawing.groups), len(drawing.sources)) > MAX_PROJECT_METADATA_ROWS):
         raise ValueError("分组或来源列表无效或超出数量限制。")
@@ -227,7 +361,7 @@ def validate_project_metadata(drawing: Drawing) -> None:
 def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
     # Prune inherited metadata when commands remove geometry. A caller
     # replacing metadata must supply valid new refs rather than losing them
-    # silently. Historical toolpath refs are intentionally not pruned.
+    # silently. Historical CAM, recipe draft and reviewed plan refs are intentionally not pruned.
     inherited_groups = bool(previous.groups) and previous.groups is edited.groups
     inherited_sources = bool(previous.sources) and previous.sources is edited.sources
     inherited_roles = bool(previous.contour_roles) and previous.contour_roles is edited.contour_roles
@@ -243,9 +377,16 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
                              contour_roles=tuple(row for row in edited.contour_roles if row[0] not in removed)
                              if inherited_roles else edited.contour_roles)
     if (edited.groups is not previous.groups or edited.sources is not previous.sources
-            or edited.r12_source_index is not previous.r12_source_index
-            or (edited.r12_source_index is not None and edited.entities is not previous.entities)
             or edited.height_grids is not previous.height_grids or edited.contour_roles is not previous.contour_roles
+            or edited.recipe_pair_draft is not previous.recipe_pair_draft
+            or edited.recipe_pair_plan is not previous.recipe_pair_plan
+            or edited.capsule_contour_plan is not previous.capsule_contour_plan
+            or edited.convex_line_contour_plan is not previous.convex_line_contour_plan
+            or edited.split_convex_recipe_pair_plan is not previous.split_convex_recipe_pair_plan
+            or edited.rectangle_contour_plan is not previous.rectangle_contour_plan
+            or edited.r12_source_index is not previous.r12_source_index
+            or edited.r12_trace_plan is not previous.r12_trace_plan
+            or (edited.r12_source_index is not None and edited.entities is not previous.entities)
             or ((edited.height_grids or edited.contour_roles) and edited.entities is not previous.entities)):
         validate_project_metadata(edited)
     return edited

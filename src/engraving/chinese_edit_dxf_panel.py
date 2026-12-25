@@ -52,8 +52,9 @@ def _proof(checked):
 
 
 class ChineseDxfPanel(QWidget):
-    def __init__(self, host):
-        super().__init__(objectName=_PREFIX + "Panel")
+    def __init__(self, host, *, whole_drawing=False):
+        super().__init__(objectName="chineseBlankDrawingDxfPanel" if whole_drawing else _PREFIX + "Panel")
+        self.whole_drawing = whole_drawing
         self.host, self.commands = host, host.commands
         self.source = self.preview = self.result = self._pending = None
         self.phase = None
@@ -64,7 +65,7 @@ class ChineseDxfPanel(QWidget):
 
         self.subset = QTableWidget(objectName=_PREFIX + "Subset")
         self.subset.setColumnCount(4)
-        self.subset.setHorizontalHeaderLabels(("交接", "稳定对象 ID", "图层 / 类型", "可交接范围"))
+        self.subset.setHorizontalHeaderLabels(("顺序" if whole_drawing else "交接", "稳定对象 ID", "图层 / 类型", "可交接范围"))
         self.subset.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.subset.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.subset.setAlternatingRowColors(True)
@@ -88,6 +89,10 @@ class ChineseDxfPanel(QWidget):
         row = QHBoxLayout()
         for button in (self.preview_button, self.confirm_button, self.read_button):
             row.addWidget(button)
+        if whole_drawing:
+            self.cancel_button = _button("Cancel", "取消文件预检")
+            self.cancel_button.clicked.connect(self.retire)
+            row.addWidget(self.cancel_button)
         row.addStretch()
         layout = QVBoxLayout(self)
         layout.addWidget(self.scope)
@@ -103,6 +108,14 @@ class ChineseDxfPanel(QWidget):
         self.read_button.clicked.connect(self._read)
         self._show_plan()
         self._show_result()
+
+    def _command(self, verb):
+        scope = "drawing" if self.whole_drawing else "edit"
+        return getattr(self.commands, f"{verb}_chinese_{scope}_dxf")
+
+    @property
+    def _workflow(self):
+        return self.commands._chinese_drawing_exports if self.whole_drawing else self.commands._chinese_edit_exports
 
     @property
     def running(self):
@@ -123,6 +136,8 @@ class ChineseDxfPanel(QWidget):
         self.preview_button.setEnabled(ready and bool(self.filename.text()) and bool(self._checked()))
         self.confirm_button.setEnabled(ready and self.preview is not None)
         self.read_button.setEnabled(can_use and self._receipt_live)
+        if self.whole_drawing:
+            self.cancel_button.setEnabled(ready and self.preview is not None)
 
     def sync(self, result):
         changed = (self.source and self.source["result_id"]) != (result and result["result_id"])
@@ -132,12 +147,18 @@ class ChineseDxfPanel(QWidget):
             self._load_subset()
         current = self.result
         live = bool(current and current["readback_status"] == "verified"
-                    and self.commands._chinese_edit_dxf_receipt_is_current(current["export_id"], current["file_sha256"]))
+                    and (not self.whole_drawing or (result and result["result_id"] == current["result_id"]
+                                                   and result["result_hash"] == current["result_hash"]))
+                    and self._workflow.receipt_is_current(self.commands, current["export_id"], current["file_sha256"]))
         if live != self._receipt_live:
             self._show_result(live)
-        self.scope.setText(
-            f"当前已核实定稿 {result['revision']}。只勾选想交接的对象，再为文件另行预检和确认。" if result else
-            "请先在「中文编辑」明确确认并核实当前图纸结果。编辑确认并不许可写文件。")
+        if self.whole_drawing:
+            self.scope.setText(f"当前绘制定稿 {result['revision']}：按原顺序交接本批全部 {result['entity_count']} 个直线／圆。"
+                               "不使用选区或其他图元。" if result else "请先在「中文批绘制」确认并读回本批图元。绘制确认不允许写文件。")
+        else:
+            self.scope.setText(
+                f"当前已核实定稿 {result['revision']}。只勾选想交接的对象，再为文件另行预检和确认。" if result else
+                "请先在「中文编辑」明确确认并核实当前图纸结果。编辑确认并不许可写文件。")
         self._update()
 
     def _load_subset(self):
@@ -148,6 +169,11 @@ class ChineseDxfPanel(QWidget):
         rows = self.source["entities"] if self.source else ()
         self.subset.setRowCount(len(rows))
         for index, row in enumerate(rows):
+            if self.whole_drawing:
+                # No editable checkbox: the reviewed drawing receipt is the complete scope, never the selection.
+                for col, text in enumerate((str(index+1), row["id"], f"{row['layer']} · {row['type']}", "本批必含")):
+                    self.subset.setItem(index, col, QTableWidgetItem(text))
+                continue
             entity_id, geometry = row["entity_id"], row["geometry"]
             kind = geometry["type"]
             problem = geometry_problem(geometry_from_dict(kind, geometry))
@@ -165,6 +191,8 @@ class ChineseDxfPanel(QWidget):
                 self.subset.setItem(index, col, item)
 
     def _checked(self):
+        if self.whole_drawing:
+            return [row["id"] for row in self.source["entities"]] if self.source is not None else []
         return [check.property("entity_id") for check in self._choices if check.isChecked()]
 
     def _choice_changed(self, marker):
@@ -176,7 +204,7 @@ class ChineseDxfPanel(QWidget):
 
     def _dismiss(self, preview):
         if preview is not None:
-            self.commands._dismiss_chinese_edit_dxf_preview(preview["export_preview_id"], preview["export_hash"])
+            self._workflow.dismiss_preview(preview["export_preview_id"], preview["export_hash"])
 
     def retire(self, *, reset_inputs=False):
         self._generation += 1
@@ -197,12 +225,14 @@ class ChineseDxfPanel(QWidget):
         self._show_plan()
         self._update()
 
-    def _show_plan(self):
-        review = self.preview
-        self.plan_text.setPlainText("尚无当前文件预检。预检本身不写文件。" if review is None else "\n".join([
+    def _plan_message(self, review):
+        return ("尚无当前文件预检。预检本身不写文件。" if review is None else "\n".join([
             f"预检 · {review['filename']} · {review['bytes_planned']} 字节，未写文件",
             f"拟写文件 SHA-256：{review['planned_file_sha256']}",
             f"本次预检摘要：{review['export_hash']}", *_proof(review["format_check"])]))
+
+    def _show_plan(self):
+        self.plan_text.setPlainText(self._plan_message(self.preview))
 
     def _show_result(self, live=False):
         self._receipt_live = live
@@ -213,20 +243,31 @@ class ChineseDxfPanel(QWidget):
         lines = [f"已实际发布 · {actual['filename']} · 图纸定稿版本 {actual['revision']}"]
         if actual["readback_status"] == "verified":
             lines.append("这次独立复核通过。" if self._rechecked and not self._readback_fault else "发布时独立读回已验证。")
+            if self.whole_drawing:
+                lines.append(f"文件交接回执 ID：{actual['export_id']}")
             lines.append(f"真实文件 SHA-256：{actual['file_sha256']} · {actual['bytes_written']} 字节")
             if self._readback_fault:
                 lines.append(f"最新复核未通过 · {self._readback_fault}")
+                if self.whole_drawing:
+                    lines.append("文件曾写入，但当前无法验证；以下是上一次成功读回，不是当前文件的证明。")
             if not live:
                 lines.append("历史交接：当前工程结果或交接凭据已变，不能当作当前证据。")
             lines.extend(_proof(actual["readback"]))
         else:
             fault = actual["readback_error"]
             lines.append(f"暂无法读回 · {fault['code']}：{fault['message']}")
+            if self.whole_drawing:
+                lines.append("文件已写入，尚未验证；未删除，不会自动重试。")
             lines.append(f"拟写摘要（不是已验证的文件摘要）：{actual['planned_file_sha256']}")
         self.result_text.setPlainText("\n".join(lines))
 
     def _preview_current(self, preview):
-        return self.commands._chinese_edit_dxf_preview_is_current(preview["export_preview_id"], preview["export_hash"])
+        return self._workflow.preview_is_current(self.commands, preview["export_preview_id"], preview["export_hash"])
+
+    def _matches_drawing_review(self, preview):
+        return (self.source is not None and preview.get("result_id") == self.source["result_id"]
+                and preview.get("result_hash") == self.source["result_hash"] and preview.get("filename") == self.filename.text()
+                and preview.get("entity_ids") == self._checked() and self._workflow.matches_displayed_preview(preview))
 
     def poll(self):
         if self.preview is not None and not self._preview_current(self.preview):
@@ -235,7 +276,9 @@ class ChineseDxfPanel(QWidget):
         self._update()
 
     def _preview(self):
-        if not self._active() or not self.preview_button.isEnabled() or not self.host.result_is_current():
+        if not self._active() or not self.preview_button.isEnabled():
+            return
+        if not self.host.result_is_current() or not self._active() or self.source is None:
             return
         self.retire()
         stamp = self._generation
@@ -243,17 +286,20 @@ class ChineseDxfPanel(QWidget):
         self.phase = "preview"
         self.host._update()
         try:
-            answer = self.commands.preview_chinese_edit_dxf(**_args(source, "result_id", "result_hash"),
+            answer = self._command("preview")(**_args(source, "result_id", "result_hash"),
                 filename=name, entity_ids=ids, format=FORMAT, workspace=self.host.window.workspace)
         except WorkbenchError as error:
             if self._active() and stamp == self._generation:
                 self.error.setText(f"{error.code}：{error}（未写文件）")
         else:
-            if self._active() and stamp == self._generation and self._preview_current(answer):
+            if (self._preview_current(answer) and self._active() and stamp == self._generation
+                    and (not self.whole_drawing or self._matches_drawing_review(answer))):
                 self.preview = answer
                 self._show_plan()
             else:
                 self._dismiss(answer)
+                if self.whole_drawing and self._active() and stamp == self._generation:
+                    self.error.setText("文件预检已失效或与本批定稿不符，未写文件。")
         finally:
             self.phase = None
             self.host._update()
@@ -265,6 +311,11 @@ class ChineseDxfPanel(QWidget):
         self.poll()
         if self.preview is None:
             return
+        if self.whole_drawing and (not self._matches_drawing_review(self.preview)
+                                   or self.plan_text.toPlainText() != self._plan_message(self.preview)):
+            self.retire()
+            self.error.setText("文件预检与当前显示不符，请重新预检。")
+            return
         pending, self.preview = self.preview, None
         self._pending = pending
         stamp = self._generation
@@ -273,7 +324,7 @@ class ChineseDxfPanel(QWidget):
         self.error.clear()
         self.host._update()
         try:
-            answer = self.commands.confirm_chinese_edit_dxf(
+            answer = self._command("confirm")(
                 **_args(pending, "result_id", "result_hash", "filename", "export_preview_id", "export_hash"),
                 confirmed=True, workspace=self.host.window.workspace)
         except WorkbenchError as error:
@@ -301,7 +352,7 @@ class ChineseDxfPanel(QWidget):
         self.error.clear()
         self.host._update()
         try:
-            actual = self.commands.read_chinese_edit_dxf(
+            actual = self._command("read")(
                 **_args(original, "result_id", "result_hash", "filename", "export_id", "file_sha256"),
                 workspace=self.host.window.workspace)
         except WorkbenchError as error:

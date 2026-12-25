@@ -77,9 +77,14 @@ class DesktopR12RoleHandoffTests(unittest.TestCase):
         spec = dict(mode="closed_profile", compensation="outside", direction="counterclockwise",
                     tool_diameter_mm=3.75, depth_mm=2.375, max_stepdown_mm=.875, safety_z_mm=4.125,
                     stock_bounds_mm=[-70., -48., 70., 72.], work_origin_mm=[0., 0.])
+        args = {"spec": spec, "setup": declare(cam.parameters(spec), "synthetic"),
+                "edges": [{"entity_id": key, "reverse": False} for key in ids[:4]], "intent": "profile"}
+        trial = c.preview_rectangle_contour_toolpath(**args, **c.guard())
+        named = c.confirm_project_rectangle_contour_plan(**args, **c.guard(), name="已存四线合成方案",
+                                                        model_hash=trial["model_hash"], confirmed=True)["plan"]
         along = {k: v for k, v in spec.items() if k not in ("compensation", "direction")} | {"mode": "on_line"}
         op = attach_existing(c, [ids[1]], along, request_id="old-active-synthetic")
-        return None, op
+        return named, op
 
     def test_menu_separate_ordinary_confirmation_shows_exact_preview_newly_stale_and_one_undo(self):
         c = self.c
@@ -129,10 +134,9 @@ class DesktopR12RoleHandoffTests(unittest.TestCase):
             self.assertIn("原值角色：未指定", msg)
             self.assertIn("拟改角色：沿线 (on_line)", msg)
             self.assertIn("拟改角色：忽略 (ignore)", msg)
-            if named is not None:
-                self.assertIn(named["id"], msg)
-                self.assertEqual(preview["newly_stale_project_plans"][0]["plan_id"], named["id"])
+            self.assertIn(named["id"], msg)
             self.assertIn(op, msg)
+            self.assertEqual(preview["newly_stale_project_plans"][0]["plan_id"], named["id"])
             self.assertEqual(preview["newly_stale_operations"][0]["operation_id"], op)
             self.assertTrue(self.confirm_button(dialog).isEnabled())
             self.confirm_button(dialog).click()
@@ -147,8 +151,7 @@ class DesktopR12RoleHandoffTests(unittest.TestCase):
         self.window.undo_action.trigger()
         self.assertEqual(c.document.drawing.contour_roles, ((ids[4], "outline"),))
         self.assertEqual(c.document._index, before[4])
-        if named is not None:
-            self.assertEqual(c.inspect_project_rectangle_contour_plan(**c.guard())["status"], "ready_to_recalculate")
+        self.assertEqual(c.inspect_project_rectangle_contour_plan(**c.guard())["status"], "ready_to_recalculate")
 
     def test_blocked_and_noop_only_cannot_prepare_even_on_emitted_click(self):
         c = self.c
