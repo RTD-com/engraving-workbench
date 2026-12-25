@@ -54,6 +54,23 @@ def _ray(degrees: F) -> Ray:
     return ((cos, sin), (neg_sin, cos), (neg_cos, neg_sin), (sin, neg_cos))[quadrant]
 
 
+def _contact_ray(degrees: F, enclosure: Ray) -> Ray:
+    """Refine the one exactly rational half component for nominal contact."""
+    quadrant, tail = divmod(degrees % 360, 90)
+    if tail == 30:  # sin(30°) = 1/2
+        axis = 1
+    elif tail == 60:  # cos(60°) = 1/2
+        axis = 0
+    else:
+        return enclosure
+    x, y = _AXES[(quadrant + axis) % 4]
+    if x:
+        half = F(x, 2)
+        return (half, half), enclosure[1]
+    half = F(y, 2)
+    return enclosure[0], (half, half)
+
+
 def _lower_dot(ray: Ray, x: F, y: F) -> F:
     return x * ray[0][x < 0] + y * ray[1][y < 0]
 
@@ -82,7 +99,9 @@ class ArcSweep:
         ylo, yhi = min(ray[1][0] for ray in directions), max(ray[1][1] for ray in directions)
         cx, cy = center
         bounds = (cx + radius*xlo, cy + radius*ylo, cx + radius*xhi, cy + radius*yhi)
-        return cls(center, radius, first, last, span, bounds)
+        # The existing whole-arc stock envelope remains unchanged. Tighten
+        # only the evidence rays for contact at an exact known angle.
+        return cls(center, radius, _contact_ray(first_angle, first), _contact_ray(last_angle, last), span, bounds)
 
     def touches(self, x, y, cutter, cutter_squared):
         x, y = x - self.center[0], y - self.center[1]

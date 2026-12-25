@@ -18,6 +18,7 @@ from . import storage
 from .cam import POCKET_MODES
 from .cam_display import depth_text
 from .cam_operation_panel import MENU_TITLE as CAM_OPERATION_TITLE, open_cam_operation_state, operation_mode_text, operation_status_text
+from .eng_comparison_panel import MENU_TITLE as ENG_COMPARISON_TITLE, open_eng_comparison
 from .canvas import Canvas
 from .rounded_board_panel import (
     ENGRAVE_MENU_TITLE as ROUNDED_BOARD_ENGRAVE_TITLE, MENU_TITLE as ROUNDED_BOARD_TITLE,
@@ -312,6 +313,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
         self._action(cam_menu, MACHINING_SETUP_TITLE, lambda: open_machining_setup(self))
         self._action(cam_menu, TOOLPATH_TITLE, lambda: open_toolpath_panel(self))
+        self._action(cam_menu, ENG_COMPARISON_TITLE, lambda: open_eng_comparison(self))
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
         self._action(cam_menu, CAM_OPERATION_TITLE, lambda: open_cam_operation_state(self))
         self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)

@@ -522,7 +522,7 @@ def make_server(workspace: Path) -> MCPServer:
     @server.strict_tool
     def inspect_relief_playback(operation_id: StrictStr, spec: dict[str, Any], document_id: StrictStr,
                                 expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """只读计算有效保存浮雕工序的名义圆刀采样点逐层播放，不模拟实物或运行设备。"""
+        """只读计算有效保存浮雕工序的名义圆刀采样点逐层播放，并回显已核工件坐标；不模拟实物或运行设备。"""
         return call("inspect_relief_playback", operation_id=operation_id, spec=spec, document_id=document_id,
                     expected_revision=expected_revision)
 
@@ -1743,6 +1743,41 @@ def make_server(workspace: Path) -> MCPServer:
         return call("read_toolpath_model_steps", operation_ids=operation_ids, operation_id=operation_id,
                     model_hash=model_hash, document_id=document_id, expected_revision=expected_revision,
                     offset=offset, limit=limit)
+
+    @server.strict_tool
+    def inspect_eng_write_preflight(operation_ids: list[StrictStr], document_id: StrictStr,
+                                    expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读列出已存当前工序尚缺的 ENG 写出证据，保持工程顺序。该入口不能写出文件。"""
+        return call("inspect_eng_write_preflight", operation_ids=operation_ids, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_eng_write_preflight_steps(
+        operation_ids: list[StrictStr], operation_id: StrictStr, preflight_hash: StrictStr,
+        document_id: StrictStr, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """按同一预检摘要查看单一工序的原始中立动作证据，不写文件或接受写出承诺。"""
+        return call("read_eng_write_preflight_steps", operation_ids=operation_ids, operation_id=operation_id,
+                    preflight_hash=preflight_hash, document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
+    def compare_eng_reference(path: StrictStr, spec: dict[str, Any], document_id: StrictStr,
+                              expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读比较明确按序配对的 ENG 参考位置/真弧和已存工序，不推定设备运动。"""
+        return call("compare_eng_reference", path=path, spec=spec, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_eng_comparison_rows(
+        path: StrictStr, spec: dict[str, Any], comparison_hash: StrictStr, document_id: StrictStr,
+        expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+        limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50,
+    ) -> dict[str, Any]:
+        """按同一文件/工程/映射摘要读原序比较行，不跳过不匹配项或生成文件。"""
+        return call("read_eng_comparison_rows", path=path, spec=spec, comparison_hash=comparison_hash,
+                    document_id=document_id, expected_revision=expected_revision, offset=offset, limit=limit)
 
     @server.strict_tool
     def get_machining_setup(operation_id: str, document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:

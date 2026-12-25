@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+- 新增 S23 已存工序 ENG 写出预检诊断（`inspect_eng_write_preflight`、`read_eng_write_preflight_steps`）。按工程顺序核对所选二维或浮雕工序并报告缺失的写出证据，`can_write_eng` 恒为 `false`，不生成设备文件。
+- 新增 S24 已存工序与 S15 ENG 参考区间只读对比及桌面审查界面（`compare_eng_reference`、`read_eng_comparison_rows`、「加工 → ENG 参考对比…」）。按明确配对检查位置、圆弧起点与端点半径误差，不跳过不匹配项或推定设备运动。
+- 修复 S22 浮雕分层播放摘要、分页与桌面界面未回显已核工件坐标（`work_frame`、原点图纸坐标、料顶设计 Z 与虚拟安全面）的问题。
+- 修复 S22 已存浮雕播放摘要与分页在投影期间工程发生变更时仍可能返回旧快照的问题。返回前复核 live drawing 引用，变更时以 `STALE_DOCUMENT` 拒绝。
+- 修复 S22 半角（30°/60°）圆弧在名义点接触审查时未利用精确有理分量导致接触判定偏保守的问题。仅在接触审查射线中收紧精确半值分量，保持毛坯包络与刀路不变。
+- 修复 S24 圆弧起止半径越出容差时近似显示值接近阈值但未说明真实方向的问题。在结果中标注近似显示并给出 `exact_radius_range_relation`（`below_minimum` / `above_maximum`）。
+
 - 新增 S21 已存工序启停、依赖摘要与过期原因保护（`cam_set_enabled`、工程 v9 `enabled`/`dependency_hash`），以及已确认 S20 浮雕配方存档、重开复算与更新（工程 v10 `ReliefOperation`、`cam_commit_relief_process`、`cam_read_relief_process`、`cam_refresh_relief_process_preview`/`commit`），保留 v22 R12 原序索引与 S13/S14 校验。
 - 新增 S22 已存浮雕与已存二维平底刀工序的逐层名义离散样点回放及桌面播放器（`inspect_relief_playback`/`read_relief_playback_frame`、`inspect_planar_playback`/`read_planar_playback_frame`），支持跳层、按间距采样及定位样点对应动作来源。
 - 修复普通二维刀路预览、已存工序查看与重算可能将已标为“忽略”的 S11 轮廓重新纳入刀路的问题。复用 `_require_unignored_cam_sources` 在预览与重算时拒绝忽略源，并在已存工序状态中报告 `OPERATION_SOURCE_IGNORED`。
