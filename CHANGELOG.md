@@ -11,6 +11,7 @@
 - 修复桌面高度网格选择器难以区分同名浮雕网格的问题（`3f7c7ee`），引入 `height_grid_picker` 显式展示网格标识信息。
 - 修复 S20 浮雕边界舍入提示（`4530f8f`）与 S18 有限边间隙和未证实内缩余量的区分（`b0da362`），并补齐 `v22` 浮雕回放显式点、L 边界投影过期守卫及半角圆弧关联 R12 描线测试。
 - 修复 Windows 紧凑窗口下四件长圆/斜边凸闭环预览右侧摘要标签包含 64 位摘要串时最小宽度过大、挤压左侧参数滚动区的问题，调整摘要标签水平尺寸策略为 `Ignored` 保证双栏正常可滚。
+- 修复 Wave 2 全量回归用例扩充至 1,983 项后 `Windows regression` 工作流 20 分钟超时被中止的问题，将测试任务超时调整为 60 分钟。
 
 - 新增 S33 离线安装候选包构建、校验与每用户版本保护（`scripts/install_candidate.py`、`docs/s33-install-candidate.md`），Windows 普通用户入口与回滚/撤用指南（`workbench-user.ps1`、`scripts/windows_candidate.py`、`docs/s33-windows-user.md`、`docs/s33-existing-manager.md`），以及离线便携 Python/Qt 运行环境构建器（`scripts/build_windows_runtime.py`、`scripts/runtime_requirements.py`、`docs/s33-offline-runtime.md`、`docs/s33-inputs-win-amd64-py312.json`）。
 - 修复 S33 便携 Windows 运行环境缺少必需 Qt GUI 模块（`QtCore.pyd`、`QtGui.pyd`、`QtWidgets.pyd`）时未被拦截的问题。校验清单强制检查这三个 x64 模块存在性。

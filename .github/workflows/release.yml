@@ -14,7 +14,7 @@ jobs:
   tests:
     name: Windows regression
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
