@@ -1975,27 +1975,25 @@ class Commands:
                 if not isinstance(item.geometry, Polyline) or item.geometry.closed:
                     continue
                 state = layers[item.layer.casefold()]
-                if state.visible:
+                if state.visible and not state.locked:
                     edges = segments_of(item.geometry)
                     if edges and dist(edges[0].start, edges[-1].end) > EPSILON:
-                        open_paths.append((item.id, state.locked, edges))
+                        open_paths.append((item.id, edges))
 
         def connect(at, prepend):
             matches = []
-            for key, locked, edges in open_paths:
+            for key, edges in open_paths:
                 if key in consumed:
                     continue
                 if dist(at, edges[0].start) <= EPSILON:
-                    matches.append((key, locked, edges, prepend))
+                    matches.append((key, edges, prepend))
                 if dist(at, edges[-1].end) <= EPSILON:
-                    matches.append((key, locked, edges, not prepend))
+                    matches.append((key, edges, not prepend))
             if not matches:
                 return ()
             if len(matches) > 1:
                 raise ValueError("多条现有多义线共享该端点，请先确认需要连接的对象。")
-            key, locked, edges, reverse = matches[0]
-            if locked:
-                raise WorkbenchError("LAYER_NOT_EDITABLE", "连接对象在锁定图层上。")
+            key, edges, reverse = matches[0]
             consumed.append(key)
             return tuple(edge.reversed() for edge in reversed(edges)) if reverse else edges
 

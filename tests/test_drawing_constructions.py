@@ -127,6 +127,39 @@ class ConstructionTests(unittest.TestCase):
         self.assertPointAlmostEqual(circle.center, (10, 10))
         self.assertAlmostEqual(circle.sweep, 90)
 
+    def test_smooth_radius_arcs_need_only_an_endpoint_after_a_previous_segment(self):
+        from engraving.segments import segments_of
+
+        specs = [
+            {"mode": "line", "end_mm": [20, 0]},
+            {"mode": "chord_radius", "end_mm": [28, 6]},
+            {"mode": "chord_radius", "end_mm": [36, 5]},
+        ]
+        try:
+            self.commands.create_polyline_from_segments([0, 0], specs, smooth=True, **self.commands.guard())
+        except WorkbenchError as error:
+            self.fail(f"A previous segment supplies the direction for a smooth radius arc. {error}")
+        entity, = self.commands.document.drawing.entities
+        line, first, second = segments_of(entity.geometry)
+        self.assertPointAlmostEqual(line.end, (20, 0))
+        self.assertPointAlmostEqual(first.arc.center, (20, 25 / 3))
+        self.assertPointAlmostEqual(first.end, (28, 6))
+        self.assertPointAlmostEqual(second.arc.center, (28 + 780 / 199, 6 - 455 / 398))
+        self.assertPointAlmostEqual(second.end, (36, 5))
+
+    def test_smooth_endpoint_arc_rejects_explicit_direction_or_size(self):
+        for override in ({"direction": "clockwise"}, {"major": True}, {"direction": "wrong"}):
+            with self.subTest(override=override):
+                specs = [
+                    {"mode": "line", "end_mm": [20, 0]},
+                    {"mode": "chord_radius", "end_mm": [28, 6], **override},
+                ]
+                with self.assertRaises(WorkbenchError):
+                    self.commands.create_polyline_from_segments(
+                        [0, 0], specs, smooth=True, **self.commands.guard()
+                    )
+                self.assertEqual(self.commands.document.revision, 0)
+
     def test_auto_connected_polyline_merges_open_endpoint_atomically(self):
         existing = self.commands.create_polyline([[20, 5], [10, 0]], **self.commands.guard())["entity_id"]
         segments = [{"mode": "line", "end_mm": [10, 0]}]
@@ -140,6 +173,27 @@ class ConstructionTests(unittest.TestCase):
         self.assertEqual(len(self.commands.document.drawing.entities), 1)
         self.commands.undo(**self.commands.guard())
         self.assertEqual(self.commands.document.drawing.entities[0].id, existing)
+
+    def test_auto_connect_leaves_locked_path_and_creates_a_separate_segment(self):
+        self.commands.create_layer("LOCKED_EDGE", **self.commands.guard())
+        original = self.commands.create_polyline(
+            [[30, 60], [50, 60]], layer="LOCKED_EDGE", **self.commands.guard()
+        )["entity_id"]
+        self.commands.update_layer("LOCKED_EDGE", locked=True, **self.commands.guard())
+        before = self.commands.guard()
+        original_record = self.entity(original)
+        specs = [{"mode": "line", "end_mm": [30, 60]}]
+        try:
+            preview = self.commands.create_polyline_from_segments(
+                [25, 60], specs, auto_connect=True, preview=True, **before
+            )
+        except WorkbenchError as error:
+            self.fail(f"A locked reference must allow an independent line. {error}")
+        self.assertEqual(preview["consumed_entity_ids"], [])
+        self.assertEqual(self.commands.guard(), before)
+        drawn = self.commands.create_polyline_from_segments([25, 60], specs, auto_connect=True, **before)
+        self.assertEqual(self.entity(drawn["entity_id"])["vertices"], [[25, 60, 0], [30, 60, 0]])
+        self.assertEqual(self.entity(original), original_record)
 
     def test_radius_arc_proposes_four_choices_and_two_at_a_semicircle(self):
         for radius, count in ((10, 4), (5, 2)):
@@ -229,6 +283,44 @@ class ConstructionTests(unittest.TestCase):
                 at = (spot.x, spot.y)
                 error = min(dist(at, edge.at(edge.closest_parameter(at))) for edge in pieces)
                 self.assertLessEqual(error, 0.00501, (at, error))
+
+    def test_closed_spline_matches_anchors_and_shared_seam_tangent(self):
+        from engraving.drawing_curves import _closed_beziers, spline_shape
+        from ezdxf.math import Vec3
+
+        points = [(0, 0), (7, 0), (9, 5), (-2, 8)]
+        spans = list(_closed_beziers(points))
+        self.assertEqual(len(spans), len(points))
+        for i, (a, b, c, d) in enumerate(spans):
+            self.assertEqual(a, Vec3(points[i]))
+            self.assertEqual(d, Vec3(points[(i+1) % len(points)]))
+            e, f, _, h = spans[(i+1) % len(points)]
+            self.assertTrue(((d-c)/d.distance(a)).isclose((f-e)/h.distance(e)))
+        tangent = ((spans[0][0]-spans[-1][0]).normalize() +
+                   (spans[1][0]-spans[0][0]).normalize()).normalize()
+        self.assertTrue((spans[0][1]-spans[0][0]).normalize().isclose(tangent))
+
+        shape = spline_shape(points, closed=True)
+        self.assertTrue(shape.closed)
+        self.assertEqual(shape, spline_shape([*points, points[0]], closed=True))
+        self.assertNotEqual(shape.vertices[0].xy, shape.vertices[-1].xy)
+
+    def test_closed_spline_stays_within_linear_memory_for_many_points(self):
+        from math import cos, sin, tau
+        from tracemalloc import get_traced_memory, start, stop
+
+        from engraving.drawing_curves import _closed_beziers
+
+        count = 1536
+        points = [(100 * cos(tau * i / count), 100 * sin(tau * i / count)) for i in range(count)]
+        start()
+        try:
+            spans = sum(1 for _ in _closed_beziers(points))
+            _, peak = get_traced_memory()
+        finally:
+            stop()
+        self.assertEqual(spans, count)
+        self.assertLess(peak, 6 * 1024 * 1024)
 
     def test_zero_spline_tangent_is_rejected_without_a_partial_edit(self):
         with self.assertRaises(WorkbenchError):

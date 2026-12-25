@@ -1262,6 +1262,7 @@ def make_server(workspace: Path) -> MCPServer:
                                       smooth: StrictBool = False, auto_connect: StrictBool = False) -> dict[str, Any]:
         """用连续段绘制一条多义线。段模式为 line、three_point、center_sweep、chord_sweep、chord_radius、spline。
         各段从当前末点接续，圆弧方向由带符号扫角或 direction 指定。
+        smooth 启用且已有上一段时，chord_radius 可只提供 end_mm。
         """
         return call("create_polyline_from_segments", start_mm=start_mm, segments=segments, closed=closed,
                     document_id=document_id, expected_revision=expected_revision, layer=layer, preview=preview,
