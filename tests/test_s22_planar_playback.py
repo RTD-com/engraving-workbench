@@ -203,6 +203,32 @@ class S22PlanarPlaybackTests(TestCase):
         trimmed = configured(c, [corner], BASE | {"stock_bounds_mm": [0, 0, 31, 12]}, "arc-cutout")
         self.assertEqual(c.inspect_planar_playback(trimmed, SAMPLE, **c.guard())["frame_count"], 4)
 
+    def test_exact_half_endpoint_contact_keeps_original_stock_bounds_and_other_enclosures(self):
+        center, radius = (F(0), F(0)), F(1)
+        for start, sweep in ((0, 30), (30, -30)):
+            with self.subTest(start=start, sweep=sweep):
+                arc = ArcSweep.make(center, radius, F(start), F(sweep))
+                enclosure = _ray(F(30))
+                self.assertEqual(arc.last, (enclosure[0], (F(1, 2), F(1, 2))))
+                self.assertEqual(arc.bounds[3], enclosure[1][1])
+                self.assertGreater(arc.bounds[3], F(1, 2))
+                self.assertTrue(arc.touches(F(0), F(1), radius, radius**2))
+                self.assertFalse(arc.touches(F(0), F(nextafter(1., inf)), radius, radius**2))
+        flipped = ArcSweep.make(center, radius, F(180), F(30))
+        enclosure = _ray(F(210))
+        self.assertEqual(flipped.last, (enclosure[0], (F(-1, 2), F(-1, 2))))
+        self.assertEqual(flipped.bounds[1], enclosure[1][0])
+        self.assertLess(flipped.bounds[1], F(-1, 2))
+        self.assertTrue(flipped.touches(F(0), F(-1), radius, radius**2))
+        self.assertFalse(flipped.touches(F(0), F(nextafter(-1., -inf)), radius, radius**2))
+        for angle in (30., 60.):
+            for towards in (-inf, inf):
+                neighbor = F(nextafter(angle, towards))
+                nearby = ArcSweep.make(center, radius, F(0), neighbor)
+                self.assertEqual(nearby.last, _ray(neighbor))
+                component = nearby.last[1 if angle == 30. else 0]
+                self.assertNotEqual(component, (F(1, 2), F(1, 2)))
+
     def test_actual_closed_circle_leaves_center_untouched_and_can_reopen(self):
         c = self.c
         center = (10.5, 9.25)

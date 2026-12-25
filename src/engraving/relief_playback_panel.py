@@ -13,7 +13,7 @@ from .cam_operation_panel import operation_status_text
 from .document import WorkbenchError
 from .relief_finishing_panel import _FormVisibility, _View, _text
 from .relief_job import KIND, PLANAR
-from .relief_playback import PlaybackError, PlaybackFrames, PlaybackLocation
+from .relief_playback import PlaybackError, PlaybackFrames, PlaybackLocation, PlaybackSnapshot
 from .relief_process import ProcessStep
 from .toolpath_model import Motion
 
@@ -170,6 +170,7 @@ class PlaybackReview(QWidget):
         self.frames = QComboBox(objectName=f"{name}Frames")
         self.frames.setAccessibleName("跳至已计算的工序层")
         self.summary = _text(f"{name}Summary")
+        self.work_frame = _text(f"{name}WorkFrame")
         self.detail = _text(f"{name}Detail")
         self.action_detail = _text(f"{name}Action")
         self.previous = _push(f"{name}Previous", "上一帧")
@@ -198,6 +199,7 @@ class PlaybackReview(QWidget):
             navigation.addWidget(button)
         layout.addLayout(navigation)
         layout.addWidget(self.summary)
+        layout.addWidget(self.work_frame)
         layout.addWidget(_text(f"{name}Legend",
                                "工件 XY 等比：灰点未到达，橙点仅接触，绿点已降低；无点的背景未采样。"))
         layout.addWidget(self.plot, 1)
@@ -211,7 +213,7 @@ class PlaybackReview(QWidget):
         self.clear()
 
     def controls(self):
-        return (self, self.frames, self.summary, self.detail, self.action_detail, self.plot, self.timer,
+        return (self, self.frames, self.summary, self.work_frame, self.detail, self.action_detail, self.plot, self.timer,
                 self.previous, self.next, self.play, self.pause, self.first, self.last)
 
     def clear(self):
@@ -219,6 +221,8 @@ class PlaybackReview(QWidget):
         self.snapshot, self.frame_index = None, None
         self.plot.set_frame(None, None)
         self.summary.clear()
+        self.work_frame.clear()
+        self.work_frame.hide()
         with QSignalBlocker(self.frames):
             self.frames.clear()
         self.frames.setEnabled(False)
@@ -228,6 +232,14 @@ class PlaybackReview(QWidget):
     def show_snapshot(self, snapshot):
         self.clear()
         self.snapshot = snapshot
+        if isinstance(snapshot, PlaybackSnapshot):
+            identity = snapshot.identity()
+            frame = identity["work_frame"]
+            x, y = frame["origin_drawing_xy_mm"]
+            self.work_frame.setText(f"工件坐标 {frame['frame_id']} · 与图纸 XY 同向 · 工件原点在图纸 XY ({x}, {y}) mm。\n"
+                                    f"料顶：工件 Z=0 对应设计 Z={frame['design_height_at_stock_top_mm']} mm；"
+                                    f"虚拟安全面：工件 Z={identity['safety_z_mm']} mm。")
+            self.work_frame.show()
         with QSignalBlocker(self.frames):
             for frame in snapshot.frames:
                 label = f"帧 {frame.frame_index} · 原料顶"
