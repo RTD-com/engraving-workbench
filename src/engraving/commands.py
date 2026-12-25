@@ -21,7 +21,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, pocket_nested, regions, storage, toolpath_model, toolpath_preview
+from . import arc_constructions, cam, cam_audit, constructions, contour_diagnostics, contours, drawing_curves, machining_setup, part_measurements, pocket_nested, regions, relief_finishing, relief_process, storage, toolpath_model, toolpath_preview
 from . import r12_source_index
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
 from .eng_reference import ENG_PAGE
@@ -67,6 +67,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_r12_source_index",
     "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
+    "preview_relief_finishing", "preview_relief_process",
     "edit_entity_geometry", "create_drawing_group", "list_drawing_groups", "get_drawing_group",
     "select_drawing_group", "rename_drawing_group", "ungroup_drawing_group",
     "save_part_measurement_report", "inspect_line_engraving_depth_profile",
@@ -466,6 +467,78 @@ class Commands:
             self._changed()
         return {"document_id": doc.id, "revision": doc.revision, "scope": "design_height_edit",
                 "preview": preview, "plan_hash": digest, **data}
+
+    def preview_relief_finishing(self, grid_id: str, spec: dict, document_id: str, expected_revision: int, *,
+                                 offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        self._write_guard(document_id, expected_revision)
+        if (type(grid_id) is not str or not 1 <= len(grid_id) <= 128
+                or type(offset) is not int or not 0 <= offset <= relief_finishing.MAX_CUTS + 3 * relief_finishing.MAX_ROWS
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定单个高度网格及有效分页偏移与每页步数（1 至 100）。")
+        if plan_hash is None and offset:
+            raise WorkbenchError("PREVIEW_MISMATCH", "后续页须使用首屏浮雕精加工预览的摘要。")
+        if plan_hash is not None and (type(plan_hash) is not str or len(plan_hash) != 64
+                                      or any(c not in "0123456789abcdef" for c in plan_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "需要有效的精加工预览摘要。")
+
+        snapshot = self._relief_finishing_snapshot(grid_id, spec, document_id, expected_revision)
+        if offset > len(snapshot.steps):
+            raise WorkbenchError("INVALID_ARGUMENT", "精加工分页偏移超过动作总数。")
+        if plan_hash is not None and plan_hash != snapshot.plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "网格、加工边界、声明或动作已变化，请重新读首屏。")
+        return snapshot.page(offset, limit)
+
+    def _relief_finishing_snapshot(self, grid_id: str, spec: dict, document_id: str,
+                                   expected_revision: int) -> relief_finishing.ReliefSnapshot:
+        """Single shared validated S19 calculation, independently of any viewer."""
+        doc = self._write_guard(document_id, expected_revision)
+        if type(grid_id) is not str or not 1 <= len(grid_id) <= 128:
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定单个有效的高度网格。")
+        grid = self._height_grid(doc, grid_id)
+        params = relief_finishing.parameters(spec)
+        boundary_id = "rect:" + cam.canonical_digest({"bounds_work_mm": params["bounds_work_mm"],
+                                                       "frame": params["frame"]})
+        steps = relief_finishing.generate(grid, params)
+        context = {"schema_version": 1, "scope": relief_finishing.SCOPE, "units": "mm",
+                   "document_id": doc.id, "revision": doc.revision, "grid_id": grid.id,
+                   "boundary_id": boundary_id, "parameters": params}
+        digest = cam.canonical_digest({
+            "context": context, "grid": grid.summary(), "elevations_sha256": sha256(grid.elevations).hexdigest(),
+            "steps": [step.report(i, grid.id, boundary_id) for i, step in enumerate(steps)],
+        })
+        cuts = tuple(step for step in steps if step.motion == "cut")
+        self._write_guard(document_id, expected_revision)
+        return relief_finishing.ReliefSnapshot(doc.id, doc.revision, grid.id, boundary_id,
+                                                json.dumps(params, allow_nan=False), digest, steps, len(cuts),
+                                                max(step.residual_upper_mm for step in cuts))
+
+    def preview_relief_process(self, grid_id: str, spec: dict, document_id: str, expected_revision: int, *,
+                               offset: int = 0, limit: int = 50, plan_hash: str | None = None) -> dict:
+        self._write_guard(document_id, expected_revision)
+        if (type(offset) is not int or not 0 <= offset <= relief_process.MAX_STEPS
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise WorkbenchError("INVALID_ARGUMENT", "请指定有效偏移和每页动作数（1 至 100）。")
+        if plan_hash is None and offset:
+            raise WorkbenchError("PREVIEW_MISMATCH", "后页必须带上首屏粗精加工预览摘要。")
+        if plan_hash is not None and (type(plan_hash) is not str or len(plan_hash) != 64
+                                      or any(c not in "0123456789abcdef" for c in plan_hash)):
+            raise WorkbenchError("INVALID_ARGUMENT", "需要有效的粗精加工预览摘要。")
+
+        snapshot = self._relief_process_snapshot(grid_id, spec, document_id, expected_revision)
+        if offset > len(snapshot.steps):
+            raise WorkbenchError("INVALID_ARGUMENT", "粗精加工分页偏移超过动作总数。")
+        if plan_hash is not None and plan_hash != snapshot.plan_hash:
+            raise WorkbenchError("PREVIEW_MISMATCH", "工程、网格、设置、阶段或步骤已变化，请重新读首屏。")
+        return snapshot.page(offset, limit)
+
+    def _relief_process_snapshot(self, grid_id: str, spec: dict, document_id: str,
+                                 expected_revision: int) -> relief_process.ProcessSnapshot:
+        self._write_guard(document_id, expected_revision)
+        setup, stages = relief_process.parameters(spec)
+        source = self._relief_finishing_snapshot(grid_id, setup, document_id, expected_revision)
+        snapshot = relief_process.generate(source, stages)
+        self._write_guard(document_id, expected_revision)
+        return snapshot
 
     def height_grid_section(self, grid_id: str, document_id: str, start_mm, end_mm, sample_count=51) -> dict:
         from .height_design import grid_section

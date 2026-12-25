@@ -40,7 +40,9 @@ from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_c
 from .r12_role_review_panel import MENU_TITLE as R12_ROLE_REVIEW, open_r12_role_review
 from .r12_source_panel import IMPORT_TITLE as R12_SOURCE_IMPORT, LOOKUP_TITLE as R12_SOURCE_LOOKUP
 from .r12_source_panel import open_r12_source_import, open_r12_source_lookup
+from .relief_finishing_panel import MENU_TITLE as RELIEF_FINISHING_TITLE, open_relief_finishing
 from .relief_panel import open_relief_batch, open_relief_crop, open_relief_preview
+from .relief_process_panel import MENU_TITLE as RELIEF_PROCESS_TITLE, open_relief_process
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .toolpath_panel import MENU_TITLE as TOOLPATH_TITLE, open_toolpath_panel
 from .trace_panel import TracePanel
@@ -299,6 +301,8 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, HEIGHT_GRAY_TITLE, lambda: open_gray_grid(self))
         self._action(cam_menu, HEIGHT_EDIT_TITLE, lambda: open_grid_edit(self))
         self._action(cam_menu, HEIGHT_VIEW_TITLE, lambda: open_grid_view(self))
+        self._action(cam_menu, RELIEF_FINISHING_TITLE, lambda: open_relief_finishing(self))
+        self._action(cam_menu, RELIEF_PROCESS_TITLE, lambda: open_relief_process(self))
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
         self._action(cam_menu, MACHINING_SETUP_TITLE, lambda: open_machining_setup(self))
         self._action(cam_menu, TOOLPATH_TITLE, lambda: open_toolpath_panel(self))
