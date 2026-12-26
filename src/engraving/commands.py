@@ -422,6 +422,18 @@ class Commands:
         return {"document_id": doc.id, "revision": doc.revision,
                 **r12_source_index.inspect(doc.drawing, source_id, source_sha256, ordinals)}
 
+    def new_blank_project(self, *, document_id: str, expected_revision: int, discard_unsaved: bool = False) -> dict:
+        """Desktop-only reset. Discard is explicit and scoped to this one replacement."""
+        if type(discard_unsaved) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "是否丢弃未保存编辑需要明确的布尔值。")
+        if discard_unsaved:
+            self._write_guard(document_id, expected_revision)
+        else:
+            self._replace_guard(document_id, expected_revision)
+        self.document = Document()
+        self._changed()
+        return self.get_document()
+
     def open_project(self, path: Path | str, *, document_id: str, expected_revision: int) -> dict:
         self._replace_guard(document_id, expected_revision)
         source = Path(path).resolve()
@@ -3274,8 +3286,10 @@ class Commands:
         self._changed()
         return {"entity_id": item.id, "document_id": doc.id, "revision": doc.revision}
 
-    def create_line(self, start_mm, end_mm, *, document_id: str, expected_revision: int, layer: str = "0") -> dict:
-        return self._create(lambda: Line(point(start_mm), point(end_mm)), document_id, expected_revision, layer)
+    def create_line(self, start_mm, end_mm, *, document_id: str, expected_revision: int,
+                    layer: str = "0", preview: bool = False) -> dict:
+        return self._create(lambda: Line(point(start_mm), point(end_mm)),
+                            document_id, expected_revision, layer, preview=preview)
 
     def _construction_reference(self, doc: Document, ref: object):
         if not isinstance(ref, dict) or not isinstance(ref.get("entity_id"), str):
@@ -3322,9 +3336,10 @@ class Commands:
         return self._constructed(spec, arc_constructions.construct_arcs, document_id=document_id,
                                  expected_revision=expected_revision, layer=layer, preview=preview)
 
-    def create_circle(self, center_mm, radius_mm, *, document_id: str, expected_revision: int, layer: str = "0") -> dict:
+    def create_circle(self, center_mm, radius_mm, *, document_id: str, expected_revision: int,
+                      layer: str = "0", preview: bool = False) -> dict:
         return self._create(lambda: Circle(point(center_mm), positive_radius(radius_mm)),
-                            document_id, expected_revision, layer)
+                            document_id, expected_revision, layer, preview=preview)
 
     def create_rounded_rectangle(self, lower_left_mm, width_mm, height_mm, radius_mm, *,
                                  document_id: str, expected_revision: int, layer: str = "0",
@@ -4119,9 +4134,9 @@ class Commands:
         return self._edit_paths(doc, [(template, shapes)], preview=preview, keep_original=True)
 
     def create_arc(self, start_mm, through_mm, end_mm, *, document_id: str, expected_revision: int,
-                   layer: str = "0") -> dict:
+                   layer: str = "0", preview: bool = False) -> dict:
         return self._create(lambda: arc_through(point(start_mm), point(through_mm), point(end_mm)),
-                            document_id, expected_revision, layer)
+                            document_id, expected_revision, layer, preview=preview)
 
     def create_polygon(self, center_mm, radius_mm, sides: int, angle_deg=0, *,
                        document_id: str, expected_revision: int, layer: str = "0") -> dict:

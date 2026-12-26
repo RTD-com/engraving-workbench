@@ -115,14 +115,17 @@ class Canvas(QGraphicsView):
         self.items_by_id: dict[str, ContourItem] = {}
         self._drawing = None
         self._pan_from = None
+        self._directional_box_start = None
         self._pick_callback = None
         self._pressed_pick = None
         self._snap_query = None
         self._reference_ids = None
         self._reference_points = False
         self._reference_filter = None
+        self._reference_ambiguous = None
         self._snap_marker = None
         self._accept_pick = None
+        self._hover_pick = None
         self._preview = ()
         self._preview_references = ()
         self._cam_paths = ()
@@ -143,16 +146,27 @@ class Canvas(QGraphicsView):
         return self._pick_callback is not None
 
     def begin_pick(self, callback, *, snap_query=None, reference_ids=None, reference_points=False,
-                   reference_filter=None, accept=None):
+                   reference_filter=None, reference_ambiguous=None, accept=None, hover=None):
+        self._end_directional_box()
         self._pick_callback = callback
         self._pressed_pick = None
         self._snap_query = snap_query
         self._reference_ids = reference_ids
         self._reference_points = reference_points
         self._reference_filter = reference_filter
+        self._reference_ambiguous = reference_ambiguous
         self._accept_pick = accept
+        self._hover_pick = hover
         self.viewport().setCursor(Qt.CursorShape.CrossCursor)
         self.setFocus()
+
+    def accept_pick(self) -> bool:
+        accept = self._accept_pick
+        if accept is None:
+            return False
+        self._reset_pick()
+        accept()
+        return True
 
     def cancel_pick(self) -> bool:
         if not self.picking:
@@ -172,7 +186,9 @@ class Canvas(QGraphicsView):
         self._reference_ids = None
         self._reference_points = False
         self._reference_filter = None
+        self._reference_ambiguous = None
         self._accept_pick = None
+        self._hover_pick = None
         self._set_snap_marker(None)
         self.viewport().unsetCursor()
 
@@ -191,6 +207,7 @@ class Canvas(QGraphicsView):
 
     def clear_command_preview(self):
         """Clear transient CAD overlays, not the frame, trace or selected items."""
+        self._end_directional_box()
         self._preview = ()
         self._preview_references = ()
         self._marked = ()
@@ -266,6 +283,23 @@ class Canvas(QGraphicsView):
             return None
         return self._snap_query(point, SNAP_PIXELS / self.transform().m11())
 
+    def _point_feedback(self, point):
+        owner = self._pick_callback
+        hit = self._snap_at(point)
+        if owner is not self._pick_callback:
+            return point
+        self._set_snap_marker(hit)
+        if hit is not None:
+            point = tuple(hit["point_mm"])
+        if self._hover_pick is not None and self._pan_from is None:
+            self._hover_pick(point)
+        return point
+
+    def clear_pointer_feedback(self):
+        self.clear_snap_marker()
+        if self._hover_pick is not None:
+            self._hover_pick(None)
+
     def _reference_at(self, viewport_position):
         position = viewport_position.toPoint()
         search = QRect(position - QPoint(4, 4), position + QPoint(4, 4))
@@ -274,13 +308,28 @@ class Canvas(QGraphicsView):
         stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
         workpiece_point = self._world_position(viewport_position)
         tolerance = SNAP_PIXELS / self.transform().m11()
+        match = self._reference_filter
+        ambiguous = self._reference_ambiguous
+        found = None
         for item in self.items(search):
-            if isinstance(item, ContourItem) and item.entity_id in self._reference_ids:
-                path = self.mapFromScene(item.mapToScene(item.path()))
-                if (stroker.createStroke(path).contains(viewport_position)
-                        and (self._reference_filter is None
-                             or self._reference_filter(item.entity_id, workpiece_point, tolerance))):
-                    return item.entity_id
+            if not isinstance(item, ContourItem) or item.entity_id not in self._reference_ids:
+                continue
+            path = self.mapFromScene(item.mapToScene(item.path()))
+            if not stroker.createStroke(path).contains(viewport_position):
+                continue
+            key = item.entity_id
+            if ambiguous is None:
+                # Ordinary reference picking still tries the uppermost compatible object.
+                if match is None or match(key, workpiece_point, tolerance):
+                    return key
+            elif found is not None:
+                # Count all visible hits before applying role or lock filters.
+                ambiguous()
+                return None
+            else:
+                found = key
+        if found is not None and (match is None or match(found, workpiece_point, tolerance)):
+            return found
         return None
 
     def render(self, drawing: Drawing, selection: tuple[str, ...], *, fit: bool):
@@ -355,8 +404,17 @@ class Canvas(QGraphicsView):
     def wheelEvent(self, event):
         self.zoom(1.2 ** (event.angleDelta().y() / 120))
         if self.picking:
-            self._set_snap_marker(self._snap_at(self._world_position(event.position())))
+            self._point_feedback(self._world_position(event.position()))
         event.accept()
+
+    def _end_directional_box(self):
+        if self._directional_box_start is not None:
+            self._directional_box_start = None
+            self.setRubberBandSelectionMode(Qt.ItemSelectionMode.ContainsItemShape)
+            # A canceled native band must not resume on a held button in the next tool.
+            if self.dragMode() == self.DragMode.RubberBandDrag:
+                self.setDragMode(self.DragMode.NoDrag)
+                self.setDragMode(self.DragMode.RubberBandDrag)
 
     def mousePressEvent(self, event):
         if self.picking and event.button() == Qt.MouseButton.LeftButton:
@@ -364,11 +422,17 @@ class Canvas(QGraphicsView):
             event.accept()
             return
         if event.button() == Qt.MouseButton.MiddleButton:
+            self._end_directional_box()
             self._pan_from = event.position()
-            self.clear_snap_marker()
+            self.clear_pointer_feedback()
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._end_directional_box()
+            if self._pan_from is None and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+                # Ctrl keeps Qt's existing additive containment gesture.
+                self._directional_box_start = self.mapToScene(event.position().toPoint())
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
@@ -378,13 +442,19 @@ class Canvas(QGraphicsView):
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - round(delta.y()))
             self._pan_from = event.position()
         else:
+            if self._directional_box_start is not None:
+                if event.buttons() & Qt.MouseButton.LeftButton:
+                    start = self.mapFromScene(self._directional_box_start)
+                    mode = (Qt.ItemSelectionMode.IntersectsItemShape
+                            if event.position().toPoint().x() < start.x()
+                            else Qt.ItemSelectionMode.ContainsItemShape)
+                    self.setRubberBandSelectionMode(mode)
+                else:
+                    self._end_directional_box()
             super().mouseMoveEvent(event)
         point = self._world_position(event.position())
         if self.picking and self._pan_from is None:
-            hit = self._snap_at(point)
-            self._set_snap_marker(hit)
-            if hit is not None:
-                point = hit["point_mm"]
+            point = self._point_feedback(point)
         self.position_updated.emit(*point)
 
     def mouseReleaseEvent(self, event):
@@ -416,13 +486,14 @@ class Canvas(QGraphicsView):
                 self.viewport().unsetCursor()
             event.accept()
             return
-        super().mouseReleaseEvent(event)
+        try:
+            super().mouseReleaseEvent(event)
+        finally:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._end_directional_box()
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._accept_pick is not None:
-            accept = self._accept_pick
-            self._reset_pick()
-            accept()
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.accept_pick():
             event.accept()
             return
         if event.key() == Qt.Key.Key_Escape and self.cancel_pick():
@@ -431,7 +502,7 @@ class Canvas(QGraphicsView):
         super().keyPressEvent(event)
 
     def leaveEvent(self, event):
-        self.clear_snap_marker()
+        self.clear_pointer_feedback()
         super().leaveEvent(event)
 
     def drawForeground(self, painter, rect):

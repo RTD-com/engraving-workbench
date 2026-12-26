@@ -262,6 +262,7 @@ class WorkbenchWindow(QMainWindow):
         self._form_preview_epoch = 0
         self._switching_command = False
         self._command_serial = 0
+        self._new_project_pending = False
         self._cam_dock = None
         self._cam_stamp = None
         self._cam_selection_refresh = None
@@ -270,6 +271,7 @@ class WorkbenchWindow(QMainWindow):
         self._paired_plaque_author = None
         self._paired_plaque_check_dialog = None
         self._pick_guard = None
+        self._drawing_buttons = None
         self.editor = EditorTools(self)
         self.trace = TraceSession(self.commands, self)
         self.commands.trace_session = self.trace
@@ -375,6 +377,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, "调整工序顺序…", self.open_cam_reorder)
         self._action(cam_menu, CAM_OPERATION_TITLE, lambda: open_cam_operation_state(self))
         self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)
+        self._action(file_menu, "新建工程", self.new_project, "Ctrl+N", switch=False)
         open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open")
         save = self._action(file_menu, "保存", self.save, "Ctrl+S", icon="save", switch=False)
         self._action(file_menu, "另存为", self.save_as, "Ctrl+Shift+S", switch=False)
@@ -420,7 +423,10 @@ class WorkbenchWindow(QMainWindow):
         )
         drawing = [
             self._action(draw_menu, title, callback)
-            for title, callback in (("直线", self.add_line), ("圆", self.add_circle), ("矩形", self.add_rectangle),
+            for title, callback in (("直线", self.add_line), ("鼠标画直线", self.editor.draw_line_on_canvas),
+                                    ("圆", self.add_circle),
+                                    ("鼠标画圆", self.editor.draw_circle_on_canvas),
+                                    ("矩形", self.add_rectangle), ("鼠标画矩形", self.editor.draw_rectangle_on_canvas),
                                     ("圆角矩形", self.add_rounded_rectangle))
         ]
         drawing.append(self._action(draw_menu, CHINESE_DRAWING_TITLE, lambda: open_chinese_drawing_task(self)))
@@ -514,12 +520,14 @@ class WorkbenchWindow(QMainWindow):
         self.snap_enabled = QCheckBox("捕捉", objectName="snap")
         self.snap_enabled.setChecked(True)
         self.snap_enabled.setToolTip("拾取时寻找端点、中点和圆心")
-        self.snap_enabled.toggled.connect(lambda _: self.canvas.clear_snap_marker())
+        self.snap_enabled.toggled.connect(lambda _: self.canvas.clear_pointer_feedback())
         self.intersection_enabled = QCheckBox("交点", objectName="intersectionSnap")
         self.intersection_enabled.setToolTip("捕捉图线的交点")
-        self.intersection_enabled.toggled.connect(lambda _: self.canvas.clear_snap_marker())
+        self.intersection_enabled.toggled.connect(lambda _: self.canvas.clear_pointer_feedback())
         self.snap_enabled.toggled.connect(self.intersection_enabled.setEnabled)
         status_box.addWidget(self.status, 1)
+        self._drawing_button_row = QHBoxLayout()
+        status_box.addLayout(self._drawing_button_row)
         status_box.addWidget(self.snap_enabled)
         status_box.addWidget(self.intersection_enabled)
         status_box.addWidget(self.bridge)
@@ -670,9 +678,47 @@ class WorkbenchWindow(QMainWindow):
             self.canvas.clear_command_preview()
             self.commands.select_entities([])
 
+    def _show_drawing_buttons(self, finish_caption=None, *,
+                              cancel_caption="取消绘制", cancel_name="cancelCanvasDrawing"):
+        # Give each draft its own controls. An old click must not act on a new picker.
+        buttons = QWidget()
+        row = QHBoxLayout(buttons)
+        row.setContentsMargins(0, 0, 0, 0)
+
+        def add(caption, name, callback):
+            button = QPushButton(caption, objectName=name)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            button.setAutoDefault(False)
+            row.addWidget(button)
+            button.clicked.connect(lambda: self._drawing_buttons is buttons and callback())
+            return button
+
+        finish = None
+        if finish_caption is not None:
+            finish = add(finish_caption, "finishCanvasDrawing", self.canvas.accept_pick)
+            finish.setEnabled(False)
+        add(cancel_caption, cancel_name, self.canvas.cancel_pick)
+        self._drawing_buttons = buttons
+        self._drawing_button_row.addWidget(buttons)
+        return buttons, finish
+
+    def _retire_drawing_buttons(self, buttons):
+        if self._drawing_buttons is not buttons:
+            return False
+        self._drawing_buttons = None
+        self._drawing_button_row.removeWidget(buttons)
+        buttons.hide()
+        buttons.deleteLater()
+        return True
+
     def _active_layer_changed(self, _):
-        if self._operation_form is not None:
-            self._clear_form_preview(self._operation_form)
+        if self._drawing_buttons is not None:
+            self.canvas.cancel_pick()
+        if (dialog := self._operation_form) is not None:
+            if getattr(dialog, "_diagnostic_marks", False):
+                self._invalidate_form(dialog, "当前绘制图层已变化，请关闭并重新打开此命令。")
+            else:
+                self._clear_form_preview(dialog)
 
     def active_layer(self) -> str:
         return self.active_layer_box.currentText() or "0"
@@ -696,22 +742,65 @@ class WorkbenchWindow(QMainWindow):
         self.bridge.style().polish(self.bridge)
         self.bridge.setText("Codex MCP  可连接")
 
+    def _replacement_choice(self, *, allow_discard_for_new=False):
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("新建工程" if allow_discard_for_new else "保存修改")
+        dialog.setText("当前工程有未保存的编辑。")
+        save = dialog.addButton("保存", QMessageBox.ButtonRole.AcceptRole)
+        discard = None
+        if allow_discard_for_new:
+            discard = dialog.addButton("不保存并新建", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = dialog.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        if allow_discard_for_new:
+            dialog.setDefaultButton(cancel)
+            dialog.setEscapeButton(cancel)
+        dialog.exec()
+        choice = dialog.clickedButton()
+        if choice is save:
+            return "save"
+        if discard is not None and choice is discard:
+            return "discard"
+        return "cancel"
+
     def _permit_replace(self) -> bool:
         if not self.commands.document.dirty:
             return True
         guard = self.commands.guard()
-        dialog = QMessageBox(self)
-        dialog.setWindowTitle("保存修改")
-        dialog.setText("当前工程有未保存的编辑。")
-        save = dialog.addButton("保存", QMessageBox.ButtonRole.AcceptRole)
-        dialog.addButton("取消", QMessageBox.ButtonRole.RejectRole)
-        dialog.exec()
-        if dialog.clickedButton() is not save:
+        if self._replacement_choice() != "save":
             return False
         if self.commands.guard() != guard:
             self.show_error(WorkbenchError("STALE_DOCUMENT", "当前工程已变化，请重新确认保存。"))
             return False
         return self.save()
+
+    def new_project(self):
+        if self._new_project_pending:
+            return
+        self._new_project_pending = True
+        guard = self.commands.guard()
+        stamp = self._context_stamp()
+        owner = self._command_serial
+
+        def recheck(expected_owner):
+            if self._context_stamp() != stamp or self._command_serial != expected_owner:
+                raise WorkbenchError("STALE_DOCUMENT", "新建期间工程、选区或命令已变化，请重新操作。")
+
+        try:
+            choice = self._replacement_choice(allow_discard_for_new=True) if self.commands.document.dirty else "clean"
+            if choice == "cancel":
+                return
+            recheck(owner)
+            if choice == "save" and not self.save():
+                return
+            recheck(owner)
+            if self._switch_command():
+                recheck(owner + 1)
+                self.commands.new_blank_project(discard_unsaved=(choice == "discard"), **guard)
+                self.status.setText("已新建空白工程")
+        except WorkbenchError as error:
+            self.show_error(error)
+        finally:
+            self._new_project_pending = False
 
     def import_dxf(self):
         if not self._permit_replace():
@@ -1798,7 +1887,7 @@ class WorkbenchWindow(QMainWindow):
                         getattr(field, signal).connect(lambda *_: self._clear_form_preview(dialog))
         return buttons.button(QDialogButtonBox.StandardButton.Ok)
 
-    def _invalidate_form(self, dialog):
+    def _invalidate_form(self, dialog, message="工程、版本或选区已变化，请关闭并重新打开此命令。"):
         if self._operation_form is not dialog or self._operation_context is None:
             return
         self._operation_context = None  # An ABA selection change cannot reactivate a stale form.
@@ -1808,7 +1897,7 @@ class WorkbenchWindow(QMainWindow):
         self._clear_form_preview(dialog)
         error = dialog.findChild(QLabel, "error")
         if error is not None:
-            error.setText("工程、版本或选区已变化，请关闭并重新打开此命令。")
+            error.setText(message)
         buttons = dialog.findChild(QDialogButtonBox)
         if buttons is not None:
             if confirm := buttons.button(QDialogButtonBox.StandardButton.Ok):
@@ -1818,14 +1907,18 @@ class WorkbenchWindow(QMainWindow):
         self.canvas.cancel_pick()
 
     def _start_form_pick(self, dialog, guard, prompt, apply, *, reference_ids=None, reference_points=False,
-                         reference_filter=None):
+                         reference_filter=None, reference_ambiguous=None, mouse_cancel=False):
         if not self._form_is_current(dialog) or self.canvas.picking:
             return
         if self.commands.guard() != guard:
             self._invalidate_form(dialog)
             return
 
+        controls = None
+
         def finished(value):
+            if controls is not None:
+                self._retire_drawing_buttons(controls)
             self._pick_guard = None
             if self._operation_form is not dialog:
                 return
@@ -1843,10 +1936,12 @@ class WorkbenchWindow(QMainWindow):
         dialog.hide()
         self._pick_guard = guard
         self.status.setText(prompt)
+        if mouse_cancel:
+            controls, _ = self._show_drawing_buttons(cancel_caption="取消拾取", cancel_name="cancelFormPick")
         self.canvas.begin_pick(finished, snap_query=(lambda point, tolerance: self.snap(guard, point, tolerance))
                                if reference_ids is None else None,
                                reference_ids=reference_ids, reference_points=reference_points,
-                               reference_filter=reference_filter)
+                               reference_filter=reference_filter, reference_ambiguous=reference_ambiguous)
 
     def parameters(self, title, fields, operation, *, allow_copy=False, pick_pairs=None, preview=False):
         widgets = self._command_form(title)
