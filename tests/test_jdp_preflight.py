@@ -73,6 +73,7 @@ class JdpPreflightTests(unittest.TestCase):
         self.assertEqual(result["layers"], [dict(name="轮廓", object_count=2, readable_count=2, blocked_count=0)])
         self.assertEqual(result["readable_count"], len(strict.entities))
         self.assertEqual(result["issues"], [])
+        self.assertEqual(result["issue_type_first_examples"], [])
         self.assertEqual(self.source.read_bytes(), old)
 
     def test_unknown_child_bounded_object_and_tail_table_are_distinct(self):

@@ -2,13 +2,15 @@
 
 import asyncio
 from pathlib import Path
+from struct import pack
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from zlib import compress
 
 from engraving.commands import Commands
 from engraving.document import WorkbenchError
-from test_relief import png
+from test_relief import chunk, png
 
 
 PIXELS = ((0, 1, 2, 3, 4), (10, 11, 12, 13, 14), (20, 21, 22, 23, 255))
@@ -43,6 +45,46 @@ class ReliefCropTests(unittest.TestCase):
         self.c.relief_crop_png(self.path, self.target, left_px=0, top_px=0, width_px=5, height_px=3)
         self.assertEqual(self.c.relief_preview(self.target, **SCALE)["z_mm"], list(map(list, PIXELS)))
         self.assertEqual(self.path.read_bytes(), png(PIXELS))
+
+    def test_offset_crops_compose_on_a_filtered_odd_stride_image_with_explicit_pitch(self):
+        # Independent PNG filter 1 source: an odd row width can be padded once
+        # decoded; reading pixels must ignore padding and undo the filter.
+        source = tuple(tuple((37*y + 19*x + 9*y*x) % 256 for x in range(7)) for y in range(6))
+        filtered = b"".join(b"\x01" + bytes((v-prev) % 256 for v, prev in zip(row, (0, *row[:-1]), strict=True))
+                            for row in source)
+        header = pack(">IIBBBBB", 7, 6, 8, 0, 0, 0, 0)
+        data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", compress(filtered)) + chunk(b"IEND", b"")
+        self.path.write_bytes(data)
+        c = self.c
+        c.create_line((0, 0), (1, 1), **c.guard())
+        before = c.guard(), c.document.drawing, c.document.selection
+
+        def crop(source_path, output, left, top, w, h):
+            return c.call_local("relief_crop_png", dict(path=source_path.name, output_path=output.name,
+                                left_px=left, top_px=top, width_px=w, height_px=h), self.root)
+
+        direct, nested = self.root / "direct.png", self.root / "nested.png"
+        crop(self.path, self.target, 2, 1, 5, 5)
+        nested_info = crop(self.target, nested, 1, 2, 4, 3)
+        direct_info = crop(self.path, direct, 3, 3, 4, 3)
+        self.assertEqual(nested.read_bytes(), direct.read_bytes())
+        self.assertEqual(nested_info["source_pixels"], {"width": 5, "height": 5})
+        self.assertEqual(direct_info["source_pixels"], {"width": 7, "height": 6})
+        self.assertEqual(nested_info["crop_pixels"], {"left": 1, "top": 2, "width": 4, "height": 3})
+        self.assertEqual(direct_info["crop_pixels"], {"left": 3, "top": 3, "width": 4, "height": 3})
+
+        # The reopen caller supplies scale explicitly: PNG has no absolute
+        # coordinate metadata or Z mapping. Match the original two sample pitches.
+        field = c.relief_preview(nested, width_mm=8.25, height_mm=6.25, z_min_mm=-5., z_max_mm=250.)
+        self.assertEqual((field["x_first_mm"], field["y_first_mm"]), (0, 6.25))
+        self.assertEqual((field["x_step_mm"], field["y_step_mm"]), (2.75, -3.125))
+        self.assertEqual((field["columns"], field["rows"], field["row_order"]), (4, 3, "top_to_bottom"))
+        for row, original in zip(field["z_mm"], source[3:], strict=True):
+            for height, pixel in zip(row, original[3:], strict=True):
+                self.assertAlmostEqual(height, pixel-5, places=10)
+        self.assertEqual(self.path.read_bytes(), data)
+        self.assertEqual(set(self.root.iterdir()), {self.path, self.target, direct, nested})
+        self.assertEqual(before, (c.guard(), c.document.drawing, c.document.selection))
 
     def test_invalid_input_path_and_existing_target_never_write(self):
         args = dict(path=self.path.name, output_path=self.target.name, **BOX)

@@ -72,6 +72,38 @@ class ReliefLevelTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), noisy)
         self.assertEqual((c.guard(), c.document.drawing), before)
 
+    def test_inclusive_segment_budget_keeps_every_independent_intersection(self):
+        c = self.c
+        before = c.guard(), c.document.drawing
+
+        def checker(columns):
+            return png(tuple(tuple(255*((row+col) % 2) for col in range(columns)) for row in range(33)))
+
+        full = checker(65)
+        self.path.write_bytes(full)
+        args = dict(path=self.path.name, **(SCALE | {"width_mm": 64, "height_mm": 32}), level_z_mm=127.5)
+        result = c.call_local("relief_level_preview", args, self.root)
+        # Opposite corner signs in each unit cell intersect its bottom-left and
+        # top-right edge pairs, independent of which corners contain white.
+        expected = {
+            frozenset(segment)
+            for x in range(64) for y in range(32)
+            for segment in (((x, y+.5), (x+.5, y)), ((x+1, y+.5), (x+.5, y+1)))
+        }
+        self.assertEqual((result["segment_count"], result["coplanar_triangle_count"]), (4096, 0))
+        self.assertEqual(len(result["segments_mm"]), 4096)
+        self.assertEqual(edges(result), expected)
+        self.assertEqual(self.path.read_bytes(), full)
+
+        larger = checker(66)
+        self.path.write_bytes(larger)
+        with self.assertRaises(WorkbenchError) as error:
+            c.call_local("relief_level_preview", args | {"width_mm": 65}, self.root)
+        self.assertEqual(error.exception.code, "RELIEF_LEVEL_LIMIT")
+        self.assertEqual(self.path.read_bytes(), larger)
+        self.assertEqual(list(self.root.iterdir()), [self.path])
+        self.assertEqual((c.guard(), c.document.drawing), before)
+
     def test_gui_mcp_and_clear_before_recompute(self):
         from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QLineEdit, QPushButton
         from engraving.desktop import WorkbenchWindow

@@ -112,6 +112,21 @@ class RoundedRectangleTests(unittest.TestCase):
                 self.assertEqual(exc.exception.code, "INVALID_ARGUMENT")
                 self.assertEqual(c.get_document(), before)
 
+    def test_rejects_rounded_frame_size_even_when_corner_offsets_are_exact(self):
+        # At 2**54 the spacing is 4 mm: R8 fits, but 81 or 41 loses 1 mm.
+        for origin, dimension in (([2**54, 0], "width_mm"), ([0, 2**54], "height_mm")):
+            valid = SHAPE | {"lower_left_mm": origin, "radius_mm": 8}
+            c = Commands()
+            before = c.get_document()
+            c.create_rounded_rectangle(**valid, preview=True, **c.guard())
+            invalid = valid | {dimension: valid[dimension] + 1}
+            for preview in (True, False):
+                with self.subTest(dimension=dimension, preview=preview):
+                    with self.assertRaises(WorkbenchError) as exc:
+                        c.create_rounded_rectangle(**invalid, preview=preview, **c.guard())
+                    self.assertEqual(exc.exception.code, "INVALID_ARGUMENT")
+                    self.assertEqual(c.get_document(), before)
+
     def test_invalid_dimensions_precision_and_stale_document_are_rejected(self):
         c = Commands()
         before = c.get_document()

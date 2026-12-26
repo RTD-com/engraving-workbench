@@ -55,6 +55,33 @@ class ReliefLevelPathTests(unittest.TestCase):
                             for item in r["paths"]))
         self.assert_partition(50, r)
 
+    def test_two_closed_cycles_touching_a_single_junction_never_join_across_it(self):
+        # Two interior peaks touch only at the center sample exactly on the plane.
+        # Every other surrounding sample lies below it, closing the two contours.
+        data = png(((0, 0, 0, 0, 0), (0, 0, 100, 0, 0), (0, 0, 50, 0, 0),
+                    (0, 0, 100, 0, 0), (0, 0, 0, 0, 0)))
+        self.path.write_bytes(data)
+        c = self.c
+        before = c.guard(), c.document.drawing
+        result = c.call_local("relief_level_paths", dict(path=self.path.name, **SCALE, level_z_mm=50), self.root)
+        pivot = [20, 10]
+        self.assertEqual(result["junctions"], [{"xy_mm": pivot, "degree": 4}])
+        self.assertEqual((result["path_count"], result["segment_count"]), (2, 12))
+        lower = (pivot, (15, 7.5), (15, 5), (20, 2.5), (25, 2.5), (25, 5), pivot)
+        upper = (pivot, (15, 15), (15, 17.5), (20, 17.5), (25, 15), (25, 12.5), pivot)
+        self.assertEqual({frozenset(edge(a, b) for a, b in zip(row["points_mm"], row["points_mm"][1:]))
+                          for row in result["paths"]},
+                         {frozenset(edge(a, b) for a, b in zip(loop, loop[1:])) for loop in (lower, upper)})
+        for item in result["paths"]:
+            self.assertTrue(item["closed"])
+            self.assertEqual(item["points_mm"][0], pivot)
+            self.assertEqual(item["points_mm"][-1], pivot)
+            self.assertNotIn(pivot, item["points_mm"][1:-1])
+        self.assert_partition(50, result)
+        self.assertEqual(self.path.read_bytes(), data)
+        self.assertEqual(list(self.root.iterdir()), [self.path])
+        self.assertEqual((c.guard(), c.document.drawing), before)
+
     def test_near_but_distinct_points_never_snap_and_order_is_deterministic(self):
         segments = [[[0, 0], [1, 0]], [[1 + 1e-10, 0], [2, 0]], [[2, 0], [3, 0]]]
         r = stitch_level_segments({"segments_mm": segments, "segment_count": 3})

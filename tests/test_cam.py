@@ -150,6 +150,37 @@ class CamTests(unittest.TestCase):
                 self.assertAlmostEqual(xy[0], 0)
                 self.assertAlmostEqual(xy[1], 5)
 
+    def test_full_turn_noncardinal_start_matches_offline_audit_and_readback(self):
+        import ezdxf
+        from math import cos, radians, sin
+
+        c = self.commands
+        angle = 37.3
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp, "full-audit.dxf")
+            drawing = ezdxf.new("R12")
+            drawing.modelspace().add_arc((0, 0), 5, angle, angle + 360)
+            drawing.saveas(source)
+            c.import_dxf(source, source_unit="mm", **c.guard())
+            eid, = [e.id for e in c.document.drawing.entities]
+            spec = {**SPEC, "compensation": "none", "stock_bounds_mm": [-10, -10, 10, 10]}
+            args = dict(entity_ids=[eid], spec=spec, **c.guard())
+            preview = c.cam_preview(**args)
+            audit = c.cam_audit(**args, plan_hash=preview["plan_hash"], level_index=0, path_index=0)
+            approach, first, second, retract = audit["rows"]
+            self.assertEqual((first["geometry"], second["geometry"]), ("arc", "arc"))
+            self.assertEqual((first["sweep_deg"], second["sweep_deg"]), (180, 180))
+            self.assertEqual(approach["end_mm"], first["start_mm"])
+            self.assertEqual(first["end_mm"], second["start_mm"])
+            self.assertEqual(second["end_mm"], retract["start_mm"])
+            self.assertEqual(retract["start_mm"], first["start_mm"])
+            self.assertAlmostEqual(first["start_mm"][0], 5*cos(radians(angle)))
+            self.assertAlmostEqual(first["start_mm"][1], 5*sin(radians(angle)))
+            path = Path(tmp, "full-turn.cam-audit.json")
+            receipt = c.cam_export_audit_json(path, **args, plan_hash=preview["plan_hash"])
+            reread = c.cam_verify_audit_json(path, expected_sha256=receipt["sha256"])
+            self.assertTrue(reread["sha256_matches"])
+
     def test_revision_replay_undo_and_project_reopen(self):
         c = self.commands
         outer, holes = plate(c)
