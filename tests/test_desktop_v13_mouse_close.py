@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from time import monotonic
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -55,7 +56,10 @@ class MouseClosureTests(unittest.TestCase):
             event = QMouseEvent(QEvent.Type.MouseMove, QPointF(pos), QPointF(menu.mapToGlobal(pos)),
                                 Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
             self.app.sendEvent(menu, event)
-            QTest.qWait(350)
+            # Native Windows submenu delays can exceed 350 ms.
+            deadline = monotonic() + 3
+            while not nested.isVisible() and monotonic() < deadline:
+                QTest.qWait(10)
             self.assertTrue(nested.isVisible())
             QTest.mouseClick(nested, Qt.MouseButton.LeftButton, pos=nested.actionGeometry(close).center())
         else:
