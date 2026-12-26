@@ -203,7 +203,7 @@ class BlankCanvasMouseWorkflowTests(unittest.TestCase):
             choose.assert_called_once()
 
         self.assertNotEqual(self.commands.document.id, first_document)
-        self.assertEqual(self.commands.document.project_path, target)
+        self.assertTrue(target.samefile(self.commands.document.project_path))
         self.assertEqual(self.commands.get_document()["units"], "mm")
         self.assertEqual(self.commands.document.drawing.entities, entities)
         self.assertEqual(target.read_bytes(), written)

@@ -366,7 +366,7 @@ class FileNewTests(unittest.TestCase):
               patch.object(QFileDialog, "getOpenFileName", return_value=(str(to_open), ""))):
             self.file_menu("打开工程")
         self.assertIsNot(self.c.document, current)
-        self.assertEqual(self.c.document.project_path, to_open)
+        self.assertTrue(to_open.samefile(self.c.document.project_path))
         preexisting, = self.c.document.drawing.entities
         self.assertEqual((preexisting.id, preexisting.geometry), (other, Line((30, 9), (35, 9))))
         retained, = storage.read_project(old_path).entities
