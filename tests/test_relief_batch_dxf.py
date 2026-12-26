@@ -1,7 +1,9 @@
 """Verify the layer map, partial-failure semantics, and UI/MCP entry points."""
 import asyncio
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -86,6 +88,52 @@ class ReliefBatchDxfTests(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), b"keep")
         self.assertEqual(set(self.root.iterdir()), {self.path, self.target})
         self.assertEqual((c.guard(), c.document.drawing), before)
+
+    def test_registered_dispatch_late_branch_after_empty_layer_and_outside_no_files(self):
+        from engraving.local_ipc import LocalCommandServer
+        from engraving.mcp_bridge import make_server
+
+        self.path.write_bytes(png(((0, 100, 0), (0, 50, 0), (0, 100, 0))))
+        c = self.c
+        levels = [25, 125, 50]
+        outside = Path(self.enterContext(TemporaryDirectory())).resolve() / "not-published.dxf"
+        before = c.guard(), c.document.drawing, c.document.selection, tuple(c.document._history)
+        original = self.path.read_bytes()
+
+        def dispatch(workspace, name, arguments):
+            return LocalCommandServer._execute(
+                SimpleNamespace(workspace=workspace, commands=c),
+                json.dumps({"tool": name, "arguments": arguments}).encode(),
+            )
+
+        async def audit():
+            with patch("engraving.mcp_bridge.request_tool", side_effect=dispatch) as called:
+                server = make_server(self.root)
+                prior = await server.call_tool("relief_level_batch", {
+                    k: v for k, v in (self.args | {"levels_z_mm": levels}).items() if k != "output_path"
+                })
+                first, middle, last = prior.structured_content["result"]["levels"]
+                self.assertTrue(first["paths"] and not first["junctions"])
+                self.assertFalse(middle["paths"] or middle["junctions"])
+                self.assertTrue(last["junctions"])
+                later = await server.call_tool("relief_export_batch_dxf", self.args | {"levels_z_mm": levels})
+                self.assertFalse(later.structured_content["ok"])
+                failure = later.structured_content["error"]
+                self.assertEqual(failure["code"], "RELIEF_LEVEL_BRANCHES")
+                self.assertIn("第 3 层", failure["message"])
+                self.assertTrue({"levels", "bytes_written"}.isdisjoint(failure))
+                invalid = await server.call_tool("relief_export_batch_dxf", self.args | {
+                    "output_path": str(outside), "levels_z_mm": [25],
+                })
+                self.assertFalse(invalid.structured_content["ok"])
+                self.assertEqual(invalid.structured_content["error"]["code"], "PATH_OUTSIDE_WORKSPACE")
+                self.assertEqual(called.call_count, 3)
+
+        asyncio.run(audit())
+        self.assertEqual(set(self.root.iterdir()), {self.path})
+        self.assertFalse(outside.exists())
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual((c.guard(), c.document.drawing, c.document.selection, tuple(c.document._history)), before)
 
     def test_desktop_and_mcp_export_same_layers(self):
         from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QLineEdit, QPushButton
