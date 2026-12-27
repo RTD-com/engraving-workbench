@@ -10,8 +10,8 @@ from PySide6.QtCore import QPoint, QSignalBlocker, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QFrame,
-    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QScrollArea, QSizePolicy, QSpinBox, QToolButton, QVBoxLayout, QWidget,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+    QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import storage
@@ -38,7 +38,9 @@ from .commands import Commands
 from .command_catalog import bind_action, snapshot, tag_entry
 from .chinese_drawing_panel import MENU_TITLE as CHINESE_DRAWING_TITLE, open_chinese_drawing_task
 from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_edit_task
+from .desktop_layout import InspectorDock, StoredOperations, WorkspaceLayout, user_layout_path
 from .document import WorkbenchError
+from .workspace_layout import Layout, PAGES
 from .eng_comparison_panel import (
     MENU_TITLE as ENG_COMPARISON_TITLE, ORDERED_MENU_TITLE as ORDERED_ENG_COMPARISON_TITLE,
     SPLIT_CONVEX_MENU_TITLE as SPLIT_CONVEX_ENG_COMPARISON_TITLE, open_eng_comparison, open_ordered_eng_comparison,
@@ -247,7 +249,8 @@ def _jdp_preflight_text(data: dict) -> str:
 class WorkbenchWindow(QMainWindow):
     _document_refreshed = Signal()
 
-    def __init__(self, workspace: Path, *, model_suggestion_transport=_DEFAULT_MODEL_TRANSPORT):
+    def __init__(self, workspace: Path, *, model_suggestion_transport=_DEFAULT_MODEL_TRANSPORT,
+                 layout_path: Path | None = None):
         super().__init__()
         self.workspace = workspace.resolve()
         if model_suggestion_transport is _DEFAULT_MODEL_TRANSPORT:
@@ -258,6 +261,7 @@ class WorkbenchWindow(QMainWindow):
         self.canvas.position_updated.connect(self.show_position)
         self._rendered_id = None
         self._inspector_preference = None
+        self._trace_hides_inspector = False
         self._operation_form = None
         self._operation_context = None
         self._form_preview_epoch = 0
@@ -295,6 +299,8 @@ class WorkbenchWindow(QMainWindow):
         self.trace_dock.visibilityChanged.connect(self._trace_panel_visibility)
         self.trace.changed.connect(self._trace_changed)
         self.resize(1380, 880)
+        self.workspace_layout = WorkspaceLayout(self, layout_path)
+        self.workspace_layout.load()
         self.refresh()
 
     def _action(self, menu, title, callback, shortcut=None, *, icon=None, switch=True):
@@ -440,6 +446,12 @@ class WorkbenchWindow(QMainWindow):
         zoom_in = self._action(view_menu, "放大", tag_entry("view.zoom_in", lambda: self.canvas.zoom(1.2)), switch=False)
         zoom_out = self._action(view_menu, "缩小", tag_entry("view.zoom_out", lambda: self.canvas.zoom(1 / 1.2)), switch=False)
         self.inspector_action = self._action(view_menu, "显示属性面板", self._toggle_inspector, switch=False)
+        workspace_menu = view_menu.addMenu("工作面板")
+        for page, title in zip(PAGES, ("对象属性", "图层与绘制图层", "已保存工序"), strict=True):
+            self._action(workspace_menu, title,
+                         tag_entry("view.workspace_" + page, lambda page=page: self.show_workspace_page(page)),
+                         switch=False)
+        self._action(workspace_menu, "重置窗口布局", self.reset_workspace_layout, switch=False)
         self._action(view_menu, "命令清单…", self.show_command_catalog, switch=False)
         self.inspector_action.setCheckable(True)
         self.inspector_action.setChecked(True)
@@ -451,6 +463,7 @@ class WorkbenchWindow(QMainWindow):
         self.setCentralWidget(shell)
 
         header = QFrame(objectName="header")
+        header.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         row = QHBoxLayout(header)
         row.setContentsMargins(14, 7, 14, 7)
         row.setSpacing(5)
@@ -468,13 +481,20 @@ class WorkbenchWindow(QMainWindow):
                 row.addWidget(self._button(action, primary=action is import_dxf))
         layout.addWidget(header)
 
-        body = QHBoxLayout()
-        body.setSpacing(7)
-        body.addWidget(self.canvas, 1)
+        layout.addWidget(self.canvas, 1)
 
+        self.inspector_dock = InspectorDock("工作面板", self)
+        self.inspector_dock.setObjectName("workspaceInspectorDock")
+        self.inspector_dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
         self.inspector = QFrame(objectName="inspector")
-        self.inspector.setAccessibleName("对象属性与测量")
-        panel = QVBoxLayout(self.inspector)
+        self.inspector.setAccessibleName("工程属性、图层与工序")
+        container = QVBoxLayout(self.inspector)
+        container.setContentsMargins(0, 0, 0, 0)
+        self.workspace_tabs = QTabWidget(objectName="workspacePages")
+        container.addWidget(self.workspace_tabs)
+        properties = QWidget()
+        self.workspace_tabs.addTab(properties, "属性")
+        panel = QVBoxLayout(properties)
         panel.setContentsMargins(16, 16, 16, 14)
         panel.setSpacing(8)
         panel.addWidget(label("工程统计", "section"))
@@ -496,9 +516,14 @@ class WorkbenchWindow(QMainWindow):
         panel.addWidget(self.measure_title)
         self.measure_label = label("", "dimensions")
         panel.addWidget(self.measure_label)
-        panel.addSpacing(11)
-        panel.addWidget(rule())
-        panel.addWidget(label("图层", "section"))
+        panel.addStretch()
+        panel.addWidget(label("单位  毫米", "caption"))
+
+        layers_page = QWidget()
+        self.workspace_tabs.addTab(layers_page, "图层")
+        panel = QVBoxLayout(layers_page)
+        panel.setContentsMargins(14, 14, 14, 12)
+        panel.addWidget(label("正在使用的可见图层", "section"))
         self.layers_label = label("", "caption")
         self.layers_label.setTextFormat(Qt.TextFormat.PlainText)
         self.layers_label.setWordWrap(True)
@@ -509,18 +534,35 @@ class WorkbenchWindow(QMainWindow):
         panel.addWidget(label("绘制图层", "caption"))
         panel.addWidget(self.active_layer_box)
         panel.addStretch()
-        panel.addWidget(label("单位  毫米", "caption"))
-        self.inspector.setFixedWidth(232)
-        body.addWidget(self.inspector)
-        layout.addLayout(body, 1)
+        operations = QWidget()
+        self.workspace_tabs.addTab(operations, "工序")
+        op_layout = QVBoxLayout(operations)
+        self.saved_count = label("", "section")
+        op_layout.addWidget(self.saved_count)
+        self.stored_operations = StoredOperations(self)
+        saved_list = QListView(objectName="savedWorkspaceOperations")
+        saved_list.setAccessibleName("已保存工序，按工程顺序，只读")
+        saved_list.setModel(self.stored_operations)
+        op_layout.addWidget(saved_list, 1)
+        note = label("仅列出已保存工序；不检查过期状态，不计算或确认刀路。", "caption")
+        note.setWordWrap(True)
+        op_layout.addWidget(note)
+        self.inspector.setMinimumWidth(195)
+        self.inspector_dock.setWidget(self.inspector)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.inspector_dock)
+        self.inspector_dock.user_closed.connect(lambda: self._toggle_inspector(False))
+        self.inspector_dock.toggleViewAction().triggered.connect(self._toggle_inspector)
 
         status_frame = QFrame(objectName="status")
+        status_frame.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         status_box = QHBoxLayout(status_frame)
         status_box.setContentsMargins(14, 6, 14, 6)
         self.status = label("就绪", "caption")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.bridge = label("Codex MCP  未启动", "caption")
+        self.bridge.setAccessibleName("本地 MCP 桥接状态")
+        self.bridge.setToolTip("本地监听未启动；没有确认外部客户端连接。")
         self.coordinates = label("X —     Y —    mm", "caption")
         self.coordinates.setMinimumWidth(173)
         self.snap_enabled = QCheckBox("捕捉", objectName="snap")
@@ -551,25 +593,34 @@ class WorkbenchWindow(QMainWindow):
 
     def _toggle_inspector(self, visible: bool):
         self._inspector_preference = visible
-        self.inspector.setVisible(visible)
+        self._trace_hides_inspector = False  # explicit menu choice while tracing
+        self._sync_inspector()
+
+    def _sync_inspector(self):
+        auto_visible = self.width() >= 1050 and not (hasattr(self, "trace_dock") and self.trace_dock.isVisible())
+        visible = auto_visible if self._inspector_preference is None else self._inspector_preference
+        visible = bool(visible and not self._trace_hides_inspector)
+        self.inspector_dock.setVisible(visible)
+        self.inspector_action.setChecked(visible)
+
+    def show_workspace_page(self, page):
+        self.workspace_tabs.setCurrentIndex(PAGES.index(page))
+        self._toggle_inspector(True)
+        self.inspector_dock.raise_()
+
+    def reset_workspace_layout(self):
+        self.workspace_layout.apply(Layout())
+        self.status.setText("已恢复工作面板默认布局；工程、选区与当前命令不变。")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self._inspector_preference is None:
-            visible = event.size().width() >= 1050 and not (
-                hasattr(self, "trace_dock") and self.trace_dock.isVisible()
-            )
-            self.inspector.setVisible(visible)
-            self.inspector_action.setChecked(visible)
+        if hasattr(self, "inspector_dock") and self._inspector_preference is None:
+            self._sync_inspector()
 
     def _trace_panel_visibility(self, visible):
+        self._trace_hides_inspector = visible
         self.trace_panel.set_active(visible)
-        inspector_visible = self._inspector_preference
-        if inspector_visible is None:
-            inspector_visible = self.width() >= 1050
-        visible_inspector = bool(inspector_visible and not visible)
-        self.inspector.setVisible(visible_inspector)
-        self.inspector_action.setChecked(visible_inspector)
+        self._sync_inspector()
 
     def _trace_changed(self):
         job = self.trace.job
@@ -621,6 +672,9 @@ class WorkbenchWindow(QMainWindow):
         shown = "、".join(visible) if visible else "—"
         self.layers_label.setText(shown if len(shown) <= 45 else f"{shown[:42]}…")
         self.layers_label.setToolTip(shown)
+        operations = document.drawing.cam_operations
+        self.stored_operations.set_rows(operations)
+        self.saved_count.setText(f"已保存工序：{len(operations)}")
         editable = [layer.name for layer in layers if layer.visible and not layer.locked]
         if new_document or editable != [self.active_layer_box.itemText(index)
                                         for index in range(self.active_layer_box.count())]:
@@ -750,11 +804,14 @@ class WorkbenchWindow(QMainWindow):
         self.status.setText(str(error))
         QMessageBox.warning(self, "无法完成操作", str(error))
 
-    def set_bridge_ready(self):
-        self.bridge.setObjectName("ready")
+    def set_bridge_ready(self, ready=True):
+        # A listening socket is not proof an external client is attached or authorized.
+        self.bridge.setObjectName("ready" if ready else "caption")
         self.bridge.style().unpolish(self.bridge)
         self.bridge.style().polish(self.bridge)
-        self.bridge.setText("Codex MCP  可连接")
+        self.bridge.setText("Codex MCP  可连接" if ready else "Codex MCP  未启动")
+        self.bridge.setToolTip(("本地监听已启动" if ready else "本地监听未启动") +
+                               "；没有确认外部客户端连接，不代表已获得模型或写入授权。")
 
     def _replacement_choice(self, *, allow_discard_for_new=False):
         dialog = QMessageBox(self)
@@ -2234,6 +2291,8 @@ class WorkbenchWindow(QMainWindow):
             self.commands._replace_guard(**guard)
             self.trace.close()
             self.commands._replace_guard(**guard)
+            # Preferences do not save the drawing, grant access or veto an accepted close.
+            self.workspace_layout.save()
             event.accept()
         except WorkbenchError as error:
             self.show_error(error)
@@ -2253,14 +2312,15 @@ def main():
     app = QApplication([])
     app.setApplicationName("Engraving Workbench")
     app.setFont(QFont("Microsoft YaHei UI", 10))
-    window = WorkbenchWindow(args.workspace)
+    window = WorkbenchWindow(args.workspace, layout_path=user_layout_path())
     try:
         bridge = LocalCommandServer(window.commands, args.workspace, parent=window)
     except WorkbenchError as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(1)
     app.aboutToQuit.connect(bridge.close)
-    window.set_bridge_ready()
+    bridge.listening_changed.connect(window.set_bridge_ready)
+    window.set_bridge_ready(bridge.server.isListening())
     window.show()
     if args.open:
         if args.open.suffix.lower() == ".dxf":
