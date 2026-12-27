@@ -24,6 +24,8 @@
 
 [选择与拾取（A-107）](docs/a1-selection.md)：普通方向框选保持原行为，Shift 点选/方向框选追加；通过「查找和确认候选对象」按鼠标位置、原始色号过滤，明确替换、加选或减选。
 
+[捕捉、正交与点输入（A-108）](docs/a1-snap-input.md)：底栏显示实际捕捉和参考对象；鼠标画线及多段线支持正交，“输入坐标…”可精确输入绝对、相对或极坐标。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动

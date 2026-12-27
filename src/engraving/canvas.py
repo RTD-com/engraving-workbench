@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, Q
 from PySide6.QtWidgets import QApplication, QGraphicsPathItem, QGraphicsScene, QGraphicsView, QRubberBand
 
 from .document import Drawing
-from .geometry import Arc, BezierPath, Circle, Line, Polyline, arc_span, bulge_span
+from .geometry import Arc, BezierPath, Circle, Line, Polyline, arc_span, bulge_span, point
 from .view_geometry import (
     ANCHOR_ERROR_PX, MAX_SCALE, MIN_SCALE, SCROLL_RADIUS_PX, ViewState, anchored_zoom, fit_state,
     scroll_bounds, valid_state,
@@ -104,6 +104,7 @@ class Canvas(QGraphicsView):
     selection_updated = Signal(list)
     position_updated = Signal(float, float)
     position_cleared = Signal()
+    capture_feedback_changed = Signal()
     view_changed = Signal()
     view_message = Signal(str)
 
@@ -155,6 +156,12 @@ class Canvas(QGraphicsView):
         self._reference_filter = None
         self._reference_ambiguous = None
         self._snap_marker = None
+        self._capture_feedback = None
+        # Coalesce display notification after picker setup/teardown has finished.
+        # The receiver reads the current state, not a queued stale hit.
+        self._capture_timer = QTimer(self)
+        self._capture_timer.setSingleShot(True)
+        self._capture_timer.timeout.connect(self.capture_feedback_changed.emit)
         self._accept_pick = None
         self._hover_pick = None
         self._preview = ()
@@ -184,6 +191,36 @@ class Canvas(QGraphicsView):
     @property
     def pick_generation(self) -> int:
         return self._pick_generation
+
+    @property
+    def point_picking(self) -> bool:
+        return self.picking and self._reference_ids is None
+
+    def capture_feedback(self):
+        return None if self._capture_feedback is None else {
+            **self._capture_feedback,
+            "point_mm": list(self._capture_feedback["point_mm"]),
+            **({"entity_ids": list(self._capture_feedback["entity_ids"])}
+               if "entity_ids" in self._capture_feedback else {}),
+        }
+
+    def submit_point(self, point_mm, generation: int) -> bool:
+        """Desktop typed point. Do not round to viewport pixels or snap it again."""
+        if (not self.point_picking or self._pan_from is not None
+                or generation != self._pick_generation):
+            return False
+        self._finish_pick(point(point_mm))
+        return True
+
+    def invalidate_pick_feedback(self):
+        # Settings may change while a snap query or left press is still active.
+        # Retire only that input; retain the active picker and accepted points.
+        self._pick_generation += 1
+        self._pressed_pick = None
+        self._pressed_pick_projection = None
+        self._feedback_projection = None
+        self.clear_pointer_feedback()
+        self._publish_position()
 
     def begin_pick(self, callback, *, snap_query=None, reference_ids=None, reference_points=False,
                    reference_filter=None, reference_ambiguous=None, reference_hits=False, accept=None, hover=None):
@@ -236,7 +273,7 @@ class Canvas(QGraphicsView):
         self._reference_ambiguous = None
         self._accept_pick = None
         self._hover_pick = None
-        self._set_snap_marker(None)
+        self.clear_snap_marker()
         if self._pan_from is None:
             self.viewport().unsetCursor()
 
@@ -319,8 +356,14 @@ class Canvas(QGraphicsView):
             self._snap_marker = hit
             self.viewport().update()
 
+    def _record_capture(self, feedback):
+        self._capture_feedback = feedback
+        if not self._capture_timer.isActive():
+            self._capture_timer.start(0)
+
     def clear_snap_marker(self):
         self._set_snap_marker(None)
+        self._record_capture(None)
 
     def _world_position(self, viewport_position):
         scene_point = self._scene_position(viewport_position)
@@ -334,15 +377,24 @@ class Canvas(QGraphicsView):
     def _point_feedback(self, point):
         if self._pan_from is not None or point is None:
             return point
-        owner, drawing = self._pick_generation, self._drawing
+        owner, drawing, projection = self._pick_generation, self._drawing, self._projection()
+
+        def current():
+            return (owner == self._pick_generation and drawing is self._drawing
+                    and projection == self._projection() and self._pan_from is None)
+
         hit = self._snap_at(point)
-        if owner != self._pick_generation or drawing is not self._drawing or self._pan_from is not None:
+        if not current():
             return point
-        self._set_snap_marker(hit)
         snapped = tuple(hit["point_mm"]) if hit is not None else point
         if self._hover_pick is not None:
             self._hover_pick(snapped)
-        return snapped if owner == self._pick_generation and drawing is self._drawing else point
+        if not current():
+            return point
+        self._set_snap_marker(hit)
+        if self.point_picking:
+            self._record_capture(hit if hit is not None else {"kind": "free", "point_mm": list(snapped)})
+        return snapped
 
     def clear_pointer_feedback(self):
         self.clear_snap_marker()
@@ -533,10 +585,12 @@ class Canvas(QGraphicsView):
             self._pointer = QPointF(pixel)
         pixel = self._pointer
         if pixel is None or not self.viewport().rect().contains(pixel.toPoint()):
+            self.clear_snap_marker()
             self.position_cleared.emit()
             return
         point = self._world_position(pixel) if self._current_view() is not None else None
         if point is None:
+            self.clear_snap_marker()
             self.position_cleared.emit()
             return
         if feedback and self.picking and self._pan_from is None:
@@ -1089,6 +1143,11 @@ class Canvas(QGraphicsView):
         elif self._snap_marker["kind"] == "intersection":
             painter.drawLine(center + QPointF(-radius, -radius), center + QPointF(radius, radius))
             painter.drawLine(center + QPointF(radius, -radius), center + QPointF(-radius, radius))
+        elif self._snap_marker["kind"] == "orthogonal":
+            painter.drawEllipse(center, radius / 2, radius / 2)
+            direction = (QPointF(radius * 1.5, 0) if self._snap_marker["orthogonal_axis"] == "horizontal"
+                         else QPointF(0, radius * 1.5))
+            painter.drawLine(center - direction, center + direction)
         else:
             painter.drawEllipse(center, radius, radius)
         painter.restore()

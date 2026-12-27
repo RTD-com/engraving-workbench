@@ -392,7 +392,7 @@ class EditorTools:
                 raise WorkbenchError("INVALID_ARGUMENT", "直线起点与终点不能重合。")
             return self.commands.create_line(start, end, **options)
 
-        self._draw_two_points("直线 · 单击起点", "直线 · 单击终点完成", "已绘制直线", create)
+        self._draw_two_points("直线 · 单击起点", "直线 · 单击终点完成", "已绘制直线", create, orthogonal=True)
 
     def draw_circle_on_canvas(self):
         self._draw_two_points(
@@ -419,18 +419,18 @@ class EditorTools:
             self.commands.create_arc,
         )
 
-    def _draw_two_points(self, first_prompt, second_prompt, success, create):
-        self._draw_fixed_points((first_prompt, second_prompt), success, create)
+    def _draw_two_points(self, first_prompt, second_prompt, success, create, *, orthogonal=False):
+        self._draw_fixed_points((first_prompt, second_prompt), success, create, orthogonal=orthogonal)
 
-    def _draw_fixed_points(self, prompts, success, create):
+    def _draw_fixed_points(self, prompts, success, create, *, orthogonal=False):
         window = self.window
         if not window._switch_command():
             return
         guard = self.commands.guard()
         layer = window.active_layer()
         window._pick_guard = guard
-        buttons, _ = window._show_drawing_buttons()
         anchors = []
+        buttons, _ = window._show_drawing_buttons(coordinate_anchor=lambda: anchors[-1] if anchors else None)
         last_stage = len(prompts) - 1
 
         def current():
@@ -465,8 +465,9 @@ class EditorTools:
         def arm():
             stage = len(anchors)
             window.status.setText(prompts[stage])
+            anchor = anchors[-1] if orthogonal and anchors else None
             window.canvas.begin_pick(picked, hover=preview if stage == last_stage else None,
-                                     snap_query=lambda p, t: window.snap(guard, p, t))
+                                     snap_query=lambda p, t: window.snap(guard, p, t, anchor=anchor))
 
         def picked(position):
             if position is None or not current():
@@ -502,9 +503,10 @@ class EditorTools:
         guard = self.commands.guard()
         layer = window.active_layer()
         window._pick_guard = guard
-        buttons, finish_button = window._show_drawing_buttons("闭合轮廓" if closed else "完成绘制")
-        minimum = 3 if closed else 2
         points = []
+        buttons, finish_button = window._show_drawing_buttons(
+            "闭合轮廓" if closed else "完成绘制", coordinate_anchor=lambda: points[-1] if points else None)
+        minimum = 3 if closed else 2
 
         def current():
             return (window._drawing_buttons is buttons and self.commands.guard() == guard
@@ -524,7 +526,9 @@ class EditorTools:
         def pick_again():
             finish_button.setEnabled(len(set(points)) >= minimum)
             window.status.setText(f"已拾取 {len(points)} 点 · 点击加点 · 至少 {minimum} 个不同点")
-            window.canvas.begin_pick(picked, accept=finish, snap_query=lambda p, t: window.snap(guard, p, t))
+            anchor = points[-1] if points else None
+            window.canvas.begin_pick(picked, accept=finish,
+                                     snap_query=lambda p, t: window.snap(guard, p, t, anchor=anchor))
 
         def picked(value):
             if value is None or not current():
