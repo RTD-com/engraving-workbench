@@ -10,6 +10,8 @@
 
 **当前主线**支持二维绘图与编辑、图片描线、部分 JDP 5.21 二维图形只读迁移、R12 DXF 互通和离线二维加工预览。桌面和 Codex 的本地 MCP 共享工程、选区和撤销历史。原版等价性需逐项实测，当前预览不输出机床程序。
 
+[桌面与 MCP 的统一命令清单（A-101）](docs/a1-command-catalog.md)：在「视图 → 命令清单…」只读检查入口、单位、当前条件及桥接对应，不会触发命令。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动

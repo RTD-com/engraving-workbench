@@ -633,7 +633,12 @@ class WorkbenchMCPServer(MCPServer):
 
 def make_server(workspace: Path) -> MCPServer:
     server = WorkbenchMCPServer()
+    _register_tools(server, workspace)
+    return server
 
+
+def _register_tools(server, workspace: Path) -> None:
+    """Register the existing endpoint declarations on the given registry."""
     def call(tool_name: str, /, **arguments) -> dict:
         return request_tool(workspace, tool_name, arguments)
 
@@ -4042,8 +4047,6 @@ def make_server(workspace: Path) -> MCPServer:
         """将活动工程导出为新的毫米 R12 DXF。提供 layer_names 时仅导出指定图层。"""
         return call("export_dxf", path=path, document_id=document_id, expected_revision=expected_revision,
                     layer_names=layer_names)
-
-    return server
 
 
 def main():
