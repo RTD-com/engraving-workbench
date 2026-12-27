@@ -8,6 +8,7 @@ from io import StringIO
 import json
 from math import isfinite, tau
 import os
+import stat
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import NamedTuple
@@ -1048,7 +1049,7 @@ def _validate_cam_state(enabled, dependency) -> None:
         raise ValueError("工序依赖摘要必须是有效哈希或 null（未知）。")
 
 
-def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> int:
+def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, before_publish=None) -> int:
     if not path.name.lower().endswith(".cad.json"):
         raise WorkbenchError("INVALID_FILE", "工程文件名应以 .cad.json 结尾。")
     try:
@@ -1184,6 +1185,18 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False) -> in
     def bounded(temporary):
         if temporary.stat().st_size > _MAX_PROJECT_FILE_BYTES:
             raise WorkbenchError("PROJECT_FILE_LIMIT", "工作台工程文件超过 128 MiB，未覆盖目标。")
+        if overwrite:
+            # A writable directory alone must not let atomic replace erase a
+            # deliberately read-only project. Other OS/ACL errors still propagate.
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                pass  # Preserve existing Save behavior when the former file is gone.
+            else:
+                if not info.st_mode & 0o222 or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
+                    raise WorkbenchError("READ_ONLY_PROJECT", "当前工程文件为只读，请另存到新文件名。")
+        if before_publish is not None:
+            before_publish()
 
     return _atomic_write(path, write, verify=bounded, overwrite=overwrite)
 
