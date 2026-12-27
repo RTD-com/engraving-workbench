@@ -65,7 +65,8 @@ from .jdp_project_source_panel import MENU_TITLE as JDP_PROJECT_SOURCE_TITLE, op
 from .paired_plaque_author import MENU_TITLE as PAIRED_PLAQUE_AUTHOR_TITLE, open_paired_plaque_author
 from .paired_plaque_check_panel import MENU_TITLE as PAIRED_PLAQUE_CHECK_TITLE, open_paired_plaque_check
 from .paired_plaque_panel import MENU_TITLE as PAIRED_PLAQUE_REVIEW_TITLE, open_paired_plaque_review
-from .precision import ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count
+from .precision import (ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, array_copy_count,
+                        parse_point_entry, resolve_mouse_snap)
 from .r12_role_review_panel import MENU_TITLE as R12_ROLE_REVIEW, open_r12_role_review
 from .r12_source_panel import IMPORT_TITLE as R12_SOURCE_IMPORT, LOOKUP_TITLE as R12_SOURCE_LOOKUP
 from .r12_source_panel import open_r12_source_import, open_r12_source_lookup
@@ -570,8 +571,11 @@ class WorkbenchWindow(QMainWindow):
 
         status_frame = QFrame(objectName="status")
         status_frame.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        status_box = QHBoxLayout(status_frame)
-        status_box.setContentsMargins(14, 6, 14, 6)
+        status_rows = QVBoxLayout(status_frame)
+        status_rows.setContentsMargins(14, 6, 14, 6)
+        status_rows.setSpacing(3)
+        status_box = QHBoxLayout()
+        status_rows.addLayout(status_box)
         self.status = label("就绪", "caption")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -586,19 +590,35 @@ class WorkbenchWindow(QMainWindow):
         self.snap_enabled = QCheckBox("捕捉", objectName="snap")
         self.snap_enabled.setChecked(True)
         self.snap_enabled.setToolTip("拾取时寻找端点、中点和圆心")
-        self.snap_enabled.toggled.connect(lambda _: self.canvas.clear_pointer_feedback())
+        self.snap_enabled.toggled.connect(self._snap_options_changed)
         self.intersection_enabled = QCheckBox("交点", objectName="intersectionSnap")
         self.intersection_enabled.setToolTip("捕捉图线的交点")
-        self.intersection_enabled.toggled.connect(lambda _: self.canvas.clear_pointer_feedback())
+        self.intersection_enabled.toggled.connect(self._snap_options_changed)
         self.snap_enabled.toggled.connect(self.intersection_enabled.setEnabled)
         status_box.addWidget(self.status, 1)
-        self._drawing_button_row = QHBoxLayout()
-        status_box.addLayout(self._drawing_button_row)
         status_box.addWidget(self.snap_enabled)
         status_box.addWidget(self.intersection_enabled)
         status_box.addWidget(self.bridge)
         status_box.addSpacing(16)
         status_box.addWidget(self.coordinates)
+
+        # Keep one stable feedback row even while idle. It must not resize the
+        # viewport between a mouse press and release or squeeze drawing buttons.
+        capture_row = QHBoxLayout()
+        status_rows.addLayout(capture_row)
+        self.capture_label = label("拾取反馈：—", "caption")
+        self.capture_label.setObjectName("captureFeedback")
+        self.capture_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.capture_label.setAccessibleName("拾取类型与参考对象")
+        self.capture_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        capture_row.addWidget(self.capture_label, 1)
+        self.orthogonal_enabled = QCheckBox("正交", objectName="orthogonalSnap")
+        self.orthogonal_enabled.setToolTip("仅约束鼠标画直线、多段线的下一点；显式键入坐标不受约束。")
+        self.orthogonal_enabled.toggled.connect(self._snap_options_changed)
+        capture_row.addWidget(self.orthogonal_enabled)
+        self._drawing_button_row = QHBoxLayout()
+        capture_row.addLayout(self._drawing_button_row)
+        self.canvas.capture_feedback_changed.connect(self._update_capture_feedback)
         layout.addWidget(status_frame)
 
     def command_catalog(self):
@@ -770,7 +790,7 @@ class WorkbenchWindow(QMainWindow):
             self.commands.select_entities([])
 
     def _show_drawing_buttons(self, finish_caption=None, *,
-                              cancel_caption="取消绘制", cancel_name="cancelCanvasDrawing"):
+                              cancel_caption="取消绘制", cancel_name="cancelCanvasDrawing", coordinate_anchor=None):
         # Give each draft its own controls. An old click must not act on a new picker.
         buttons = QWidget()
         row = QHBoxLayout(buttons)
@@ -788,10 +808,39 @@ class WorkbenchWindow(QMainWindow):
         if finish_caption is not None:
             finish = add(finish_caption, "finishCanvasDrawing", self.canvas.accept_pick)
             finish.setEnabled(False)
+        if coordinate_anchor is not None:
+            entry = add("输入坐标…", "enterCanvasPoint",
+                        lambda: self._enter_drawing_point(buttons, coordinate_anchor()))
+            entry.setToolTip("输入绝对坐标、相对坐标或极坐标；不会再捕捉或正交投影。")
         add(cancel_caption, cancel_name, self.canvas.cancel_pick)
         self._drawing_buttons = buttons
         self._drawing_button_row.addWidget(buttons)
         return buttons, finish
+
+    def _enter_drawing_point(self, buttons, anchor):
+        if self._drawing_buttons is not buttons or not self.canvas.point_picking:
+            return
+        generation = self.canvas.pick_generation
+        before = self._context_stamp(), self._command_serial, self._active_layer_serial
+
+        def current():
+            return (self._drawing_buttons is buttons and self.canvas.point_picking
+                    and self.canvas.pick_generation == generation
+                    and before == (self._context_stamp(), self._command_serial, self._active_layer_serial))
+
+        base = "尚无上一点，只能输入绝对坐标。" if anchor is None else f"上一点：{anchor[0]}, {anchor[1]} mm"
+        text, accepted = QInputDialog.getText(
+            self, "输入精确点", f"绝对 X,Y；相对 @dX,dY；极坐标 ~长度,角度（mm/度）\n{base}")
+        if not accepted or not current():
+            return
+        try:
+            value = parse_point_entry(text, anchor)
+        except ValueError as error:
+            if current():
+                self.show_error(WorkbenchError("INVALID_ARGUMENT", str(error)))
+            return
+        if current():
+            self.canvas.submit_point(value, generation)
 
     def _retire_drawing_buttons(self, buttons):
         if self._drawing_buttons is not buttons:
@@ -820,11 +869,38 @@ class WorkbenchWindow(QMainWindow):
     def active_layer(self) -> str:
         return self.active_layer_box.currentText() or "0"
 
-    def snap(self, guard, position, tolerance):
+    def _snap_options_changed(self, _checked):
+        self.canvas.invalidate_pick_feedback()
+        self._update_capture_feedback()
+
+    def _update_capture_feedback(self):
+        hit = self.canvas.capture_feedback()
+        if hit is None:
+            waiting = "等待点" if self.canvas.point_picking else "等待对象" if self.canvas.picking else "—"
+            self.capture_label.setText(f"拾取反馈：{waiting}")
+            self.capture_label.setToolTip("仅显示当前拾取，不写入工程。")
+            return
+
+        label_text = {"endpoint": "端点", "midpoint": "中点", "center": "圆心",
+                      "intersection": "交点", "orthogonal": "正交", "free": "自由落点"}[hit["kind"]]
+        if axis := hit.get("orthogonal_axis"):
+            label_text += " · 水平" if axis == "horizontal" else " · 竖直"
+        refs = hit.get("entity_ids") or ([hit["entity_id"]] if hit.get("entity_id") else [])
+        short_refs = "、".join(key[:8] + ("…" if len(key) > 8 else "") for key in refs)
+        x, y = hit["point_mm"]
+        detail = f"拾取反馈：{label_text}"
+        if refs:
+            detail += f" · 参考 {short_refs}"
+        self.capture_label.setText(detail)
+        self.capture_label.setToolTip(f"{label_text}\n精确坐标：{x!r}, {y!r} mm" +
+                                      ("\n参考对象 ID：" + "、".join(refs) if refs else ""))
+
+    def snap(self, guard, position, tolerance, *, anchor=None):
+        hit = None
         if self.snap_enabled.isChecked():
             kinds = tuple(SNAP_ORDER) if self.intersection_enabled.isChecked() else DEFAULT_SNAP_KINDS
-            return self.commands.snap_point(guard["document_id"], position, tolerance, kinds)["hit"]
-        return None
+            hit = self.commands.snap_point(guard["document_id"], position, tolerance, kinds)["hit"]
+        return resolve_mouse_snap(position, hit, anchor if self.orthogonal_enabled.isChecked() else None)
 
     def fit_selected_view(self):
         self.canvas.fit_selection()
