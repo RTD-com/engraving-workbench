@@ -412,6 +412,30 @@ def _entry_paths(window, actions):
     return menus, bars
 
 
+def shortcut_bindings(window):
+    """One declaration per real QAction and portable key, not per visible entrance."""
+    from PySide6.QtGui import QKeySequence
+
+    bindings = {}
+    for action in window.actions():
+        keys = {seq.toString(QKeySequence.SequenceFormat.PortableText)
+                for seq in action.shortcuts() if not seq.isEmpty()}
+        for key in sorted(keys):
+            bindings.setdefault(key, []).append(action)
+    return bindings
+
+
+def shortcut_conflict(window, key, actions):
+    """Report both stable identities and navigable locations, even if names collide."""
+    menus, bars = _entry_paths(window, actions)
+    owners = []
+    for action in actions:
+        entry = action.property("catalogEntryId") or "未登记"
+        places = "；".join(menus[action] + bars[action]) or action.text()
+        owners.append(f"{entry}（{places}）")
+    return f"{key}: " + " / ".join(owners)
+
+
 def _unmapped(key, effect, peers):
     if peers:
         return "MCP_BINDING_UNAVAILABLE"
@@ -445,7 +469,7 @@ def snapshot(window):
     registered = {name for name, tool in tools.items() if tool.registered}
     issues = definition_issues(ROWS, handlers, registered, PUBLIC_TOOLS)
     ctx = _Context(window)
-    entries, groups, shortcuts = {}, {}, {}
+    entries, groups = {}, {}
     for action in actions:
         key = action.property("catalogEntryId")
         if key not in definitions:
@@ -462,8 +486,6 @@ def snapshot(window):
         if not reason and not action.isEnabled():
             reason = "ACTION_DISABLED"
         keys = [seq.toString(QKeySequence.SequenceFormat.PortableText) for seq in action.shortcuts() if not seq.isEmpty()]
-        for seq in keys:
-            shortcuts.setdefault(seq, []).append(key)
         paired = [name for name in peers if name in methods and name in handlers and name in tools
                   and tools[name].admitted and name not in _DESKTOP_INTERNAL and not _local_only(key)]
         groups.setdefault(canonical, []).append(key)
@@ -478,9 +500,9 @@ def snapshot(window):
             "business": list(methods), "mcp": paired,
             "mcp_reason": "" if paired else _unmapped(key, effect, peers),
         }
-    for seq, keys in shortcuts.items():
-        if len(set(keys)) > 1:
-            issues.append(_problem("DUPLICATE_SHORTCUT", f"{seq}: {', '.join(keys)}"))
+    for seq, actions in shortcut_bindings(window).items():
+        if len(actions) > 1:
+            issues.append(_problem("DUPLICATE_SHORTCUT", shortcut_conflict(window, seq, actions)))
     for name, tool in tools.items():
         if tool.registered and name in _DESKTOP_INTERNAL:
             issues.append(_problem("FORBIDDEN_MCP", f"{name}: 桌面内部或设备动作不应登记为公开工具"))
