@@ -412,6 +412,7 @@ class Commands:
             if track_r12_source_ordinals and drawing.r12_source_index.source_sha256 != _previewed_source_sha256:
                 raise WorkbenchError("DXF_SOURCE_CHANGED", "原序索引绑定的字节与预检不符。")
             storage.require_dxf_source(source, _previewed_source_sha256, **digest_options)
+        self._replace_guard(document_id, expected_revision)
         self.document = Document(drawing, source_path=source)
         self._changed()
         return self.get_document()
@@ -438,6 +439,7 @@ class Commands:
         self._replace_guard(document_id, expected_revision)
         source = Path(path).resolve()
         drawing = storage.read_project(source)
+        self._replace_guard(document_id, expected_revision)
         self.document = Document(drawing, source_path=source, project_path=source)
         self._changed()
         return self.get_document()
@@ -8754,22 +8756,32 @@ class Commands:
         return {"path": str(path), "bytes": size, "document_id": doc.id,
                 "revision": doc.revision, "units": "mm", "entity_count": len(doc.drawing.entities)}
 
-    def save_project_as(self, path: Path | str, *, document_id: str, expected_revision: int) -> dict:
-        doc = self._write_guard(document_id, expected_revision)
-        path = Path(path).resolve()
-        size = storage.save_project(doc.drawing, path)
+    def _save_snapshot(self, doc, path, *, overwrite):
+        drawing, revision, previous_path = doc.drawing, doc.revision, doc.project_path
+
+        def still_current():
+            if (self._write_guard(doc.id, revision) is not doc or doc.drawing is not drawing
+                    or doc.project_path != previous_path):
+                raise WorkbenchError("STALE_DOCUMENT", "写入期间工程或保存路径已变化，请重新保存。")
+
+        size = storage.save_project(drawing, path, overwrite=overwrite, before_publish=still_current)
+        # Mark only the exact state written; never mark intervening edits as saved.
+        still_current()
         doc.saved(path)
         self._changed()
+        if self.document is not doc or doc.revision != revision or doc.project_path != path:
+            raise WorkbenchError("STALE_DOCUMENT", "文件已保存，但当前工程随后发生了变化，请重新核对。")
         return self._written(doc, path, size)
+
+    def save_project_as(self, path: Path | str, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        return self._save_snapshot(doc, Path(path).resolve(), overwrite=False)
 
     def save_current_project(self) -> dict:
         doc = self.document
         if doc.project_path is None:
             raise WorkbenchError("MISSING_PROJECT_PATH", "请先另存为工程文件。")
-        size = storage.save_project(doc.drawing, doc.project_path, overwrite=True)
-        doc.saved(doc.project_path)
-        self._changed()
-        return self._written(doc, doc.project_path, size)
+        return self._save_snapshot(doc, doc.project_path, overwrite=True)
 
     def export_dxf(self, path: Path | str, *, document_id: str, expected_revision: int,
                    layer_names: Sequence[str] | None = None) -> dict:

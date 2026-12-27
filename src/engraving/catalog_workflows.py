@@ -653,6 +653,7 @@ WORKFLOWS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], tuple[tup
             ("operation_id", "id"),
         ),
     ),
+    "file.close_window": ("workflow", "none", (), (), ()),
     "file.new": (
         "document", "none", (
             "new_blank_project",

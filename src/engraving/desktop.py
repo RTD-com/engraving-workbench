@@ -264,6 +264,7 @@ class WorkbenchWindow(QMainWindow):
         self._switching_command = False
         self._command_serial = 0
         self._new_project_pending = False
+        self._closing_project = False
         self._cam_dock = None
         self._cam_stamp = None
         self._cam_selection_refresh = None
@@ -380,17 +381,17 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, CAM_OPERATION_TITLE, tag_entry("cam.operation_enabled", lambda: open_cam_operation_state(self)))
         self._action(cam_menu, "删除保存的工序…", self.delete_saved_cam_operation)
         self._action(file_menu, "新建工程", self.new_project, "Ctrl+N", switch=False)
-        open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open")
+        open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open", switch=False)
         save = self._action(file_menu, "保存", self.save, "Ctrl+S", icon="save", switch=False)
         self._action(file_menu, "另存为", self.save_as, "Ctrl+Shift+S", switch=False)
         file_menu.addSeparator()
-        import_dxf = self._action(file_menu, "导入 DXF", self.import_dxf, "Ctrl+I", icon="import")
+        import_dxf = self._action(file_menu, "导入 DXF", self.import_dxf, "Ctrl+I", icon="import", switch=False)
         self._action(file_menu, "预检 DXF…", self.preflight_dxf)
         self._action(file_menu, R12_SOURCE_IMPORT, tag_entry("file.r12_source_import", lambda: open_r12_source_import(self)))
         self._action(file_menu, R12_SOURCE_LOOKUP, tag_entry("file.r12_source_lookup", lambda: open_r12_source_lookup(self)))
         self._action(file_menu, R12_ROLE_REVIEW, tag_entry("file.r12_role_review", lambda: open_r12_role_review(self)))
-        self._action(file_menu, "导入 JDP 5.21", self.import_jdp)
-        self._action(file_menu, "JDP 5.21：仅导入二维设计…", self.import_jdp_design_only)
+        self._action(file_menu, "导入 JDP 5.21", self.import_jdp, switch=False)
+        self._action(file_menu, "JDP 5.21：仅导入二维设计…", self.import_jdp_design_only, switch=False)
         self._action(file_menu, JDP_PROJECT_SOURCE_TITLE, tag_entry("file.jdp_project_sources", lambda: open_jdp_project_sources(self)), switch=False)
         self._action(file_menu, "JDP 5.21：追加浮雕网格…", self.import_jdp_height_grid)
         self._action(file_menu, "查看工程高度网格…", self.inspect_height_grids, switch=False)
@@ -402,6 +403,8 @@ class WorkbenchWindow(QMainWindow):
         export_dxf = self._action(file_menu, "导出 DXF", self.export, "Ctrl+E", icon="export")
         self._action(file_menu, "按图层导出 DXF", tag_entry("file.export_dxf_layers", lambda: self.export_layers()))
         self._action(file_menu, "导入图片描线…", self.open_trace_image)
+        file_menu.addSeparator()
+        self._action(file_menu, "退出工作台", tag_entry("file.close_window", lambda: self.close()), switch=False)
         self.undo_action = self._action(edit_menu, "撤销", tag_entry("history.undo", lambda: self.history(self.commands.undo)),
                                         "Ctrl+Z", icon="undo")
         self.redo_action = self._action(edit_menu, "重做", tag_entry("history.redo", lambda: self.history(self.commands.redo)),
@@ -762,9 +765,8 @@ class WorkbenchWindow(QMainWindow):
         if allow_discard_for_new:
             discard = dialog.addButton("不保存并新建", QMessageBox.ButtonRole.DestructiveRole)
         cancel = dialog.addButton("取消", QMessageBox.ButtonRole.RejectRole)
-        if allow_discard_for_new:
-            dialog.setDefaultButton(cancel)
-            dialog.setEscapeButton(cancel)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
         dialog.exec()
         choice = dialog.clickedButton()
         if choice is save:
@@ -773,16 +775,60 @@ class WorkbenchWindow(QMainWindow):
             return "discard"
         return "cancel"
 
-    def _permit_replace(self) -> bool:
+    def _file_context(self):
+        return self._context_stamp(), self._command_serial, self.commands.document.project_path
+
+    def _check_file_context(self, before, *, allow_first_save=False):
+        current = self._file_context()
+        if (current[:2] != before[:2] or
+                (current[2] != before[2] and not (allow_first_save and before[2] is None))):
+            raise WorkbenchError("STALE_DOCUMENT", "工程、选区、命令或保存路径已变化，请重新操作。")
+
+    def _unsaved_decision(self, *, for_new=False):
         if not self.commands.document.dirty:
-            return True
-        guard = self.commands.guard()
-        if self._replacement_choice() != "save":
+            return "clean"
+        before = self._file_context()
+        choice = self._replacement_choice(allow_discard_for_new=for_new)
+        if choice not in (("save", "discard") if for_new else ("save",)):
+            return None
+        self._check_file_context(before)
+        if choice == "save":
+            if not self.save():
+                return None
+            self._check_file_context(before, allow_first_save=True)
+            if self.commands.document.dirty:
+                raise WorkbenchError("UNSAVED_CHANGES", "当前工程仍有未保存的修改。")
+        return choice
+
+    def _permit_replace(self) -> bool:
+        try:
+            return self._unsaved_decision() is not None
+        except WorkbenchError as error:
+            self.show_error(error)
             return False
-        if self.commands.guard() != guard:
-            self.show_error(WorkbenchError("STALE_DOCUMENT", "当前工程已变化，请重新确认保存。"))
-            return False
-        return self.save()
+
+    def _choose_replacement(self, title, file_filter):
+        if not self._permit_replace():
+            return None
+        guard, before = self.commands.guard(), self._file_context()
+        filename, _ = QFileDialog.getOpenFileName(self, title, str(self.workspace), file_filter)
+        if not filename:
+            return None
+        try:
+            self._check_file_context(before)
+        except WorkbenchError as error:
+            self.show_error(error)
+            return None
+        return filename, guard
+
+    def _apply_file_read(self, reader, filename, guard, **options):
+        # Keep the outgoing tool intact on cancel, parse failure or stale input.
+        # A refresh callback may already have started a command in the new drawing.
+        owner = self._command_serial
+        result = reader(filename, **guard, **options)
+        if self.commands.document.id == result["document_id"] and owner == self._command_serial:
+            self._switch_command()
+        return result
 
     def new_project(self):
         if self._new_project_pending:
@@ -797,11 +843,8 @@ class WorkbenchWindow(QMainWindow):
                 raise WorkbenchError("STALE_DOCUMENT", "新建期间工程、选区或命令已变化，请重新操作。")
 
         try:
-            choice = self._replacement_choice(allow_discard_for_new=True) if self.commands.document.dirty else "clean"
-            if choice == "cancel":
-                return
-            recheck(owner)
-            if choice == "save" and not self.save():
+            choice = self._unsaved_decision(for_new=True)
+            if choice is None:
                 return
             recheck(owner)
             if self._switch_command():
@@ -814,12 +857,8 @@ class WorkbenchWindow(QMainWindow):
             self._new_project_pending = False
 
     def import_dxf(self):
-        if not self._permit_replace():
-            return
-        guard = self.commands.guard()
-        filename, _ = QFileDialog.getOpenFileName(self, "导入 DXF", str(self.workspace), "DXF (*.dxf)")
-        if filename:
-            self.load_dxf(filename, guard)
+        if source := self._choose_replacement("导入 DXF", "DXF (*.dxf)"):
+            self.load_dxf(*source)
 
     def preflight_dxf(self):
         filename, _ = QFileDialog.getOpenFileName(self, "预检 DXF", str(self.workspace), "DXF (*.dxf)")
@@ -958,17 +997,21 @@ class WorkbenchWindow(QMainWindow):
     def load_dxf(self, filename: Path | str, guard: dict, source_unit: str | None = None):
         try:
             try:
-                self.commands.import_dxf(filename, source_unit=source_unit, preserve_layer_state=True, **guard)
+                self._apply_file_read(self.commands.import_dxf, filename, guard,
+                                      source_unit=source_unit, preserve_layer_state=True)
             except WorkbenchError as error:
                 if error.code != "UNIT_REQUIRED" or source_unit is not None:
                     raise
                 options = {"毫米 (mm)": "mm", "厘米 (cm)": "cm", "米 (m)": "m",
                            "英寸 (in)": "in", "英尺 (ft)": "ft"}
+                before = self._file_context()
                 unit, chosen = QInputDialog.getItem(self, "DXF 来源单位",
                                                   "请指定图纸的来源单位", list(options), editable=False)
                 if not chosen:
                     return
-                self.commands.import_dxf(filename, source_unit=options[unit], preserve_layer_state=True, **guard)
+                self._check_file_context(before)
+                self._apply_file_read(self.commands.import_dxf, filename, guard,
+                                      source_unit=options[unit], preserve_layer_state=True)
             self.status.setText(f"已导入 {Path(filename).name}")
         except WorkbenchError as error:
             self.show_error(error)
@@ -1132,23 +1175,15 @@ class WorkbenchWindow(QMainWindow):
         dialog.open()
 
     def import_jdp(self):
-        if not self._permit_replace():
-            return
-        guard = self.commands.guard()
-        filename, _ = QFileDialog.getOpenFileName(self, "导入 JDP 5.21", str(self.workspace), "JDP (*.jdp)")
-        if filename:
-            self.load_jdp(filename, guard)
+        if source := self._choose_replacement("导入 JDP 5.21", "JDP (*.jdp)"):
+            self.load_jdp(*source)
 
     def import_jdp_design_only(self):
-        if not self._permit_replace():
-            return
-        guard = self.commands.guard()
-        filename, _ = QFileDialog.getOpenFileName(self, "JDP 5.21：仅导入二维设计",
-                                                   str(self.workspace), "JDP (*.jdp)")
-        if not filename:
+        source = self._choose_replacement("JDP 5.21：仅导入二维设计", "JDP (*.jdp)")
+        if not source:
             return
         try:
-            result = self.commands.import_jdp_design_only(filename, **guard)["jdp_import"]
+            result = self._apply_file_read(self.commands.import_jdp_design_only, *source)["jdp_import"]
             self.status.setText(f"已导入 {result['imported_planar_count']} 个二维对象；"
                                 f"未导入 {result['omitted_relief_count']} 个浮雕、"
                                 f"{result['omitted_recorded_path_count']} 条已有路径。")
@@ -1169,21 +1204,17 @@ class WorkbenchWindow(QMainWindow):
 
     def load_jdp(self, filename, guard, source_unit=None):
         try:
-            self.commands.import_jdp(filename, source_unit=source_unit, **guard)
+            self._apply_file_read(self.commands.import_jdp, filename, guard, source_unit=source_unit)
             self.status.setText(f"已读入 {Path(filename).name} · 可另存为工作台工程")
         except WorkbenchError as error:
             self.show_error(error)
 
     def open_project(self):
-        if not self._permit_replace():
-            return
-        guard = self.commands.guard()
-        filename, _ = QFileDialog.getOpenFileName(self, "打开工程", str(self.workspace),
-                                                  "工作台工程 (*.cad.json)")
-        if filename:
+        source = self._choose_replacement("打开工程", "工作台工程 (*.cad.json)")
+        if source:
             try:
-                self.commands.open_project(filename, **guard)
-                self.status.setText(f"已打开 {Path(filename).name}")
+                self._apply_file_read(self.commands.open_project, *source)
+                self.status.setText(f"已打开 {Path(source[0]).name}")
             except WorkbenchError as error:
                 self.show_error(error)
 
@@ -1201,11 +1232,12 @@ class WorkbenchWindow(QMainWindow):
         return Path(name if name.lower().endswith(suffix) else name + suffix)
 
     def save_as(self) -> bool:
-        guard = self.commands.guard()
+        guard, before = self.commands.guard(), self._file_context()
         target = self._target("另存工程", ".cad.json", "工作台工程 (*.cad.json)")
         if target is None:
             return False
         try:
+            self._check_file_context(before)
             self.commands.save_project_as(target, **guard)
             self.status.setText(f"已保存 {target.name}")
             return True
@@ -2182,18 +2214,31 @@ class WorkbenchWindow(QMainWindow):
             self.show_error(error)
 
     def closeEvent(self, event):
-        if self._permit_replace():
-            self._switch_command()
+        event.ignore()
+        if self._closing_project or self._switching_command:
+            return
+        self._closing_project = True
+        try:
+            if not self._permit_replace():
+                return
+            guard = self.commands.guard()
+            if not self._switch_command():
+                return
             if self._paired_plaque_dialog is not None:
                 self._paired_plaque_dialog.reject()
             if self._paired_plaque_author is not None:
                 self._paired_plaque_author.reject()
             if self._paired_plaque_check_dialog is not None:
                 self._paired_plaque_check_dialog.reject()
+            # Dialog rejection and trace cleanup can dispatch a nested edit.
+            self.commands._replace_guard(**guard)
             self.trace.close()
+            self.commands._replace_guard(**guard)
             event.accept()
-        else:
-            event.ignore()
+        except WorkbenchError as error:
+            self.show_error(error)
+        finally:
+            self._closing_project = False
 
 
 def main():
