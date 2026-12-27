@@ -278,6 +278,8 @@ class WorkbenchWindow(QMainWindow):
         self._paired_plaque_author = None
         self._paired_plaque_check_dialog = None
         self._pick_guard = None
+        self._form_pick_owner = None
+        self._active_layer_serial = 0
         self._drawing_buttons = None
         self.editor = EditorTools(self)
         self.trace = TraceSession(self.commands, self)
@@ -729,6 +731,7 @@ class WorkbenchWindow(QMainWindow):
             self._operation_context = None
             self.canvas.cancel_pick()
             self._pick_guard = None
+            self._form_pick_owner = None
             if dialog is not None:
                 dialog.reject()
             self._retire_cam_panel()
@@ -781,13 +784,19 @@ class WorkbenchWindow(QMainWindow):
         return True
 
     def _active_layer_changed(self, _):
-        if self._drawing_buttons is not None:
-            self.canvas.cancel_pick()
+        self._active_layer_serial += 1
+        generation = self.canvas.pick_generation
         if (dialog := self._operation_form) is not None:
             if getattr(dialog, "_diagnostic_marks", False):
                 self._invalidate_form(dialog, "当前绘制图层已变化，请关闭并重新打开此命令。")
             else:
                 self._clear_form_preview(dialog)
+                # Numeric forms can be retained, but a pending point and prior
+                # preview must not silently move to a newly chosen drawing layer.
+                if self._operation_form is dialog and self.canvas.pick_generation == generation:
+                    self.canvas.cancel_pick()
+        elif self._drawing_buttons is not None:
+            self.canvas.cancel_pick()
 
     def active_layer(self) -> str:
         return self.active_layer_box.currentText() or "0"
@@ -1877,9 +1886,11 @@ class WorkbenchWindow(QMainWindow):
         def finished(_):
             if self._operation_form is dialog:
                 self._clear_form_preview(dialog)
-                self._operation_form = None
-                self._operation_context = None
-                self.canvas.cancel_pick()
+                if self._operation_form is dialog:
+                    self._operation_form = None
+                    self._operation_context = None
+                    self.canvas.cancel_pick()
+                    self._form_pick_owner = None
             dialog.deleteLater()
 
         dialog.finished.connect(finished)
@@ -1892,9 +1903,12 @@ class WorkbenchWindow(QMainWindow):
     def _clear_form_preview(self, dialog):
         if self._operation_form is dialog:
             self._form_preview_epoch += 1
+            epoch = self._form_preview_epoch
             self.canvas.set_preview()
             if reset := getattr(dialog, "_repair_reset", None):
                 reset()
+            if self._operation_form is not dialog or self._form_preview_epoch != epoch:
+                return
             if button := getattr(dialog, "_preview_confirm", None):
                 button.setEnabled(False)
             if getattr(dialog, "_diagnostic_marks", False):
@@ -1986,8 +2000,11 @@ class WorkbenchWindow(QMainWindow):
     def _invalidate_form(self, dialog, message="工程、版本或选区已变化，请关闭并重新打开此命令。"):
         if self._operation_form is not dialog or self._operation_context is None:
             return
+        generation = self.canvas.pick_generation
         self._operation_context = None  # An ABA selection change cannot reactivate a stale form.
         self._clear_form_preview(dialog)
+        if self._operation_form is not dialog:
+            return
         error = dialog.findChild(QLabel, "error")
         if error is not None:
             error.setText(message)
@@ -1997,36 +2014,59 @@ class WorkbenchWindow(QMainWindow):
                 confirm.setEnabled(False)
             if preview := buttons.findChild(QPushButton, "commandPreview"):
                 preview.setEnabled(False)
-        self.canvas.cancel_pick()
+        if self._operation_form is dialog and self.canvas.pick_generation == generation:
+            self.canvas.cancel_pick()
 
     def _start_form_pick(self, dialog, guard, prompt, apply, *, reference_ids=None, reference_points=False,
                          reference_filter=None, reference_ambiguous=None, mouse_cancel=False):
-        if not self._form_is_current(dialog) or self.canvas.picking:
+        if not self._form_is_current(dialog) or self.canvas.picking or self._form_pick_owner is not None:
             return
         if self.commands.guard() != guard:
             self._invalidate_form(dialog)
             return
 
         controls = None
+        owner = object()
+        self._form_pick_owner = owner
+        serial, layer_serial = self._command_serial, self._active_layer_serial
+        generation = self.canvas.pick_generation
+
+        def owns_form():
+            return self._operation_form is dialog and self._command_serial == serial
 
         def finished(value):
             if controls is not None:
                 self._retire_drawing_buttons(controls)
+            if self._form_pick_owner is not owner:
+                return
+            self._form_pick_owner = None
             self._pick_guard = None
-            if self._operation_form is not dialog:
+            if not owns_form():
                 return
             if not self._form_is_current(dialog):
-                self.status.setText("工程、版本或选区已变化")
+                if owns_form():
+                    self.status.setText("工程、版本或选区已变化")
             elif value is None:
                 self.status.setText("已取消拾取")
             else:
                 apply(value)
-                if self._operation_form is dialog:
+                if owns_form() and self._form_pick_owner is None:
                     self.status.setText("已完成拾取")
-            if self._operation_form is dialog:
+            if owns_form() and self._form_pick_owner is None:
                 dialog.open()
 
         dialog.hide()
+        # Hiding can synchronously emit preview-reset callbacks. Do not allow
+        # the outgoing form to acquire the picker after one of them changes tools.
+        if (not owns_form() or self._form_pick_owner is not owner
+                or self.canvas.pick_generation != generation or self.canvas.picking
+                or self._active_layer_serial != layer_serial
+                or self.commands.guard() != guard or not self._form_is_current(dialog)):
+            if self._form_pick_owner is owner:
+                self._form_pick_owner = None
+                if owns_form() and not self.canvas.picking:
+                    dialog.open()
+            return
         self._pick_guard = guard
         self.status.setText(prompt)
         if mouse_cancel:

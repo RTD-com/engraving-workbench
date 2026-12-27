@@ -18,6 +18,8 @@
 
 [命令搜索、入口与键盘（A-104）](docs/a1-desktop-actions.md)：从「视图」菜单或顶部「视图与选择」进入命令清单，查中文名、ID、键位，定位原菜单或工具栏；定位不执行。编辑、弹窗和输入法优先接收自己的按键。
 
+[工具切换与取消（A-105）](docs/a1-command-state.md)：切命令后迟到的点击无效；中键平移不拾取点，换绘制层清除旧拾取及预览，数值表单可继续填写。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动
