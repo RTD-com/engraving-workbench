@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QComboBox, QDialogButtonBox, QFormLayout, QHBoxLa
 from shiboken6 import isValid
 
 from .document import WorkbenchError
-from .edit_transaction import AssignRoles, MAX_STEPS, MAX_STEP_TARGETS, Move
+from .edit_transaction import AssignRoles, MAX_STEPS, MAX_STEP_TARGETS, Move, net_effects
 from .relief_finishing_panel import _FormVisibility, _text
 from .selection_candidates import MAX_ID_CHARS
 
@@ -21,7 +21,8 @@ _ROLE_NAMES = {"on_line": "沿线", "region": "区域", "outline": "外框", "ig
 _REASONS = {"OPERATION_GEOMETRY_CHANGED": "引用的实际图形改变",
             "OPERATION_DEPENDENCIES_CHANGED": "工序所依赖的角色/配置改变",
             "POCKET_ROLE_CONFLICT": "角色与该嵌套区域冲突",
-            "MISSING_OPERATION_GEOMETRY": "原工序缺少引用图形"}
+            "MISSING_OPERATION_GEOMETRY": "原工序缺少引用图形",
+            "OPERATION_SOURCE_IGNORED": "原件标为忽略"}
 
 
 def _named(cls, suffix, *args):
@@ -130,6 +131,38 @@ def _plan_details(snapshot):
     return lines
 
 
+def _state_lines(state, label):
+    keys = ("min_x", "min_y", "max_x", "max_y")
+    bounds = [state["bounds_mm"][key] for key in keys]
+    role = state["role"]
+    caption = "未指定" if role is None else f"{_ROLE_NAMES[role]} ({role})"
+    return [f"    {label}角色：{caption} · XY 外框 (mm)：{_json(bounds)}",
+            f"    {label}几何 (mm / °)：{_json(state['geometry'])}"]
+
+
+def _dependency_text(state):
+    dependency = {"current": "依赖已绑定且匹配", "unknown": "历史依赖未知",
+                  "changed": "依赖已改变"}.get(state["dependency_status"], "依赖状态未核实")
+    causes = "、".join(f"{_REASONS.get(code, code)} [{code}]" for code in state["stale_reasons"])
+    return ("过期" if state["stale"] else "未报告过期") + f" · {dependency}" + (f" · {causes}" if causes else "")
+
+
+def _related_details(snapshot):
+    rows = snapshot.get("related_operation_reviews", ())
+    if not rows:
+        return []
+    lines = ["涉及的已存二维工序：依赖前后核对（不重算）"]
+    for row in rows:
+        result = ("本次新增过期" if row["newly_stale"] else
+                  "原来已过期" if row["before"]["stale"] else
+                  "原历史依赖未知" if row["before"]["dependency_status"] == "unknown" else "未计入本次新增过期")
+        lines.append(f"工序 {row['operation_id']} · {'启用' if row['enabled'] else '停用'} · {result}")
+        lines.append("  实际变化引用：" + "、".join(row["affected_entity_ids"]))
+        lines.append("  编辑前：" + _dependency_text(row["before"]))
+        lines.append("  拟编辑后：" + _dependency_text(row["after"]))
+    return lines
+
+
 def _details(snapshot):
     lines = ["本次新增失效工序（按当前工序顺序）"]
     for row in snapshot["newly_stale_operations"]:
@@ -137,9 +170,17 @@ def _details(snapshot):
         lines.append(f"工序 {row['operation_id']} · {'启用' if row['enabled'] else '停用'} · {causes}")
     if not snapshot["newly_stale_operations"]:
         lines.append("无新失效的已核实工序。")
+    lines.extend(_related_details(snapshot))
     lines.extend(_plan_details(snapshot))
     lines.append("最终实际变化对象 ID：" + ("、".join(snapshot["affected_entity_ids"]) or "无"))
-    keys = ("min_x", "min_y", "max_x", "max_y")
+    lines.append("全批初值与末值（按首次指定对象顺序）")
+    for row in net_effects(snapshot):
+        result = ("有净变化" if row["changed"] else
+                  "中间变化最终抵消" if row["intermediate_changed"] else "始终无变化")
+        lines.append(f"  对象 {row['entity_id']} · {result}")
+        lines.extend(_state_lines(row["before"], "全批初值"))
+        lines.extend(_state_lines(row["after"], "全批末值"))
+    lines.append("以下为全部逐步原值与拟改值")
     for step in snapshot["steps"]:
         effects = step["effects"]
         lines.append(f"\n步骤 {step['index'] + 1} · {_ACTIONS[step['operation']]} · {len(effects)} 个对象")
@@ -154,12 +195,7 @@ def _details(snapshot):
         for effect in effects:
             lines.append(f"  对象 {effect['entity_id']} · {'本步有变化' if effect['changed'] else '本步不变'}")
             for side, label in (("before", "原值"), ("after", "拟改")):
-                state = effect[side]
-                bounds = [state["bounds_mm"][key] for key in keys]
-                role = state["role"]
-                caption = "未指定" if role is None else f"{_ROLE_NAMES[role]} ({role})"
-                lines.append(f"    {label}角色：{caption} · XY 外框 (mm)：{_json(bounds)}")
-                lines.append(f"    {label}几何 (mm / °)：{_json(state['geometry'])}")
+                lines.extend(_state_lines(effect[side], label))
     return "\n".join(lines)
 
 
@@ -232,6 +268,8 @@ def open_edit_transaction(window, *, r12_preview=None, original_ordinals=()):
                                "在下方核对实际前后和将过期的工序或方案。修改提议请关闭后重新核对 R12。"))
     review, error = EditReview(), _text("error")
     layout.addWidget(review, 1)
+    history_hint = _text(_PREFIX + "History")
+    layout.addWidget(history_hint)
     layout.addWidget(error)
     confirm, cancel = _button("Confirm", "明确确认并执行整批编辑"), _button("Cancel", "取消")
     confirm.setEnabled(False)
@@ -252,6 +290,21 @@ def open_edit_transaction(window, *, r12_preview=None, original_ordinals=()):
     def active():
         return (owned() and window._form_is_current(dialog) and window.isVisible() and dialog.isVisible()
                 and not window.isMinimized() and not dialog.isMinimized())
+
+    def update_history():
+        if not owned():
+            return
+        history = commands.document.history_status
+        label = (f"当前历史：可撤销 {history['undo_steps']} 步 · 可重做 {history['redo_steps']} 步"
+                 f" · {'未保存' if history['dirty'] else '已保存状态'}")
+        if review.snapshot is not None:
+            if review.snapshot["changed"]:
+                label += "；确认后整批新增 1 步撤销"
+                if history["redo_steps"]:
+                    label += "，替换现有重做分支"
+            else:
+                label += "；确认后新增 0 步，保留现有重做"
+        history_hint.setText(label)
 
     def discard(snapshot):
         if snapshot is not None:
@@ -279,6 +332,7 @@ def open_edit_transaction(window, *, r12_preview=None, original_ordinals=()):
             confirm.setEnabled(False)
             error.clear()
             update_controls()
+            update_history()
 
     def poll():
         if active() and review.snapshot is not None and not is_current(review.snapshot):
@@ -291,11 +345,13 @@ def open_edit_transaction(window, *, r12_preview=None, original_ordinals=()):
             review.show_snapshot(snapshot)
             if active() and generation == stamp and is_current(snapshot):
                 confirm.setEnabled(True)
+                update_history()
                 timer.start()
                 return True
         discard(snapshot)
         if owned() and (review.snapshot is snapshot or review.snapshot is None):
             review.clear()
+            update_history()
         return False
 
     def changed(step):
@@ -371,6 +427,7 @@ def open_edit_transaction(window, *, r12_preview=None, original_ordinals=()):
         review.clear()
         confirm.setEnabled(False)
         update_controls()
+        update_history()
         try:
             answer = commands.confirm_edit_transaction(*key(pending), pending["document_id"], pending["revision"],
                                                        pending["selection_epoch"], confirmed=True)
@@ -393,13 +450,22 @@ def open_edit_transaction(window, *, r12_preview=None, original_ordinals=()):
     dialog._repair_reset = invalidate
     watcher = _FormVisibility(dialog, window, invalidate)
 
+    history_connected = False
+
     def detach(_):
+        nonlocal history_connected
         if isValid(window):
             window.removeEventFilter(watcher)
+            if history_connected:
+                window._document_refreshed.disconnect(update_history)
+        history_connected = False
         if isValid(dialog):
             dialog.removeEventFilter(watcher)
 
+    window._document_refreshed.connect(update_history)
+    history_connected = True
     dialog.finished.connect(detach)
+    update_history()
     confirm.clicked.connect(apply)
     timer.timeout.connect(poll)
     if ordinary:

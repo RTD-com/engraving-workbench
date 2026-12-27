@@ -28,6 +28,8 @@
 
 [图层与属性（A-109）](docs/a1-properties.md)：工作面板列多选混合属性、完整层状态和组定位；批量改色须明确指定，不默认覆盖混合值。
 
+[编辑事务与历史（A-110）](docs/a1-history.md)：整批编辑审阅列全批初值、末值和抵消，分别核对已存工序依赖；显示实际可撤销、重做步数，净零确认保留已有重做。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动
