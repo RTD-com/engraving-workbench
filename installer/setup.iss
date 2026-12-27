@@ -7,7 +7,7 @@ AppId=EngravingWorkbench.A119
 AppName=精雕 AI 工作台
 AppVersion={#ProductVersion}
 AppPublisher=Engraving Workbench
-DefaultDirName={localappdata}\Engraving Workbench
+DefaultDirName={localappdata}\Engraving Workbench Program
 CreateAppDir=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -51,7 +51,7 @@ begin
   DestPage := CreateInputDirPage(wpWelcome, '选择安装位置', '仅使用当前用户可写的独立 NTFS 本地目录',
     '可以选择非系统盘；安装程序不会擅自切换目录。', False, '');
   DestPage.Add('程序目录：');
-  DestPage.Values[0] := ExpandConstant('{localappdata}\Engraving Workbench');
+  DestPage.Values[0] := ExpandConstant('{localappdata}\Engraving Workbench Program');
   WorkPage := CreateInputDirPage(DestPage.ID, '选择独立工作区', '选择已存在的工程目录',
     '安装不会修改工程、恢复记录或其他应用。MCP 使用同一明确工作区。', False, '');
   WorkPage.Add('工作区：');

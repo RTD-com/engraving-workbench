@@ -27,6 +27,7 @@ def sibling(name):
 
 payload = sibling("a119_payload")
 builder = sibling("build_windows_runtime")
+freeze = sibling("a509_source")
 core, win, need = payload.core, payload.win, payload.need
 
 
@@ -67,6 +68,7 @@ def prepare(source, commit, runtime, runtime_manifest, runtime_sha, inputs, inpu
          and not git(src.path, ["status", "--porcelain", "--untracked-files=normal"]),
          "BUILD_SOURCE", "必须明确冻结干净的公开源码提交。")
     tree = git(src.path, ["rev-parse", "HEAD^{tree}"])
+    frozen = freeze.capture(src.path, commit, tree, extra=(freeze.INPUT_INDEX,))
     need(payload.SHA.fullmatch(tree) and core._separate(src.path, out), "BUILD_SOURCE", "构建输出须独立于源码。")
     parent = core.Directory.capture(out.parent)
     need(core._separate(out, core._literal(runtime))
@@ -78,10 +80,14 @@ def prepare(source, commit, runtime, runtime_manifest, runtime_sha, inputs, inpu
     core.build_package(src.path, out / "candidate.zip")
     candidate_row = _row(out / "candidate.zip", "candidate.zip")
     candidate = core.verify_package(out / "candidate.zip", candidate_row["sha256"])
+    frozen.compare(candidate)
     lock = candidate.payload["requirements.lock"]
     proof = win.verify_runtime(runtime, runtime_manifest, runtime_sha, lock)
     pins = builder.core._pins(lock.decode("utf-8").splitlines())
-    _, (embed, embed_sha), _, _ = builder._inputs(core._literal(inputs), inputs_sha, pins)
+    input_path = core._literal(inputs)
+    need(core._read(input_path, core.MAX_META)[0] == frozen.files[freeze.INPUT_INDEX][0],
+         "INPUT_SOURCE_MISMATCH", "使用冻结版本的 S33 原档案清单。")
+    _, (embed, embed_sha), _, _ = builder._inputs(input_path, inputs_sha, pins)
     bootstrap = out / "bootstrap"
     bootstrap.mkdir()
     temp = out / ".embed-stage"
@@ -99,8 +105,7 @@ def prepare(source, commit, runtime, runtime_manifest, runtime_sha, inputs, inpu
         embedded.clean()
     for name in sorted(payload.HOST_FILES):
         target = bootstrap / name
-        raw, _ = core._read(src.path / "scripts" / name, core.MAX_FILE)
-        _write(target, raw)
+        _write(target, frozen.files["scripts/" + name][0])
     _write(out / "runtime-manifest.json", core._read(core._literal(runtime_manifest), win.MAX_META)[0])
     need(_row(out / "runtime-manifest.json", "runtime-manifest.json")["sha256"] == runtime_sha,
          "RUNTIME_SHA_MISMATCH", "运行清单复制时改变。")
@@ -117,6 +122,7 @@ def prepare(source, commit, runtime, runtime_manifest, runtime_sha, inputs, inpu
                     written += len(block)
             need((written, digest.hexdigest()) == (size, fingerprint), "RUNTIME_CHANGED", "运行文件复制期间改变。")
     proof.check()
+    frozen.check()
     src.check()
     parent.check()
     need(git(src.path, ["rev-parse", "HEAD"]) == commit
@@ -142,9 +148,10 @@ def prepare(source, commit, runtime, runtime_manifest, runtime_sha, inputs, inpu
     # Copy only trusted source templates for local compiler. No host path strings.
     for name in ("native_launcher.cpp", "setup.iss"):
         _write(out / (name + ".src" if name.endswith(".iss") else name),
-               core._read(src.path / "installer" / name, core.MAX_FILE)[0])
+               frozen.files["installer/" + name][0])
     fields["build"] = [_row(out / name, name) for name in
                        ("host_seal.h", "app.ico", "app.rc", "native_launcher.cpp", "setup.iss.src")]
+    frozen.check()
     _write(out / "prepare.json", core._json(fields))
     return {"status": "prepared", "commit": commit, "version": fields["version"],
             "prepare_sha256": core.digest(core._json(fields))}
@@ -226,7 +233,7 @@ def main(argv=None):
                              args.inputs, args.inputs_sha, args.output)
         else:
             result = seal(args.output, args.prepare_sha, args.launcher, args.launcher_sha)
-    except (OSError, core.CandidateError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, core.CandidateError, ValueError, subprocess.SubprocessError) as exc:
         print(json.dumps({"status": "refused", "code": getattr(exc, "code", "BUILD_IO")}, ensure_ascii=True))
         return 1
     print(json.dumps(result, ensure_ascii=True))
