@@ -2430,6 +2430,14 @@ class Commands:
     def confirm_selection_candidates(self, query: dict, entity_ids: list[str], candidate_hash: str, document_id: str,
                                       expected_revision: int, expected_selection_epoch: int) -> dict:
         """Replace only the drawing selection with the explicitly confirmed IDs."""
+        return self._confirm_selection_candidates_mode(query, entity_ids, candidate_hash, document_id,
+                                                       expected_revision, expected_selection_epoch, mode="replace")
+
+    def _confirm_selection_candidates_mode(self, query, entity_ids, candidate_hash, document_id,
+                                           expected_revision, expected_selection_epoch, *, mode):
+        """Desktop-only add/subtract use the same frozen S28 validation. MCP retains replace."""
+        if mode not in ("replace", "add", "remove"):
+            raise WorkbenchError("INVALID_ARGUMENT", "未知选区确认方式。")
         selection_candidates.choices(entity_ids)
         requested = tuple(entity_ids)
         snapshot = self._validated_selection_candidates(
@@ -2441,7 +2449,14 @@ class Commands:
         if any(key not in eligible for key in requested):
             raise WorkbenchError("NOT_SELECTION_CANDIDATE", "所选 ID 不在这次候选范围内，不能更改选区。")
         self._candidate_context(document_id, expected_revision, expected_selection_epoch)
-        changed = requested != doc.selection
+        prior = doc.selection
+        if mode == "add":
+            existing = set(prior)
+            requested = prior + tuple(key for key in requested if key not in existing)
+        elif mode == "remove":
+            removed = set(requested)
+            requested = tuple(key for key in prior if key not in removed)
+        changed = requested != prior
         if changed:
             self.select_entities(list(requested))
         return {"document_id": doc.id, "revision": doc.revision, "selection_epoch": doc.selection_epoch,
