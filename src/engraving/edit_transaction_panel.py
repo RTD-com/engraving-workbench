@@ -230,21 +230,37 @@ class EditReview(QWidget):
         self.details.setPlainText(_details(snapshot))
 
 
-def open_edit_transaction(window, *, r12_preview=None, original_ordinals=()):
+def open_edit_transaction(window, *, r12_preview=None, original_ordinals=(), managed_ticket=None):
     commands = window.commands
+    managed = managed_ticket is not None
+    if managed:
+        if (r12_preview is not None or managed_ticket.handoff is None
+                or managed_ticket.report_json is None):
+            return False
+        initial = json.loads(managed_ticket.report_json)
+    else:
+        initial = r12_preview
 
     def key(snapshot):
-        return snapshot["preview_id"], snapshot["plan_hash"]
+        return ((managed_ticket.id, managed_ticket.plan_hash) if managed
+                else (snapshot["preview_id"], snapshot["plan_hash"]))
 
     def is_current(snapshot):
+        if managed and (commands._edit_transaction_ticket is not managed_ticket
+                        or not window._bridge_ready):
+            return False
         return commands._edit_transaction_preview_is_current(*key(snapshot), snapshot["document_id"],
                                                              snapshot["revision"], snapshot["selection_epoch"])
 
-    ordinary = r12_preview is None
-    if not ordinary and not is_current(r12_preview):
+    ordinary = initial is None
+    if not ordinary and not is_current(initial):
+        if managed:
+            commands._dismiss_edit_transaction_preview(*key(initial))
         return False
     result = window._command_form(DIALOG_TITLE)
     if result is None:
+        if managed:
+            commands._dismiss_edit_transaction_preview(*key(initial))
         return False
     dialog, layout, _ = result
     dialog.resize(790, 690)
@@ -261,6 +277,14 @@ def open_edit_transaction(window, *, r12_preview=None, original_ordinals=()):
             step_controls.addWidget(control)
         step_controls.addStretch()
         layout.addLayout(step_controls)
+    elif managed:
+        dialog.setObjectName(_PREFIX + "HandoffDialog")
+        layout.addWidget(_text(_PREFIX + "Intro",
+                               "外部试算（只读参数）：核对以下实际 ID、原值、末值及失效工序。"
+                               "只有本机此处明确确认才会编辑；不会存盘或重算。修改参数须取消后重新核对。\n"
+                               f"工作区：{managed_ticket.handoff.workspace_key}\n"
+                               f"工程：{initial['document_id']} · 票据：{managed_ticket.id}\n"
+                               f"原指令摘要：{managed_ticket.handoff.intent_hash}"))
     else:
         dialog.setObjectName(_PREFIX + "R12Dialog")
         additions = "、".join(f"#{n}" for n in original_ordinals)
@@ -335,9 +359,11 @@ def open_edit_transaction(window, *, r12_preview=None, original_ordinals=()):
             update_history()
 
     def poll():
-        if active() and review.snapshot is not None and not is_current(review.snapshot):
+        if owned() and review.snapshot is not None and (
+                (active() and not is_current(review.snapshot)) or (managed and not window._bridge_ready)):
             invalidate()
             error.setText("此编辑预览已过期、被替换或使用，请重新预览。" if ordinary else
+                          "此外部试算已失效，请关闭并重新核对。" if managed else
                           "此编辑预览已过期、被替换或使用，请关闭后重新核对 R12。")
 
     def present(snapshot, stamp):
@@ -429,8 +455,11 @@ def open_edit_transaction(window, *, r12_preview=None, original_ordinals=()):
         update_controls()
         update_history()
         try:
-            answer = commands.confirm_edit_transaction(*key(pending), pending["document_id"], pending["revision"],
-                                                       pending["selection_epoch"], confirmed=True)
+            if managed:
+                answer = commands._confirm_managed_edit_handoff(managed_ticket, window.workspace)
+            else:
+                answer = commands.confirm_edit_transaction(*key(pending), pending["document_id"], pending["revision"],
+                                                           pending["selection_epoch"], confirmed=True)
         except WorkbenchError as issue:
             discard(pending)
             if active() and generation == stamp:
@@ -481,8 +510,9 @@ def open_edit_transaction(window, *, r12_preview=None, original_ordinals=()):
         return True
     stamp = generation
     dialog.show()
-    accepted = present(r12_preview, stamp)
+    accepted = present(initial, stamp)
     if not accepted and owned():
         dialog.reject()
-        window.status.setText("此编辑预览已失效，请重新核对 R12。")
+        window.status.setText("此外部试算已失效，请重新核对。" if managed else
+                              "此编辑预览已失效，请重新核对 R12。")
     return accepted

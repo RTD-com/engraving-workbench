@@ -221,7 +221,8 @@ class Commands:
         doc = self.document
         if ticket is not None and (ticket.document is not doc or ticket.drawing is not doc.drawing
                                    or ticket.revision != doc.revision or ticket.selection_epoch != doc.selection_epoch
-                                   or monotonic() >= ticket.expires_at):
+                                   or monotonic() >= ticket.expires_at
+                                   or (ticket.handoff is not None and not ticket.handoff.current(doc))):
             self._edit_transaction_ticket = None
         datum = self._height_grid_datum_ticket
         if datum is not None and not datum.current(doc, monotonic()):
@@ -2566,11 +2567,39 @@ class Commands:
         check_context()
         return report
 
-    def preview_edit_transaction(self, steps: list[dict], document_id: str, expected_revision: int) -> dict:
-        """Return a bounded, read-only edit review with one live confirmation ticket."""
+    def preview_edit_transaction(self, steps: list[dict], document_id: str, expected_revision: int, *,
+                                 handoff=None, workspace: Path | None = None) -> dict:
+        """Return the ordinary S29 review, or bind an A112 proposal to local human approval."""
         doc = self._candidate_context(document_id, expected_revision)
-        return self._preview_edit_transaction_at(steps, doc, doc.drawing, expected_revision, doc.selection_epoch,
-                                                 self._edit_transaction_generation)
+        if handoff is None:
+            return self._preview_edit_transaction_at(steps, doc, doc.drawing, expected_revision, doc.selection_epoch,
+                                                     self._edit_transaction_generation)
+        if (workspace is None or type(handoff) is not dict
+                or handoff.keys() != {"expected_workspace_key", "expected_selection_epoch", "units", "intent_hash"}
+                or not selection_candidates.valid_hash(handoff["intent_hash"])):
+            raise WorkbenchError("INVALID_ARGUMENT", "接回试算需要完整 A112 工作区、选区代数、单位及指令摘要。")
+        key = handoff["expected_workspace_key"]
+        epoch = handoff["expected_selection_epoch"]
+        context = dict(expected_workspace_key=key, expected_document_id=document_id,
+                       expected_revision=expected_revision, expected_selection_epoch=epoch)
+        drawing, generation = doc.drawing, self._edit_transaction_generation
+        self.read_handoff_context(workspace, **context, limit=1)
+        self._edit_transaction_context(doc, drawing, expected_revision, epoch, generation)
+        # A new explicit trial in the same current context withdraws the earlier
+        # managed proposal even if the new parameters fail. A112 read-only checks
+        # alone still never replace, retire, or consume a ticket.
+        self._cancel_managed_edit_handoff(workspace)
+        generation = self._edit_transaction_generation
+        binding = edit_transaction.Handoff(key, handoff["intent_hash"], doc.project_path,
+                                           doc.source_path, doc.dirty, doc.selection)
+        validation = self.validate_edit_intent(steps, handoff["units"], **context, workspace=workspace)
+        if validation["intent_hash"] != binding.intent_hash:
+            raise WorkbenchError("INTENT_MISMATCH", "试算参数与 A112 核对摘要不符，请重新核对。")
+        self._edit_transaction_context(doc, drawing, expected_revision, epoch, generation)
+        if not binding.current(doc):
+            raise WorkbenchError("STALE_DOCUMENT", "试算期间工程状态已改变，请重新读取。")
+        return self._preview_edit_transaction_at(validation["steps"], doc, drawing, expected_revision,
+                                                 epoch, generation, handoff=binding)
 
     @staticmethod
     def _require_edit_source_selection(drawing: Drawing, selection: tuple[str, ...]) -> None:
@@ -2582,8 +2611,9 @@ class Commands:
                 raise WorkbenchError("INVALID_EDIT_SOURCE", "当前选区与图纸不一致，无法保证原样保留选区。")
 
     def _preview_edit_transaction_at(self, steps: list[dict], doc: Document, drawing: Drawing,
-                                     revision: int, epoch: int, previous_generation: int) -> dict:
-        """Stage the ordinary S29 preview only on the exact snapshot checked by the caller."""
+                                     revision: int, epoch: int, previous_generation: int, *,
+                                     handoff: edit_transaction.Handoff | None = None) -> dict:
+        """Stage the same S29 preview only on the exact snapshot checked by the caller."""
         self._edit_transaction_context(doc, drawing, revision, epoch, previous_generation)
         self._edit_transaction_generation += 1
         generation = self._edit_transaction_generation
@@ -2593,10 +2623,26 @@ class Commands:
         review = self._build_edit_transaction(drawing, normalized, doc.id, revision, epoch)
         self._edit_transaction_context(doc, drawing, revision, epoch, generation)
         ticket = edit_transaction.Ticket(uuid4().hex, doc, drawing, revision, epoch, normalized,
-                                         review.plan_hash, monotonic() + edit_transaction.TICKET_SECONDS)
+                                         review.plan_hash, monotonic() + edit_transaction.TICKET_SECONDS,
+                                         handoff=handoff)
+        response = {**review.report, "preview_id": ticket.id, "plan_hash": ticket.plan_hash,
+                    "confirmation_required": True, "expires_in_seconds": edit_transaction.TICKET_SECONDS}
+        if handoff is not None:
+            if not handoff.current(doc):
+                raise WorkbenchError("STALE_DOCUMENT", "试算期间工程状态已改变，请重新读取。")
+            response.update(workspace_key=handoff.workspace_key, intent_hash=handoff.intent_hash,
+                            local_confirmation_required=True, applied=False, writes_files=False)
+            # Retain the genuine bounded S29 report, not a caller-supplied display.
+            # Decode afresh for the local form; modifying an external response
+            # cannot change the content to be reviewed or the live ticket.
+            snapshot = json.dumps(response, ensure_ascii=False, allow_nan=False,
+                                  separators=(",", ":")).encode("utf-8")
+            if len(snapshot) > edit_transaction.MAX_REPORT_BYTES:
+                raise WorkbenchError("EDIT_PLAN_LIMIT", "完整接回报告过大，请拆分计划。")
+            ticket = replace(ticket, report_json=snapshot)
+        self._edit_transaction_context(doc, drawing, revision, epoch, generation)
         self._edit_transaction_ticket = ticket
-        return {**review.report, "preview_id": ticket.id, "plan_hash": ticket.plan_hash,
-                "confirmation_required": True, "expires_in_seconds": edit_transaction.TICKET_SECONDS}
+        return response
 
     def preview_r12_contour_role_edit(self, document_id: str, expected_revision: int, *, source_id: str,
                                       source_sha256: str, proposals: list[dict]) -> dict:
@@ -2657,7 +2703,29 @@ class Commands:
                 and ticket.document is doc and ticket.drawing is doc.drawing
                 and doc.id == document_id and ticket.revision == doc.revision == revision
                 and ticket.selection_epoch == doc.selection_epoch == selection_epoch
+                and (ticket.handoff is None or ticket.handoff.current(doc))
                 and monotonic() < ticket.expires_at)
+
+    def _cancel_managed_edit_handoff(self, workspace: Path, *, preview_id=None, plan_hash=None) -> None:
+        """On listener shutdown, or failure to deliver one exact trial, never retire unrelated tickets."""
+        key = handoff_context.workspace_key(workspace)
+        for attr in ("_edit_transaction_ticket", "_edit_transaction_confirming"):
+            ticket = getattr(self, attr)
+            if (ticket is not None and ticket.handoff is not None and ticket.handoff.workspace_key == key
+                    and (preview_id is None or (ticket.id, ticket.plan_hash) == (preview_id, plan_hash))):
+                setattr(self, attr, None)
+
+    def _read_managed_edit_handoff(self, workspace: Path, context: dict) -> edit_transaction.Ticket:
+        """Local desktop only: retrieve the very ticket bound to the displayed handoff."""
+        report = self.read_handoff_context(workspace, **context, limit=1)
+        ticket = self._edit_transaction_ticket
+        if (ticket is None or ticket.handoff is None or ticket.report_json is None
+                or ticket.handoff.workspace_key != report["workspace_key"]
+                or not self._edit_transaction_preview_is_current(ticket.id, ticket.plan_hash,
+                                                                report["document_id"], report["revision"],
+                                                                report["selection_epoch"])):
+            raise WorkbenchError("EDIT_PREVIEW_UNAVAILABLE", "没有当前可接回的外部试算，请重新核对后试算。")
+        return ticket
 
     def _dismiss_edit_transaction_preview(self, preview_id: str, plan_hash: str) -> None:
         """Retire only the exact ticket a desktop form owns, including reentrant cancellation."""
@@ -2668,7 +2736,21 @@ class Commands:
 
     def confirm_edit_transaction(self, preview_id: str, plan_hash: str, document_id: str, expected_revision: int,
                                  expected_selection_epoch: int, confirmed: bool) -> dict:
-        """Independently rebuild a confirmed local draft; write one undoable Drawing or nothing."""
+        """Legacy explicit S29 confirmation; an A113 ticket cannot be approved by a remote bool."""
+        return self._confirm_edit_transaction(preview_id, plan_hash, document_id, expected_revision,
+                                              expected_selection_epoch, confirmed)
+
+    def _confirm_managed_edit_handoff(self, ticket: edit_transaction.Ticket, workspace: Path) -> dict:
+        """Only the local user's visible form calls this private entry, with its exact ticket object."""
+        if ticket.handoff is None or ticket.handoff.workspace_key != handoff_context.workspace_key(workspace):
+            raise WorkbenchError("WORKSPACE_MISMATCH", "外部试算与当前本机工作区不符。")
+        return self._confirm_edit_transaction(ticket.id, ticket.plan_hash, ticket.document.id,
+                                              ticket.revision, ticket.selection_epoch, True,
+                                              local_ticket=ticket)
+
+    def _confirm_edit_transaction(self, preview_id, plan_hash, document_id, expected_revision,
+                                  expected_selection_epoch, confirmed, *, local_ticket=None) -> dict:
+        """Independently rebuild and commit exactly one genuine current ticket or nothing."""
         if type(confirmed) is not bool:
             raise WorkbenchError("INVALID_ARGUMENT", "confirmed 必须是布尔值。")
         if not confirmed:
@@ -2685,6 +2767,13 @@ class Commands:
         if (ticket.document is not doc or ticket.drawing is not doc.drawing or ticket.revision != expected_revision
                 or ticket.selection_epoch != expected_selection_epoch or ticket.plan_hash != plan_hash):
             raise WorkbenchError("PREVIEW_MISMATCH", "确认与原预览的工程、版本、选区或摘要不一致。")
+        if ticket.handoff is not None:
+            if not ticket.handoff.current(doc):
+                raise WorkbenchError("STALE_DOCUMENT", "接回试算的工程状态已改变。")
+            if local_ticket is not ticket:
+                raise WorkbenchError("LOCAL_CONFIRMATION_REQUIRED", "此外部试算须由本机桌面实际审阅并明确确认。")
+        elif local_ticket is not None:
+            raise WorkbenchError("PREVIEW_MISMATCH", "接回票据与原试算不符。")
         # Consume before staging again; a failed/queued duplicate cannot apply this ticket twice.
         self._edit_transaction_ticket = None
         self._edit_transaction_generation += 1
@@ -2700,6 +2789,8 @@ class Commands:
             self._edit_transaction_context(doc, ticket.drawing, expected_revision, expected_selection_epoch, generation)
             if self._edit_transaction_confirming is not ticket:
                 raise WorkbenchError("EDIT_PREVIEW_UNAVAILABLE", "编辑确认已撤回，请重新预览。")
+            if ticket.handoff is not None and not ticket.handoff.current(doc):
+                raise WorkbenchError("STALE_DOCUMENT", "接回确认期间工程状态改变，请重新试算。")
             if review.report["changed"]:
                 doc.edit(review.drawing)  # Only live edit: one revision and one ordinary undo/redo step.
             response = {"document_id": doc.id, "revision": doc.revision, "selection_epoch": doc.selection_epoch,
@@ -8919,8 +9010,8 @@ class Commands:
             if name == "get_document":
                 # The workspace is supplied by the same-user dispatcher, not the caller.
                 return self._local_document(workspace, **params)
-            if name == "validate_edit_intent":
-                return self.validate_edit_intent(workspace=workspace, **params)
+            if name in {"validate_edit_intent", "preview_edit_transaction"}:
+                return getattr(self, name)(workspace=workspace, **params)
             if name in RAW_WORKSPACE_FILE_TOOLS | {"inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath",
                         "verify_open_chain_source_audit", "save_mixed_trace_depth_recipe",
                         "inspect_saved_mixed_trace_depth_recipe"}:
