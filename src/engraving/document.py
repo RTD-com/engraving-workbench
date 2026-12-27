@@ -431,6 +431,13 @@ class Document:
     def can_redo(self) -> bool:
         return self._index < len(self._history) - 1
 
+    @property
+    def history_status(self) -> dict:
+        """Read-only counters from the actual history, never a second undo stack."""
+        return {"undo_steps": self._index,
+                "redo_steps": len(self._history) - 1 - self._index,
+                "dirty": self.dirty}
+
     def edit(self, drawing: Drawing) -> None:
         try:
             drawing = _keep_live_metadata(self.drawing, drawing)

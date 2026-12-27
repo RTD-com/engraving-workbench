@@ -1,6 +1,6 @@
 """S29: bounded deterministic review of staged drawing-only edits."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from fractions import Fraction
 import json
 from math import isfinite
@@ -236,11 +236,15 @@ def _state(entity, role):
 
 
 def _verify_scope(step, original, drawing, old_roles, roles):
-    if any(getattr(original, key) is not getattr(drawing, key)
-           for key in ("layers", "groups", "sources", "height_grids", "cam_operations", "recipe_pair_draft",
-                       "recipe_pair_plan", "capsule_contour_plan", "convex_line_contour_plan",
-                       "split_convex_recipe_pair_plan", "rectangle_contour_plan")):
-        raise WorkbenchError("EDIT_SCOPE_CHANGED", "阶段编辑改变了约定之外的图层、组、来源、网格、工序或工程方案。")
+    # Fail closed for every Drawing field except the two permitted by S29.
+    # In particular, R12 source/trace records and future metadata cannot be
+    # silently discarded by the final projection if a stage writes to them.
+    changed_fields = [field.name for field in fields(Drawing)
+                      if field.name not in {"entities", "contour_roles"}
+                      and getattr(original, field.name) is not getattr(drawing, field.name)]
+    if changed_fields:
+        raise WorkbenchError("EDIT_SCOPE_CHANGED",
+                             "阶段编辑改变了约定之外的工程字段：" + "、".join(changed_fields))
     wanted = set(step.entity_ids)
     if isinstance(step, AssignRoles):
         permitted = old_roles.copy()
@@ -317,22 +321,43 @@ def stale_project_plans(commands) -> dict[str, dict]:
     return stale
 
 
-def _newly_stale(original_doc, review_doc, original, final, changed_ids, check_cam):
+def _operation_reviews(original_doc, review_doc, original, final, changed_ids, check_cam):
     if not changed_ids:
-        return []
+        return [], []
     before_roles, after_roles = dict(original_doc.drawing.contour_roles), dict(review_doc.drawing.contour_roles)
-    result = []
+    newly_stale, related = [], []
     for op in original_doc.drawing.cam_operations:
         # Only planar geometry/role dependencies are mutable by these steps.
         if not isinstance(op, CamOperation) or changed_ids.isdisjoint(op.entity_ids):
             continue
         before, _ = check_cam(original_doc, op, index=original, roles=before_roles)
-        if before["stale"] or before["dependency_status"] != "current":
-            continue
         after, _ = check_cam(review_doc, op, index=final, roles=after_roles)
-        if after["stale"]:
-            result.append({name: after[name] for name in ("operation_id", "kind", "enabled", "stale_reasons")})
-    return result
+        newly = not before["stale"] and before["dependency_status"] == "current" and after["stale"]
+        if newly:
+            newly_stale.append({name: after[name] for name in ("operation_id", "kind", "enabled", "stale_reasons")})
+        related.append({
+            "operation_id": after["operation_id"], "kind": after["kind"], "enabled": after["enabled"],
+            "affected_entity_ids": list(dict.fromkeys(key for key in op.entity_ids if key in changed_ids)),
+            "before": {name: before[name] for name in ("stale", "dependency_status", "stale_reasons")},
+            "after": {name: after[name] for name in ("stale", "dependency_status", "stale_reasons")},
+            "newly_stale": newly,
+        })
+    return newly_stale, related
+
+
+def net_effects(report):
+    """Project first/last values from the bound step evidence; never recalculate geometry."""
+    by_id = {}
+    affected = set(report["affected_entity_ids"])
+    for step in report["steps"]:
+        for effect in step["effects"]:
+            key = effect["entity_id"]
+            row = by_id.setdefault(key, {"entity_id": key, "before": effect["before"],
+                                        "after": effect["after"], "changed": key in affected,
+                                        "intermediate_changed": False})
+            row["after"] = effect["after"]
+            row["intermediate_changed"] |= effect["changed"]
+    return tuple(by_id[key] for key in report["targeted_entity_ids"])
 
 
 def build(shadow, steps: tuple[Step, ...], context: dict, check_cam) -> Review:
@@ -373,10 +398,17 @@ def build(shadow, steps: tuple[Step, ...], context: dict, check_cam) -> Review:
         base, entities=after.entities if base.entities != after.entities else base.entities,
         contour_roles=after.contour_roles if old_roles != new_roles else base.contour_roles,
     )
-    newly_stale = _newly_stale(Document(base), shadow.document, initial, staged, set(affected), check_cam)
+    # Compare the exact final drawing that would be published, including all
+    # retained metadata. No path calculation or saved-operation change here.
+    newly_stale, related = _operation_reviews(Document(base), Document(final_drawing),
+                                              initial, staged, set(affected), check_cam)
     report = {"scope": "edit_transaction_preview", "schema_version": 1, **context, "units": "mm",
               "changed": bool(affected), "targeted_entity_ids": target_ids, "affected_entity_ids": affected,
               "steps": reviewed, "newly_stale_operations": newly_stale}
+    if related:
+        # This compact optional evidence participates in the plan hash; the
+        # existing confirmation response and no-unrelated-operation report shape remain.
+        report["related_operation_reviews"] = related
     if affected:
         # Inspect exactly the snapshot that will be committed, not an intermediate step.
         shadow.document = Document(final_drawing)
