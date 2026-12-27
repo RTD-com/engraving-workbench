@@ -42,6 +42,7 @@ from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_e
 from .desktop_layout import InspectorDock, StoredOperations, WorkspaceLayout, user_layout_path
 from .document import WorkbenchError
 from .workspace_layout import Layout, PAGES
+from .view_geometry import coordinate_text
 from .eng_comparison_panel import (
     MENU_TITLE as ENG_COMPARISON_TITLE, ORDERED_MENU_TITLE as ORDERED_ENG_COMPARISON_TITLE,
     SPLIT_CONVEX_MENU_TITLE as SPLIT_CONVEX_ENG_COMPARISON_TITLE, open_eng_comparison, open_ordered_eng_comparison,
@@ -288,6 +289,9 @@ class WorkbenchWindow(QMainWindow):
         self.setMinimumSize(820, 460)
         self.setStyleSheet(STYLE)
         self._build()
+        self.canvas.position_cleared.connect(self.clear_position)
+        self.canvas.view_changed.connect(self.update_view_status)
+        self.canvas.view_message.connect(self.status.setText)
         self.shortcut_guard = ShortcutGuard(self)
         self.trace_panel = TracePanel(self, self.trace)
         trace_scroll = QScrollArea()
@@ -449,6 +453,12 @@ class WorkbenchWindow(QMainWindow):
         fit = self._action(view_menu, "适合窗口", self.canvas.fit_all, "F", switch=False)
         zoom_in = self._action(view_menu, "放大", tag_entry("view.zoom_in", lambda: self.canvas.zoom(1.2)), switch=False)
         zoom_out = self._action(view_menu, "缩小", tag_entry("view.zoom_out", lambda: self.canvas.zoom(1 / 1.2)), switch=False)
+        self.fit_selection_action = self._action(view_menu, "选择观察", tag_entry("view.fit_selection", lambda: self.fit_selected_view()), switch=False)
+        self.window_view_action = self._action(view_menu, "窗口观察…", tag_entry("view.window", lambda: self.start_window_observation()), switch=False)
+        self.previous_view_action = self._action(view_menu, "上次观察", tag_entry("view.previous", lambda: self.canvas.previous_view()), switch=False)
+        redraw = self._action(view_menu, "重画", tag_entry("view.redraw", lambda: self.canvas.redraw_view()), switch=False)
+        self.fit_selection_action.setEnabled(False)
+        self.previous_view_action.setEnabled(False)
         self.inspector_action = self._action(view_menu, "显示属性面板", self._toggle_inspector, switch=False)
         workspace_menu = view_menu.addMenu("工作面板")
         for page, title in zip(PAGES, ("对象属性", "图层与绘制图层", "已保存工序"), strict=True):
@@ -475,7 +485,8 @@ class WorkbenchWindow(QMainWindow):
         self.file_name.setTextFormat(Qt.TextFormat.PlainText)
         self.file_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         row.addWidget(CommandTab("绘制与编辑", (drawing, (self.move_action, copy, self.align_action, array_action))))
-        row.addWidget(CommandTab("视图与选择", ((fit, zoom_in, zoom_out), (select_all, clear, candidates), (catalog,))))
+        row.addWidget(CommandTab("视图与选择", ((fit, self.fit_selection_action, self.window_view_action,
+                       zoom_in, zoom_out, self.previous_view_action, redraw), (select_all, clear, candidates), (catalog,))))
         row.addSpacing(6)
         row.addWidget(self.file_name, 1)
         for group in ((open_project, save), (self.undo_action, self.redo_action), (export_dxf, import_dxf)):
@@ -568,7 +579,10 @@ class WorkbenchWindow(QMainWindow):
         self.bridge.setAccessibleName("本地 MCP 桥接状态")
         self.bridge.setToolTip("本地监听未启动；没有确认外部客户端连接。")
         self.coordinates = label("X —     Y —    mm", "caption")
+        self.coordinates.setTextFormat(Qt.TextFormat.PlainText)
+        self.coordinates.setAccessibleName("当前绘图坐标（毫米）")
         self.coordinates.setMinimumWidth(173)
+        self.coordinates.setToolTip("中键拖动平移，滚轮以光标为锚点缩放。坐标单位毫米。")
         self.snap_enabled = QCheckBox("捕捉", objectName="snap")
         self.snap_enabled.setChecked(True)
         self.snap_enabled.setToolTip("拾取时寻找端点、中点和圆心")
@@ -700,6 +714,7 @@ class WorkbenchWindow(QMainWindow):
         self.trace.refresh_document()
         if new_document:
             self.trace_panel.refresh()
+        self.update_view_status()
         self._document_refreshed.emit()
 
     def _context_stamp(self):
@@ -741,6 +756,9 @@ class WorkbenchWindow(QMainWindow):
         return True
 
     def _cancel_pick_or_clear(self):
+        if self.canvas.cancel_window_observation():
+            self.status.setText("已退出窗口观察")
+            return
         if self.canvas.cancel_pick():
             return
         if self._operation_form is not None or (self._cam_dock is not None and not self._cam_dock.isHidden()):
@@ -807,8 +825,38 @@ class WorkbenchWindow(QMainWindow):
             return self.commands.snap_point(guard["document_id"], position, tolerance, kinds)["hit"]
         return None
 
+    def fit_selected_view(self):
+        self.canvas.fit_selection()
+
+    def start_window_observation(self):
+        if self._operation_form is not None or self._cam_dock is not None or self.canvas.picking:
+            self.status.setText("先完成或取消当前命令，再进入窗口观察；中键平移、滚轮缩放仍可使用。")
+            return
+        self.canvas.begin_window_observation()
+
+    def clear_position(self):
+        self.coordinates.setText("X —     Y —    mm")
+
     def show_position(self, x: float, y: float):
-        self.coordinates.setText(f"X {x:.2f}    Y {y:.2f}    mm")
+        scale = self.canvas.transform().m11()
+        self.coordinates.setText(f"X {coordinate_text(x, scale)}    Y {coordinate_text(y, scale)}    mm")
+
+    def update_view_status(self):
+        view = self.canvas.view_summary()
+        document = self.commands.document
+        self.fit_selection_action.setEnabled(any(key in self.canvas.items_by_id for key in document.selection))
+        self.previous_view_action.setEnabled(bool(view and view["can_previous"]))
+        terms = "中键拖动平移，滚轮以光标为锚点缩放；菜单放大/缩小以中心为锚点。"
+        if view is None:
+            self.clear_position()
+            self.coordinates.setToolTip(terms + "\n视口暂不可表达该坐标。")
+        else:
+            factor = view["logical_pixels_per_mm"]
+            left, bottom, right, top = view["visible_bounds_mm"]
+            self.coordinates.setToolTip(terms +
+                f"\nX [{coordinate_text(left, factor)}, {coordinate_text(right, factor)}] mm" +
+                f"\nY [{coordinate_text(bottom, factor)}, {coordinate_text(top, factor)}] mm" +
+                f"\n{factor:.6g} 逻辑像素/mm（非屏幕物理 1:1）")
 
     def show_error(self, error):
         self.status.setText(str(error))

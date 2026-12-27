@@ -1,13 +1,17 @@
 """Qt rendering and selection for the workbench canvas."""
 
-from math import ceil, floor, log10
+from math import ceil, floor, isclose, isfinite, log10, hypot
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Signal, Qt, QSignalBlocker
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Signal, Qt, QSignalBlocker, QTimer
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen, QTransform
 from PySide6.QtWidgets import QGraphicsPathItem, QGraphicsScene, QGraphicsView
 
 from .document import Drawing
 from .geometry import Arc, BezierPath, Circle, Line, Polyline, arc_span, bulge_span
+from .view_geometry import (
+    ANCHOR_ERROR_PX, MAX_SCALE, MIN_SCALE, SCROLL_RADIUS_PX, ViewState, anchored_zoom, fit_state,
+    scroll_bounds, valid_state,
+)
 
 CANVAS_COLOR = QColor("#ffffff")
 GRID_COLOR = QColor("#edf0f4")
@@ -99,6 +103,9 @@ class ContourItem(QGraphicsPathItem):
 class Canvas(QGraphicsView):
     selection_updated = Signal(list)
     position_updated = Signal(float, float)
+    position_cleared = Signal()
+    view_changed = Signal()
+    view_message = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -109,12 +116,28 @@ class Canvas(QGraphicsView):
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setDragMode(self.DragMode.RubberBandDrag)
         self.setRubberBandSelectionMode(Qt.ItemSelectionMode.ContainsItemShape)
-        self.setTransformationAnchor(self.ViewportAnchor.AnchorUnderMouse)
+        self.setTransformationAnchor(self.ViewportAnchor.NoAnchor)
         self.setResizeAnchor(self.ViewportAnchor.AnchorViewCenter)
         self.setMouseTracking(True)
         self.items_by_id: dict[str, ContourItem] = {}
         self._drawing = None
         self._pan_from = None
+        self._pan_initial_view = None
+        self._pointer = None
+        self._feedback_projection = None
+        self._view_history = []
+        self._view_applying = False
+        self._previous_projection = None
+        self._last_zoom_anchor = None
+        self._navigation_extents = None
+        self._window_view = False
+        self._window_generation = 0
+        self._window_pressed = None
+        self._window_press_projection = None
+        self._window_first = None
+        self._window_hover = None
+        self._window_eat_right = False
+        self._pressed_pick_projection = None
         self._directional_box_start = None
         self._pick_callback = None
         self._pick_generation = 0
@@ -142,6 +165,11 @@ class Canvas(QGraphicsView):
         self._trace_image_bounds = None
         self._trace_opacity = 0.55
         self._trace_paths = ()
+        self._view_timer = QTimer(self)
+        self._view_timer.setSingleShot(True)
+        self._view_timer.timeout.connect(self._publish_view)
+        self.horizontalScrollBar().valueChanged.connect(self._schedule_view)
+        self.verticalScrollBar().valueChanged.connect(self._schedule_view)
 
     @property
     def picking(self) -> bool:
@@ -153,6 +181,7 @@ class Canvas(QGraphicsView):
 
     def begin_pick(self, callback, *, snap_query=None, reference_ids=None, reference_points=False,
                    reference_filter=None, reference_ambiguous=None, accept=None, hover=None):
+        self.cancel_window_observation()
         self._end_directional_box()
         self._pick_generation += 1
         self.clear_snap_marker()
@@ -210,14 +239,14 @@ class Canvas(QGraphicsView):
             bounds = self._preview[0].boundingRect()
             for path in self._preview[1:]:
                 bounds = bounds.united(path.boundingRect())
-            if not self.viewport().rect().contains(self.mapFromScene(bounds).boundingRect()):
-                target = self._fit_bounds(bounds)
-                self.setSceneRect(self.sceneRect().united(target))
-                self.fitInView(target, Qt.AspectRatioMode.KeepAspectRatio)
+            visible = self._visible_scene()
+            if visible is None or not visible.contains(bounds):
+                self._fit_scene(bounds, record=False)
         self.viewport().update()
 
     def clear_command_preview(self):
         """Clear transient CAD overlays, not the frame, trace or selected items."""
+        self.cancel_window_observation()
         self._end_directional_box()
         self._preview = ()
         self._preview_references = ()
@@ -265,7 +294,7 @@ class Canvas(QGraphicsView):
         if changed_bounds:
             self._update_scene_rect()
         if fit and bounds is not None:
-            self.fitInView(self._fit_bounds(bounds), Qt.AspectRatioMode.KeepAspectRatio)
+            self._fit_scene(bounds, record=False)
         self.viewport().update()
 
     def set_trace_paths(self, paths=()):
@@ -286,16 +315,16 @@ class Canvas(QGraphicsView):
         self._set_snap_marker(None)
 
     def _world_position(self, viewport_position):
-        scene_point = self.viewportTransform().inverted()[0].map(viewport_position)
-        return (scene_point.x(), -scene_point.y())
+        scene_point = self._scene_position(viewport_position)
+        return None if scene_point is None else (scene_point.x(), -scene_point.y())
 
     def _snap_at(self, point):
-        if self._snap_query is None:
+        if self._snap_query is None or point is None:
             return None
         return self._snap_query(point, SNAP_PIXELS / self.transform().m11())
 
     def _point_feedback(self, point):
-        if self._pan_from is not None:
+        if self._pan_from is not None or point is None:
             return point
         owner, drawing = self._pick_generation, self._drawing
         hit = self._snap_at(point)
@@ -319,6 +348,8 @@ class Canvas(QGraphicsView):
         stroker.setWidth(8)
         stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
         workpiece_point = self._world_position(viewport_position)
+        if workpiece_point is None or self._current_view() is None:
+            return None
         tolerance = SNAP_PIXELS / self.transform().m11()
         owner, drawing = self._pick_generation, self._drawing
         match, ambiguous, reference_ids = self._reference_filter, self._reference_ambiguous, self._reference_ids
@@ -380,7 +411,10 @@ class Canvas(QGraphicsView):
                     if entity_id in self.items_by_id:
                         self.items_by_id[entity_id].setSelected(True)
         if fit:
-            self.fit_all()
+            self.cancel_window_observation()
+            self._view_history.clear()
+            self._fit_scene(self._extents(), record=False)
+        self._schedule_view()
 
     def _selection_changed(self):
         selected = {item.entity_id for item in self.scene().selectedItems()}
@@ -401,29 +435,295 @@ class Canvas(QGraphicsView):
                 bounds = extra if bounds is None else bounds.united(extra)
         return bounds if bounds is not None else QRectF(-100, -80, 200, 160)
 
+    def _viewport_size(self):
+        return self.viewport().width(), self.viewport().height()
+
+    def _viewport_center(self):
+        w, h = self._viewport_size()
+        return QPointF(w / 2, h / 2)
+
+    def _projection(self):
+        t = self.viewportTransform()
+        return (t.m11(), t.m12(), t.m21(), t.m22(), t.dx(), t.dy(), *self._viewport_size())
+
+    def _scene_position(self, pixel):
+        inverse, ok = self.viewportTransform().inverted()
+        if not ok:
+            return None
+        mapped = inverse.map(QPointF(pixel))
+        if isfinite(mapped.x()) and isfinite(mapped.y()):
+            return mapped
+        return None
+
+    def _current_view(self):
+        t = self.viewportTransform()
+        if t.m12() or t.m21() or t.m11() != t.m22() or t.m11() <= 0:
+            return None
+        center = self._scene_position(self._viewport_center())
+        if center is None:
+            return None
+        result = ViewState((center.x(), center.y()), t.m11())
+        return result if valid_state(result, self._viewport_size()) else None
+
+    def _visible_scene(self):
+        w, h = self._viewport_size()
+        a, b = self._scene_position(QPointF()), self._scene_position(QPointF(w, h))
+        if a is not None and b is not None and self._current_view() is not None:
+            return QRectF(a, b).normalized()
+        return None
+
+    def view_summary(self):
+        state, visible = self._current_view(), self._visible_scene()
+        if state is None or visible is None:
+            return None
+        return {"center_mm": (state.center[0], -state.center[1]),
+                "visible_bounds_mm": (visible.left(), -visible.bottom(), visible.right(), -visible.top()),
+                "logical_pixels_per_mm": state.scale, "units": "mm",
+                "can_previous": bool(self._view_history), "window_observation": self._window_view,
+                "last_zoom_anchor": dict(self._last_zoom_anchor) if self._last_zoom_anchor is not None else None}
+
+    def _schedule_view(self, *_):
+        if hasattr(self, "_view_timer"):
+            self._view_timer.start(0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._schedule_view()
+
+    def _publish_view(self):
+        projection = self._projection()
+        changed = projection != self._previous_projection
+        self._previous_projection = projection
+        if changed and self._feedback_projection != projection:
+            # Feedback computed at the old pixel is not a claim about the new view.
+            # Do not clear a newer marker if a real mouse event arrived before the timer.
+            self.clear_snap_marker()
+            self._publish_position()
+        self.view_changed.emit()
+
+    def _publish_position(self, pixel=None, *, feedback=False):
+        if pixel is not None:
+            self._pointer = QPointF(pixel)
+        pixel = self._pointer
+        if pixel is None or not self.viewport().rect().contains(pixel.toPoint()):
+            self.position_cleared.emit()
+            return
+        point = self._world_position(pixel) if self._current_view() is not None else None
+        if point is None:
+            self.position_cleared.emit()
+            return
+        if feedback and self.picking and self._pan_from is None:
+            stamp = self._projection(), self._pick_generation, self._drawing
+            point = self._point_feedback(point)
+            if (stamp[0] != self._projection() or stamp[1] != self._pick_generation
+                    or stamp[2] is not self._drawing):
+                self._publish_position()
+                return
+            self._feedback_projection = stamp[0]
+        else:
+            self._feedback_projection = None
+        self.position_updated.emit(*point)
+
+    def _view_error(self):
+        self.view_message.emit("当前范围或缩放超过二维视口可表示精度；保留原观察，图形不变。")
+        return False
+
+    @staticmethod
+    def _same_view(a, b):
+        return (a is not None and b is not None and isclose(a.scale, b.scale, rel_tol=1e-12)
+                and hypot(a.center[0]-b.center[0], a.center[1]-b.center[1]) * b.scale <= 0.5)
+
+    def _remember_view(self, before):
+        now = self._current_view()
+        if before is not None and now is not None and not self._same_view(before, now):
+            if not self._view_history or not self._same_view(before, self._view_history[-1]):
+                self._view_history.append(before)
+                del self._view_history[:-32]
+        self.view_changed.emit()
+
+    def _apply_view(self, state, *, record=False, notify=True, anchor=None):
+        if self._view_applying or state is None or not valid_state(state, self._viewport_size()):
+            return self._view_error() if notify else False
+        before = self._current_view()
+        old_transform, old_rect = self.transform(), self.sceneRect()
+        hbar, vbar = self.horizontalScrollBar(), self.verticalScrollBar()
+        old_scroll = hbar.value(), vbar.value()
+        if self._navigation_extents is None:
+            self._navigation_extents = self._extents()
+        extent = self._navigation_extents
+        rect = scroll_bounds(state, self._viewport_size(), (extent.left(), extent.top(), extent.right(), extent.bottom()))
+        x, y = state.center
+        scale = state.scale
+        self._view_applying = True
+        try:
+            # Translate the view matrix around the current scene center. The scene itself
+            # remains at exact world coordinates, including all existing transient overlays.
+            self.setSceneRect(QRectF(QPointF(*rect[:2]), QPointF(*rect[2:])))
+            self.setTransform(QTransform(scale, 0, 0, scale, -x * scale, -y * scale))
+            self.centerOn(QPointF(x, y))
+            actual = self._current_view()
+            anchor_report = None
+            anchor_ok = True
+            if anchor is not None:
+                point, pixel, kind = anchor
+                projected = self.viewportTransform().map(point)
+                error = hypot(projected.x()-pixel.x(), projected.y()-pixel.y())
+                anchor_ok = isfinite(error) and error <= ANCHOR_ERROR_PX
+                anchor_report = {"kind": kind, "world_mm": (point.x(), -point.y()),
+                                 "viewport_px": (pixel.x(), pixel.y()), "error_px": error}
+            if (actual is None or not anchor_ok or not isclose(actual.scale, scale, rel_tol=1e-12)
+                    or hypot(actual.center[0]-x, actual.center[1]-y) * scale > ANCHOR_ERROR_PX):
+                self.setTransform(old_transform)
+                self.setSceneRect(old_rect)
+                hbar.setValue(old_scroll[0])
+                vbar.setValue(old_scroll[1])
+                return self._view_error() if notify else False
+        finally:
+            self._view_applying = False
+        self._last_zoom_anchor = anchor_report
+        if before is not None and not self._same_view(before, self._current_view()):
+            if self._pressed_pick is not None:
+                self._pick_generation += 1
+                self._pressed_pick = None
+            if self._window_pressed is not None:
+                self._window_generation += 1
+                self._window_pressed = None
+        if record:
+            self._remember_view(before)
+        self._publish_view()
+        return True
+
     def _update_scene_rect(self):
-        extents = self._extents()
-        margin = max(extents.width(), extents.height(), 100)
-        self.setSceneRect(extents.adjusted(-margin, -margin, margin, margin))
+        self._navigation_extents = self._extents()
+        current = self._current_view()
+        if current is None:
+            return
+        extent = self._navigation_extents
+        bounds = scroll_bounds(current, self._viewport_size(),
+                               (extent.left(), extent.top(), extent.right(), extent.bottom()))
+        rect = QRectF(QPointF(*bounds[:2]), QPointF(*bounds[2:]))
+        if rect == self.sceneRect():
+            return
+        # Ordinary geometry changes need only refresh the finite scroll envelope, not
+        # rebase the view matrix. Retain existing exact transform on read-only workflows.
+        mapped = self.transform().mapRect(rect)
+        if all(isfinite(v) and abs(v) <= 3 * SCROLL_RADIUS_PX
+               for v in (mapped.left(), mapped.top(), mapped.right(), mapped.bottom())):
+            self.setSceneRect(rect)
+            self.centerOn(QPointF(*current.center))
+            after = self._current_view()
+            if (after is not None and hypot(after.center[0]-current.center[0], after.center[1]-current.center[1])
+                    * current.scale <= ANCHOR_ERROR_PX):
+                self._publish_view()
+                return
+        self._apply_view(current, notify=False)
 
     @staticmethod
     def _fit_bounds(bounds):
         margin = max(bounds.width(), bounds.height(), 5) * 0.1
         return bounds.adjusted(-margin, -margin, margin, margin)
 
-    def fit_all(self):
-        self.fitInView(self._fit_bounds(self._extents()), Qt.AspectRatioMode.KeepAspectRatio)
+    def _fit_scene(self, bounds, *, record=True):
+        target = self._fit_bounds(bounds)
+        state = fit_state((target.left(), target.top(), target.right(), target.bottom()), self._viewport_size())
+        return self._apply_view(state, record=record)
 
-    def zoom(self, factor: float):
-        scale = self.transform().m11()
-        if 0.00001 <= scale * factor <= 10000:
-            self.scale(factor, factor)
+    def fit_all(self):
+        return self._fit_scene(self._extents())
+
+    def fit_selection(self):
+        items = [item for item in self.items_by_id.values() if item.isSelected()]
+        if not items:
+            self.view_message.emit("选择观察需要至少一个可见选中对象。")
+            return False
+        bounds = items[0].sceneBoundingRect()
+        for item in items[1:]:
+            bounds = bounds.united(item.sceneBoundingRect())
+        return self._fit_scene(bounds)
+
+    def previous_view(self):
+        if not self._view_history:
+            self.view_message.emit("没有更早的观察位置。")
+            return False
+        if self._apply_view(self._view_history[-1]):
+            self._view_history.pop()
+            self.view_changed.emit()
+            return True
+        return False
+
+    def redraw_view(self):
+        self.viewport().update()  # deliberately no model render, picker refresh or preview invalidation
+        self._publish_view()
+
+    def zoom(self, factor: float, *, anchor=None):
+        before = self._current_view()
+        if before is None or not isfinite(factor) or factor <= 0:
+            return self._view_error()
+        scale = min(MAX_SCALE, max(MIN_SCALE, before.scale * factor))
+        if scale == before.scale:
+            return False
+        pixel = self._viewport_center() if anchor is None else QPointF(anchor)
+        position = self._scene_position(pixel)
+        if position is None:
+            return self._view_error()
+        desired = anchored_zoom(before, scale, (pixel.x(), pixel.y()), (position.x(), position.y()), self._viewport_size())
+        return self._apply_view(desired, record=True,
+                                anchor=(position, pixel, "center" if anchor is None else "cursor"))
 
     def wheelEvent(self, event):
-        self.zoom(1.2 ** (event.angleDelta().y() / 120))
-        if self.picking and self._pan_from is None:
-            self._point_feedback(self._world_position(event.position()))
+        # Menu zoom uses the view center; wheel zoom explicitly fixes the event position.
+        steps = max(-100, min(100, event.angleDelta().y() / 120))
+        self._pointer = QPointF(event.position())
+        if steps:
+            self.zoom(1.2 ** steps, anchor=event.position())
+        self._publish_position(event.position(), feedback=True)
         event.accept()
+
+    def begin_window_observation(self):
+        if self.picking or self._pan_from is not None:
+            self.view_message.emit("正在取点或平移；请完成或取消当前取点后再开始窗口观察。")
+            return False
+        self._end_directional_box()
+        self._window_generation += 1
+        self._window_view = True
+        self._window_first = self._window_hover = self._window_pressed = None
+        self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+        self.setFocus()
+        self.view_message.emit("窗口观察：点第一角，再点对角。Esc 或右键退出。")
+        self.view_changed.emit()
+        return True
+
+    def cancel_window_observation(self):
+        if not self._window_view:
+            return False
+        self._window_generation += 1
+        self._window_view = False
+        self._window_first = self._window_hover = self._window_pressed = None
+        if not self.picking and self._pan_from is None:
+            self.viewport().unsetCursor()
+        self.viewport().update()
+        self.view_changed.emit()
+        return True
+
+    def _window_click(self, pixel):
+        where = self._scene_position(pixel)
+        if where is None:
+            self._view_error()
+            return
+        if self._window_first is None:
+            self._window_first = where
+            self._window_hover = where
+            self.view_message.emit("窗口观察：点对角。")
+        else:
+            bounds = QRectF(self._window_first, where).normalized()
+            scale = self.transform().m11()
+            if min(bounds.width(), bounds.height()) * scale < 2:
+                self.view_message.emit("观察框太小，请重新指定第二角。")
+                return
+            if self._fit_scene(bounds):
+                self._window_first = self._window_hover = None
+                self.view_message.emit("窗口观察：可继续点第一角，Esc 或右键退出。")
+        self.viewport().update()
 
     def _end_directional_box(self):
         if self._directional_box_start is not None:
@@ -435,9 +735,25 @@ class Canvas(QGraphicsView):
                 self.setDragMode(self.DragMode.RubberBandDrag)
 
     def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton and not self._window_view:
+            self._window_eat_right = False
+        if self._window_view and event.button() == Qt.MouseButton.RightButton:
+            self._window_eat_right = True
+            self.cancel_window_observation()
+            self.view_message.emit("已退出窗口观察")
+            event.accept()
+            return
+        if self._window_view and event.button() == Qt.MouseButton.LeftButton:
+            self._consume_left_release = True
+            self._window_pressed = self._window_generation if self._pan_from is None else None
+            self._window_press_projection = self._projection()
+            self._pressed_pick = None
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton and (self.picking or self._pan_from is not None):
             self._consume_left_release = True
             self._pressed_pick = self._pick_generation if self._pan_from is None else None
+            self._pressed_pick_projection = self._projection()
             event.accept()
             return
         if event.button() == Qt.MouseButton.MiddleButton:
@@ -446,7 +762,10 @@ class Canvas(QGraphicsView):
             # without canceling the tool, its accepted points or its parameters.
             self._pick_generation += 1
             self._pressed_pick = None
+            self._window_generation += 1
+            self._window_pressed = None
             self._pan_from = event.position()
+            self._pan_initial_view = self._current_view()
             self.clear_pointer_feedback()
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
@@ -459,12 +778,41 @@ class Canvas(QGraphicsView):
                 self._directional_box_start = self.mapToScene(event.position().toPoint())
         super().mousePressEvent(event)
 
+    def _pan_delta(self, delta):
+        before = self._current_view()
+        if before is None or not (delta.x() or delta.y()):
+            return False
+        target = ViewState((before.center[0] - delta.x()/before.scale,
+                            before.center[1] - delta.y()/before.scale), before.scale)
+        if not valid_state(target, self._viewport_size()):
+            return self._view_error()
+        h, v = self.horizontalScrollBar(), self.verticalScrollBar()
+        previous = h.value(), v.value()
+        wanted = previous[0]-round(delta.x()), previous[1]-round(delta.y())
+        if h.minimum() <= wanted[0] <= h.maximum() and v.minimum() <= wanted[1] <= v.maximum():
+            # Keep native scrollbar semantics on ordinary drags, including existing V1 tests.
+            h.setValue(wanted[0])
+            v.setValue(wanted[1])
+            after = self._current_view()
+            if (after is not None and hypot(after.center[0]-target.center[0], after.center[1]-target.center[1])
+                    * target.scale <= ANCHOR_ERROR_PX):
+                self._last_zoom_anchor = None
+                self._publish_view()
+                return True
+            h.setValue(previous[0])
+            v.setValue(previous[1])
+        # Only rebase when native scroll range is exhausted or cannot realize the drag.
+        return self._apply_view(target)
+
     def mouseMoveEvent(self, event):
         if self._pan_from is not None:
             delta = event.position() - self._pan_from
-            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - round(delta.x()))
-            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - round(delta.y()))
+            self._pan_delta(delta)
             self._pan_from = event.position()
+        elif self._window_view:
+            self._window_hover = self._scene_position(event.position())
+            self.viewport().update()
+            event.accept()
         else:
             if self._directional_box_start is not None:
                 if event.buttons() & Qt.MouseButton.LeftButton:
@@ -479,12 +827,21 @@ class Canvas(QGraphicsView):
                 event.accept()
             else:
                 super().mouseMoveEvent(event)
-        point = self._world_position(event.position())
-        if self.picking and self._pan_from is None:
-            point = self._point_feedback(point)
-        self.position_updated.emit(*point)
+        self._publish_position(event.position(), feedback=True)
 
     def mouseReleaseEvent(self, event):
+        if self._window_eat_right and event.button() == Qt.MouseButton.RightButton:
+            self._window_eat_right = False
+            event.accept()
+            return
+        if self._window_view and event.button() == Qt.MouseButton.LeftButton:
+            owner, self._window_pressed = self._window_pressed, None
+            self._consume_left_release = False
+            if (owner == self._window_generation and self._pan_from is None
+                    and self._window_press_projection == self._projection()):
+                self._window_click(event.position())
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton and (
                 self.picking or self._consume_left_release or self._pan_from is not None):
             event.accept()
@@ -494,13 +851,16 @@ class Canvas(QGraphicsView):
 
             def current():
                 return (self.picking and owner == self._pick_generation
-                        and drawing is self._drawing and self._pan_from is None)
+                        and drawing is self._drawing and self._pan_from is None
+                        and self._pressed_pick_projection == self._projection())
 
             # Only a fresh press/release in the same pick generation can enter a point.
             if not current():
                 return
             if self._reference_ids is None:
                 point = self._world_position(event.position())
+                if point is None or self._current_view() is None:
+                    return
                 hit = self._snap_at(point)
                 if current():
                     self._finish_pick(tuple(hit["point_mm"]) if hit is not None else point)
@@ -509,13 +869,17 @@ class Canvas(QGraphicsView):
                 if reference_id is not None and current():
                     if self._reference_points:
                         where = self._world_position(event.position())
-                        self._finish_pick((reference_id, where, SNAP_PIXELS / self.transform().m11()))
+                        if where is not None and self._current_view() is not None:
+                            self._finish_pick((reference_id, where, SNAP_PIXELS / self.transform().m11()))
                     else:
                         self._finish_pick(reference_id)
             return
         if event.button() == Qt.MouseButton.MiddleButton:
             self._pan_from = None
-            if self.picking:
+            self._remember_view(self._pan_initial_view)
+            self._pan_initial_view = None
+            self._publish_position(event.position())
+            if self.picking or self._window_view:
                 self.viewport().setCursor(Qt.CursorShape.CrossCursor)
             else:
                 self.viewport().unsetCursor()
@@ -528,6 +892,10 @@ class Canvas(QGraphicsView):
                 self._end_directional_box()
 
     def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and self.cancel_window_observation():
+            self.view_message.emit("已退出窗口观察")
+            event.accept()
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.accept_pick():
             event.accept()
             return
@@ -536,12 +904,31 @@ class Canvas(QGraphicsView):
             return
         super().keyPressEvent(event)
 
+    def hideEvent(self, event):
+        if hasattr(self, "_window_view"):
+            self.cancel_window_observation()
+            self._pointer = None
+            self._feedback_projection = None
+            self.position_cleared.emit()
+        super().hideEvent(event)
+
     def leaveEvent(self, event):
+        self._pointer = None
+        self._feedback_projection = None
+        self.position_cleared.emit()
         self.clear_pointer_feedback()
         super().leaveEvent(event)
 
     def drawForeground(self, painter, rect):
         super().drawForeground(painter, rect)
+        if self._window_view and self._window_first is not None and self._window_hover is not None:
+            painter.save()
+            band = QPen(SELECTED_COLOR, 1.4, Qt.PenStyle.DashLine)
+            band.setCosmetic(True)
+            painter.setPen(band)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(self._window_first, self._window_hover).normalized())
+            painter.restore()
         if self._trace_paths:
             painter.save()
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -699,4 +1086,3 @@ class Canvas(QGraphicsView):
             painter.setWorldTransform(self._trace_image_transform, True)
             painter.drawImage(QPointF(), self._trace_image)
             painter.restore()
-

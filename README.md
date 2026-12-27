@@ -20,6 +20,8 @@
 
 [工具切换与取消（A-105）](docs/a1-command-state.md)：切命令后迟到的点击无效；中键平移不拾取点，换绘制层清除旧拾取及预览，数值表单可继续填写。
 
+[二维视口与坐标（A-106）](docs/a1-view.md)：支持全图、选区、两角局部、中心或光标缩放、中键平移、上次观察及重画；底栏显示毫米坐标，不更改工程历史。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动
