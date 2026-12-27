@@ -7,7 +7,8 @@ from math import isfinite
 from pathlib import Path
 
 from .cam import canonical_digest
-from .document import CONTOUR_ROLES, CamOperation, Document, Drawing, SavedMixedRecipePairPlan, WorkbenchError
+from . import operation_impact
+from .document import CONTOUR_ROLES, CamOperation, Document, Drawing, WorkbenchError
 from .geometry import (Arc, BezierPath, Circle, Line, Polyline, arc_span, bounds_of, bulge_span,
                        geometry_dict, geometry_type, number)
 from .selection_candidates import valid_id
@@ -20,6 +21,7 @@ MAX_REPORT_BYTES = 1024 * 1024
 MAX_DOCUMENT_ENTITIES = 20_000
 MAX_STAGE_POINT_WORK = 240_000
 MAX_OPERATION_REFS = 50_000
+MAX_OPERATION_POINT_WORK = 2_000_000
 MAX_XY_MM = 10**12
 TICKET_SECONDS = 300
 _ABSOLUTE_MOVE_TOLERANCE = Fraction(1, 10**9)  # mm, independent of coordinate magnitude
@@ -309,58 +311,8 @@ def _step_evidence(shadow, staged, step, index):
 
 
 def stale_project_plans(commands) -> dict[str, dict]:
-    """Use the same S21 source checks as reopening, never replay or activate a recipe."""
-    drawing = commands.document.drawing
-    # The two paired variants share a slot, but not an inspector. A draft is
-    # only a rebind candidate, not a confirmed plan. Each named kind has one slot.
-    mixed = isinstance(drawing.recipe_pair_plan, SavedMixedRecipePairPlan)
-    inspections = (
-        (drawing.recipe_pair_plan, "mixed_recipe_pair" if mixed else "recipe_pair",
-         commands.inspect_project_mixed_recipe_pair_plan if mixed else commands.inspect_project_recipe_pair_plan),
-        (drawing.capsule_contour_plan, "capsule_contour", commands.inspect_project_capsule_contour_plan),
-        (drawing.convex_line_contour_plan, "convex_line_contour", commands.inspect_project_convex_line_contour_plan),
-        (drawing.split_convex_recipe_pair_plan, "split_convex_recipe_pair",
-         commands.inspect_project_split_convex_recipe_pair_plan),
-        (drawing.rectangle_contour_plan, "rectangle_contour", commands.inspect_project_rectangle_contour_plan),
-        (drawing.r12_trace_plan, "r12_trace", commands.inspect_project_r12_trace_plan),
-    )
-    stale = {}
-    for plan, kind, inspect in inspections:
-        if plan is None:
-            continue
-        status = inspect(**commands.guard())
-        if status["status"] == "stale":
-            issues = status["source_issues"]
-            stale[kind] = {"kind": kind, "name": plan.name, "plan_id": plan.id, "record_hash": plan.record_hash,
-                           "status": "stale", "source_issue_count": status.get("source_issue_count", len(issues)),
-                           "source_issues": issues}
-        elif status["status"] != "ready_to_recalculate":
-            raise WorkbenchError("INVALID_EDIT_SOURCE", "无法核实已保存方案的原件状态。")
-    return stale
-
-
-def _operation_reviews(original_doc, review_doc, original, final, changed_ids, check_cam):
-    if not changed_ids:
-        return [], []
-    before_roles, after_roles = dict(original_doc.drawing.contour_roles), dict(review_doc.drawing.contour_roles)
-    newly_stale, related = [], []
-    for op in original_doc.drawing.cam_operations:
-        # Only planar geometry/role dependencies are mutable by these steps.
-        if not isinstance(op, CamOperation) or changed_ids.isdisjoint(op.entity_ids):
-            continue
-        before, _ = check_cam(original_doc, op, index=original, roles=before_roles)
-        after, _ = check_cam(review_doc, op, index=final, roles=after_roles)
-        newly = not before["stale"] and before["dependency_status"] == "current" and after["stale"]
-        if newly:
-            newly_stale.append({name: after[name] for name in ("operation_id", "kind", "enabled", "stale_reasons")})
-        related.append({
-            "operation_id": after["operation_id"], "kind": after["kind"], "enabled": after["enabled"],
-            "affected_entity_ids": list(dict.fromkeys(key for key in op.entity_ids if key in changed_ids)),
-            "before": {name: before[name] for name in ("stale", "dependency_status", "stale_reasons")},
-            "after": {name: after[name] for name in ("stale", "dependency_status", "stale_reasons")},
-            "newly_stale": newly,
-        })
-    return newly_stale, related
+    """Keep the existing S29/S30 stale-plan readback contract."""
+    return operation_impact.stale_plans(operation_impact.project_plan_states(commands))
 
 
 def net_effects(report):
@@ -389,7 +341,12 @@ def build(shadow, steps: tuple[Step, ...], context: dict, check_cam) -> Review:
     initial = {e.id: e for e in base.entities}
     if len(initial) != len(base.entities):
         raise WorkbenchError("INVALID_EDIT_SOURCE", "图纸含重复对象 ID，无法准确分配编辑。")
-    already_stale = stale_project_plans(shadow)
+    weights = {key: _weight(entity.geometry) for key, entity in initial.items()}
+    if sum(weights.get(key, 0) for op in base.cam_operations if isinstance(op, CamOperation)
+           for key in op.entity_ids) * 2 > MAX_OPERATION_POINT_WORK:
+        raise _limit("已存工序完整依赖的几何检查预算超限。")
+    plans_before = operation_impact.project_plan_states(shadow)
+    already_stale = operation_impact.stale_plans(plans_before)
     staged = initial.copy()
     target_ids = list(dict.fromkeys(key for step in steps for key in step.entity_ids))
     work, reviewed = 0, []
@@ -418,21 +375,26 @@ def build(shadow, steps: tuple[Step, ...], context: dict, check_cam) -> Review:
     )
     # Compare the exact final drawing that would be published, including all
     # retained metadata. No path calculation or saved-operation change here.
-    newly_stale, related = _operation_reviews(Document(base), Document(final_drawing),
-                                              initial, staged, set(affected), check_cam)
+    newly_stale, related, all_operations = operation_impact.planar_and_relief_reviews(
+        Document(base), Document(final_drawing), initial, staged, set(affected), check_cam, shadow._relief_entry)
     report = {"scope": "edit_transaction_preview", "schema_version": 1, **context, "units": "mm",
               "changed": bool(affected), "targeted_entity_ids": target_ids, "affected_entity_ids": affected,
               "steps": reviewed, "newly_stale_operations": newly_stale}
     if related:
-        # This compact optional evidence participates in the plan hash; the
-        # existing confirmation response and no-unrelated-operation report shape remain.
+        # Preserve A110's related-only evidence and legacy confirmation shape.
         report["related_operation_reviews"] = related
+    plans_after = plans_before
     if affected:
         # Inspect exactly the snapshot that will be committed, not an intermediate step.
         shadow.document = Document(final_drawing)
-        new_plans = [row for kind, row in stale_project_plans(shadow).items() if kind not in already_stale]
-        if new_plans:  # Keep historical unaffected report bodies and digests.
+        plans_after = operation_impact.project_plan_states(shadow)
+        new_plans = [row for kind, row in operation_impact.stale_plans(plans_after).items()
+                     if kind not in already_stale]
+        if new_plans:
             report["newly_stale_project_plans"] = new_plans
+    if all_operations or plans_after:
+        report["operation_impact"] = operation_impact.review_report(
+            all_operations, operation_impact.named_reviews(plans_before, plans_after, set(affected)))
     try:
         if len(json.dumps(report, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()) > MAX_REPORT_BYTES:
             raise _limit("完整编辑报告过大，请拆分计划。")

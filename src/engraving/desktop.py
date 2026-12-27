@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
 
 from . import storage
 from .cam import POCKET_MODES
+from .operation_impact import next_action as impact_next_action
+from .operation_impact_panel import MENU_TITLE as OPERATION_IMPACT_TITLE, open_operation_impact
 from .cam_display import depth_text
 from .cam_operation_panel import MENU_TITLE as CAM_OPERATION_TITLE, open_cam_operation_state, operation_mode_text, operation_status_text
 from .canvas import Canvas
@@ -273,6 +275,7 @@ class WorkbenchWindow(QMainWindow):
         self._switching_command = False
         self._command_serial = 0
         self._handoff_review = None
+        self._operation_impact_review = None
         self._bridge_ready = False
         self._bridge_activity = ""
         self._new_project_pending = False
@@ -391,6 +394,8 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, RELIEF_ROUGH_BALL_TITLE, tag_entry("cam.relief_rough_ball", lambda: open_relief_rough_ball(self)))
         self._action(cam_menu, RELIEF_PLAYBACK_TITLE, tag_entry("cam.relief_playback", lambda: open_relief_playback(self)))
         self._action(cam_menu, PLANAR_PLAYBACK_TITLE, tag_entry("cam.planar_playback", lambda: open_planar_playback(self)))
+        self._action(cam_menu, OPERATION_IMPACT_TITLE,
+                     tag_entry("view.operation_impact", lambda: open_operation_impact(self)), switch=False)
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
         self._action(cam_menu, MACHINING_SETUP_TITLE, tag_entry("cam.machining_setup", lambda: open_machining_setup(self)))
         self._action(cam_menu, TOOLPATH_TITLE, tag_entry("cam.toolpath_model", lambda: open_toolpath_panel(self)))
@@ -888,6 +893,8 @@ class WorkbenchWindow(QMainWindow):
         try:
             if self._handoff_review is not None:
                 self._handoff_review.invalidate()
+            if self._operation_impact_review is not None:
+                self._operation_impact_review.invalidate()
             dialog = self._operation_form
             if dialog is not None:
                 self._clear_form_preview(dialog)
@@ -1687,8 +1694,22 @@ class WorkbenchWindow(QMainWindow):
             except WorkbenchError as error:
                 self.show_error(error)
 
-    def _make_cam_panel(self, *, scroll_settings=False):
+    def _impact_context(self):
+        doc = self.commands.document
+        return doc, doc.drawing, self._context_stamp(), self._command_serial
+
+    def _impact_context_current(self, context, *, switched=False):
+        here = self._impact_context()
+        return (here[0] is context[0] and here[1] is context[1] and here[2] == context[2]
+                and here[3] == context[3] + int(switched))
+
+    def _make_cam_panel(self, *, scroll_settings=False, impact_context=None):
+        if impact_context is not None and not self._impact_context_current(impact_context):
+            return None
         if not self._switch_command():
+            return None
+        if impact_context is not None and not self._impact_context_current(impact_context, switched=True):
+            self.status.setText("打开重算入口期间工程已变化，请重新核对。")
             return None
         dock = self._cam_dock = QDockWidget("加工 · 离线刀路预览", self)
         dock.setObjectName("camPreviewDock")
@@ -2004,11 +2025,55 @@ class WorkbenchWindow(QMainWindow):
                 self._cam_status.setText(f"{label} · 仅离线预览。")
         dock.show()
 
-    def _add_cam_refresh_controls(self, operation_id, document_id, dock, layout, depth):
+    def open_impact_recalculate(self, operation_id, context, *, view_current):
+        """Explicit local navigation to the existing saved operation controls only."""
+        if not view_current() or not self._impact_context_current(context):
+            return False
+        doc, drawing, stamp, _ = context
+        try:
+            rows = self.commands.cam_list(doc.id)["operations"]
+        except WorkbenchError as error:
+            if view_current():
+                self.status.setText(str(error))
+            return False
+        if not view_current() or not self._impact_context_current(context):
+            return False
+        row = next((row for row in rows if row["operation_id"] == operation_id), None)
+        if row is None or impact_next_action(row) != "recalculate_preview":
+            self.status.setText("此工序当前不适用二维重算入口，请核对原件及状态。")
+            return False
+        panel = self._make_cam_panel(impact_context=context)
+        if panel is None:
+            return False
+        dock, layout, form, depth = panel
+        if self._cam_dock is not dock or not self._impact_context_current(context, switched=True):
+            if self._cam_dock is dock:
+                self._retire_cam_panel()
+            self.status.setText("打开重算入口期间工程已变化，请重新核对。")
+            return False
+        target = label(operation_id)
+        target.setTextFormat(Qt.TextFormat.PlainText)
+        target.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        target.setWordWrap(True)
+        form.addRow("原工序 ID", target)
+        form.addRow("预览深度", depth)
+        layout.addWidget(self._cam_status)
+        layout.addStretch(1)
+        self._add_cam_refresh_controls(operation_id, doc.id, dock, layout, depth,
+                                       bound_context=(doc, drawing, stamp[1]))
+        if self._cam_dock is not dock or not self._impact_context_current(context, switched=True):
+            if self._cam_dock is dock:
+                self._retire_cam_panel()
+            self.status.setText("打开重算入口期间工程已变化，请重新核对。")
+            return False
+        dock.show()
+        return True
+
+    def _add_cam_refresh_controls(self, operation_id, document_id, dock, layout, depth, *, bound_context=None):
         status = self._cam_status
         status.setText("几何、角色或设置已变化，或历史依赖未知。重算只预览，确认后才更新。")
-        calculate = QPushButton("重算预览")
-        apply = QPushButton("确认更新原工序")
+        calculate = QPushButton("重算预览", objectName="savedCamRecalculate")
+        apply = QPushButton("确认更新原工序", objectName="savedCamConfirmRefresh")
         layout.insertWidget(1, calculate)
         layout.insertWidget(2, apply)
         apply.setEnabled(False)
@@ -2029,8 +2094,11 @@ class WorkbenchWindow(QMainWindow):
                 return
             clear()
             guard, epoch = self.commands.guard(), self._cam_epoch
-            if guard["document_id"] != document_id:
-                status.setText("当前工程已切换，请重新打开保存的工序。")
+            doc = self.commands.document
+            if (guard["document_id"] != document_id or
+                    (bound_context is not None and (doc is not bound_context[0]
+                     or doc.drawing is not bound_context[1] or doc.revision != bound_context[2]))):
+                status.setText("当前工程或原工序状态已变化，请重新打开保存的工序。")
                 return
             try:
                 result = self.commands.cam_refresh_preview(operation_id, **guard)
@@ -2050,8 +2118,9 @@ class WorkbenchWindow(QMainWindow):
             if pending is None or self._cam_dock is not dock or dock.isHidden():
                 return
             guard, result = pending
+            doc = self.commands.document
             try:
-                self.commands.cam_refresh_commit(operation_id, **guard, refresh_hash=result["refresh_hash"])
+                outcome = self.commands.cam_refresh_commit(operation_id, **guard, refresh_hash=result["refresh_hash"])
             except WorkbenchError as error:
                 if self._cam_dock is dock and not dock.isHidden():
                     clear()
@@ -2060,8 +2129,11 @@ class WorkbenchWindow(QMainWindow):
             if self._cam_dock is not dock or dock.isHidden():
                 return
             clear()
+            if self.commands.document is not doc or doc.revision != outcome["revision"]:
+                status.setText("重算确认后工程已变化，请重新读取；不显示旧刀路。")
+                return
             self._render_cam_level(result["preview"], depth)
-            status.setText("原工序已更新，可撤销；请保存工程。")
+            status.setText("原工序已更新，可撤销；请保存工程。" if outcome["changed"] else "原工序已是最新。")
 
         calculate.clicked.connect(preview)
         apply.clicked.connect(commit)
