@@ -1678,6 +1678,36 @@ def _register_tools(server, workspace: Path) -> None:
                     expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
 
     @server.strict_tool
+    def validate_edit_intent(
+        steps: Annotated[list[TransactionStepInput], Field(min_length=1, max_length=MAX_EDIT_STEPS)],
+        units: Literal["mm"], expected_workspace_key: Annotated[StrictStr, Field(pattern=r"^engraving-[a-f0-9]{24}$")],
+        expected_document_id: DraftingId, expected_revision: NonNegativeInt, expected_selection_epoch: NonNegativeInt,
+    ) -> dict[str, Any]:
+        """A112 仅核对本次有序选区中明确 ID 的毫米平移或角色。原工作区、工程、修订、选区代数及 mm 单位均必填；不猜对象、不预览、不建票或改图。"""
+        if expected_workspace_key != workspace_key(workspace):
+            return error_reply("WORKSPACE_MISMATCH", "指令工作区与当前 MCP 配置不符，请重新读取交接。")
+        declared_steps = [row.model_dump() for row in steps]
+        response = call("validate_edit_intent", steps=declared_steps, units=units,
+                        expected_workspace_key=expected_workspace_key, expected_document_id=expected_document_id,
+                        expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
+        result = response.get("result")
+        if response.get("ok"):
+            if not isinstance(result, dict) or result.get("workspace_key") != expected_workspace_key:
+                return error_reply("WORKSPACE_MISMATCH", "返回的指令工作区不符，请重新读取交接。")
+            if (result.get("document_id") != expected_document_id
+                    or type(result.get("revision")) is not int or result["revision"] != expected_revision):
+                return error_reply("STALE_DOCUMENT", "返回的指令工程或版本不符，请重新读取交接。")
+            if (type(result.get("selection_epoch")) is not int or result["selection_epoch"] != expected_selection_epoch):
+                return error_reply("STALE_SELECTION", "返回的指令选区不符，请重新读取交接。")
+            if (result.get("scope") != "edit_intent_validation" or result.get("status") != "validated"
+                    or result.get("units") != "mm" or result.get("steps") != declared_steps
+                    or result.get("applied") is not False or result.get("writes_files") is not False
+                    or result.get("preview_required") is not True or result.get("confirmation_required") is not True
+                    or "preview_id" in result or "plan_hash" in result):
+                return error_reply("INVALID_INTENT_RESPONSE", "返回的指令核对范围不符，请重新核对当前工作台。")
+        return response
+
+    @server.strict_tool
     def preview_edit_transaction(steps: Annotated[list[TransactionStepInput], Field(min_length=1, max_length=MAX_EDIT_STEPS)],
                                  document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """仅预览明确 ID 的毫米平移与轮廓角色。只读显示前后和实际将过期工序。"""
