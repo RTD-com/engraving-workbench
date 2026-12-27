@@ -9,6 +9,7 @@ from shiboken6 import isValid
 
 from .document import WorkbenchError
 from .edit_transaction import AssignRoles, MAX_STEPS, MAX_STEP_TARGETS, Move, net_effects
+from .operation_impact_panel import staged_impact_lines
 from .relief_finishing_panel import _FormVisibility, _text
 from .selection_candidates import MAX_ID_CHARS
 
@@ -172,6 +173,7 @@ def _details(snapshot):
         lines.append("无新失效的已核实工序。")
     lines.extend(_related_details(snapshot))
     lines.extend(_plan_details(snapshot))
+    lines.extend(staged_impact_lines(snapshot))
     lines.append("最终实际变化对象 ID：" + ("、".join(snapshot["affected_entity_ids"]) or "无"))
     lines.append("全批初值与末值（按首次指定对象顺序）")
     for row in net_effects(snapshot):

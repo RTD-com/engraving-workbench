@@ -23,7 +23,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import handoff_context
+from . import handoff_context, operation_impact
 from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, rectangle_contour_toolpath, regions, relief_finishing, relief_job, relief_keepout, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from . import r12_source_index, r12_trace_plan, r12_trace_probe
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
@@ -4836,6 +4836,10 @@ class Commands:
             self._relief_entry(doc, row, grids=grids, sources=sources)[0] if isinstance(row, ReliefOperation)
             else self._cam_entry(doc, row, index=index, roles=roles)[0] for row in doc.drawing.cam_operations]}
 
+    def read_operation_impact(self, document_id: str, expected_revision: int, expected_selection_epoch: int) -> dict:
+        """Local-only visible current-state inventory; neither a receipt nor a path calculation."""
+        return operation_impact.current_inventory(self, document_id, expected_revision, expected_selection_epoch)
+
     def _machining_setup_operation(self, operation_id, document_id, expected_revision):
         doc = self._write_guard(document_id, expected_revision)
         if type(operation_id) is not str or not operation_id:
@@ -8314,9 +8318,10 @@ class Commands:
 
     def _cam_refresh(self, operation_id: str, document_id: str, expected_revision: int):
         doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
         if not isinstance(operation_id, str) or not operation_id:
             raise WorkbenchError("INVALID_ARGUMENT", "重算工序需要完整的工序 ID。")
-        operation = next((entry for entry in doc.drawing.cam_operations if entry.id == operation_id), None)
+        operation = next((entry for entry in drawing.cam_operations if entry.id == operation_id), None)
         if operation is None:
             raise WorkbenchError("UNKNOWN_OPERATION", "找不到加工预览工序。")
         if not isinstance(operation, CamOperation):
@@ -8332,15 +8337,19 @@ class Commands:
         if operation.machining_setup_json is not None:
             machining_setup.check_geometry(json.loads(operation.machining_setup_json), entities)
         preview = cam.preview(entities, parameters)
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "重算期间工程已变化，请重新读取工序。")
         source_hash = cam.geometry_fingerprint(entities)
         dependency_hash = self._cam_dependency_hash(doc, operation)
         refresh_hash = cam.canonical_digest({
             "action": "refresh_saved_cam", "operation_id": operation.id,
-            "document_id": doc.id, "revision": doc.revision,
+            "document_id": document_id, "revision": expected_revision,
             "source_hash": source_hash, "dependency_hash": dependency_hash, "preview": preview,
         })
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "重算期间工程已变化，请重新读取工序。")
         return doc, operation, source_hash, dependency_hash, {
-            **info, "document_id": doc.id, "revision": doc.revision,
+            **info, "document_id": document_id, "revision": expected_revision,
             "refresh_hash": refresh_hash, "preview": preview,
         }
 
@@ -8354,14 +8363,19 @@ class Commands:
         doc, operation, source_hash, dependency_hash, result = self._cam_refresh(operation_id, document_id, expected_revision)
         if result["refresh_hash"] != refresh_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "工序或重算预览已变化，请重新计算。")
+        if (self._write_guard(document_id, expected_revision) is not doc
+                or not any(item is operation for item in doc.drawing.cam_operations)):
+            raise WorkbenchError("STALE_DOCUMENT", "确认重算期间原工程或工序已变化。")
+        revision = expected_revision
         changed = operation.source_hash != source_hash or operation.dependency_hash != dependency_hash
         if changed:
             # The original plan and request ID still identify its creation for replay.
             refreshed = replace(operation, source_hash=source_hash, dependency_hash=dependency_hash)
             operations = tuple(refreshed if item.id == operation.id else item for item in doc.drawing.cam_operations)
             doc.edit(replace(doc.drawing, cam_operations=operations))
+            revision = doc.revision
             self._changed()
-        return {"operation_id": operation.id, "revision": doc.revision, "changed": changed}
+        return {"operation_id": operation.id, "revision": revision, "changed": changed}
 
     def cam_get(self, document_id: str, operation_id: str) -> dict:
         doc = self._check(document_id)

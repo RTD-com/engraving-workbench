@@ -36,6 +36,8 @@
 
 [外部试算与本机确认（A-113）](docs/a1-confirm.md)：既有 S29 预览可选带入 A112 的工作区、选区代数、毫米单位及指令摘要；在「Codex 交接复核」明确接回同一真实票据，仅本机审阅按钮能应用。过期、换参、取消、改选和断开本地监听都不重放；只编辑内存，不保存或重算。
 
+[编辑影响与独立重算（A-114）](docs/a1-impact.md)：同一试算区分实际新增过期、原过期、未知、无关和具名方案；从「加工 → 工序影响复核…」只读查看当前状态，明确打开原工序的重算入口，另行预览和确认。不会随图形编辑或检查自动计算、启停或导出。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动

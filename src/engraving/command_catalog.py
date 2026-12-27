@@ -20,6 +20,8 @@ SELECT = (("entity_ids", "id[]"),)
 # Separate gesture/form ids retain their actual inputs; logical ids below group equivalents.
 BASIC = {
     "view.catalog": ("read", "none", (), (), ()),
+    "view.operation_impact": ("read", "none", ("read_operation_impact",), (),
+                              (("operation_id", "current saved ID"),)),
     "view.handoff_review": ("read", "none", ("read_handoff_context",), (),
                             (("page", "ordered selection"), ("target", "current selected ID"))),
     "history.undo": ("document", "undo", ("undo",), ("undo",), ()),
