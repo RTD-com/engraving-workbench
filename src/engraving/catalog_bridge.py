@@ -115,7 +115,7 @@ _EFFECT_GROUPS = {
         'verify_open_chain_source_audit', 'verify_extended_trace_offline_audit',
         'verify_extended_trace_offline_depth_schedule', 'verify_two_arc_trace_offline_audit',
         'verify_extended_trace_source_handoff', 'verify_two_arc_trace_source_handoff', 'relief_section',
-        'relief_measure', 'relief_level_paths', 'get_selection', 'query_selection_candidates',
+        'relief_measure', 'relief_level_paths', 'get_selection', 'query_selection_candidates', 'validate_edit_intent',
         'read_selection_candidates', 'read_drawing_batch_result', 'read_chinese_drawing_result',
         'resolve_chinese_edit_task', 'read_chinese_edit_result', 'read_chinese_edit_dxf',
         'read_chinese_drawing_dxf', 'list_entities', 'get_entity', 'list_drawing_groups',
