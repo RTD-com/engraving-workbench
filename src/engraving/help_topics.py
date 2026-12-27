@@ -58,6 +58,54 @@ TOPICS = {
         "需由操作者选记录、预览，再另存为不同的全新普通工程文件；不覆盖原件，不自动打开。"
         "恢复记录可能落后于内存，未确认草稿不属于恢复内容。已写新副本而读回失败时核对新文件，不覆盖重试。",
         ("file.open", "file.save", "file.save_as", "file.recovery_review")),
+    # A513 only the existing-workbench part of the final support guide.
+    # Fixed public steps, no runtime project data, network, or command dispatch.
+    "quick_start": Topic("快速开始：安装与手工绘图",
+        "本说明适用于已有的普通二维工作台。Windows 11 x64 是待本地验收目标；"
+        "只有从可信渠道取得同版、已批准并核实签名的标准安装程序后才安装。"
+        "程序、已有工程、配置和恢复记录使用独立位置。普通用户不另装 Python，也无需 Codex 才能手工画图。\n"
+        "先新建空白工程，在图层菜单建可见未锁的绘制层，按实际命令提示依次画图。"
+        "底栏坐标用毫米，数值圆的参数是直径；鼠标画圆须点圆心和圆周点。"
+        "看对象属性、轮廓闭合及实际位置，先用另存为创建全新工程，之后正常保存。"
+        "取消或切换工具不提交未完成草稿。命令清单只导航已有入口，不自动执行。"
+        "安装、真实客户端及正式发版验收未由本帮助完成；完整内置助手尚未实现。",
+        ("file.new", "layer.create", "view.workspace_layers", "draw.rectangle.mouse",
+         "draw.circle.form", "view.workspace_properties", "file.save_as", "view.catalog")),
+    "practice_a": Topic("公开练习 A：矩形木牌（手工）",
+        "在新的独立练习工程用图层 panel 作外框、holes 作孔。设 panel 为绘制层，"
+        "用矩形左下角 (0,0)，宽64、高38；或鼠标画矩形后依次输入两个对角点 0,0 和 64,38。"
+        "切换到 holes 图层。第一个圆心 (14,11)、半径3、直径6；第二个圆心 (45,26)、半径4、直径8。"
+        "鼠标画圆也可依次输入圆心和圆周点 (17,11) 或 (49,26)。图纸单位均为 mm。\n"
+        "按 F 适合窗口，点第一个圆的边缘，复核图层及位置；移动所选 X 位移2、Y 位移0 后，"
+        "只有此圆圆心应为 (16,11)，半径仍3，其他圆和外框不变。"
+        "撤销恢复 (14,11)，重做恢复 (16,11)。另存全新工程，重新打开并核对可见几何。"
+        "如果选错、锁定或坐标不符，保留工程并纠正，不自动解锁或重复操作。"
+        "此练习不是加工图，不设置刀具或生成刀路。",
+        ("layer.create", "view.workspace_layers", "draw.rectangle.form", "draw.circle.mouse",
+         "draw.circle.form", "transform.move", "history.undo", "history.redo", "file.save_as", "file.open")),
+    "practice_b": Topic("公开练习 B：五边木牌与外部 Codex",
+        "单独新建练习工程，外框层 variant-frame，闭合五边坐标 (-12,3),(42,3),(47,21),(18,36),(-8,30) mm。"
+        "用精确多段线时每行 X,Y 并勾闭合，或连续闭合轮廓依次输入五点后明确闭合，"
+        "不要重复末点。孔层 variant-holes 上三个圆：(3,11) 半径2.5、(24,12) 半径3、(30,25) 半径2；"
+        "数值圆直径分别为 5、6、4。核查外框59×33 mm。\n"
+        "可选同一安装的外部 Codex/MCP：用户在桌面选第一圆，实际同工作区探针回应后读取当前工程和有序选区。"
+        "核对明确位移 [2,0] mm 与真实对象，提交托管试算；操作者在 Codex 交接复核中接回真实报告，"
+        "明确本机确认后才应用。结果第一圆 (5,11)，其余几何不变，可撤销。"
+        "改选、过期或超时先重读现状，不自动重放；远程 true 不能代替本机确认。"
+        "没有配置 Codex 可手工移动，内置通用 AI 助手尚未实现。",
+        ("draw.closed_polyline.mouse", "draw.polyline.form", "draw.circle.form",
+         "view.workspace_properties", "view.handoff_review", "edit.transaction", "history.undo", "file.save_as")),
+    "support": Topic("故障、恢复与升级支持",
+        "先核当前版本、命令状态、来源单位、可见选区和图层。DXF 是交换文件；未知单位先明确单独的来源单位，"
+        "不能把历史工程或交换原件覆盖为新文件。保存失败不等于没有写出任何副本；先核当前工程与新文件。\n"
+        "在文件菜单查看工程恢复副本，人工选记录并预览，另存为不同的全新工程，再另行打开；"
+        "忽略保留副本，不自动恢复预览或外部请求。"
+        "同一安装的桌面/MCP 版本不一致就停止，核对构建和工作区；超时或断线先读回，不能重发上一次写入。"
+        "升级遇到管理入口、拥有文件或用户路径冲突时，不手工覆盖或删除旧版、图纸、配置、恢复；由本地负责人核查旧版回退。\n"
+        "若需反馈，只手动复制本机固定诊断，附程序版本、系统 build/架构、公开合成步骤、预期和实际。"
+        "不要提交私人图纸、完整路径、模型 key、任务原句、对象 ID、票据、原报文、含敏感内容的截图或日志。"
+        "签名、许可、运行时来源、原生验收与发布必须有独立本地证据；Win10/7 不在当前包支持范围。",
+        ("file.recovery_review", "file.save_as", "file.open", "view.handoff_review", "view.catalog")),
 }
 
 # Only these exact static codes are eligible for display/copy. The reason is a
