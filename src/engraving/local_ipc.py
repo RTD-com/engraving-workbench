@@ -84,12 +84,28 @@ class LocalCommandServer(QObject):
             return
         else:
             response = self._execute(data)
+        result = response.get("result")
+        managed = isinstance(result, dict) and result.get("local_confirmation_required") is True
+
+        def withdraw_trial():
+            if managed:
+                self.commands._cancel_managed_edit_handoff(
+                    self.workspace, preview_id=result["preview_id"], plan_hash=result["plan_hash"])
+
+        # A close/reentrant disconnect while calculating cannot leave an unseen
+        # trial available. A normal disconnect AFTER a response is not session loss.
+        if socket not in self.buffers or not self.server.isListening():
+            withdraw_trial()
+            return
         self.buffers.pop(socket, None)
         raw = _encode(response)
         if len(raw) > _FRAME_LIMIT:
+            withdraw_trial()
             response = error_reply("RESULT_TOO_LARGE", "返回内容过大，请缩小查询范围。")
             raw = _encode(response)
         written = socket.write(raw)
+        if written != len(raw):
+            withdraw_trial()
         socket.disconnectFromServer()
         # Report only an actual handled request/result code, not its arguments or body.
         if self.server.isListening():
@@ -115,6 +131,8 @@ class LocalCommandServer(QObject):
 
     def close(self) -> None:
         self.server.close()
+        # Actual listener shutdown, not each request socket's normal disconnect.
+        self.commands._cancel_managed_edit_handoff(self.workspace)
         self.listening_changed.emit(False)
         self.activity_changed.emit("")
         for socket in tuple(self.buffers):

@@ -34,6 +34,8 @@
 
 [结构化指令与参数核对（A-112）](docs/a1-intent.md)：MCP 的 `validate_edit_intent` 仅核对同一工作区和当前有序选区中明确的对象 ID、毫米平移及轮廓角色；不猜单位、目标，不生成预览票据或实际编辑，原中文向导和 S29 保持。
 
+[外部试算与本机确认（A-113）](docs/a1-confirm.md)：既有 S29 预览可选带入 A112 的工作区、选区代数、毫米单位及指令摘要；在「Codex 交接复核」明确接回同一真实票据，仅本机审阅按钮能应用。过期、换参、取消、改选和断开本地监听都不重放；只编辑内存，不保存或重算。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动

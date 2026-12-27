@@ -4,6 +4,7 @@ from dataclasses import dataclass, fields, replace
 from fractions import Fraction
 import json
 from math import isfinite
+from pathlib import Path
 
 from .cam import canonical_digest
 from .document import CONTOUR_ROLES, CamOperation, Document, Drawing, SavedMixedRecipePairPlan, WorkbenchError
@@ -59,6 +60,21 @@ class Review:
 
 
 @dataclass(frozen=True, slots=True)
+class Handoff:
+    """Private managed-review binding, never reconstructed from client claims."""
+    workspace_key: str
+    intent_hash: str
+    project_path: Path | None
+    source_path: Path | None
+    dirty: bool
+    selection: tuple[str, ...]
+
+    def current(self, doc: Document) -> bool:
+        return (doc.project_path == self.project_path and doc.source_path == self.source_path
+                and doc.dirty == self.dirty and doc.selection == self.selection)
+
+
+@dataclass(frozen=True, slots=True)
 class Ticket:
     id: str
     document: Document
@@ -68,6 +84,8 @@ class Ticket:
     steps: tuple[Step, ...]
     plan_hash: str
     expires_at: float
+    handoff: Handoff | None = None
+    report_json: bytes | None = None
 
 
 def _invalid(index, description):

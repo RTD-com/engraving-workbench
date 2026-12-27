@@ -53,9 +53,10 @@ class HandoffReview(QDialog):
         self.refresh_button = _button("重新读取", "handoffRefresh")
         self.previous = _button("上一页", "handoffPrevious")
         self.next = _button("下一页", "handoffNext")
+        self.takeback = _button("接回当前外部试算…", "handoffTakeback")
         close = _button("关闭", "handoffClose")
         row = QHBoxLayout()
-        for button in (self.refresh_button, self.previous, self.next):
+        for button in (self.refresh_button, self.previous, self.next, self.takeback):
             row.addWidget(button)
         row.addStretch()
         row.addWidget(close)
@@ -68,6 +69,7 @@ class HandoffReview(QDialog):
         self.refresh_button.clicked.connect(self.refresh)
         self.previous.clicked.connect(lambda: self.navigate(-1))
         self.next.clicked.connect(lambda: self.navigate(1))
+        self.takeback.clicked.connect(self.takeback_trial)
         close.clicked.connect(self.close)
         window._document_refreshed.connect(self.context_changed)
         self.invalidate("请重新读取当前工程和选区。")
@@ -84,6 +86,7 @@ class HandoffReview(QDialog):
 
     def update_connection(self):
         self.connection.setText(self._window.bridge.toolTip())
+        self.takeback.setEnabled(self.page is not None and self._window._bridge_ready)
 
     def invalidate(self, message="工程、选区或命令已改变，请重新读取。"):
         self._generation += 1
@@ -93,6 +96,7 @@ class HandoffReview(QDialog):
         self.rows.setRowCount(0)
         self.previous.setEnabled(False)
         self.next.setEnabled(False)
+        self.takeback.setEnabled(False)
         self.summary.setText(message)
         self.target.setText("没有高亮目标。复核不会改选区或确认写入。")
 
@@ -153,6 +157,28 @@ class HandoffReview(QDialog):
                              + (" · 未保存" if page["dirty"] else ""))
         self.previous.setEnabled(offset > 0)
         self.next.setEnabled(page["next_offset"] is not None)
+        self.takeback.setEnabled(self._window._bridge_ready)
+
+    def takeback_trial(self):
+        if not self._current() or not self._window._bridge_ready:
+            self.invalidate("请先确认同一工作区已监听，并重新读取。")
+            return
+        generation = self._generation
+        commands = self._window.commands
+        try:
+            ticket = commands._read_managed_edit_handoff(self._window.workspace, context_arguments(self.page))
+        except WorkbenchError as error:
+            if generation == self._generation:
+                self.target.setText(f"{error.code}：{error}")
+            return
+        if generation != self._generation or not self._current() or not self._window._bridge_ready:
+            return
+        # Closing this read-only page does not independently approve or rebuild
+        # anything. The form opens the exact real in-memory ticket just retrieved.
+        self.hide()
+        from .edit_transaction_panel import open_edit_transaction
+        if not open_edit_transaction(self._window, managed_ticket=ticket):
+            self._window.status.setText("外部试算已失效，未执行任何编辑。请重新核对后试算。")
 
     def navigate(self, direction):
         if not self._current():

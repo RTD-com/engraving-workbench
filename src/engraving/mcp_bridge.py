@@ -10,6 +10,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 from PySide6.QtCore import QCoreApplication
 
+from .cam import canonical_digest
 from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT, MAX_R12_ROLE_PROPOSALS
 from .document import CONTOUR_ROLES
@@ -317,6 +318,14 @@ class TransactionAssignInput(BaseModel):
 
 
 type TransactionStepInput = Annotated[TransactionMoveInput | TransactionAssignInput, Field(discriminator="operation")]
+
+
+class TransactionHandoffInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_workspace_key: Annotated[StrictStr, Field(pattern=r"^engraving-[a-f0-9]{24}$")]
+    expected_selection_epoch: NonNegativeInt
+    units: Literal["mm"]
+    intent_hash: ProjectRecipeDigest
 
 
 type DrawingBatchLayer = Annotated[StrictStr, Field(min_length=1, max_length=MAX_LAYER_CHARS)]
@@ -1707,10 +1716,49 @@ def _register_tools(server, workspace: Path) -> None:
 
     @server.strict_tool
     def preview_edit_transaction(steps: Annotated[list[TransactionStepInput], Field(min_length=1, max_length=MAX_EDIT_STEPS)],
-                                 document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """仅预览明确 ID 的毫米平移与轮廓角色。只读显示前后和实际将过期工序。"""
-        return call("preview_edit_transaction", steps=[row.model_dump() for row in steps],
-                    document_id=document_id, expected_revision=expected_revision)
+                                 document_id: StrictStr, expected_revision: NonNegativeInt,
+                                 handoff: TransactionHandoffInput | None = None) -> dict[str, Any]:
+        """仅预览毫米平移与轮廓角色。可显式提交 A112 handoff 工作区、原选区代数、mm 和 intent_hash；这种票据只能由本机桌面审阅确认，不由 MCP 代点。"""
+        declared = [row.model_dump() for row in steps]
+        if handoff is None:
+            return call("preview_edit_transaction", steps=declared, document_id=document_id,
+                        expected_revision=expected_revision)
+        if handoff.expected_workspace_key != workspace_key(workspace):
+            return error_reply("WORKSPACE_MISMATCH", "试算工作区与当前 MCP 配置不符。")
+        response = call("preview_edit_transaction", steps=declared, document_id=document_id,
+                        expected_revision=expected_revision, handoff=handoff.model_dump())
+        if not response.get("ok"):
+            return response
+        result = response.get("result")
+        if not isinstance(result, dict) or result.get("workspace_key") != handoff.expected_workspace_key:
+            return error_reply("WORKSPACE_MISMATCH", "返回的试算工作区不符。")
+        if (result.get("document_id") != document_id or type(result.get("revision")) is not int
+                or result["revision"] != expected_revision):
+            return error_reply("STALE_DOCUMENT", "返回的试算工程或版本不符。")
+        if (type(result.get("selection_epoch")) is not int
+                or result["selection_epoch"] != handoff.expected_selection_epoch):
+            return error_reply("STALE_SELECTION", "返回的试算选区不符。")
+        try:
+            metadata = {"preview_id", "plan_hash", "confirmation_required", "expires_in_seconds",
+                        "workspace_key", "intent_hash", "local_confirmation_required", "applied", "writes_files"}
+            report = {key: value for key, value in result.items() if key not in metadata}
+            same_steps = [{"operation": row["operation"], **row["parameters"]}
+                          for row in report["steps"]] == declared
+            ticket_id = result["preview_id"]
+            valid_id = (type(ticket_id) is str and len(ticket_id) == 32
+                        and all(char in "0123456789abcdef" for char in ticket_id))
+            valid = (valid_id and same_steps and result.get("units") == "mm"
+                     and result.get("scope") == "edit_transaction_preview"
+                     and result.get("intent_hash") == handoff.intent_hash
+                     and result.get("confirmation_required") is True
+                     and result.get("local_confirmation_required") is True
+                     and result.get("applied") is False and result.get("writes_files") is False
+                     and result.get("plan_hash") == canonical_digest(report))
+        except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+            valid = False
+        if not valid:
+            return error_reply("INVALID_HANDOFF_RESPONSE", "返回的接回试算摘要或参数不符；请在本机重新核对，不要重放写入。")
+        return response
 
     @server.strict_tool
     def preview_r12_contour_role_edit(
@@ -1728,7 +1776,7 @@ def _register_tools(server, workspace: Path) -> None:
                                  plan_hash: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")],
                                  document_id: StrictStr, expected_revision: NonNegativeInt,
                                  expected_selection_epoch: NonNegativeInt, confirmed: StrictBool) -> dict[str, Any]:
-        """用户已审阅同一预览并明确确认后调用。凭当前一次性票据应用一笔可撤销的编辑。"""
+        """普通 S29：用户审阅同一预览并明确确认后调用。A113 handoff 票据拒绝 MCP 确认，须在本机桌面确认。"""
         return call("confirm_edit_transaction", preview_id=preview_id, plan_hash=plan_hash, document_id=document_id,
                     expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch,
                     confirmed=confirmed)
