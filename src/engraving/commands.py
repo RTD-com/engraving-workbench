@@ -23,6 +23,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
+from . import handoff_context
 from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, rectangle_contour_toolpath, regions, relief_finishing, relief_job, relief_keepout, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from . import r12_source_index, r12_trace_plan, r12_trace_probe
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
@@ -339,6 +340,27 @@ class Commands:
             "height_grid_count": len(doc.drawing.height_grids),
             "can_undo": doc.can_undo, "can_redo": doc.can_redo,
         }
+
+    def read_handoff_context(self, workspace: Path, **arguments) -> dict:
+        return handoff_context.read_context(self, workspace, **arguments)
+
+    def _local_document(self, workspace: Path, *, review_selection=False,
+                        expected_workspace_key=None, expected_document_id=None,
+                        expected_revision=None, expected_selection_epoch=None,
+                        offset=0, limit=handoff_context.DEFAULT_PAGE) -> dict:
+        if type(review_selection) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "交接选区模式必须为布尔值。")
+        if not review_selection:
+            if (any(value is not None for value in (expected_workspace_key, expected_document_id,
+                                                     expected_revision, expected_selection_epoch))
+                    or type(offset) is not int or offset != 0
+                    or type(limit) is not int or limit != handoff_context.DEFAULT_PAGE):
+                raise WorkbenchError("INVALID_ARGUMENT", "交接上下文与分页需显式启用 review_selection。")
+            return self.get_document()
+        return self.read_handoff_context(
+            workspace, expected_workspace_key=expected_workspace_key,
+            expected_document_id=expected_document_id, expected_revision=expected_revision,
+            expected_selection_epoch=expected_selection_epoch, offset=offset, limit=limit)
 
     def guard(self) -> dict:
         return {"document_id": self.document.id, "expected_revision": self.document.revision}
@@ -8773,6 +8795,9 @@ class Commands:
             raise WorkbenchError("UNKNOWN_TOOL", "命令不在二维工作台的工具列表中。")
         try:
             params = arguments.copy()
+            if name == "get_document":
+                # The workspace is supplied by the same-user dispatcher, not the caller.
+                return self._local_document(workspace, **params)
             if name in RAW_WORKSPACE_FILE_TOOLS | {"inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath",
                         "verify_open_chain_source_audit", "save_mixed_trace_depth_recipe",
                         "inspect_saved_mixed_trace_depth_recipe"}:

@@ -38,7 +38,8 @@ from .paired_plaque_setup import MAX_NAME as MAX_PAIRED_SETUP_NAME
 from .jdp_rounded_evidence import MAX_PATH_CHARS as REFERENCE_MAX_PATH_CHARS
 from .line_depth_profile import MAX_DEPTH_ANCHORS, MAX_DEPTH_SAMPLES, MAX_GEOMETRY_MM
 from .segments import EPSILON
-from .local_ipc import request_tool
+from .local_ipc import error_reply, request_tool
+from .handoff_context import DEFAULT_PAGE as HANDOFF_DEFAULT_PAGE, PAGE_LIMIT as HANDOFF_PAGE_LIMIT, workspace_key
 from .rectangle_contour_plan import MAX_PROBE_POINTS as MAX_RECTANGLE_PLAN_PROBE_POINTS
 from .rectangle_contour_plan import NAME_LIMIT as RECTANGLE_PLAN_NAME_LIMIT
 from .recipe_pair_probe import MAX_POINTS_PER_LANE as MAX_RECIPE_PAIR_PROBE_POINTS
@@ -644,10 +645,29 @@ def _register_tools(server, workspace: Path) -> None:
     def call(tool_name: str, /, **arguments) -> dict:
         return request_tool(workspace, tool_name, arguments)
 
-    @server.tool(structured_output=True)
-    def get_document() -> dict[str, Any]:
-        """读取当前桌面文档。写操作需要返回的 document_id 和 revision。"""
-        return call("get_document")
+    @server.strict_tool
+    def get_document(review_selection: StrictBool = False,
+                     expected_workspace_key: StrictStr | None = None,
+                     expected_document_id: StrictStr | None = None,
+                     expected_revision: NonNegativeInt | None = None,
+                     expected_selection_epoch: NonNegativeInt | None = None,
+                     offset: NonNegativeInt = 0,
+                     limit: Annotated[StrictInt, Field(ge=1, le=HANDOFF_PAGE_LIMIT)] = HANDOFF_DEFAULT_PAGE) -> dict[str, Any]:
+        """读取当前桌面文档。review_selection=true 明确读取同一工作区的有序选区快照；续页须带工作区、工程 ID、版本和选区代数。仅查询，不确认对象或授权写入。"""
+        context = dict(expected_workspace_key=expected_workspace_key, expected_document_id=expected_document_id,
+                       expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch,
+                       offset=offset, limit=limit)
+        if not review_selection:
+            if (any(value is not None for value in (expected_workspace_key, expected_document_id,
+                                                     expected_revision, expected_selection_epoch))
+                    or offset != 0 or limit != HANDOFF_DEFAULT_PAGE):
+                return error_reply("INVALID_ARGUMENT", "交接上下文与分页需显式启用 review_selection。")
+            return call("get_document")
+        response = call("get_document", review_selection=True, **context)
+        result = response.get("result")
+        if response.get("ok") and (not isinstance(result, dict) or result.get("workspace_key") != workspace_key(workspace)):
+            return error_reply("WORKSPACE_MISMATCH", "返回的交接工作区与当前 MCP 配置不符，请核对本机窗口。")
+        return response
 
     @server.strict_tool
     def preflight_dxf(path: str, source_unit: Literal["mm", "cm", "m", "in", "ft"] | None = None,

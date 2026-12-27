@@ -30,6 +30,8 @@
 
 [编辑事务与历史（A-110）](docs/a1-history.md)：整批编辑审阅列全批初值、末值和抵消，分别核对已存工序依赖；显示实际可撤销、重做步数，净零确认保留已有重做。
 
+[Codex 接入与当前选区复核（A-111）](docs/a1-handoff.md)：从「视图 → Codex 交接复核…」核对工作区键、工程、修订、有序选区和对象高亮；MCP 使用 `get_document(review_selection=true)` 显式读取相同上下文。只读，不确认任何写入；监听和实际请求处理区分。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动

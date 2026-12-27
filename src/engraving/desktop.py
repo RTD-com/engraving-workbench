@@ -42,6 +42,7 @@ from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_e
 from .desktop_layout import InspectorDock, LayerRowsModel, StoredOperations, WorkspaceLayout, user_layout_path
 from .document import WorkbenchError
 from .workspace_layout import Layout, PAGES
+from .handoff_review_panel import MENU_TITLE as HANDOFF_REVIEW_TITLE, open_handoff_review
 from .workspace_properties import aci_text, group_title, layer_rows, mixed_text, selection_properties, size_text
 from .view_geometry import coordinate_text
 from .eng_comparison_panel import (
@@ -271,6 +272,9 @@ class WorkbenchWindow(QMainWindow):
         self._form_preview_epoch = 0
         self._switching_command = False
         self._command_serial = 0
+        self._handoff_review = None
+        self._bridge_ready = False
+        self._bridge_activity = ""
         self._new_project_pending = False
         self._closing_project = False
         self._cam_dock = None
@@ -468,6 +472,8 @@ class WorkbenchWindow(QMainWindow):
                          tag_entry("view.workspace_" + page, lambda page=page: self.show_workspace_page(page)),
                          switch=False)
         self._action(workspace_menu, "重置窗口布局", self.reset_workspace_layout, switch=False)
+        self._action(view_menu, HANDOFF_REVIEW_TITLE,
+                     tag_entry("view.handoff_review", lambda: open_handoff_review(self)), switch=False)
         catalog = self._action(view_menu, "命令清单…", self.show_command_catalog, switch=False)
         self.inspector_action.setCheckable(True)
         self.inspector_action.setChecked(True)
@@ -879,6 +885,8 @@ class WorkbenchWindow(QMainWindow):
         self._switching_command = True
         self._command_serial += 1
         try:
+            if self._handoff_review is not None:
+                self._handoff_review.invalidate()
             dialog = self._operation_form
             if dialog is not None:
                 self._clear_form_preview(dialog)
@@ -1063,12 +1071,27 @@ class WorkbenchWindow(QMainWindow):
 
     def set_bridge_ready(self, ready=True):
         # A listening socket is not proof an external client is attached or authorized.
+        self._bridge_ready = ready
+        if not ready:
+            self._bridge_activity = ""
         self.bridge.setObjectName("ready" if ready else "caption")
         self.bridge.style().unpolish(self.bridge)
         self.bridge.style().polish(self.bridge)
         self.bridge.setText("Codex MCP  可连接" if ready else "Codex MCP  未启动")
-        self.bridge.setToolTip(("本地监听已启动" if ready else "本地监听未启动") +
+        self._update_bridge_feedback()
+
+    def set_bridge_activity(self, code):
+        self._bridge_activity = code if self._bridge_ready else ""
+        self._update_bridge_feedback()
+
+    def _update_bridge_feedback(self):
+        activity = self._bridge_activity
+        recent = ("；最近一次本地请求已处理" if activity == "OK" else
+                  f"；最近一次本地处理结果：{activity}" if activity else "；尚无本次监听处理记录")
+        self.bridge.setToolTip(("本地监听已启动" if self._bridge_ready else "本地监听未启动") + recent +
                                "；没有确认外部客户端连接，不代表已获得模型或写入授权。")
+        if self._handoff_review is not None:
+            self._handoff_review.update_connection()
 
     def _replacement_choice(self, *, allow_discard_for_new=False):
         dialog = QMessageBox(self)
@@ -2601,6 +2624,7 @@ def main():
         raise SystemExit(1)
     app.aboutToQuit.connect(bridge.close)
     bridge.listening_changed.connect(window.set_bridge_ready)
+    bridge.activity_changed.connect(window.set_bridge_activity)
     window.set_bridge_ready(bridge.server.isListening())
     window.show()
     if args.open:

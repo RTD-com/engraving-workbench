@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
-import os
 from pathlib import Path
 import time
 from typing import TYPE_CHECKING
@@ -14,6 +12,7 @@ from PySide6.QtCore import QLockFile, QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 from .document import WorkbenchError
+from .handoff_context import workspace_key
 
 if TYPE_CHECKING:
     from .commands import Commands
@@ -25,9 +24,7 @@ log = logging.getLogger(__name__)
 
 
 def socket_name(workspace: Path) -> str:
-    canonical = os.path.normcase(str(workspace.resolve()))
-    prefix = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
-    return f"engraving-{prefix}"
+    return workspace_key(workspace)
 
 
 def error_reply(code: str, message: str) -> dict:
@@ -40,6 +37,8 @@ def _encode(value: dict) -> bytes:
 
 class LocalCommandServer(QObject):
     listening_changed = Signal(bool)
+    # A completed response, not a persistent session or authenticated client.
+    activity_changed = Signal(str)
 
     def __init__(self, commands: Commands, workspace: Path, parent: QObject | None = None):
         super().__init__(parent)
@@ -88,9 +87,14 @@ class LocalCommandServer(QObject):
         self.buffers.pop(socket, None)
         raw = _encode(response)
         if len(raw) > _FRAME_LIMIT:
-            raw = _encode(error_reply("RESULT_TOO_LARGE", "返回内容过大，请缩小查询范围。"))
-        socket.write(raw)
+            response = error_reply("RESULT_TOO_LARGE", "返回内容过大，请缩小查询范围。")
+            raw = _encode(response)
+        written = socket.write(raw)
         socket.disconnectFromServer()
+        # Report only an actual handled request/result code, not its arguments or body.
+        if self.server.isListening():
+            code = "OK" if response["ok"] else response["error"]["code"]
+            self.activity_changed.emit(code if written == len(raw) else "RESPONSE_UNSENT")
 
     def _execute(self, data: bytearray) -> dict:
         try:
@@ -112,6 +116,7 @@ class LocalCommandServer(QObject):
     def close(self) -> None:
         self.server.close()
         self.listening_changed.emit(False)
+        self.activity_changed.emit("")
         for socket in tuple(self.buffers):
             socket.abort()
         self.lock.unlock()
