@@ -12,6 +12,8 @@
 
 [桌面与 MCP 的统一命令清单（A-101）](docs/a1-command-catalog.md)：在「视图 → 命令清单…」只读检查入口、单位、当前条件及桥接对应，不会触发命令。
 
+[工程生命周期（A-102）](docs/a1-project-lifecycle.md)：取消打开或导入不会清空旧图；只读原件请另存新文件。窗口关闭与「文件 → 退出工作台」使用同一道保存保护。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动
