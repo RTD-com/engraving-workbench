@@ -341,6 +341,8 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(window.deleteLater)
         window.show()
         self.application.processEvents()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.application.processEvents()
         drawing, view = window.findChildren(CommandTab)
         self.assertEqual((drawing.text(), view.text()), ("绘制与编辑", "视图与选择"))
         draw_actions = window.menuBar().actions()[3].menu().actions()

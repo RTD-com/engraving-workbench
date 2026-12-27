@@ -35,6 +35,7 @@ class CommandStateTests(unittest.TestCase):
     def dispose(self):
         self.window.hide()
         self.window.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
 
     def reset_view(self):
