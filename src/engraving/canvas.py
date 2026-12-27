@@ -170,6 +170,8 @@ class Canvas(QGraphicsView):
         self._cam_travel = ()
         self._marked = ()
         self.selection_candidate_marks = ()
+        self.handoff_mark = None
+        self._handoff_owner = None
         self.orthogonal_channel_mark = None
         self._orthogonal_channel_owner = None
         self._frame = None
@@ -297,6 +299,7 @@ class Canvas(QGraphicsView):
         self._preview_references = ()
         self._marked = ()
         self.set_selection_candidate_marks()
+        self.clear_handoff_mark()
         self.clear_orthogonal_channel_mark()
         self.clear_snap_marker()
         self.viewport().update()
@@ -315,6 +318,22 @@ class Canvas(QGraphicsView):
         marks = tuple(marks)
         if marks != self.selection_candidate_marks:
             self.selection_candidate_marks = marks
+            self.viewport().update()
+
+    def set_handoff_mark(self, owner, entity_id, selection_index):
+        item = self.items_by_id.get(entity_id)
+        if item is None:
+            return False
+        # Reuse the displayed geometry; no new pickable scene item.
+        self._handoff_owner = owner
+        self.handoff_mark = (entity_id, selection_index, item.path())
+        self.viewport().update()
+        return True
+
+    def clear_handoff_mark(self, owner=None):
+        if owner is None or owner is self._handoff_owner:
+            self._handoff_owner = None
+            self.handoff_mark = None
             self.viewport().update()
 
     def set_orthogonal_channel_mark(self, owner, mark):
@@ -1133,6 +1152,8 @@ class Canvas(QGraphicsView):
             self._draw_orthogonal_channel_mark(painter)
         if self.selection_candidate_marks:
             self._draw_selection_candidate_marks(painter)
+        if self.handoff_mark is not None:
+            self._draw_handoff_mark(painter)
         if self._snap_marker is None:
             return
         center = _pt(self._snap_marker["point_mm"])
@@ -1188,6 +1209,20 @@ class Canvas(QGraphicsView):
             radius = 3.5 / self.transform().m11()
             painter.setBrush(QColor(color))
             painter.drawEllipse(_pt(center), radius, radius)
+        painter.restore()
+
+    def _draw_handoff_mark(self, painter):
+        _, index, path = self.handoff_mark
+        anchor = painter.worldTransform().map(path.boundingRect().topLeft())
+        painter.save()
+        pen = QPen(QColor("#8744bc"), 3.0, Qt.PenStyle.DashLine)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+        painter.resetTransform()
+        painter.setPen(QColor("#62318e"))
+        painter.drawText(anchor + QPointF(5, -16), f"复核 {index + 1}")
         painter.restore()
 
     def _draw_selection_candidate_marks(self, painter):
