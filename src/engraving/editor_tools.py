@@ -13,6 +13,7 @@ from .document import CONTOUR_ROLES, WorkbenchError
 from .drawing_tools import DrawingTools
 from .geometry import MAX_EDIT_VERTICES, Polyline, Vertex, geometry_from_dict, geometry_type
 from .segments import is_closed, segments_of
+from .command_catalog import tag_entry
 
 
 class EditorTools:
@@ -29,9 +30,9 @@ class EditorTools:
         self.window._action(draw, "双线", self.drawing_tools.double_line)
         arc = self.window._action(draw, "三点圆弧", self.add_arc)
         mouse_arc = self.window._action(draw, "鼠标画三点圆弧", self.draw_arc_on_canvas)
-        continuous = self.window._action(draw, "连续多段线", lambda: self.draw_polyline(False))
+        continuous = self.window._action(draw, "连续多段线", tag_entry("draw.polyline.mouse", lambda: self.draw_polyline(False)))
         self.window._action(draw, "精确多段线", self.add_precise_polyline)
-        self.window._action(draw, "连续闭合轮廓", lambda: self.draw_polyline(True))
+        self.window._action(draw, "连续闭合轮廓", tag_entry("draw.closed_polyline.mouse", lambda: self.draw_polyline(True)))
         self.window._action(draw, "正多边形", self.add_polygon)
         self.window._action(draw, "文字转轮廓", self.add_text)
         self.window._action(draw, "沿圆弧布字", self.add_arc_text)
@@ -41,29 +42,29 @@ class EditorTools:
             ("鼠标闭合…", self.mouse_close), ("断口检查", self.inspect), ("定位未分类轮廓…", self.locate_unassigned),
             ("设置加工角色…", self.set_roles),
             ("编辑节点", self.edit_node),
-            ("打断", self.break_path), ("分解", self.explode), ("修剪", lambda: self.cut(False)),
-            ("鼠标修剪…", self.mouse_trim), ("延伸", lambda: self.cut(True)), ("圆角", lambda: self.corner(True)),
-            ("倒角", lambda: self.corner(False)), ("偏移", self.offset), ("布尔运算", self.boolean),
+            ("打断", self.break_path), ("分解", self.explode), ("修剪", tag_entry("contour.trim.form", lambda: self.cut(False))),
+            ("鼠标修剪…", self.mouse_trim), ("延伸", tag_entry("contour.extend", lambda: self.cut(True))), ("圆角", tag_entry("contour.fillet", lambda: self.corner(True))),
+            ("倒角", tag_entry("contour.chamfer", lambda: self.corner(False))), ("偏移", self.offset), ("布尔运算", self.boolean),
         ):
             self.window._action(contours, title, callback)
         numeric = self.window._action(edit, "数值编辑对象…", self.edit_geometry)
         groups = edit.addMenu("分组")
         self.window._action(groups, "将选区成组…", self.create_group)
-        self.window._action(groups, "选择分组…", lambda: self.group_action("选择分组"))
-        self.window._action(groups, "重命名分组…", lambda: self.group_action("重命名分组"))
-        self.window._action(groups, "解散分组…", lambda: self.group_action("解散分组"))
+        self.window._action(groups, "选择分组…", tag_entry("group.select", lambda: self.group_action("选择分组")))
+        self.window._action(groups, "重命名分组…", tag_entry("group.rename", lambda: self.group_action("重命名分组")))
+        self.window._action(groups, "解散分组…", tag_entry("group.ungroup", lambda: self.group_action("解散分组")))
         layers = edit.addMenu("图层")
         self.window._action(layers, "新建图层", self.add_layer)
         self.window._action(layers, "图层属性", self.edit_layer)
         self.window._action(layers, "删除空图层", self.remove_layer)
         self.window._action(layers, "选区图层与色号", self.set_style)
         self.window._action(transform, "环形阵列", self.polar)
-        self.window._action(transform, "水平等净距", lambda: self.distribute("x"))
-        self.window._action(transform, "垂直等净距", lambda: self.distribute("y"))
+        self.window._action(transform, "水平等净距", tag_entry("transform.distribute.x", lambda: self.distribute("x")))
+        self.window._action(transform, "垂直等净距", tag_entry("transform.distribute.y", lambda: self.distribute("y")))
         self.window._action(view, "两点距离", self.distance)
         self.window._action(view, "测量轮廓", self.measure, switch=False)
         self.window._action(view, "设置并检查工件框", self.layout_frame)
-        self.window._action(view, "清除工件框", lambda: self.window.canvas.set_layout_frame(), switch=False)
+        self.window._action(view, "清除工件框", tag_entry("view.layout_frame.clear", lambda: self.window.canvas.set_layout_frame()), switch=False)
         return [arc, mouse_arc, continuous, numeric]
 
     def _selection(self, minimum=1, maximum=None):
