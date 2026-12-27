@@ -75,6 +75,10 @@ BASIC = {
     "view.zoom_in": ("view", "none", (), (), ()),
     "view.zoom_out": ("view", "none", (), (), ()),
     "view.inspector": ("view", "none", (), (), (("visible", "bool"),)),
+    "view.workspace_properties": ("view", "none", (), (), ()),
+    "view.workspace_layers": ("view", "none", (), (), ()),
+    "view.workspace_operations": ("view", "none", (), (), ()),
+    "view.workspace_reset": ("view", "none", (), (), ()),
 }
 ALIASES = {
     **EDIT_ALIASES,
@@ -330,6 +334,7 @@ _BOUND_ENTRIES = {
     "EditorTools.set_style": "layer.entity_style",
     "WorkbenchWindow._cancel_pick_or_clear": "selection.cancel_or_clear",
     "WorkbenchWindow._toggle_inspector": "view.inspector",
+    "WorkbenchWindow.reset_workspace_layout": "view.workspace_reset",
     "WorkbenchWindow.add_circle": "draw.circle.form",
     "WorkbenchWindow.add_line": "draw.line.form",
     "WorkbenchWindow.add_rectangle": "draw.rectangle.form",
