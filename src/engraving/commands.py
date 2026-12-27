@@ -85,7 +85,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "inspect_r12_source_index", "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "query_selection_candidates", "read_selection_candidates", "confirm_selection_candidates",
-    "preview_edit_transaction", "preview_r12_contour_role_edit", "confirm_edit_transaction",
+    "validate_edit_intent", "preview_edit_transaction", "preview_r12_contour_role_edit", "confirm_edit_transaction",
     "resolve_chinese_edit_task", "preview_chinese_edit_task", "confirm_chinese_edit_task", "read_chinese_edit_result",
     "prepare_chinese_edit_engraving_pair", "preview_chinese_edit_engraving_pair", "confirm_chinese_edit_engraving_pair_plan",
     "list_height_grids", "get_height_grid", "edit_height_grid", "height_grid_section", "view_height_grid",
@@ -2483,11 +2483,87 @@ class Commands:
         if generation != self._edit_transaction_generation:
             raise WorkbenchError("EDIT_PREVIEW_UNAVAILABLE", "编辑预览已被另一份请求替代。")
 
+    def validate_edit_intent(self, steps: list[dict], units: str, expected_workspace_key: str,
+                             expected_document_id: str, expected_revision: int, expected_selection_epoch: int,
+                             *, workspace: Path) -> dict:
+        """A112: validate an explicit selected-object proposal without issuing any ticket."""
+        if type(units) is not str or units != "mm":
+            raise WorkbenchError("INVALID_INTENT_UNITS", "请明确给出图纸毫米 units=mm；不自动推断或换算单位。")
+        context = dict(expected_workspace_key=expected_workspace_key, expected_document_id=expected_document_id,
+                       expected_revision=expected_revision, expected_selection_epoch=expected_selection_epoch)
+        if any(value is None for value in context.values()):
+            raise WorkbenchError("INVALID_ARGUMENT", "须给同一次交接报告的完整工作区、工程、版本及选区代数。")
+        doc = self.document
+        drawing, selection = doc.drawing, doc.selection
+        project, source, dirty = doc.project_path, doc.source_path, doc.dirty
+
+        def check_context():
+            # Reuse A111's actual workspace/path and continuation guard, not a client path.
+            # Only its bounded first row is requested; never infer a target from that row.
+            self.read_handoff_context(workspace, **context, limit=1)
+            if (self.document is not doc or doc.drawing is not drawing
+                    or doc.id != expected_document_id or doc.revision != expected_revision
+                    or doc.project_path != project or doc.source_path != source or doc.dirty != dirty):
+                raise WorkbenchError("STALE_DOCUMENT", "指令核对期间工程已变化，请重新读取。")
+            if doc.selection_epoch != expected_selection_epoch or doc.selection != selection:
+                raise WorkbenchError("STALE_SELECTION", "指令核对期间选区已变化，请重新读取。")
+
+        check_context()
+        self._require_edit_source_selection(drawing, selection)
+        normalized = edit_transaction.parameters(steps)
+        if not selection:
+            raise WorkbenchError("NO_SELECTION", "当前没有选区，请先在工作台明确选择目标并重新读取交接。")
+        # Enforce the same bound before building a second entity index.
+        if len(drawing.entities) > edit_transaction.MAX_DOCUMENT_ENTITIES:
+            raise WorkbenchError("EDIT_PLAN_LIMIT", "图纸对象数超出这个有界编辑入口的范围。")
+        by_id = {entity.id: entity for entity in drawing.entities}
+        selected = {key: i for i, key in enumerate(selection)}
+        targets = {}
+        for index, step in enumerate(normalized, 1):
+            for key in step.entity_ids:
+                entity = by_id.get(key)
+                if entity is None:
+                    raise WorkbenchError("UNKNOWN_ENTITY", f"步骤 {index}：指定对象不在当前工程。")
+                try:
+                    self._require_editable(doc, [entity])
+                except WorkbenchError as exc:
+                    raise WorkbenchError(exc.code, f"步骤 {index}：{exc}") from exc
+                if key not in selected:
+                    raise WorkbenchError("TARGET_NOT_SELECTED", f"步骤 {index}：指定对象不在本次选区，请先复核明确 ID。")
+                if key not in targets:
+                    targets[key] = {"id": key, "selection_index": selected[key],
+                                    "type": geometry_type(entity.geometry), "layer": entity.layer}
+        # S29 stages and checks all operations on an isolated Drawing/Commands snapshot.
+        # A110 guards every non-authorized field there. Do not call preview_edit_transaction:
+        # that method issues/replaces a ticket even though it does not write the live drawing.
+        self._build_edit_transaction(drawing, normalized, doc.id, expected_revision, expected_selection_epoch)
+        report = {
+            "scope": "edit_intent_validation", "schema_version": 1, "status": "validated",
+            "workspace_key": expected_workspace_key, "document_id": expected_document_id,
+            "revision": expected_revision, "selection_epoch": expected_selection_epoch, "units": "mm",
+            "selection_count": len(selection), "targeted_entity_ids": list(targets), "targets": list(targets.values()),
+            "steps": [{"operation": step.operation, **step.parameters()} for step in normalized],
+            "applied": False, "preview_required": True, "confirmation_required": True, "writes_files": False,
+        }
+        # Informational digest only; this is neither a persisted review nor an approval.
+        report["intent_hash"] = cam.canonical_digest(report)
+        check_context()
+        return report
+
     def preview_edit_transaction(self, steps: list[dict], document_id: str, expected_revision: int) -> dict:
         """Return a bounded, read-only edit review with one live confirmation ticket."""
         doc = self._candidate_context(document_id, expected_revision)
         return self._preview_edit_transaction_at(steps, doc, doc.drawing, expected_revision, doc.selection_epoch,
                                                  self._edit_transaction_generation)
+
+    @staticmethod
+    def _require_edit_source_selection(drawing: Drawing, selection: tuple[str, ...]) -> None:
+        if selection:
+            visible_layers = {layer.name.casefold() for layer in drawing.layers if layer.visible}
+            selected = set(selection)
+            if selected != {entity.id for entity in drawing.entities
+                            if entity.id in selected and entity.layer.casefold() in visible_layers}:
+                raise WorkbenchError("INVALID_EDIT_SOURCE", "当前选区与图纸不一致，无法保证原样保留选区。")
 
     def _preview_edit_transaction_at(self, steps: list[dict], doc: Document, drawing: Drawing,
                                      revision: int, epoch: int, previous_generation: int) -> dict:
@@ -2496,12 +2572,7 @@ class Commands:
         self._edit_transaction_generation += 1
         generation = self._edit_transaction_generation
         self._edit_transaction_ticket = None
-        if doc.selection:
-            visible_layers = {layer.name.casefold() for layer in drawing.layers if layer.visible}
-            selected = set(doc.selection)
-            if selected != {entity.id for entity in drawing.entities
-                            if entity.id in selected and entity.layer.casefold() in visible_layers}:
-                raise WorkbenchError("INVALID_EDIT_SOURCE", "当前选区与图纸不一致，无法保证原样保留选区。")
+        self._require_edit_source_selection(drawing, doc.selection)
         normalized = edit_transaction.parameters(steps)
         review = self._build_edit_transaction(drawing, normalized, doc.id, revision, epoch)
         self._edit_transaction_context(doc, drawing, revision, epoch, generation)
@@ -8798,6 +8869,8 @@ class Commands:
             if name == "get_document":
                 # The workspace is supplied by the same-user dispatcher, not the caller.
                 return self._local_document(workspace, **params)
+            if name == "validate_edit_intent":
+                return self.validate_edit_intent(workspace=workspace, **params)
             if name in RAW_WORKSPACE_FILE_TOOLS | {"inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath",
                         "verify_open_chain_source_audit", "save_mixed_trace_depth_recipe",
                         "inspect_saved_mixed_trace_depth_recipe"}:

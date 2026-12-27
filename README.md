@@ -32,6 +32,8 @@
 
 [Codex 接入与当前选区复核（A-111）](docs/a1-handoff.md)：从「视图 → Codex 交接复核…」核对工作区键、工程、修订、有序选区和对象高亮；MCP 使用 `get_document(review_selection=true)` 显式读取相同上下文。只读，不确认任何写入；监听和实际请求处理区分。
 
+[结构化指令与参数核对（A-112）](docs/a1-intent.md)：MCP 的 `validate_edit_intent` 仅核对同一工作区和当前有序选区中明确的对象 ID、毫米平移及轮廓角色；不猜单位、目标，不生成预览票据或实际编辑，原中文向导和 S29 保持。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动
