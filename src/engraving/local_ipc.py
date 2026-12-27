@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from re import fullmatch
 import time
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QLockFile, QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
+from .bridge_diagnostics import safe_activity
 from .document import WorkbenchError
 from .handoff_context import workspace_key
 
@@ -35,10 +37,36 @@ def _encode(value: dict) -> bytes:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8") + b"\n"
 
 
+def _response_envelope(response: object) -> bool:
+    if type(response) is not dict or type(response.get("ok")) is not bool:
+        return False
+    if response["ok"]:
+        return response.keys() == {"ok", "result"} and type(response["result"]) is dict
+    error = response.get("error")
+    return (response.keys() == {"ok", "error"} and type(error) is dict
+            and error.keys() == {"code", "message"} and type(error["code"]) is str
+            and fullmatch(r"[A-Z][A-Z0-9_]{0,63}", error["code"]) is not None
+            and type(error["message"]) is str)
+
+
+def _trial_identity(response: object, expected_workspace_key: str) -> tuple[str, str] | None:
+    result = response.get("result") if type(response) is dict and response.get("ok") is True else None
+    if (type(result) is not dict or result.get("local_confirmation_required") is not True
+            or result.get("workspace_key") != expected_workspace_key):
+        return None
+    key, digest = result.get("preview_id"), result.get("plan_hash")
+    if (type(key) is str and fullmatch(r"[a-f0-9]{32}", key)
+            and type(digest) is str and fullmatch(r"[a-f0-9]{64}", digest)):
+        return key, digest
+    return None
+
+
 class LocalCommandServer(QObject):
     listening_changed = Signal(bool)
     # A completed response, not a persistent session or authenticated client.
     activity_changed = Signal(str)
+    # The actually observed short local request, never a claimed Codex identity.
+    session_changed = Signal(str)
 
     def __init__(self, commands: Commands, workspace: Path, parent: QObject | None = None):
         super().__init__(parent)
@@ -49,14 +77,17 @@ class LocalCommandServer(QObject):
         self.lock = QLockFile(str(self.workspace / ".engraving.lock"))
         self.lock.setStaleLockTime(0)
         if not self.lock.tryLock(0):
-            if self.lock.error() == QLockFile.LockError.LockFailedError:
+            if self.lock.error() == QLockFile.Error.LockFailedError:
                 raise WorkbenchError("APP_ALREADY_RUNNING", "这个项目已经打开了一个二维精雕工作台。")
             raise WorkbenchError("PIPE_UNAVAILABLE", "无法在项目目录建立本地连接锁。")
         self.server = QLocalServer(self)
         self.server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         self.server.newConnection.connect(self._connect)
         self.buffers: dict[QLocalSocket, bytearray] = {}
-        if not self.server.listen(socket_name(self.workspace)):
+        # A set prevents reentrant readyRead from dispatching a single frame twice.
+        self._executing: set[QLocalSocket] = set()
+        self._workspace_key = socket_name(self.workspace)
+        if not self.server.listen(self._workspace_key):
             self.lock.unlock()
             raise WorkbenchError("PIPE_UNAVAILABLE", "本地控制连接不可用。请检查是否已打开另一个工作台。")
 
@@ -69,64 +100,111 @@ class LocalCommandServer(QObject):
             if connection.bytesAvailable():
                 self._read(connection)
 
+    def _observe_session(self, last: str) -> None:
+        if self.server.isListening():
+            active = any(bool(data) for data in self.buffers.values())
+            self.session_changed.emit("REQUEST_ACTIVE" if active else last)
+
     def _disconnect(self, socket: QLocalSocket) -> None:
-        self.buffers.pop(socket, None)
+        data = self.buffers.pop(socket, None)
+        # No received bytes means a readiness connection, not a lost request.
+        if data:
+            self._observe_session("REQUEST_INTERRUPTED")
         socket.deleteLater()
 
     def _read(self, socket: QLocalSocket) -> None:
+        if socket not in self.buffers or socket in self._executing:
+            return
+        self._executing.add(socket)
+        try:
+            self._read_once(socket)
+        finally:
+            self._executing.discard(socket)
+
+    def _read_once(self, socket: QLocalSocket) -> None:
         data = self.buffers.get(socket)
         if data is None:
             return
-        data.extend(bytes(socket.readAll()))
+        try:
+            data.extend(bytes(socket.readAll()))
+        except (RuntimeError, OSError):
+            self.buffers.pop(socket, None)
+            self._observe_session("REQUEST_INTERRUPTED")
+            return
+        if not data:
+            return
+        self._observe_session("REQUEST_ACTIVE")
+        if socket not in self.buffers or not self.server.isListening():
+            return
         if len(data) > _FRAME_LIMIT:
             response = error_reply("INVALID_ARGUMENT", "请求超过本地连接允许的大小。")
         elif not data.endswith(b"\n"):
             return
         else:
             response = self._execute(data)
-        result = response.get("result")
-        managed = isinstance(result, dict) and result.get("local_confirmation_required") is True
+        identity = _trial_identity(response, self._workspace_key)
 
         def withdraw_trial():
-            if managed:
+            if identity is not None:
                 self.commands._cancel_managed_edit_handoff(
-                    self.workspace, preview_id=result["preview_id"], plan_hash=result["plan_hash"])
+                    self.workspace, preview_id=identity[0], plan_hash=identity[1])
 
         # A close/reentrant disconnect while calculating cannot leave an unseen
         # trial available. A normal disconnect AFTER a response is not session loss.
         if socket not in self.buffers or not self.server.isListening():
             withdraw_trial()
+            self._observe_session("REQUEST_INTERRUPTED")
             return
         self.buffers.pop(socket, None)
-        raw = _encode(response)
+        original_managed = (type(response) is dict and type(response.get("result")) is dict
+                            and response["result"].get("local_confirmation_required") is True)
+        if not _response_envelope(response) or (original_managed and identity is None):
+            withdraw_trial()
+            response = error_reply("INVALID_RESPONSE", "本地命令回应不符合协议。")
+        try:
+            raw = _encode(response)
+        except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
+            withdraw_trial()
+            log.warning("Local response could not be encoded")
+            response = error_reply("INVALID_RESPONSE", "本地命令回应无法编码，请重新核对状态。")
+            raw = _encode(response)
         if len(raw) > _FRAME_LIMIT:
             withdraw_trial()
             response = error_reply("RESULT_TOO_LARGE", "返回内容过大，请缩小查询范围。")
             raw = _encode(response)
-        written = socket.write(raw)
-        if written != len(raw):
+        try:
+            written = socket.write(raw)
+            if written != len(raw):
+                withdraw_trial()
+            socket.disconnectFromServer()
+        except (RuntimeError, OSError):
+            # The socket may have disappeared during response delivery. Never
+            # assume a live edit failed or cancel another request's ticket.
             withdraw_trial()
-        socket.disconnectFromServer()
-        # Report only an actual handled request/result code, not its arguments or body.
+            written = -1
+            log.warning("Local response could not be queued")
         if self.server.isListening():
-            code = "OK" if response["ok"] else response["error"]["code"]
+            code = "OK" if response["ok"] else safe_activity(response["error"]["code"])
             self.activity_changed.emit(code if written == len(raw) else "RESPONSE_UNSENT")
+            self._observe_session("REQUEST_FINISHED" if written == len(raw) else "REQUEST_INTERRUPTED")
 
     def _execute(self, data: bytearray) -> dict:
         try:
             request = json.loads(data)
-            if not isinstance(request, dict) or not isinstance(request.get("tool"), str) or not isinstance(
-                request.get("arguments"), dict
-            ):
-                raise ValueError("请求需要工具名称和参数对象。")
+            if (type(request) is not dict or request.keys() != {"tool", "arguments"}
+                    or type(request["tool"]) is not str or type(request["arguments"]) is not dict):
+                raise ValueError("invalid request shape")
             result = self.commands.call_local(request["tool"], request["arguments"], self.workspace)
             return {"ok": True, "result": result}
         except WorkbenchError as error:
+            # Deliberate domain errors are returned to the requesting same-user
+            # client, never copied to transport diagnostics or logs.
             return error_reply(error.code, str(error))
-        except (ValueError, UnicodeError) as error:
-            return error_reply("INVALID_ARGUMENT", str(error))
+        except (ValueError, UnicodeError, RecursionError):
+            return error_reply("INVALID_ARGUMENT", "本地请求格式无效，请核对工具参数。")
         except Exception:
-            log.exception("Unhandled local workbench command")
+            # Exception text and tracebacks may contain caller values or private paths.
+            log.error("Unhandled local workbench command")
             return error_reply("INTERNAL_ERROR", "桌面命令执行失败，请重新读取当前工程状态。")
 
     def close(self) -> None:
@@ -135,6 +213,7 @@ class LocalCommandServer(QObject):
         self.commands._cancel_managed_edit_handoff(self.workspace)
         self.listening_changed.emit(False)
         self.activity_changed.emit("")
+        self.session_changed.emit("LISTENER_STOPPED")
         for socket in tuple(self.buffers):
             socket.abort()
         self.lock.unlock()
@@ -142,15 +221,15 @@ class LocalCommandServer(QObject):
 
 def request_tool(workspace: Path, name: str, arguments: dict) -> dict:
     socket = QLocalSocket()
-    socket.connectToServer(socket_name(workspace))
-    if not socket.waitForConnected(1200):
-        return error_reply("APP_OFFLINE", "请先打开同一项目的二维精雕工作台。")
     try:
+        socket.connectToServer(socket_name(workspace))
+        if not socket.waitForConnected(1200):
+            return error_reply("APP_OFFLINE", "请先打开同一项目的二维精雕工作台。")
         frame = _encode({"tool": name, "arguments": arguments})
         if len(frame) > _FRAME_LIMIT:
             return error_reply("INVALID_ARGUMENT", "请求超过本地连接允许的大小。")
-        if socket.write(frame) == -1:
-            return error_reply("APP_OFFLINE", "无法把指令送到桌面窗口。")
+        if socket.write(frame) != len(frame):
+            return error_reply("APP_OFFLINE", "未完整送出指令，请先核对当前工程状态。")
         deadline = time.monotonic() + _READER_TIMEOUT_MS / 1000
 
         def remaining() -> int:
@@ -158,15 +237,34 @@ def request_tool(workspace: Path, name: str, arguments: dict) -> dict:
 
         while socket.bytesToWrite() > 0:
             if not socket.waitForBytesWritten(remaining()) and socket.bytesToWrite() > 0:
+                if socket.state() == QLocalSocket.LocalSocketState.UnconnectedState:
+                    return error_reply("CONNECTION_LOST", "连接已中断，请先检查当前工程状态。")
                 return error_reply("APP_TIMEOUT", "发送超时，请先检查当前工程状态。")
         while not socket.canReadLine():
             if socket.bytesAvailable() > _FRAME_LIMIT:
                 return error_reply("RESULT_TOO_LARGE", "返回内容过大。")
             if not socket.waitForReadyRead(remaining()) and not socket.canReadLine():
+                if socket.state() == QLocalSocket.LocalSocketState.UnconnectedState:
+                    return error_reply("CONNECTION_LOST", "连接已中断，未取得完整回应，请先检查当前工程状态。")
                 return error_reply("APP_TIMEOUT", "等待桌面结果超时，请先检查当前工程状态。")
-        return json.loads(bytes(socket.readLine(_FRAME_LIMIT + 1)))
-    except (ValueError, TypeError, UnicodeError, OverflowError):
+        raw = bytes(socket.readLine(_FRAME_LIMIT + 1))
+        if len(raw) > _FRAME_LIMIT:
+            return error_reply("RESULT_TOO_LARGE", "返回内容过大。")
+        if not raw.endswith(b"\n"):
+            return error_reply("INVALID_RESPONSE", "未取得完整本地回应，请先检查当前工程状态。")
+        try:
+            response = json.loads(raw)
+        except (ValueError, UnicodeError, RecursionError):
+            return error_reply("INVALID_RESPONSE", "本地回应格式无效，请先检查当前工程状态。")
+        if not _response_envelope(response):
+            return error_reply("INVALID_RESPONSE", "本地回应不符合协议，请先检查当前工程状态。")
+        return response
+    except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
         return error_reply("INVALID_ARGUMENT", "无法编码参数或读取桌面响应。")
+    except (RuntimeError, OSError):
+        return error_reply("APP_OFFLINE", "本地连接不可用，请先检查当前工程状态。")
     finally:
-        socket.abort()
-
+        try:
+            socket.abort()
+        except RuntimeError:
+            pass
