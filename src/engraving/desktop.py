@@ -798,6 +798,9 @@ class WorkbenchWindow(QMainWindow):
         self.align_action.setEnabled(len(selection) >= 2)
         self.undo_action.setEnabled(state["can_undo"])
         self.redo_action.setEnabled(state["can_redo"])
+        history = document.history_status
+        self.undo_action.setToolTip(f"撤销 · Ctrl+Z · 可撤销 {history['undo_steps']} 步")
+        self.redo_action.setToolTip(f"重做 · Ctrl+Shift+Z · 可重做 {history['redo_steps']} 步")
         if self._operation_form is not None:
             self._form_is_current(self._operation_form)
         if self._pick_guard is not None and self._pick_guard != self.commands.guard():
