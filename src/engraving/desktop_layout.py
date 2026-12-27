@@ -25,6 +25,59 @@ class InspectorDock(QDockWidget):
             self.user_closed.emit()
 
 
+class LayerRowsModel(QAbstractListModel):
+    """Stable, read-only layer rows; the existing guarded layer form owns writes."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.rows = ()
+        self.stamp = None
+        self.active_name = ""
+
+    def set_rows(self, rows, stamp, active):
+        if stamp != self.stamp or rows != self.rows:
+            self.beginResetModel()
+            self.rows, self.stamp, self.active_name = rows, stamp, active
+            self.endResetModel()
+        else:
+            self.set_active(active)
+
+    def set_active(self, active):
+        if active != self.active_name:
+            self.active_name = active
+            if self.rows:
+                self.dataChanged.emit(self.index(0, 0), self.index(len(self.rows)-1, 0),
+                                      [int(Qt.ItemDataRole.DisplayRole), int(Qt.ItemDataRole.ToolTipRole)])
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def row_at(self, index, stamp):
+        if (stamp != self.stamp or not index.isValid() or index.model() is not self
+                or not 0 <= index.row() < len(self.rows)):
+            return None
+        return self.rows[index.row()]
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        row = self.row_at(index, self.stamp)
+        if row is None:
+            return None
+        states = ["隐藏" if row.off else "未关闭", "冻结" if row.frozen else "未冻结",
+                  "锁定" if row.locked else "未锁定"]
+        if row.name == self.active_name:
+            states.insert(0, "当前绘制层")
+        status = " · ".join(states)
+        if role == Qt.ItemDataRole.DisplayRole:
+            # State before name, so a long name cannot hide the important flags.
+            return f"{status} · {row.count} 件\n{row.name}"
+        if role == Qt.ItemDataRole.ToolTipRole:
+            from html import escape
+            return "<qt>" + escape(f"{row.name} | {status} | ACI {row.color} | {row.count} 个对象") + "</qt>"
+        if role == Qt.ItemDataRole.UserRole:
+            return row.name
+        return None
+
+
 class StoredOperations(QAbstractListModel):
     """Lazy, read-only saved order. No selection of entities or operation recalculation."""
 

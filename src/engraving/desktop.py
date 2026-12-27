@@ -39,9 +39,10 @@ from .command_catalog import bind_action, snapshot, tag_entry
 from .desktop_actions import ShortcutGuard, modal_blocks
 from .chinese_drawing_panel import MENU_TITLE as CHINESE_DRAWING_TITLE, open_chinese_drawing_task
 from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_edit_task
-from .desktop_layout import InspectorDock, StoredOperations, WorkspaceLayout, user_layout_path
+from .desktop_layout import InspectorDock, LayerRowsModel, StoredOperations, WorkspaceLayout, user_layout_path
 from .document import WorkbenchError
 from .workspace_layout import Layout, PAGES
+from .workspace_properties import aci_text, group_title, layer_rows, mixed_text, selection_properties, size_text
 from .view_geometry import coordinate_text
 from .eng_comparison_panel import (
     MENU_TITLE as ENG_COMPARISON_TITLE, ORDERED_MENU_TITLE as ORDERED_ENG_COMPARISON_TITLE,
@@ -509,7 +510,10 @@ class WorkbenchWindow(QMainWindow):
         self.workspace_tabs = QTabWidget(objectName="workspacePages")
         container.addWidget(self.workspace_tabs)
         properties = QWidget()
-        self.workspace_tabs.addTab(properties, "属性")
+        properties_scroll = QScrollArea(objectName="workspacePropertiesScroll")
+        properties_scroll.setWidgetResizable(True)
+        properties_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        properties_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         panel = QVBoxLayout(properties)
         panel.setContentsMargins(16, 16, 16, 14)
         panel.setSpacing(8)
@@ -527,29 +531,58 @@ class WorkbenchWindow(QMainWindow):
         self.selection_details = label("", "caption")
         self.selection_details.setTextFormat(Qt.TextFormat.PlainText)
         self.selection_details.setWordWrap(True)
+        self.selection_details.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         panel.addWidget(self.selection_details)
+        self.workspace_style = QPushButton("编辑选区图层与色号…", objectName="workspaceSelectionStyle")
+        self.workspace_style.clicked.connect(self._workspace_edit_style)
+        panel.addWidget(self.workspace_style)
+        self.workspace_group = QPushButton("定位分组…", objectName="workspaceLocateGroup")
+        self.workspace_group.clicked.connect(self._workspace_locate_group)
+        panel.addWidget(self.workspace_group)
         self.measure_title = label("", "caption")
         panel.addWidget(self.measure_title)
         self.measure_label = label("", "dimensions")
         panel.addWidget(self.measure_label)
         panel.addStretch()
         panel.addWidget(label("单位  毫米", "caption"))
+        properties_scroll.setWidget(properties)
+        self.workspace_tabs.addTab(properties_scroll, "属性")
 
         layers_page = QWidget()
         self.workspace_tabs.addTab(layers_page, "图层")
         panel = QVBoxLayout(layers_page)
         panel.setContentsMargins(14, 14, 14, 12)
-        panel.addWidget(label("正在使用的可见图层", "section"))
+        panel.addWidget(label("全部图层", "section"))
         self.layers_label = label("", "caption")
         self.layers_label.setTextFormat(Qt.TextFormat.PlainText)
         self.layers_label.setWordWrap(True)
         panel.addWidget(self.layers_label)
+        self.layer_rows_model = LayerRowsModel(self)
+        self.layer_list = QListView(objectName="workspaceLayerList")
+        self.layer_list.setAccessibleName("全部图层：可见性、冻结、锁定、对象数量")
+        self.layer_list.setModel(self.layer_rows_model)
+        self.layer_list.setMinimumHeight(90)
+        self.layer_list.setWordWrap(True)
+        self.layer_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        panel.addWidget(self.layer_list, 1)
+        self.workspace_layer_edit = QPushButton("编辑所选图层…", objectName="workspaceLayerEdit")
+        self.workspace_layer_edit.clicked.connect(self._workspace_edit_layer)
+        panel.addWidget(self.workspace_layer_edit)
+        self.workspace_layer_activate = QPushButton("设为绘制图层", objectName="workspaceLayerActivate")
+        self.workspace_layer_activate.clicked.connect(self._workspace_activate_layer)
+        panel.addWidget(self.workspace_layer_activate)
         self.active_layer_box = QComboBox()
+        self.active_layer_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.active_layer_box.setMinimumContentsLength(8)
         self.active_layer_box.currentTextChanged.connect(self._active_layer_changed)
         self.active_layer_box.setAccessibleName("绘制图层")
         panel.addWidget(label("绘制图层", "caption"))
         panel.addWidget(self.active_layer_box)
-        panel.addStretch()
+        self.active_layer_note = label("", "caption")
+        self.active_layer_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.active_layer_note.setWordWrap(True)
+        panel.addWidget(self.active_layer_note)
+        self.layer_list.selectionModel().currentChanged.connect(self._update_layer_buttons)
         operations = QWidget()
         self.workspace_tabs.addTab(operations, "工序")
         op_layout = QVBoxLayout(operations)
@@ -673,6 +706,8 @@ class WorkbenchWindow(QMainWindow):
         document = self.commands.document
         new_document = document.id != self._rendered_id
         self._rendered_id = document.id
+        context = document.id, document.revision, document.selection_epoch
+        drawing = document.drawing
         selection = document.selection
         name = Path(state["path"]).name if state["path"] else "未命名工程"
         suffix = " · 未保存" if state["dirty"] else ""
@@ -693,35 +728,71 @@ class WorkbenchWindow(QMainWindow):
         names = {"LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线", "BEZIERPATH": "Bézier 路径"}
         summary = "  ·  ".join(f"{count} {names[kind]}" for kind, count in state["entity_counts"].items())
         self.type_label.setText(summary)
+        properties = selection_properties(drawing, selection)
+        self._properties_snapshot = properties
+        self._properties_context = context
         self.selection_label.setText(f"{len(selection)} 个对象")
-        if len(selection) == 1:
-            entity = self.commands.get_entity(document.id, selection[0])
-            self.selection_details.setText(f"{names[entity['type']]}  ·  图层 {entity['layer']}")
-        self.selection_details.setVisible(len(selection) == 1)
-        self.measure_title.setText("选区外框" if selection else "全图外框")
-        measured = list(selection) if selection else list(self.canvas.items_by_id)
-        bounds = self.commands.measure_bounds(document.id, measured)["bounds"]
-        self.measure_label.setText(
-            f"{bounds['width']:.2f} × {bounds['height']:.2f} mm" if bounds is not None else "—"
-        )
-        layers = document.drawing.layers
-        used = {entity.layer.casefold() for entity in document.drawing.entities}
-        visible = [layer.name for layer in layers if layer.visible and layer.name.casefold() in used]
-        shown = "、".join(visible) if visible else "—"
-        self.layers_label.setText(shown if len(shown) <= 45 else f"{shown[:42]}…")
-        self.layers_label.setToolTip(shown)
+        self.selection_details.setVisible(bool(selection))
+        if selection:
+            type_text = mixed_text(properties.types, lambda kind: names.get(kind, kind))
+            group_text = mixed_text(properties.groups, lambda key: group_title(drawing, key))
+            self.selection_details.setText(
+                f"类型：{type_text}\n图层：{mixed_text(properties.layers)}" +
+                f"\n自身 ACI：{mixed_text(properties.colors, aci_text)}" +
+                f"\n直接分组：{group_text}" +
+                f"\n单件外框：{mixed_text(properties.sizes, size_text)}" +
+                f"\n可编辑：{properties.editable_count}/{properties.count}" +
+                (f" · 锁定 {properties.locked_count}" if properties.locked_count else "") +
+                (f" · 不可见 {properties.hidden_count}" if properties.hidden_count else "") +
+                (f" · 已失效 {properties.missing}" if properties.missing else ""))
+            first_ids = properties.ids[:8]
+            def distinct(field, format_value=str):
+                values = "、".join(format_value(value) for value in field.values[:8])
+                return values + ("… 其余未列出" if len(field.values) > 8 else "")
+            details = ("有序选区 ID：\n" + "\n".join(first_ids) +
+                ("\n… 其余未列出" if len(properties.ids) > len(first_ids) else "") +
+                "\n图层：" + distinct(properties.layers) +
+                "\n自身 ACI：" + distinct(properties.colors, aci_text) +
+                "\n直接分组：" + distinct(properties.groups, lambda key: group_title(drawing, key)))
+            from html import escape
+            self.selection_details.setToolTip("<qt>" + escape(details).replace("\n", "<br>") + "</qt>")
+        else:
+            self.selection_details.clear()
+            self.selection_details.setToolTip("")
+        self.workspace_style.setEnabled(bool(properties.count and not properties.missing
+                                               and properties.editable_count == properties.count))
+        self.workspace_style.setToolTip("锁定或隐藏对象只读；整个不可写选区不会被部分修改。")
+        self.workspace_group.setEnabled(bool(drawing.groups))
+        self.measure_title.setText("选区整体外框" if selection else "全图外框")
+        if selection:
+            dimensions = properties.overall_size
+        else:
+            bounds = self.commands.measure_bounds(document.id, list(self.canvas.items_by_id))["bounds"]
+            dimensions = (bounds["width"], bounds["height"]) if bounds is not None else None
+        self.measure_label.setText(size_text(dimensions) if dimensions is not None else
+                                   ("无法表示" if selection else "—"))
+        rows = layer_rows(drawing)
+        self.layers_label.setText(f"{len(rows)} 层 · {sum(row.visible for row in rows)} 层可见")
+        self.layers_label.setToolTip("层列表保留隐藏、冻结、锁定与未使用图层。")
         operations = document.drawing.cam_operations
         self.stored_operations.set_rows(operations)
         self.saved_count.setText(f"已保存工序：{len(operations)}")
-        editable = [layer.name for layer in layers if layer.visible and not layer.locked]
+        editable = [row.name for row in rows if row.editable]
+        previous = self.active_layer_box.currentText()
         if new_document or editable != [self.active_layer_box.itemText(index)
                                         for index in range(self.active_layer_box.count())]:
-            chosen = "0" if new_document else self.active_layer_box.currentText()
+            chosen = "0" if new_document else previous
+            canonical = next((name for name in editable if name.casefold() == chosen.casefold()), None)
             with QSignalBlocker(self.active_layer_box):
                 self.active_layer_box.clear()
                 self.active_layer_box.addItems(editable)
-                if chosen in editable:
-                    self.active_layer_box.setCurrentText(chosen)
+                if canonical is not None:
+                    self.active_layer_box.setCurrentText(canonical)
+        self.active_layer_box.setEnabled(bool(editable))
+        active = self.active_layer_box.currentText()
+        self._set_active_layer_note(previous if not new_document else "")
+        self.layer_rows_model.set_rows(rows, context[:2], active)
+        self._update_layer_buttons()
         for action in self.transform_actions:
             action.setEnabled(bool(selection))
         self.align_action.setEnabled(len(selection) >= 2)
@@ -736,6 +807,52 @@ class WorkbenchWindow(QMainWindow):
             self.trace_panel.refresh()
         self.update_view_status()
         self._document_refreshed.emit()
+
+    def _set_active_layer_note(self, previous=""):
+        active = self.active_layer_box.currentText()
+        if not active:
+            text = "没有可编辑绘制图层；需先显示或解锁一层。"
+        elif previous and previous.casefold() != active.casefold():
+            text = f"原绘制层不可用，已切换到 {active}。"
+        else:
+            text = f"当前绘制层：{active}"
+        self.active_layer_note.setText(text)
+
+    def _chosen_layer_row(self):
+        doc = self.commands.document
+        return self.layer_rows_model.row_at(self.layer_list.currentIndex(), (doc.id, doc.revision))
+
+    def _update_layer_buttons(self, *_):
+        row = self._chosen_layer_row()
+        self.workspace_layer_edit.setEnabled(row is not None)
+        self.workspace_layer_activate.setEnabled(bool(row and row.editable
+                                                     and row.name != self.active_layer_box.currentText()))
+
+    def _workspace_edit_layer(self):
+        row = self._chosen_layer_row()
+        if row is not None:
+            self.editor.edit_layer(initial_name=row.name, expected_context=self._context_stamp())
+
+    def _workspace_activate_layer(self):
+        row = self._chosen_layer_row()
+        if row is None or not row.editable:
+            self.status.setText("请选择可见且未锁定的图层。")
+            return
+        index = self.active_layer_box.findText(row.name)
+        if index >= 0:
+            self.active_layer_box.setCurrentIndex(index)
+
+    def _workspace_edit_style(self):
+        if self._properties_context == self._context_stamp() and self.workspace_style.isEnabled():
+            self.editor.set_style()
+
+    def _workspace_locate_group(self):
+        if self._properties_context != self._context_stamp():
+            self.status.setText("选区已变化，请重新定位分组。")
+            return
+        group = self._properties_snapshot.groups
+        self.editor.group_action("选择分组", initial_group=group.value if group.kind == "same" else None,
+                                 explicit=True, expected_context=self._context_stamp())
 
     def _context_stamp(self):
         doc = self.commands.document
@@ -865,6 +982,9 @@ class WorkbenchWindow(QMainWindow):
                     self.canvas.cancel_pick()
         elif self._drawing_buttons is not None:
             self.canvas.cancel_pick()
+        self._set_active_layer_note()
+        self.layer_rows_model.set_active(self.active_layer_box.currentText())
+        self._update_layer_buttons()
 
     def active_layer(self) -> str:
         return self.active_layer_box.currentText() or "0"
