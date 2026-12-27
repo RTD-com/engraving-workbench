@@ -288,6 +288,8 @@ class SelectionCandidateQuery(BaseModel):
     role: Role | None = None
     group_id: DraftingId | None = None
     entity_id: DraftingId | None = None
+    entity_ids: Annotated[list[DraftingId], Field(max_length=MAX_CANDIDATES)] | None = None
+    color: Annotated[StrictInt, Field(ge=0, le=256)] | None = None
 
 
 type TransactionXY = Annotated[list[Annotated[StrictFloat, Field(ge=-MAX_TRANSACTION_XY_MM, le=MAX_TRANSACTION_XY_MM,

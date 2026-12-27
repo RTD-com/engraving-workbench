@@ -22,6 +22,8 @@
 
 [二维视口与坐标（A-106）](docs/a1-view.md)：支持全图、选区、两角局部、中心或光标缩放、中键平移、上次观察及重画；底栏显示毫米坐标，不更改工程历史。
 
+[选择与拾取（A-107）](docs/a1-selection.md)：普通方向框选保持原行为，Shift 点选/方向框选追加；通过「查找和确认候选对象」按鼠标位置、原始色号过滤，明确替换、加选或减选。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动
