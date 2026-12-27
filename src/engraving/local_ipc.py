@@ -10,7 +10,7 @@ from pathlib import Path
 import time
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QLockFile, QObject
+from PySide6.QtCore import QLockFile, QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 from .document import WorkbenchError
@@ -39,6 +39,8 @@ def _encode(value: dict) -> bytes:
 
 
 class LocalCommandServer(QObject):
+    listening_changed = Signal(bool)
+
     def __init__(self, commands: Commands, workspace: Path, parent: QObject | None = None):
         super().__init__(parent)
         self.commands = commands
@@ -109,6 +111,7 @@ class LocalCommandServer(QObject):
 
     def close(self) -> None:
         self.server.close()
+        self.listening_changed.emit(False)
         for socket in tuple(self.buffers):
             socket.abort()
         self.lock.unlock()

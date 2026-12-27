@@ -14,6 +14,8 @@
 
 [工程生命周期（A-102）](docs/a1-project-lifecycle.md)：取消打开或导入不会清空旧图；只读原件请另存新文件。窗口关闭与「文件 → 退出工作台」使用同一道保存保护。
 
+[工作面板与布局恢复（A-103）](docs/a1-workspace-layout.md)：在「视图 → 工作面板」打开属性、图层或已保存工序，拖动标题停靠，重置只动窗口。底栏“可连接”仅表示本地监听，不表示 AI 已接入。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动
