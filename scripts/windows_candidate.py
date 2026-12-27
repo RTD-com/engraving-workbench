@@ -311,12 +311,21 @@ class RuntimeProof:
                 "platform": dict(core.PLATFORM)}
 
 
-def verify_runtime(runtime, manifest_path, expected, lock, *, disjoint=()):
+def verify_runtime(runtime, manifest_path, expected, lock, *, disjoint=(), _owned_area=None):
     directory = core.Directory.capture(runtime)
     path = core._literal(manifest_path)
     protected = [core.Directory.capture(parent) for parent in disjoint]
     manifest_parents = core._directory_keys(path.parent)
-    _need(core._local_user_root(directory.path) and directory.key not in manifest_parents
+    # The A119 installed-program manager may use a separately verified,
+    # explicitly chosen ordinary fixed-volume product root. The legacy CLI
+    # never supplies this private argument and retains its LocalAppData limit.
+    inside_owned = False
+    if _owned_area is not None:
+        _owned_area.check()
+        inside_owned = (directory.path != _owned_area.path and directory.path.is_relative_to(_owned_area.path)
+                        and _owned_area.key in core._directory_keys(directory.path)
+                        and _owned_area.key in manifest_parents)
+    _need((core._local_user_root(directory.path) or inside_owned) and directory.key not in manifest_parents
           and all(core._independent(directory, parent) and parent.key not in manifest_parents for parent in protected),
           "UNSAFE_RUNTIME_PATH", "运行环境须在独立的每用户目录，清单不能放在运行环境、安装根或用户工作区内。")
     raw, stamp = core._read(path, MAX_META)

@@ -264,8 +264,9 @@ class WorkbenchWindow(QMainWindow):
     _document_refreshed = Signal()
 
     def __init__(self, workspace: Path, *, model_suggestion_transport=_DEFAULT_MODEL_TRANSPORT,
-                 layout_path: Path | None = None):
+                 layout_path: Path | None = None, installed_version: str | None = None):
         super().__init__()
+        self._installed_version = installed_version
         self.workspace = workspace.resolve()
         if model_suggestion_transport is _DEFAULT_MODEL_TRANSPORT:
             model_suggestion_transport = HTTPSChatTransport()  # No I/O before explicit, one-time local approval.
@@ -737,7 +738,8 @@ class WorkbenchWindow(QMainWindow):
         suffix = " · 未保存" if state["dirty"] else ""
         self.file_name.setText(f"{name}{suffix}    版本 {state['revision']}")
         self.file_name.setToolTip(self.file_name.text())
-        self.setWindowTitle(f"{name} | 二维精雕工作台")
+        installed = f" · {self._installed_version}" if self._installed_version else ""
+        self.setWindowTitle(f"{name} | 二维精雕工作台{installed}")
         if new_document:
             self.canvas.set_layout_frame()
         self.canvas.render(document.drawing, selection, fit=new_document)
@@ -2767,7 +2769,21 @@ def main():
     app.setApplicationName("Engraving Workbench")
     app.setFont(QFont("Microsoft YaHei UI", 10))
     layout_path = user_layout_path()
-    window = WorkbenchWindow(args.workspace, layout_path=layout_path)
+    installed_version = None
+    # A119 launcher sets this after binding the actual installed source and
+    # runtime. Compare against that source's own metadata, not an arbitrary
+    # OS environment string, before showing the installed version.
+    import os
+    import tomllib
+    declared = os.environ.get("ENGRAVING_INSTALLED_VERSION")
+    if declared:
+        try:
+            actual = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+        except (OSError, KeyError, ValueError, TypeError):
+            actual = None
+        if actual == declared and isinstance(actual, str):
+            installed_version = actual
+    window = WorkbenchWindow(args.workspace, layout_path=layout_path, installed_version=installed_version)
     try:
         bridge = LocalCommandServer(window.commands, args.workspace, parent=window)
     except WorkbenchError as error:

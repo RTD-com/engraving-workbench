@@ -89,6 +89,7 @@ _group("NO_SAVED_OPERATION NO_SAVED_PLAN NO_PLANAR_OPERATION NO_RELIEF_OPERATION
        "impact", "当前工程缺少该操作所需的已保存记录或工序。", "核对真实工序/方案和来源，按适用入口另外创建或复核。")
 _group("STALE_DOCUMENT STALE_SELECTION STALE_DRAWING_BATCH", "handoff",
        "工程、版本或选区已变化。", "重新读取当前状态并核对，关闭旧命令后重新审阅；不要重放原操作。")
+_group("BUILD_MISMATCH", "bridge", "桌面与已安装 MCP 构建不同。", "关闭错误版本后，从同一安装的稳定桌面/MCP 入口另行连接；不自动重放。")
 _group("WORKSPACE_MISMATCH INVALID_WORKSPACE", "bridge",
        "无法核对同一工作区。", "检查本机窗口与 MCP 配置，使用同一次正确上下文；不要自动换工作区。")
 _group("INTENT_MISMATCH PREVIEW_MISMATCH TASK_PREVIEW_MISMATCH TASK_RESOLUTION_MISMATCH", "handoff",
