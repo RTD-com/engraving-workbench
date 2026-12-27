@@ -1,5 +1,7 @@
 """Desktop-only key ownership and locating the existing A-101 entry, without dispatch."""
 
+import weakref
+
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
@@ -16,7 +18,7 @@ def _ancestors(widget):
         widget = widget.parentWidget()
 
 
-def _modal_blocks(window):
+def modal_blocks(window):
     modal = QApplication.activeModalWidget()
     if modal is None or not modal.isVisible():
         return False
@@ -25,13 +27,80 @@ def _modal_blocks(window):
     return window in tuple(_ancestors(modal))
 
 
+_modal_blocks = modal_blocks
+
+
+_APP_FILTER_NAME = "_workbenchAppShortcutFilter"
+_APP_FILTERS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _app_shortcut_filter(app):
+    flt = _APP_FILTERS.get(app)
+    if flt is None:
+        flt = app.findChild(_AppShortcutFilter, _APP_FILTER_NAME)
+        if flt is None:
+            flt = _AppShortcutFilter(app)
+            app.installEventFilter(flt)
+        try:
+            _APP_FILTERS[app] = flt
+        except TypeError:
+            pass
+    return flt
+
+
+class _AppShortcutFilter(QObject):
+    """Single QApplication-level shortcut dispatcher shared by all WorkbenchWindows."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.setObjectName(_APP_FILTER_NAME)
+        self._guards: dict[object, ShortcutGuard] = {}
+
+    def register(self, guard):
+        window = guard.window
+        self._guards[window] = guard
+        key_ref = weakref.ref(window)
+        guard_ref = weakref.ref(guard)
+
+        def _cleanup(*_):
+            w = key_ref()
+            if w is not None and self._guards.get(w) is guard_ref():
+                self._guards.pop(w, None)
+            else:
+                self._guards = {k: v for k, v in self._guards.items() if v is not guard_ref()}
+
+        window.destroyed.connect(_cleanup)
+
+    def unregister(self, window):
+        self._guards.pop(window, None)
+
+    def eventFilter(self, receiver, event):
+        kind = event.type()
+        if kind != QEvent.Type.ShortcutOverride and kind != QEvent.Type.Shortcut:
+            return False
+        if kind == QEvent.Type.Shortcut:
+            if isinstance(receiver, QAction):
+                guard = self._guards.get(receiver.parent())
+                if guard is not None:
+                    return guard.handle_shortcut(receiver, event)
+            return False
+        # ShortcutOverride: walk receiver ancestors to locate owning registered window.
+        for widget in _ancestors(receiver):
+            guard = self._guards.get(widget)
+            if guard is not None:
+                return guard.handle_override(receiver, event)
+        return False
+
+
 class ShortcutGuard(QObject):
     """Reserve editor/dialog keys without consuming their actual KeyPress or IME events."""
 
     def __init__(self, window):
         super().__init__(window)
         self.window = window
-        QApplication.instance().installEventFilter(self)
+        app = QApplication.instance()
+        if app is not None:
+            _app_shortcut_filter(app).register(self)
 
     def _protected(self, widget):
         chain = tuple(_ancestors(widget))
@@ -47,7 +116,7 @@ class ShortcutGuard(QObject):
         )
 
     def _blocked(self):
-        if QApplication.activePopupWidget() is not None or _modal_blocks(self.window):
+        if QApplication.activePopupWidget() is not None or modal_blocks(self.window):
             return True
         focus = QApplication.focusWidget()
         if focus is None:
@@ -55,28 +124,36 @@ class ShortcutGuard(QObject):
             return active is not None and active is not self.window
         return self.window not in tuple(_ancestors(focus)) or self._protected(focus)
 
+    def handle_override(self, receiver, event):
+        if self.window not in tuple(_ancestors(receiver)) or not self._protected(receiver):
+            return False
+        key = QKeySequence(event.keyCombination()).toString(QKeySequence.SequenceFormat.PortableText)
+        if key in shortcut_bindings(self.window):
+            # The real key press still goes to the edit, dialog or menu. Even
+            # while composing Chinese text, it cannot invoke the CAD QAction.
+            event.accept()
+            return True
+        return False
+
+    def handle_shortcut(self, receiver, event):
+        if receiver.parent() is not self.window or receiver not in self.window.actions():
+            return False
+        if not receiver.isEnabled() or self._blocked():
+            return True
+        key = event.key().toString(QKeySequence.SequenceFormat.PortableText)
+        owners = shortcut_bindings(self.window).get(key, ())
+        if event.isAmbiguous() or len(owners) > 1:
+            detail = shortcut_conflict(self.window, key, owners)
+            self.window.status.setText(f"快捷键冲突：{detail}。请使用明确的菜单入口。")
+            return True
+        return False
+
     def eventFilter(self, receiver, event):
         kind = event.type()
         if kind == QEvent.Type.ShortcutOverride:
-            if self.window not in tuple(_ancestors(receiver)) or not self._protected(receiver):
-                return False
-            key = QKeySequence(event.keyCombination()).toString(QKeySequence.SequenceFormat.PortableText)
-            if key in shortcut_bindings(self.window):
-                # The real key press still goes to the edit, dialog or menu. Even
-                # while composing Chinese text, it cannot invoke the CAD QAction.
-                event.accept()
-                return True
+            return self.handle_override(receiver, event)
         elif kind == QEvent.Type.Shortcut and isinstance(receiver, QAction):
-            if receiver.parent() is not self.window or receiver not in self.window.actions():
-                return False
-            if not receiver.isEnabled() or self._blocked():
-                return True
-            key = event.key().toString(QKeySequence.SequenceFormat.PortableText)
-            owners = shortcut_bindings(self.window).get(key, ())
-            if event.isAmbiguous() or len(owners) > 1:
-                detail = shortcut_conflict(self.window, key, owners)
-                self.window.status.setText(f"快捷键冲突：{detail}。请使用明确的菜单入口。")
-                return True
+            return self.handle_shortcut(receiver, event)
         return False
 
 

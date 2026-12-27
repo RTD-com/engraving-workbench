@@ -36,7 +36,7 @@ from .capsule_contour_panel import (
 from .capsule_preview_panel import LAYER_MENU_TITLE, MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
 from .commands import Commands
 from .command_catalog import bind_action, snapshot, tag_entry
-from .desktop_actions import ShortcutGuard
+from .desktop_actions import ShortcutGuard, modal_blocks
 from .chinese_drawing_panel import MENU_TITLE as CHINESE_DRAWING_TITLE, open_chinese_drawing_task
 from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_edit_task
 from .desktop_layout import InspectorDock, StoredOperations, WorkspaceLayout, user_layout_path
@@ -198,7 +198,7 @@ class CommandTab(QToolButton):
     def _open_on_hover(self):
         if (self.isVisible() and self.isEnabled() and self.underMouse()
                 and QApplication.activePopupWidget() is None
-                and QApplication.activeModalWidget() is None):
+                and not modal_blocks(self.window())):
             self.menu().popup(self.mapToGlobal(QPoint(0, self.height())))
 
 
