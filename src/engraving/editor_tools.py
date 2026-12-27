@@ -74,11 +74,16 @@ class EditorTools:
             return []
         return selected
 
-    def _show(self, title, configure, *, preview=False, fit_preview=False, preview_required=False):
+    def _show(self, title, configure, *, preview=False, fit_preview=False, preview_required=False,
+              expected_context=None):
         widgets = self.window._command_form(title)
         if widgets is None:
             return
         dialog, layout, form = widgets
+        if expected_context is not None and self.window._context_stamp() != expected_context:
+            dialog.reject()
+            self.window.status.setText("选择目标期间工程或选区已变化，请重新选择。")
+            return
         action = configure(dialog, form, self.commands.guard())
         if preview_required:
             dialog._repair_reset = action.clear
@@ -335,6 +340,7 @@ class EditorTools:
         return picker, parents
 
     def create_group(self):
+        expected = self.window._context_stamp()
         members = self._selection()
         if not members:
             return
@@ -350,15 +356,19 @@ class EditorTools:
                 return {"notice": f"已成组 · {len(members)} 个对象"}
             return apply
 
-        self._show("将选区成组", configure)
+        self._show("将选区成组", configure, expected_context=expected)
 
-    def group_action(self, title):
+    def group_action(self, title, *, initial_group=None, explicit=False, expected_context=None):
         if not self.commands.document.drawing.groups:
             self.window.status.setText("当前工程没有分组。")
             return
 
         def configure(_dialog, form, guard):
             picker, groups = self._group_picker(form, "分组")
+            if initial_group is not None:
+                picker.setCurrentIndex(picker.findData(initial_group))
+            elif explicit:
+                picker.setCurrentIndex(-1)
             if title == "重命名分组":
                 name = self._line(form, "分组名")
                 def refill():
@@ -373,6 +383,8 @@ class EditorTools:
             if title == "选择分组":
                 form.addRow(QLabel("选中该组和子组中可见的对象，不修改工程。"))
                 def apply(_preview):
+                    if picker.currentData() is None:
+                        raise WorkbenchError("INVALID_ARGUMENT", "请选择明确的分组。")
                     result = self.commands.select_drawing_group(picker.currentData(), **guard)
                     return {"notice": f"已选择 {result['selected_count']} 个对象，跳过 "
                                       f"{result['hidden_count']} 个隐藏对象"}
@@ -384,7 +396,7 @@ class EditorTools:
                 return {"notice": f"已解散分组 · 释放 {result['released_count']} 个直接成员"}
             return apply
 
-        self._show(title, configure)
+        self._show(title, configure, expected_context=expected_context)
 
     def draw_line_on_canvas(self):
         def create(start, end, **options):
@@ -1207,10 +1219,15 @@ class EditorTools:
             return lambda _: self.commands.create_layer(name.text().strip(), color.value(), **guard)
         self._show("新建图层", configure)
 
-    def edit_layer(self):
+    def edit_layer(self, *, initial_name=None, expected_context=None):
         def configure(_dialog, form, guard):
             layers = self.commands.document.drawing.layers
             choice = self._choice(form, "图层", ((layer.name, index) for index, layer in enumerate(layers)))
+            if initial_name is not None:
+                index = next((i for i, row in enumerate(layers) if row.name == initial_name), -1)
+                choice.setCurrentIndex(index)
+                if index < 0:
+                    raise WorkbenchError("UNKNOWN_LAYER", "该图层已不在当前工程中。")
             name = self._line(form, "图层名")
             color = self._integer(form, "ACI 色号", 7, 1, 255)
             hidden, frozen, locked = (QCheckBox(title) for title in ("隐藏", "冻结", "锁定"))
@@ -1232,9 +1249,16 @@ class EditorTools:
                 layers[choice.currentData()].name, new_name=name.text().strip(), color=color.value(),
                 off=hidden.isChecked(), frozen=frozen.isChecked(), locked=locked.isChecked(), **guard
             )
-        self._show("图层属性", configure)
+        # The explicit panel target belongs to the document/revision/selection before any
+        # outgoing command callback can run. Ordinary menu calls still pick a layer in the form.
+        if initial_name is not None and (expected_context != self.window._context_stamp()
+                or not any(row.name == initial_name for row in self.commands.document.drawing.layers)):
+            self.window.status.setText("图层列表已变化，请重新选择。")
+            return
+        self._show("图层属性", configure, expected_context=expected_context)
 
     def remove_layer(self):
+        expected = self.window._context_stamp()
         used = {item.layer.casefold() for item in self.commands.document.drawing.entities}
         options = [(layer.name, layer.name) for layer in self.commands.document.drawing.layers
                    if layer.name.casefold() not in used | {"0", "defpoints"}]
@@ -1245,26 +1269,49 @@ class EditorTools:
         def configure(_dialog, form, guard):
             names = self._choice(form, "图层", options)
             return lambda _: self.commands.delete_layer(names.currentData(), **guard)
-        self._show("删除空图层", configure)
+        self._show("删除空图层", configure, expected_context=expected)
 
     def set_style(self):
         selected = self._selection()
         if not selected:
             return
+        from .workspace_properties import aci_text, mixed_text, selection_properties
+        expected = self.window._context_stamp()
+        summary = selection_properties(self.commands.document.drawing, tuple(selected))
 
         def configure(_dialog, form, guard):
-            options = [("保持原图层", None), *((layer.name, layer.name)
+            keep = "保持每个原图层（混合）" if summary.layers.kind == "mixed" else "保持原图层"
+            options = [(keep, None), *((layer.name, layer.name)
                        for layer in self.commands.document.drawing.layers if layer.visible and not layer.locked)]
             layers = self._choice(form, "目标图层", options)
+            note = QLabel("原色号：" + mixed_text(summary.colors, aci_text))
+            note.setTextFormat(Qt.TextFormat.PlainText)
+            note.setWordWrap(True)
+            form.addRow(note)
+            if summary.editable_count != len(selected):
+                blocked = QLabel(f"选区有 {len(selected) - summary.editable_count} 个不可编辑对象；整批修改将被拒绝。")
+                blocked.setWordWrap(True)
+                form.addRow(blocked)
             change_color = QCheckBox("修改色号")
+            change_color.setObjectName("changeSelectionColor")
             form.addRow(change_color)
-            color = self._integer(form, "ACI 色号（256 随图层）", 256, 0, 256)
+            initial = summary.colors.value if summary.colors.kind == "same" else -1
+            color = self._integer(form, "ACI 色号（256 随图层）", initial, -1, 256)
+            color.setObjectName("selectionColor")
+            color.setSpecialValueText("请选择明确色号")
             color.setEnabled(False)
             change_color.toggled.connect(color.setEnabled)
-            return lambda _: self.commands.set_entity_style(
-                selected, layer=layers.currentData(), color=color.value() if change_color.isChecked() else None, **guard
-            )
-        self._show("选区图层与色号", configure)
+
+            def apply(_preview):
+                if change_color.isChecked() and color.value() < 0:
+                    raise WorkbenchError("INVALID_ARGUMENT", "选区色号混合，请明确指定新色号，或取消修改色号。")
+                return self.commands.set_entity_style(
+                    selected, layer=layers.currentData(), color=color.value() if change_color.isChecked() else None,
+                    **guard
+                )
+            return apply
+
+        self._show("选区图层与色号", configure, expected_context=expected)
 
     def add_text(self):
         def configure(dialog, form, guard):

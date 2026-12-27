@@ -26,6 +26,8 @@
 
 [捕捉、正交与点输入（A-108）](docs/a1-snap-input.md)：底栏显示实际捕捉和参考对象；鼠标画线及多段线支持正交，“输入坐标…”可精确输入绝对、相对或极坐标。
 
+[图层与属性（A-109）](docs/a1-properties.md)：工作面板列多选混合属性、完整层状态和组定位；批量改色须明确指定，不默认覆盖混合值。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动
