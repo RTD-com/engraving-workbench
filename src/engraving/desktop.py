@@ -1,6 +1,7 @@
 """Windows desktop entry point for the engraving workbench."""
 
 import argparse
+from math import isfinite
 from collections import Counter
 from pathlib import Path
 from uuid import uuid4
@@ -41,6 +42,8 @@ from .bridge_diagnostics import safe_activity, safe_session, session_text
 from .handoff_context import workspace_key
 from .command_catalog import bind_action, snapshot, tag_entry
 from .desktop_actions import ShortcutGuard
+from .help_panel import FeedbackLabel, current_form, show_help, show_error as show_feedback_error
+from .help_topics import FieldProblem
 from .chinese_drawing_panel import MENU_TITLE as CHINESE_DRAWING_TITLE, open_chinese_drawing_task
 from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_edit_task
 from .desktop_layout import InspectorDock, LayerRowsModel, StoredOperations, WorkspaceLayout, user_layout_path
@@ -488,6 +491,8 @@ class WorkbenchWindow(QMainWindow):
         self._action(view_menu, HANDOFF_REVIEW_TITLE,
                      tag_entry("view.handoff_review", lambda: open_handoff_review(self)), switch=False)
         catalog = self._action(view_menu, "命令清单…", self.show_command_catalog, switch=False)
+        help_menu = self.menuBar().addMenu("帮助")
+        self._action(help_menu, "操作与故障帮助…", tag_entry("view.help", lambda: show_help(self)), switch=False)
         self.inspector_action.setCheckable(True)
         self.inspector_action.setChecked(True)
 
@@ -979,7 +984,7 @@ class WorkbenchWindow(QMainWindow):
             value = parse_point_entry(text, anchor)
         except ValueError as error:
             if current():
-                self.show_error(WorkbenchError("INVALID_ARGUMENT", str(error)))
+                self.show_error(WorkbenchError("INVALID_ARGUMENT", "精确点输入无效。"), stage="point")
             return
         if current():
             self.canvas.submit_point(value, generation)
@@ -1080,9 +1085,8 @@ class WorkbenchWindow(QMainWindow):
                 f"\nY [{coordinate_text(bottom, factor)}, {coordinate_text(top, factor)}] mm" +
                 f"\n{factor:.6g} 逻辑像素/mm（非屏幕物理 1:1）")
 
-    def show_error(self, error):
-        self.status.setText(str(error))
-        QMessageBox.warning(self, "无法完成操作", str(error))
+    def show_error(self, error, *, stage="general"):
+        show_feedback_error(self, error, stage)
 
     def set_bridge_ready(self, ready=True):
         # A listening socket is not proof an external client is attached or authorized.
@@ -2310,9 +2314,20 @@ class WorkbenchWindow(QMainWindow):
 
     def _command_buttons(self, dialog, layout, operation, *, preview=None, fit_preview=False, guard=None,
                          preview_required=False):
-        error_label = label("", "error")
-        error_label.setWordWrap(True)
-        layout.addWidget(error_label)
+        error_label = FeedbackLabel(layout)
+        feedback_generation = 0
+
+        def changed_feedback(*_):
+            nonlocal feedback_generation
+            feedback_generation += 1
+            error_label.clear()
+
+        def indicate(error):
+            context, epoch, generation = self._operation_context, self._form_preview_epoch, feedback_generation
+            error_label.present(error, "form", lambda: current_form(self, dialog)
+                                and self._operation_context == context and self._form_preview_epoch == epoch
+                                and feedback_generation == generation)
+
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         confirm = buttons.button(QDialogButtonBox.StandardButton.Ok)
         confirm.setText("确定")
@@ -2333,11 +2348,12 @@ class WorkbenchWindow(QMainWindow):
                 self._invalidate_form(dialog)
                 return
             executing = True
+            generation = feedback_generation
             try:
                 result = operation()
             except (ValueError, OverflowError, WorkbenchError) as error:
-                if self._form_is_current(dialog):
-                    error_label.setText(str(error) if isinstance(error, WorkbenchError) else "请输入有效数字。")
+                if self._form_is_current(dialog) and generation == feedback_generation:
+                    indicate(error)
             else:
                 if self._operation_form is dialog:
                     self.status.setText((result or {}).get("notice", f"已完成{dialog.windowTitle()}"))
@@ -2347,18 +2363,24 @@ class WorkbenchWindow(QMainWindow):
 
         buttons.accepted.connect(execute)
         buttons.rejected.connect(dialog.reject)
+        for kind, signal in ((QLineEdit, "textChanged"), (QPlainTextEdit, "textChanged"),
+                             (QSpinBox, "valueChanged"), (QComboBox, "currentIndexChanged"),
+                             (QCheckBox, "toggled")):
+            for field in dialog.findChildren(kind):
+                getattr(field, signal).connect(changed_feedback)
         if preview is not None:
             def show_preview():
                 if executing or not self._form_is_current(dialog) or (preview_required and dialog.isHidden()):
                     return
                 self._clear_form_preview(dialog)
-                epoch = self._form_preview_epoch
+                epoch, generation = self._form_preview_epoch, feedback_generation
                 try:
                     result = preview()
                     geometries = [geometry_from_dict(row["type"], row) for row in result["preview"]]
                 except (ValueError, OverflowError, WorkbenchError) as error:
-                    if self._form_is_current(dialog) and self._form_preview_epoch == epoch:
-                        error_label.setText(str(error))
+                    if (self._form_is_current(dialog) and self._form_preview_epoch == epoch
+                            and generation == feedback_generation):
+                        indicate(error)
                     return
                 if self._form_is_current(dialog) and self._form_preview_epoch == epoch:
                     self._set_form_preview(dialog, geometries, fit=fit_preview)
@@ -2388,7 +2410,12 @@ class WorkbenchWindow(QMainWindow):
         if self._operation_form is not dialog:
             return
         error = dialog.findChild(QLabel, "error")
-        if error is not None:
+        if isinstance(error, FeedbackLabel) and message == "工程、版本或选区已变化，请关闭并重新打开此命令。":
+            observed = self._context_stamp()
+            error.present(WorkbenchError("STALE_DOCUMENT", ""), "form",
+                          lambda: self._operation_form is dialog and dialog.isVisible()
+                          and self._context_stamp() == observed)
+        elif error is not None:
             error.setText(message)
         buttons = dialog.findChild(QDialogButtonBox)
         if buttons is not None:
@@ -2505,7 +2532,16 @@ class WorkbenchWindow(QMainWindow):
             options = {} if keep_original is None else {"keep_original": keep_original.isChecked()}
             if preview:
                 options["preview"] = show_preview
-            return operation([float(field.text()) for field in inputs], guard, **options)
+            values = []
+            for field in inputs:
+                try:
+                    value = float(field.text())
+                    if not isfinite(value):
+                        raise ValueError("nonfinite")
+                except (ValueError, OverflowError):
+                    raise FieldProblem("INVALID_ARGUMENT", "请输入有限数字。", field, "number") from None
+                values.append(value)
+            return operation(values, guard, **options)
 
         self._command_buttons(dialog, layout, apply, preview=(lambda: apply(True)) if preview else None)
         inputs[0].selectAll()

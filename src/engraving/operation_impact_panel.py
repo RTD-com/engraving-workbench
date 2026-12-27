@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
 )
 
 from .document import WorkbenchError
+from .help_panel import FeedbackLabel
 
 MENU_TITLE = "工序影响复核…"
 _TRANSITIONS = {
@@ -110,9 +111,6 @@ class OperationImpactReview(QDialog):
         self.resize(900, 570)
         self.snapshot, self.context = None, None
         self.generation = 0
-        self.summary = QLabel(objectName="operationImpactSummary")
-        self.summary.setTextFormat(Qt.TextFormat.PlainText)
-        self.summary.setWordWrap(True)
         self.rows = QTableWidget(objectName="operationImpactRows")
         self.rows.setColumnCount(5)
         self.rows.setHorizontalHeaderLabels(("独立入口", "序号 / 类型", "原工序 ID", "当前状态及原因", "下一步"))
@@ -130,7 +128,7 @@ class OperationImpactReview(QDialog):
         self.refresh_button = _button("重新读取当前状态", "operationImpactRefresh")
         close = _button("关闭", "operationImpactClose")
         layout = QVBoxLayout(self)
-        layout.addWidget(self.summary)
+        self.summary = FeedbackLabel(layout, name="operationImpactSummary", prefix="impactSummary")
         layout.addWidget(self.rows, 2)
         layout.addWidget(QLabel("具名离线方案（非活动工序，不自动试算）"))
         layout.addWidget(self.plans, 1)
@@ -181,7 +179,11 @@ class OperationImpactReview(QDialog):
             snapshot = w.commands.read_operation_impact(doc_id, revision, epoch)
         except WorkbenchError as error:
             if generation == self.generation:
-                self.invalidate(f"{error.code}：{error}")
+                self.invalidate()
+                stamp, observed = self.generation, w._impact_context()
+                self.summary.present(error, "impact", lambda: self.generation == stamp
+                                     and self.isVisible() and not self.isMinimized()
+                                     and w.isVisible() and w._impact_context_current(observed))
             return
         if (generation != self.generation or not self.isVisible() or self.isMinimized()
                 or not w._impact_context_current(context)):
