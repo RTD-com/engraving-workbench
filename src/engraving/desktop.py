@@ -36,6 +36,7 @@ from .capsule_contour_panel import (
 from .capsule_preview_panel import LAYER_MENU_TITLE, MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
 from .commands import Commands
 from .command_catalog import bind_action, snapshot, tag_entry
+from .desktop_actions import ShortcutGuard, modal_blocks
 from .chinese_drawing_panel import MENU_TITLE as CHINESE_DRAWING_TITLE, open_chinese_drawing_task
 from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_edit_task
 from .desktop_layout import InspectorDock, StoredOperations, WorkspaceLayout, user_layout_path
@@ -197,7 +198,7 @@ class CommandTab(QToolButton):
     def _open_on_hover(self):
         if (self.isVisible() and self.isEnabled() and self.underMouse()
                 and QApplication.activePopupWidget() is None
-                and QApplication.activeModalWidget() is None):
+                and not modal_blocks(self.window())):
             self.menu().popup(self.mapToGlobal(QPoint(0, self.height())))
 
 
@@ -285,6 +286,7 @@ class WorkbenchWindow(QMainWindow):
         self.setMinimumSize(820, 460)
         self.setStyleSheet(STYLE)
         self._build()
+        self.shortcut_guard = ShortcutGuard(self)
         self.trace_panel = TracePanel(self, self.trace)
         trace_scroll = QScrollArea()
         trace_scroll.setWidgetResizable(True)
@@ -309,7 +311,7 @@ class WorkbenchWindow(QMainWindow):
         if icon:
             action.setIcon(toolbar_icon(icon))
         def dispatch(checked=False):
-            if not self._switching_command and (not switch or self._switch_command()):
+            if action.isEnabled() and not self._switching_command and (not switch or self._switch_command()):
                 if action.isCheckable():
                     callback(checked)
                 else:
@@ -452,7 +454,7 @@ class WorkbenchWindow(QMainWindow):
                          tag_entry("view.workspace_" + page, lambda page=page: self.show_workspace_page(page)),
                          switch=False)
         self._action(workspace_menu, "重置窗口布局", self.reset_workspace_layout, switch=False)
-        self._action(view_menu, "命令清单…", self.show_command_catalog, switch=False)
+        catalog = self._action(view_menu, "命令清单…", self.show_command_catalog, switch=False)
         self.inspector_action.setCheckable(True)
         self.inspector_action.setChecked(True)
 
@@ -471,7 +473,7 @@ class WorkbenchWindow(QMainWindow):
         self.file_name.setTextFormat(Qt.TextFormat.PlainText)
         self.file_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         row.addWidget(CommandTab("绘制与编辑", (drawing, (self.move_action, copy, self.align_action, array_action))))
-        row.addWidget(CommandTab("视图与选择", ((fit, zoom_in, zoom_out), (select_all, clear, candidates))))
+        row.addWidget(CommandTab("视图与选择", ((fit, zoom_in, zoom_out), (select_all, clear, candidates), (catalog,))))
         row.addSpacing(6)
         row.addWidget(self.file_name, 1)
         for group in ((open_project, save), (self.undo_action, self.redo_action), (export_dxf, import_dxf)):
