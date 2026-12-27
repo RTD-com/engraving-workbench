@@ -37,6 +37,8 @@ from .capsule_contour_panel import (
 )
 from .capsule_preview_panel import LAYER_MENU_TITLE, MENU_TITLE as CAPSULE_PREVIEW_TITLE, open_capsule_preview
 from .commands import Commands
+from .bridge_diagnostics import safe_activity, safe_session, session_text
+from .handoff_context import workspace_key
 from .command_catalog import bind_action, snapshot, tag_entry
 from .desktop_actions import ShortcutGuard, modal_blocks
 from .chinese_drawing_panel import MENU_TITLE as CHINESE_DRAWING_TITLE, open_chinese_drawing_task
@@ -278,6 +280,7 @@ class WorkbenchWindow(QMainWindow):
         self._operation_impact_review = None
         self._bridge_ready = False
         self._bridge_activity = ""
+        self._bridge_session = "LISTENER_STOPPED"
         self._new_project_pending = False
         self._closing_project = False
         self._cam_dock = None
@@ -625,7 +628,7 @@ class WorkbenchWindow(QMainWindow):
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.bridge = label("Codex MCP  未启动", "caption")
         self.bridge.setAccessibleName("本地 MCP 桥接状态")
-        self.bridge.setToolTip("本地监听未启动；没有确认外部客户端连接。")
+        self._update_bridge_feedback()
         self.coordinates = label("X —     Y —    mm", "caption")
         self.coordinates.setTextFormat(Qt.TextFormat.PlainText)
         self.coordinates.setAccessibleName("当前绘图坐标（毫米）")
@@ -1079,9 +1082,13 @@ class WorkbenchWindow(QMainWindow):
 
     def set_bridge_ready(self, ready=True):
         # A listening socket is not proof an external client is attached or authorized.
+        was_ready = self._bridge_ready
         self._bridge_ready = ready
         if not ready:
             self._bridge_activity = ""
+            self._bridge_session = "LISTENER_STOPPED"
+        elif not was_ready:
+            self._bridge_session = "NO_REQUEST"
         self.bridge.setObjectName("ready" if ready else "caption")
         self.bridge.style().unpolish(self.bridge)
         self.bridge.style().polish(self.bridge)
@@ -1089,15 +1096,22 @@ class WorkbenchWindow(QMainWindow):
         self._update_bridge_feedback()
 
     def set_bridge_activity(self, code):
-        self._bridge_activity = code if self._bridge_ready else ""
+        self._bridge_activity = safe_activity(code) if self._bridge_ready else ""
+        self._update_bridge_feedback()
+
+    def set_bridge_session(self, state):
+        self._bridge_session = safe_session(state) if self._bridge_ready else "LISTENER_STOPPED"
         self._update_bridge_feedback()
 
     def _update_bridge_feedback(self):
         activity = self._bridge_activity
         recent = ("；最近一次本地请求已处理" if activity == "OK" else
                   f"；最近一次本地处理结果：{activity}" if activity else "；尚无本次监听处理记录")
-        self.bridge.setToolTip(("本地监听已启动" if self._bridge_ready else "本地监听未启动") + recent +
-                               "；没有确认外部客户端连接，不代表已获得模型或写入授权。")
+        self.bridge.setToolTip("工作台窗口已启动；" +
+                               ("本地监听已启动" if self._bridge_ready else "本地监听未启动") + recent +
+                               "；" + session_text(self._bridge_session) +
+                               "；工作区键：" + workspace_key(self.workspace) +
+                               "；没有确认外部客户端连接身份，持久会话状态未知，不代表已获得模型或写入授权。")
         if self._handoff_review is not None:
             self._handoff_review.update_connection()
 
@@ -2706,6 +2720,7 @@ def main():
     app.aboutToQuit.connect(bridge.close)
     bridge.listening_changed.connect(window.set_bridge_ready)
     bridge.activity_changed.connect(window.set_bridge_activity)
+    bridge.session_changed.connect(window.set_bridge_session)
     window.set_bridge_ready(bridge.server.isListening())
     window.show()
     if args.open:
