@@ -45,6 +45,8 @@ from .chinese_drawing_panel import MENU_TITLE as CHINESE_DRAWING_TITLE, open_chi
 from .chinese_edit_panel import MENU_TITLE as CHINESE_TASK_TITLE, open_chinese_edit_task
 from .desktop_layout import InspectorDock, LayerRowsModel, StoredOperations, WorkspaceLayout, user_layout_path
 from .document import WorkbenchError
+from .recovery import RecoveryStore
+from .recovery_panel import MENU_TITLE as RECOVERY_TITLE, RecoveryController
 from .workspace_layout import Layout, PAGES
 from .handoff_review_panel import MENU_TITLE as HANDOFF_REVIEW_TITLE, open_handoff_review
 from .workspace_properties import aci_text, group_title, layer_rows, mixed_text, selection_properties, size_text
@@ -283,6 +285,7 @@ class WorkbenchWindow(QMainWindow):
         self._bridge_session = "LISTENER_STOPPED"
         self._new_project_pending = False
         self._closing_project = False
+        self._recovery = None
         self._cam_dock = None
         self._cam_stamp = None
         self._cam_selection_refresh = None
@@ -412,6 +415,8 @@ class WorkbenchWindow(QMainWindow):
         open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open", switch=False)
         save = self._action(file_menu, "保存", self.save, "Ctrl+S", icon="save", switch=False)
         self._action(file_menu, "另存为", self.save_as, "Ctrl+Shift+S", switch=False)
+        self._action(file_menu, RECOVERY_TITLE, tag_entry("file.recovery_review", lambda: self.open_recovery_review()),
+                     switch=False)
         file_menu.addSeparator()
         import_dxf = self._action(file_menu, "导入 DXF", self.import_dxf, "Ctrl+I", icon="import", switch=False)
         self._action(file_menu, "预检 DXF…", self.preflight_dxf)
@@ -1188,6 +1193,25 @@ class WorkbenchWindow(QMainWindow):
             self._switch_command()
         return result
 
+    def enable_recovery(self, root, *, offer_startup=False):
+        # Called only by real startup after the workspace lock, or a local test
+        # with an explicitly injected temporary directory. No MCP entry.
+        if self._recovery is not None or root is None:
+            return
+        try:
+            self._recovery = RecoveryController(self, RecoveryStore(self.workspace, Path(root)))
+        except (OSError, WorkbenchError, RuntimeError):
+            self.status.setText("本机恢复目录不可用；仍可正常手工保存。")
+            return
+        if offer_startup:
+            QTimer.singleShot(0, self._recovery.startup_offer)
+
+    def open_recovery_review(self):
+        if self._recovery is None:
+            self.status.setText("本机恢复仓尚未启用；正常保存和另存为不受影响。")
+            return
+        self._recovery.open_review()
+
     def new_project(self):
         if self._new_project_pending:
             return
@@ -1208,6 +1232,8 @@ class WorkbenchWindow(QMainWindow):
             if self._switch_command():
                 recheck(owner + 1)
                 self.commands.new_blank_project(discard_unsaved=(choice == "discard"), **guard)
+                if choice == "discard" and self._recovery is not None:
+                    self._recovery.discard_document(guard["document_id"])
                 self.status.setText("已新建空白工程")
         except WorkbenchError as error:
             self.show_error(error)
@@ -2683,6 +2709,8 @@ class WorkbenchWindow(QMainWindow):
             self.commands._replace_guard(**guard)
             # Preferences do not save the drawing, grant access or veto an accepted close.
             self.workspace_layout.save()
+            if self._recovery is not None:
+                self._recovery.stop()
             event.accept()
         except WorkbenchError as error:
             self.show_error(error)
@@ -2702,7 +2730,8 @@ def main():
     app = QApplication([])
     app.setApplicationName("Engraving Workbench")
     app.setFont(QFont("Microsoft YaHei UI", 10))
-    window = WorkbenchWindow(args.workspace, layout_path=user_layout_path())
+    layout_path = user_layout_path()
+    window = WorkbenchWindow(args.workspace, layout_path=layout_path)
     try:
         bridge = LocalCommandServer(window.commands, args.workspace, parent=window)
     except WorkbenchError as error:
@@ -2726,6 +2755,10 @@ def main():
                 window.show_error(error)
     if args.announce_ready:
         print(BRIDGE_READY + window.commands.document.id, flush=True)
+    # Lock is held and an explicitly requested startup project is already
+    # loaded. Recovery review is separate; it can never replace that project.
+    if layout_path is not None:
+        window.enable_recovery(layout_path.parent / "recovery", offer_startup=True)
     raise SystemExit(app.exec())
 
 

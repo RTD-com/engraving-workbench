@@ -654,6 +654,7 @@ WORKFLOWS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], tuple[tup
         ),
     ),
     "file.close_window": ("workflow", "none", (), (), ()),
+    "file.recovery_review": ("workflow", "none", (), (), (("recovery_snapshot", "local ID"), ("new_path", "new file"))),
     "file.new": (
         "document", "none", (
             "new_blank_project",
