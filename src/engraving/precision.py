@@ -1,13 +1,15 @@
 """Analytic feature positions for the workbench's planar geometry."""
 
+import ast
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import combinations
-from math import dist
+from math import cos, dist, isfinite, radians, sin
+import re
 from typing import Literal
 
 from .document import Drawing
-from .geometry import Arc, BezierPath, Bounds, Circle, Geometry, Line, Point, Polyline, arc_span, bounds_of, bulge_span
+from .geometry import Arc, BezierPath, Bounds, Circle, Geometry, Line, Point, Polyline, arc_span, bounds_of, bulge_span, number, point
 from .segments import Segment, intersections, same_support, segments_of
 
 
@@ -16,6 +18,106 @@ SNAP_ORDER: dict[SnapKind, int] = {"endpoint": 0, "midpoint": 1, "center": 2, "i
 DEFAULT_SNAP_KINDS = ("endpoint", "midpoint", "center")
 type AlignMode = Literal["left", "center_x", "right", "bottom", "center_y", "top"]
 ARRAY_LIMIT = 10_000
+
+
+# Desktop point-entry helpers. The public snap_point schema and existing feature
+# candidate ordering deliberately remain unchanged.
+_POINT_ENTRY_LIMIT = 160
+_EXPRESSION_NODE_LIMIT = 48
+_EXPRESSION_DEPTH_LIMIT = 16
+_DECIMAL_EXPRESSION = re.compile(r"[0-9eE+*/(). \t-]+")
+
+
+def _coordinate_number(text: str) -> float:
+    text = text.strip()
+    if not text or not _DECIMAL_EXPRESSION.fullmatch(text):
+        raise ValueError("请输入有限十进制数字或 +、-、*、/ 算式。")
+    try:
+        parsed = ast.parse(text, mode="eval")
+    except (SyntaxError, ValueError, RecursionError) as error:
+        raise ValueError("坐标算式无效。") from error
+    if sum(1 for _ in ast.walk(parsed)) > _EXPRESSION_NODE_LIMIT:
+        raise ValueError("坐标算式过于复杂。")
+
+    def read(node, depth=0):
+        if depth > _EXPRESSION_DEPTH_LIMIT:
+            raise ValueError("坐标算式嵌套过深。")
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            return number(node.value)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in (ast.UAdd, ast.USub):
+            value = read(node.operand, depth + 1)
+            return number(value if isinstance(node.op, ast.UAdd) else -value)
+        if isinstance(node, ast.BinOp) and type(node.op) in (ast.Add, ast.Sub, ast.Mult, ast.Div):
+            a, b = read(node.left, depth + 1), read(node.right, depth + 1)
+            if isinstance(node.op, ast.Add):
+                return number(a + b)
+            if isinstance(node.op, ast.Sub):
+                return number(a - b)
+            if isinstance(node.op, ast.Mult):
+                return number(a * b)
+            return number(a / b)
+        raise ValueError("坐标仅支持数字、括号及加减乘除。")
+
+    try:
+        return read(parsed.body)
+    except (OverflowError, ZeroDivisionError) as error:
+        raise ValueError("坐标算式溢出或除以零。") from error
+
+
+def parse_point_entry(text: str, anchor: Point | None = None) -> Point:
+    """Read explicit absolute, previous-point relative or polar coordinates in mm/degrees.
+
+    This local input is not a Python program, and is intentionally bounded.
+    Relative precision loss cannot silently turn a nonzero component into zero.
+    """
+    if not isinstance(text, str) or not 0 < len(text) <= _POINT_ENTRY_LIMIT:
+        raise ValueError("请输入不超过 160 字符的两个坐标分量。")
+    text = text.strip().replace("，", ",")
+    mode = text[:1]
+    if mode in ("@", "~"):
+        text = text[1:]
+    if text.count(",") != 1:
+        raise ValueError("请用逗号分隔两个坐标分量。")
+    a, b = (_coordinate_number(item) for item in text.split(","))
+    if mode not in ("@", "~"):
+        return point((a, b))
+    if anchor is None:
+        raise ValueError("相对或极坐标需要先确定上一点。")
+    x, y = point(anchor)
+    if mode == "~":
+        angle = b % 360
+        # Cardinal directions must not acquire floating-point sine/cosine residue.
+        cardinal = {0: (1, 0), 90: (0, 1), 180: (-1, 0), 270: (0, -1)}
+        ux, uy = cardinal[angle] if angle in cardinal else (cos(radians(angle)), sin(radians(angle)))
+        length = a
+        a, b = number(length * ux), number(length * uy)
+        if length and a == b == 0:
+            raise ValueError("极坐标位移小于可表示精度。")
+    result = point((x + a, y + b))
+    if (a and result[0] == x) or (b and result[1] == y):
+        raise ValueError("相对位移小于当前坐标精度。")
+    return result
+
+
+def resolve_mouse_snap(position: Point, hit: dict | None, anchor: Point | None = None) -> dict | None:
+    """Apply an optional exact axis constraint to the existing nearest feature.
+
+    A feature off the chosen axis is not projected and called a feature. We
+    intentionally do not search for a different, farther feature.
+    """
+    if anchor is None:
+        return hit
+    x, y = position
+    ax, ay = anchor
+    dx, dy = abs(x - ax), abs(y - ay)
+    if not isfinite(dx) or not isfinite(dy):
+        dx, dy = abs(x / 2 - ax / 2), abs(y / 2 - ay / 2)
+    horizontal = dx >= dy
+    axis = "horizontal" if horizontal else "vertical"
+    if hit is not None and (hit["point_mm"][1] == ay if horizontal else hit["point_mm"][0] == ax):
+        return {**hit, "orthogonal_axis": axis}
+    projected = (x, ay) if horizontal else (ax, y)
+    return {"kind": "orthogonal", "orthogonal_axis": axis, "point_mm": list(projected)}
 
 
 def alignment_delta(reference: Bounds, moving: Bounds, mode: AlignMode) -> Point:
