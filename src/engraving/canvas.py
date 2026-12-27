@@ -4,7 +4,7 @@ from math import ceil, floor, isclose, isfinite, log10, hypot
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Signal, Qt, QSignalBlocker, QTimer
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen, QTransform
-from PySide6.QtWidgets import QGraphicsPathItem, QGraphicsScene, QGraphicsView
+from PySide6.QtWidgets import QApplication, QGraphicsPathItem, QGraphicsScene, QGraphicsView, QRubberBand
 
 from .document import Drawing
 from .geometry import Arc, BezierPath, Circle, Line, Polyline, arc_span, bulge_span
@@ -139,6 +139,11 @@ class Canvas(QGraphicsView):
         self._window_eat_right = False
         self._pressed_pick_projection = None
         self._directional_box_start = None
+        self._add_press = None
+        self._add_band = QRubberBand(QRubberBand.Shape.Rectangle, self.viewport())
+        self._add_band.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._observed_selection = ()
+        self._selection_serial = 0
         self._pick_callback = None
         self._pick_generation = 0
         self._pressed_pick = None
@@ -146,6 +151,7 @@ class Canvas(QGraphicsView):
         self._snap_query = None
         self._reference_ids = None
         self._reference_points = False
+        self._reference_hits = False
         self._reference_filter = None
         self._reference_ambiguous = None
         self._snap_marker = None
@@ -180,7 +186,7 @@ class Canvas(QGraphicsView):
         return self._pick_generation
 
     def begin_pick(self, callback, *, snap_query=None, reference_ids=None, reference_points=False,
-                   reference_filter=None, reference_ambiguous=None, accept=None, hover=None):
+                   reference_filter=None, reference_ambiguous=None, reference_hits=False, accept=None, hover=None):
         self.cancel_window_observation()
         self._end_directional_box()
         self._pick_generation += 1
@@ -190,6 +196,7 @@ class Canvas(QGraphicsView):
         self._snap_query = snap_query
         self._reference_ids = reference_ids
         self._reference_points = reference_points
+        self._reference_hits = reference_hits
         self._reference_filter = reference_filter
         self._reference_ambiguous = reference_ambiguous
         self._accept_pick = accept
@@ -224,6 +231,7 @@ class Canvas(QGraphicsView):
         self._snap_query = None
         self._reference_ids = None
         self._reference_points = False
+        self._reference_hits = False
         self._reference_filter = None
         self._reference_ambiguous = None
         self._accept_pick = None
@@ -341,12 +349,24 @@ class Canvas(QGraphicsView):
         if self._hover_pick is not None:
             self._hover_pick(None)
 
-    def _reference_at(self, viewport_position):
+    def _stroke_hits(self, viewport_position, reference_ids):
         position = viewport_position.toPoint()
         search = QRect(position - QPoint(4, 4), position + QPoint(4, 4))
         stroker = QPainterPathStroker()
         stroker.setWidth(8)
         stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+        # Same screen-space stroke test for specialised reference picking and
+        # explicit candidate review. No bounding-box or fill-area approximation.
+        hits = []
+        for item in self.items(search):
+            if not isinstance(item, ContourItem) or item.entity_id not in (reference_ids or ()):
+                continue
+            path = self.mapFromScene(item.mapToScene(item.path()))
+            if stroker.createStroke(path).contains(viewport_position):
+                hits.append(item.entity_id)
+        return tuple(hits)
+
+    def _reference_at(self, viewport_position):
         workpiece_point = self._world_position(viewport_position)
         if workpiece_point is None or self._current_view() is None:
             return None
@@ -357,15 +377,8 @@ class Canvas(QGraphicsView):
         def current():
             return owner == self._pick_generation and drawing is self._drawing and self._pan_from is None
 
-        # Qt items become invalid when a callback opens or redraws a document.
-        # Collect only their immutable IDs before invoking any caller's filter.
-        hits = []
-        for item in self.items(search):
-            if not isinstance(item, ContourItem) or item.entity_id not in (reference_ids or ()):
-                continue
-            path = self.mapFromScene(item.mapToScene(item.path()))
-            if stroker.createStroke(path).contains(viewport_position):
-                hits.append(item.entity_id)
+        # Collect only immutable IDs before invoking a caller's filter.
+        hits = self._stroke_hits(viewport_position, reference_ids)
         if ambiguous is not None and len(hits) > 1:
             # Count all visible hits before application of role or lock filters.
             if current():
@@ -382,6 +395,12 @@ class Canvas(QGraphicsView):
         return None
 
     def render(self, drawing: Drawing, selection: tuple[str, ...], *, fit: bool):
+        if selection != self._observed_selection:
+            self._observed_selection = selection
+            self._selection_serial += 1
+            self._cancel_add_selection()
+        if fit:
+            self._cancel_add_selection()
         if drawing is not self._drawing:
             self.clear_command_preview()
             with QSignalBlocker(self.scene()):
@@ -418,7 +437,13 @@ class Canvas(QGraphicsView):
 
     def _selection_changed(self):
         selected = {item.entity_id for item in self.scene().selectedItems()}
-        self.selection_updated.emit([entity_id for entity_id in self.items_by_id if entity_id in selected])
+        if selected == set(self._observed_selection):
+            return  # A native no-op must not reorder an explicitly ordered S28 selection.
+        ordered = tuple(entity_id for entity_id in self.items_by_id if entity_id in selected)
+        self._observed_selection = ordered
+        self._selection_serial += 1
+        self._cancel_add_selection()
+        self.selection_updated.emit(list(ordered))
 
     def select_all(self):
         if self.picking:
@@ -494,6 +519,8 @@ class Canvas(QGraphicsView):
         projection = self._projection()
         changed = projection != self._previous_projection
         self._previous_projection = projection
+        if self._add_press is not None and projection != self._add_press[2]:
+            self._cancel_add_selection()
         if changed and self._feedback_projection != projection:
             # Feedback computed at the old pixel is not a claim about the new view.
             # Do not clear a newer marker if a real mouse event arrived before the timer.
@@ -734,7 +761,42 @@ class Canvas(QGraphicsView):
                 self.view_message.emit("窗口观察：可继续点第一角，Esc 或右键退出。")
         self.viewport().update()
 
+    def _cancel_add_selection(self):
+        if self._add_press is not None:
+            self._add_press = None
+            self._add_band.hide()
+            self._consume_left_release = True
+
+    def _add_is_current(self):
+        if self._add_press is None:
+            return False
+        _, drawing, projection, serial = self._add_press
+        return (drawing is self._drawing and serial == self._selection_serial
+                and projection == self._projection() and self._current_view() is not None
+                and not self.picking and not self._window_view and self._pan_from is None)
+
+    def _finish_add_selection(self, position):
+        active = self._add_is_current()
+        pending = self._add_press
+        self._cancel_add_selection()
+        self._consume_left_release = False
+        if not active:
+            return
+        start = pending[0]
+        if (position - start).manhattanLength() < QApplication.startDragDistance():
+            hits = [item for item in self.items(position) if isinstance(item, ContourItem)][:1]
+        else:
+            mode = (Qt.ItemSelectionMode.IntersectsItemShape if position.x() < start.x()
+                    else Qt.ItemSelectionMode.ContainsItemShape)
+            hits = [item for item in self.items(QRect(start, position).normalized(), mode)
+                    if isinstance(item, ContourItem)]
+        with QSignalBlocker(self.scene()):
+            for item in hits:
+                item.setSelected(True)
+        self._selection_changed()
+
     def _end_directional_box(self):
+        self._cancel_add_selection()
         if self._directional_box_start is not None:
             self._directional_box_start = None
             self.setRubberBandSelectionMode(Qt.ItemSelectionMode.ContainsItemShape)
@@ -780,8 +842,18 @@ class Canvas(QGraphicsView):
             event.accept()
             return
         if event.button() == Qt.MouseButton.LeftButton:
-            self._consume_left_release = False
             self._end_directional_box()
+            self._consume_left_release = False
+            modifiers = event.modifiers()
+            if (modifiers & Qt.KeyboardModifier.ShiftModifier
+                    and not modifiers & Qt.KeyboardModifier.ControlModifier):
+                self._consume_left_release = True
+                if self._current_view() is not None:
+                    self._add_press = (event.position().toPoint(), self._drawing,
+                                       self._projection(), self._selection_serial)
+                    self.setFocus()
+                event.accept()
+                return
             if self._pan_from is None and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
                 # Ctrl keeps Qt's existing additive containment gesture.
                 self._directional_box_start = self.mapToScene(event.position().toPoint())
@@ -822,6 +894,17 @@ class Canvas(QGraphicsView):
             self._window_hover = self._scene_position(event.position())
             self.viewport().update()
             event.accept()
+        elif self._add_press is not None:
+            if not self._add_is_current() or not event.buttons() & Qt.MouseButton.LeftButton:
+                self._cancel_add_selection()
+            else:
+                start = self._add_press[0]
+                if (event.position().toPoint() - start).manhattanLength() >= QApplication.startDragDistance():
+                    self._add_band.setGeometry(QRect(start, event.position().toPoint()).normalized())
+                    self._add_band.show()
+                else:
+                    self._add_band.hide()
+            event.accept()
         else:
             if self._directional_box_start is not None:
                 if event.buttons() & Qt.MouseButton.LeftButton:
@@ -851,6 +934,10 @@ class Canvas(QGraphicsView):
                 self._window_click(event.position())
             event.accept()
             return
+        if self._add_press is not None and event.button() == Qt.MouseButton.LeftButton:
+            self._finish_add_selection(event.position().toPoint())
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton and (
                 self.picking or self._consume_left_release or self._pan_from is not None):
             event.accept()
@@ -873,6 +960,14 @@ class Canvas(QGraphicsView):
                 hit = self._snap_at(point)
                 if current():
                     self._finish_pick(tuple(hit["point_mm"]) if hit is not None else point)
+            elif self._reference_hits:
+                # A one-shot overlap query is a list of exact hits, even if empty.
+                # It has no effect on ordinary specialised single-reference picks.
+                if self._world_position(event.position()) is None or self._current_view() is None:
+                    return
+                hits = set(self._stroke_hits(event.position(), self._reference_ids))
+                if current():
+                    self._finish_pick(tuple(key for key in self.items_by_id if key in hits))
             else:
                 reference_id = self._reference_at(event.position())
                 if reference_id is not None and current():

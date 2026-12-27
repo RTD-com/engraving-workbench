@@ -45,11 +45,14 @@ class Query:
     role: Role | None = None
     group_id: str | None = None
     entity_id: str | None = None
+    entity_ids: tuple[str, ...] | None = None
+    color: int | None = None
 
     def report(self):
         values = {"scope": self.scope, "layer_state": self.layer_state, "layer": self.layer,
                   "entity_type": self.entity_type, "role": self.role, "group_id": self.group_id,
-                  "entity_id": self.entity_id}
+                  "entity_id": self.entity_id,
+                  "entity_ids": None if self.entity_ids is None else list(self.entity_ids), "color": self.color}
         return {key: value for key, value in values.items() if value is not None}
 
 
@@ -65,13 +68,23 @@ def parameters(raw):
         for key in ("group_id", "entity_id"):
             if raw.get(key) is not None and not valid_id(raw[key]):
                 raise ValueError(f"{key} 需要有限长度的完整标识。")
+        ids = raw.get("entity_ids")
+        if ids is not None and (type(ids) is not list or len(ids) > MAX_CANDIDATES
+                                or any(not valid_id(key) for key in ids) or len(set(ids)) != len(ids)):
+            raise ValueError("entity_ids 需要有界、不重复的完整标识列表；空列表明确表示没有命中。")
+        color = raw.get("color")
+        if color is not None and (type(color) is not int or not 0 <= color <= 256):
+            raise ValueError("color 必须为 0 至 256 的对象原始 ACI 色号。")
         layer = raw.get("layer")
         if layer is not None and (type(layer) is not str or not 1 <= len(layer) <= MAX_LAYER_CHARS
                                   or not layer.strip() or not layer.isprintable()):
             raise ValueError("图层名必须为非空可显示文字。")
     except ValueError as error:
         raise WorkbenchError("INVALID_SELECTION_QUERY", str(error)) from error
-    return Query(**({"layer_state": "visible"} | raw))
+    values = {"layer_state": "visible"} | raw
+    if values.get("entity_ids") is not None:
+        values["entity_ids"] = tuple(values["entity_ids"])
+    return Query(**values)
 
 
 def choices(entity_ids):
@@ -96,6 +109,7 @@ class Candidate:
     drawing_index: int
     type: EntityType
     layer: str
+    color: int
     role: Role | None
     direct_group_id: str | None
     selected: bool
@@ -106,7 +120,7 @@ class Candidate:
     def report(self):
         blocked = "LAYER_HIDDEN" if not self.visible else "LAYER_LOCKED" if self.locked else None
         bounds = dict(zip(("min_x", "min_y", "max_x", "max_y"), self.bounds_mm, strict=True)) if self.bounds_mm else None
-        return {"entity_id": self.entity_id, "drawing_index": self.drawing_index, "type": self.type, "layer": self.layer,
+        return {"entity_id": self.entity_id, "drawing_index": self.drawing_index, "type": self.type, "layer": self.layer, "color": self.color,
                 "role": self.role, "direct_group_id": self.direct_group_id, "selected": self.selected,
                 "visible": self.visible, "locked": self.locked, "selectable": blocked is None,
                 "highlightable": self.visible, "blocked_reason": blocked, "bounds_mm": bounds}
@@ -142,6 +156,7 @@ def build(drawing: Drawing, selection: tuple[str, ...], query: Query,
     roles = dict(drawing.contour_roles)
     groups = {eid: group.id for group in drawing.groups for eid in group.entity_ids}
     selected = set(selection)
+    limited = None if query.entity_ids is None else set(query.entity_ids)
     layer_key = query.layer.casefold() if query.layer is not None else None
     rows, seen = [], set()
     bound_points = 0
@@ -152,7 +167,9 @@ def build(drawing: Drawing, selection: tuple[str, ...], query: Query,
         seen.add(entity_id)
         if (query.scope == "selected" and entity_id not in selected
                 or (query.entity_id is not None and entity_id != query.entity_id)
-                or (members is not None and entity_id not in members)):
+                or (limited is not None and entity_id not in limited)
+                or (members is not None and entity_id not in members)
+                or (query.color is not None and entity.color != query.color)):
             continue
         key = entity.layer.casefold()
         if layer_key is not None and key != layer_key:
@@ -185,7 +202,7 @@ def build(drawing: Drawing, selection: tuple[str, ...], query: Query,
                     raise ValueError("无效外框")
             except (ValueError, TypeError, OverflowError, AttributeError) as error:
                 raise WorkbenchError("INVALID_SELECTION_SOURCE", "有候选的图形外框无法表示。") from error
-        rows.append(Candidate(entity_id, index, kind, layer.name, role, groups.get(entity_id), entity_id in selected,
+        rows.append(Candidate(entity_id, index, kind, layer.name, entity.color, role, groups.get(entity_id), entity_id in selected,
                               layer.visible, layer.locked, bounds))
     frozen = tuple(rows)
     digest = canonical_digest({"scope": SCOPE, "schema": VERSION, **context.report(),

@@ -5,13 +5,13 @@ from html import escape
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialogButtonBox, QHBoxLayout,
-    QHeaderView, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QHeaderView, QLabel, QLineEdit, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
 from .document import WorkbenchError
 from .relief_finishing_panel import _FormVisibility, _text
-from .selection_candidates import ENTITY_TYPES, ROLES
+from .selection_candidates import ENTITY_TYPES, MAX_CANDIDATES, MAX_SCANNED_ENTITIES, ROLES
 
 MENU_TITLE = "查找和确认候选对象…"
 DIALOG_TITLE = "查找和确认候选对象"
@@ -60,9 +60,13 @@ class CandidateReview(QWidget):
         self.rows.setMinimumHeight(145)
         self.previous, self.next = _button("Previous", "上一页"), _button("Next", "下一页")
         self.confirm = _button("Confirm", "确认勾选并替换选区")
+        self.all_page = _button("AllPage", "勾选本页可选项")
+        self.none_page = _button("NonePage", "清除本页勾选")
         links = QHBoxLayout()
         links.addWidget(self.previous)
         links.addWidget(self.next)
+        links.addWidget(self.all_page)
+        links.addWidget(self.none_page)
         links.addStretch()
         links.addWidget(self.confirm)
         layout = QVBoxLayout(self)
@@ -73,6 +77,8 @@ class CandidateReview(QWidget):
         self.previous.clicked.connect(lambda: self._navigate(-1))
         self.next.clicked.connect(lambda: self._navigate(1))
         self.confirm.clicked.connect(self._apply)
+        self.all_page.clicked.connect(lambda: self._choose_page(True))
+        self.none_page.clicked.connect(lambda: self._choose_page(False))
         self.clear()
 
     def _clear_page(self):
@@ -83,6 +89,8 @@ class CandidateReview(QWidget):
         self.previous.setEnabled(False)
         self.next.setEnabled(False)
         self.confirm.setEnabled(False)
+        self.all_page.setEnabled(False)
+        self.none_page.setEnabled(False)
         self._canvas.set_selection_candidate_marks()
 
     def clear(self):
@@ -114,7 +122,7 @@ class CandidateReview(QWidget):
             if row["selected"]:
                 status += " · 已在当前选区"
             columns = (f"{drawing_index + 1} · {row['type']}",
-                       f"{row['layer']} · {_ROLES[row['role'] or 'unassigned']}", key, status)
+                       f"{row['layer']} · {_ROLES[row['role'] or 'unassigned']} · ACI {row['color']}", key, status)
             for column, value in enumerate(columns, 1):
                 item = QTableWidgetItem(value)
                 item.setToolTip(f"<qt>{escape(value)}</qt>")
@@ -125,6 +133,8 @@ class CandidateReview(QWidget):
                 choices.append(choice)
                 choice.toggled.connect(lambda _checked, mark=epoch: self._check(mark))
         self._choices = tuple(choices)
+        self.all_page.setEnabled(bool(choices))
+        self.none_page.setEnabled(bool(choices))
         count = len(page["candidates"])
         self.summary.setText(f"{_STATUSES[page['status']]} · 命中 {page['total']} · 可确认 {page['selectable_count']}"
                              + (f" · 候选 {offset + 1}–{offset + count}" if count else "")
@@ -140,6 +150,11 @@ class CandidateReview(QWidget):
         offset = self.page["next_offset"] if direction > 0 else max(0, self.offset - _PAGE)
         if offset is not None and offset != self.offset:
             self._render(offset)
+
+    def _choose_page(self, checked):
+        if self.page is not None and self._active():
+            for box in self._choices:
+                box.setChecked(checked)
 
     def _check(self, epoch):
         if epoch == self._page_epoch and self.page is not None and self._active():
@@ -157,24 +172,43 @@ def open_selection_candidates(window):
     if result is None:
         return
     dialog, layout, form = result
-    dialog.resize(710, 520)
+    dialog.resize(850, 570)
     scopes = ((None, "请选择查找范围"), ("drawing", "当前图纸"), ("selected", "仅当前选区"))
     states = (("visible", "可见（含锁定）"), ("selectable", "仅可选"), ("all", "含隐藏和冻结"))
+    color = _named(QSpinBox, "Color")
+    color.setRange(-1, 256)
+    color.setSpecialValueText("不限色号")
+    color.setValue(-1)
+    color.setToolTip("对象原始 DXF 色号：0 随块，1–255 明确色号，256 随层；不按显示颜色猜测。")
     fields = {
         "scope": _combo("Scope", scopes),
         "layer_state": _combo("LayerState", states),
         "layer": _named(QLineEdit, "Layer"),
         "entity_type": _combo("EntityType", [(None, "不限类型"), *((kind, kind) for kind in ENTITY_TYPES)]),
+        "color": color,
         "role": _combo("Role", [(None, "不限用途"), *((role, _ROLES[role]) for role in ROLES)]),
         "group_id": _named(QLineEdit, "GroupId"),
         "entity_id": _named(QLineEdit, "EntityId"),
     }
-    for name, title in zip(fields, ("查找范围", "图层状态", "确切图层名", "对象类型", "用途",
+    for name, title in zip(fields, ("查找范围", "图层状态", "确切图层名", "对象类型", "对象自身色号", "用途",
                                     "确切组 ID（含子组）", "确切对象 ID"), strict=True):
         field = fields[name]
         if isinstance(field, QLineEdit):
             field.setPlaceholderText("留空则不限")
         form.addRow(title, field)
+
+    pick_ids = None
+    hit_label = _named(QLabel, "HitScope", "未限制鼠标位置")
+    hit_label.setWordWrap(True)
+    pick = _button("PickOverlap", "鼠标拾取重叠位置")
+    reset_pick = _button("ClearOverlap", "清除点选限制")
+    hit_row = QHBoxLayout()
+    hit_row.addWidget(pick)
+    hit_row.addWidget(reset_pick)
+    hit_row.addWidget(hit_label, 1)
+    layout.addLayout(hit_row)
+    mode = _combo("Mode", (("replace", "替换选区"), ("add", "加到当前选区"), ("remove", "从当前选区移除")))
+    form.addRow("确认方式", mode)
 
     commands = window.commands
     generation = 0
@@ -201,11 +235,16 @@ def open_selection_candidates(window):
 
     def confirm(snapshot, ids):
         # Consume the exact visible review before invoking an operation that can refresh Qt.
+        chosen_mode = mode.currentData()
         clear()
         context = snapshot.context
         try:
-            answer = commands.confirm_selection_candidates(snapshot.query.report(), ids, snapshot.candidate_hash,
-                                                           context.document_id, context.revision, context.selection_epoch)
+            args = (snapshot.query.report(), ids, snapshot.candidate_hash,
+                    context.document_id, context.revision, context.selection_epoch)
+            if chosen_mode == "replace":
+                answer = commands.confirm_selection_candidates(*args)
+            else:
+                answer = commands._confirm_selection_candidates_mode(*args, mode=chosen_mode)
         except WorkbenchError as issue:
             failed(issue)
             return
@@ -214,6 +253,41 @@ def open_selection_candidates(window):
             dialog.accept()
 
     review = CandidateReview(window.canvas, active, confirm)
+
+    def capture_hits(ids):
+        nonlocal pick_ids
+        pick_ids = tuple(ids)
+        hit_label.setText(f"鼠标命中 {len(ids)} 个可见图形（含锁定）"
+                          if len(ids) <= MAX_CANDIDATES else "鼠标命中超限，请缩小范围后重新拾取")
+        reset_pick.setEnabled(True)
+        clear()
+
+    def begin_overlap():
+        if not active():
+            return
+        if len(window.canvas.items_by_id) > MAX_SCANNED_ENTITIES:
+            failed(WorkbenchError("SELECTION_QUERY_LIMIT", "可见对象超出有界拾取范围。"))
+            return
+        window._start_form_pick(dialog, commands.guard(), "请在画布点击重叠轮廓位置",
+                                capture_hits, reference_ids=frozenset(window.canvas.items_by_id),
+                                reference_hits=True, mouse_cancel=True)
+
+    def clear_hits():
+        nonlocal pick_ids
+        pick_ids = None
+        hit_label.setText("未限制鼠标位置")
+        reset_pick.setEnabled(False)
+        clear()
+
+    def mode_changed():
+        review.confirm.setText({"replace": "确认勾选并替换选区", "add": "确认勾选并加选",
+                                "remove": "确认勾选并减选"}[mode.currentData()])
+        clear()
+
+    pick.clicked.connect(begin_overlap)
+    reset_pick.clicked.connect(clear_hits)
+    reset_pick.setEnabled(False)
+    mode.currentIndexChanged.connect(mode_changed)
     layout.addWidget(review, 1)
     layout.addWidget(error)
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -229,9 +303,16 @@ def open_selection_candidates(window):
         stamp = generation
         filters = {}
         for key, field in fields.items():
-            value = field.currentData() if isinstance(field, QComboBox) else field.text() or None
+            if isinstance(field, QComboBox):
+                value = field.currentData()
+            elif isinstance(field, QSpinBox):
+                value = field.value() if field.value() >= 0 else None
+            else:
+                value = field.text() or None
             if value is not None:
                 filters[key] = value
+        if pick_ids is not None:
+            filters["entity_ids"] = list(pick_ids)
         try:
             snapshot = commands._selection_candidates_snapshot(filters, **commands.guard())
         except WorkbenchError as issue:
@@ -253,7 +334,8 @@ def open_selection_candidates(window):
     dialog.finished.connect(detach)
     prepare.clicked.connect(query)
     for field in fields.values():
-        signal = field.currentIndexChanged if isinstance(field, QComboBox) else field.textChanged
+        signal = (field.currentIndexChanged if isinstance(field, QComboBox) else
+                  field.valueChanged if isinstance(field, QSpinBox) else field.textChanged)
         signal.connect(clear)
     clear()
     # Keep the canvas visible/usable while the evidence is open; a manual
