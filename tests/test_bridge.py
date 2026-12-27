@@ -1064,6 +1064,13 @@ class BridgeTests(unittest.TestCase):
             commands.call_local("get_image_trace", {"job_id": "missing"}, Path.cwd())
         self.assertEqual(failure.exception.code, "TRACE_UNAVAILABLE")
 
+    def test_a118_ordinary_stdio_smoke(self):
+        # Independently exercise a real managed desktop window + stdio with
+        # one public synthetic ordinary circle and shared undo/redo. No native
+        # machining/sample fixtures; keep this separately selectable.
+        from test_a1_workflow import ordinary_smoke
+        asyncio.run(ordinary_smoke(self))
+
     def test_real_stdio_and_desktop_share_the_same_document(self):
         asyncio.run(self.exercise_bridge())
 
