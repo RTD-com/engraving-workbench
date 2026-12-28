@@ -249,7 +249,7 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(window.deleteLater)
         window.show()
         menu_actions = window.menuBar().actions()
-        self.assertEqual([action.text() for action in menu_actions], ["文件", "编辑", "变换", "绘制", "视图", "加工"])
+        self.assertEqual([action.text() for action in menu_actions], ["文件", "编辑", "变换", "绘制", "视图", "加工", "帮助"])
         file_menu = menu_actions[0].menu()
         save = next(action for action in file_menu.actions() if action.text() == "保存")
         self.assertTrue(any(button.defaultAction() is save for button in window.findChildren(QToolButton)))

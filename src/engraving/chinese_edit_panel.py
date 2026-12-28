@@ -12,6 +12,7 @@ from shiboken6 import isValid
 from .chinese_edit_dxf_panel import ChineseDxfPanel
 from .chinese_edit_engraving_pair_panel import ChineseEngravingPairPanel, TAB_TITLE as ENGRAVING_TAB
 from .document import WorkbenchError
+from .help_panel import FeedbackLabel, current_form
 from .edit_transaction_panel import EditReview, _REASONS, _plan_details
 from .model_suggestion_panel import ModelSuggestionPanel
 from .relief_finishing_panel import _FormVisibility, _text
@@ -141,7 +142,6 @@ class ChineseTaskPanel(QWidget):
         self.result_text.setReadOnly(True)
         self.result_text.setTabChangesFocus(True)
         self.result_text.setMinimumHeight(112)
-        self.error = _text("error")
 
         row = QHBoxLayout()
         for button in (self.resolve_button, self.preview_button, self.confirm_button, self.read_button, self.engraving_button):
@@ -157,7 +157,7 @@ class ChineseTaskPanel(QWidget):
         layout.addLayout(row)
         layout.addWidget(self.edit_review, 1)
         layout.addWidget(self.result_text, 1)
-        layout.addWidget(self.error)
+        self.error = FeedbackLabel(layout)
         self.tabs = QTabWidget(objectName=_PREFIX + "Tabs")
         self.dxf = ChineseDxfPanel(self)
         self.suggestion = ModelSuggestionPanel(self)
@@ -224,6 +224,8 @@ class ChineseTaskPanel(QWidget):
 
     def _tab_changed(self, _):
         current = self.tabs.currentWidget()
+        if current is not self.edit_page:
+            self.error.clear()
         if current is not self.engraving:
             self.engraving.invalidate()
         if current is self.dxf:
@@ -351,6 +353,18 @@ class ChineseTaskPanel(QWidget):
         self._update()
         self.dxf.poll()
 
+    def _indicate(self, issue, *, correcting=False, readback=False):
+        generation, context, observed = self._generation, self.window._operation_context, self.window._context_stamp()
+        choice = correcting and issue.code in {"INVALID_TASK_CHOICE", "TASK_CHOICE_REQUIRED", "NOT_TASK_CANDIDATE"}
+        target = (self.candidates if choice else self.task) if correcting else None
+        self.error.present(issue, "chinese" if correcting else "confirm",
+                           lambda: (self.visible() if readback else current_form(self.window, self.dialog))
+                           and self._generation == generation and self.window._operation_context == context
+                           and self.window._context_stamp() == observed
+                           and self.tabs.currentWidget() is self.edit_page,
+                           target=target, field=("candidate" if choice else "task") if correcting else None,
+                           readback_unknown=readback)
+
     def _resolve(self):
         if not self.active() or not self.resolve_button.isEnabled():
             return
@@ -362,7 +376,7 @@ class ChineseTaskPanel(QWidget):
             answer = self.commands.resolve_chinese_edit_task(self.task.toPlainText(), **self.commands.guard())
         except WorkbenchError as error:
             if self.active() and stamp == self._generation:
-                self.error.setText(f"{error.code}：{error}")
+                self._indicate(error, correcting=True)
         else:
             if (self.active() and stamp == self._generation
                     and self.commands._chinese_edit_resolution_is_current(answer["resolution_hash"])):
@@ -392,7 +406,7 @@ class ChineseTaskPanel(QWidget):
                                                               choices=choices)
         except WorkbenchError as error:
             if self.active() and stamp == self._generation:
-                self.error.setText(f"{error.code}：{error}")
+                self._indicate(error, correcting=True)
         else:
             if (self.active() and stamp == self._generation and self.commands._chinese_edit_task_preview_is_current(
                     answer["task_preview_id"], answer["task_hash"])):
@@ -420,7 +434,7 @@ class ChineseTaskPanel(QWidget):
         except WorkbenchError as error:
             self._dismiss(pending)
             if self.active() and stamp == self._generation:
-                self.error.setText(f"{error.code}：{error}")
+                self._indicate(error)
         else:
             if self.owned():
                 self.result = answer
@@ -448,7 +462,7 @@ class ChineseTaskPanel(QWidget):
         except WorkbenchError as error:
             if self.owned():
                 self._show_result()
-                self.error.setText(f"{error.code}：{error}")
+                self._indicate(error, readback=True)
         else:
             if self.active() and self.result is original and self._context_matches(actual):
                 self.result = actual

@@ -40,6 +40,8 @@
 
 [本机工程恢复（A-116）](docs/a1-recovery.md)：独立有界恢复仓定期记录已提交的未保存图纸，完整清单原子发布；启动可明确预览、另存为新工程或忽略。原件、当前工程保存点和 AI 票据不被自动恢复/覆盖；故障保留上一完整记录。
 
+[操作帮助与错误引导（A-117）](docs/a1-feedback.md)：「帮助 → 操作与故障帮助…」用真实命令目录定位现有入口；基础操作、数值表单及中文/整批编辑的已知错误给出安全原因和纠正位置。复制诊断仅含固定类别和有界步骤，不包含原始路径、凭据、对象或任务。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动

@@ -1,6 +1,7 @@
 """Desktop authoring and human review for the shared S29 transaction."""
 
 import json
+from math import isfinite
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QComboBox, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit,
@@ -8,6 +9,8 @@ from PySide6.QtWidgets import (QComboBox, QDialogButtonBox, QFormLayout, QHBoxLa
 from shiboken6 import isValid
 
 from .document import WorkbenchError
+from .help_panel import FeedbackLabel, current_form, focus_field
+from .help_topics import FieldProblem, feedback
 from .edit_transaction import AssignRoles, MAX_STEPS, MAX_STEP_TARGETS, Move, net_effects
 from .operation_impact_panel import staged_impact_lines
 from .relief_finishing_panel import _FormVisibility, _text
@@ -96,10 +99,16 @@ class StepForm(QWidget):
         ids = [value for value in text.split("\n") if value]  # Do not strip or alias an exact ID.
         op = self.operation.currentData()
         if op == Move.operation:
-            try:
-                deltas = [float(self.dx.text()), float(self.dy.text())]
-            except (ValueError, OverflowError) as error:
-                raise WorkbenchError("INVALID_EDIT_PLAN", f"步骤 {index + 1}：请填写两个有限毫米数（小数用点）。") from error
+            deltas = []
+            for field, name in ((self.dx, "delta_x"), (self.dy, "delta_y")):
+                try:
+                    value = float(field.text())
+                    if not isfinite(value):
+                        raise ValueError("nonfinite")
+                except (ValueError, OverflowError):
+                    raise FieldProblem("INVALID_EDIT_PLAN", f"步骤 {index + 1}：请填写两个有限毫米数（小数用点）。",
+                                       field, name, step=index + 1) from None
+                deltas.append(value)
             return {"operation": op, "entity_ids": ids, "delta_mm": deltas}
         if op == AssignRoles.operation and self.role.currentData() is not None:
             role = self.role.currentData()
@@ -292,11 +301,11 @@ def open_edit_transaction(window, *, r12_preview=None, original_ordinals=(), man
         additions = "、".join(f"#{n}" for n in original_ordinals)
         layout.addWidget(_text(_PREFIX + "Intro", f"R12 原序 {additions}：只新增角色，不覆盖或清除。"
                                "在下方核对实际前后和将过期的工序或方案。修改提议请关闭后重新核对 R12。"))
-    review, error = EditReview(), _text("error")
+    review = EditReview()
     layout.addWidget(review, 1)
     history_hint = _text(_PREFIX + "History")
     layout.addWidget(history_hint)
-    layout.addWidget(error)
+    error = FeedbackLabel(layout)
     confirm, cancel = _button("Confirm", "明确确认并执行整批编辑"), _button("Cancel", "取消")
     confirm.setEnabled(False)
     buttons = QDialogButtonBox()
@@ -428,6 +437,26 @@ def open_edit_transaction(window, *, r12_preview=None, original_ordinals=(), man
         if 0 <= index + delta < tabs.count():
             tabs.tabBar().moveTab(index, index + delta)
 
+    def indicate(issue, stage):
+        stamp, context = generation, window._operation_context
+        locator = None
+        if ordinary and stage == "edit":
+            # Select a known step only, or the exact local widget identified by
+            # the numeric reader. Do not hunt through arbitrary widget text.
+            number = feedback(issue, stage).step
+            if number is not None and number <= tabs.count():
+                step = tabs.widget(number - 1)
+                target = issue.widget if isinstance(issue, FieldProblem) else None
+                def locate():
+                    if tabs.indexOf(step) != -1:
+                        tabs.setCurrentWidget(step)
+                        if target is not None:
+                            focus_field(target)
+                locator = locate
+        error.present(issue, stage, lambda: current_form(window, dialog)
+                      and generation == stamp and window._operation_context == context,
+                      locator=locator)
+
     def preview():
         if not active() or not prepare.isEnabled() or in_flight is not None:
             return
@@ -438,7 +467,7 @@ def open_edit_transaction(window, *, r12_preview=None, original_ordinals=(), man
             snapshot = commands.preview_edit_transaction(steps, **commands.guard())
         except WorkbenchError as issue:
             if active() and generation == stamp:
-                error.setText(f"{issue.code}：{issue}")
+                indicate(issue, "edit")
             return
         present(snapshot, stamp)
 
@@ -465,7 +494,7 @@ def open_edit_transaction(window, *, r12_preview=None, original_ordinals=(), man
         except WorkbenchError as issue:
             discard(pending)
             if active() and generation == stamp:
-                error.setText(f"{issue.code}：{issue}")
+                indicate(issue, "confirm")
             return
         finally:
             in_flight = None
