@@ -91,6 +91,7 @@ _group("STALE_DOCUMENT STALE_SELECTION STALE_DRAWING_BATCH", "handoff",
        "工程、版本或选区已变化。", "重新读取当前状态并核对，关闭旧命令后重新打开并审阅；不要重放原操作。")
 _group("CLOSE_NOT_APPROVED", "parameters",
        "该拼接会形成闭合轮廓，尚未允许闭合。", "核对预览后如确需闭合，请勾选允许闭合，再重新预览。")
+_group("BUILD_MISMATCH", "bridge", "桌面与已安装 MCP 构建不同。", "关闭错误版本后，从同一安装的稳定桌面/MCP 入口另行连接；不自动重放。")
 _group("WORKSPACE_MISMATCH INVALID_WORKSPACE", "bridge",
        "无法核对同一工作区。", "检查本机窗口与 MCP 配置，使用同一次正确上下文；不要自动换工作区。")
 _group("INTENT_MISMATCH PREVIEW_MISMATCH TASK_PREVIEW_MISMATCH TASK_RESOLUTION_MISMATCH", "handoff",

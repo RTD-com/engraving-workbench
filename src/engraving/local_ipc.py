@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
 from re import fullmatch
 import time
@@ -27,6 +28,14 @@ log = logging.getLogger(__name__)
 
 def socket_name(workspace: Path) -> str:
     return workspace_key(workspace)
+
+
+def installed_build():
+    """Optional version identity, never a credential or authorization."""
+    value = os.environ.get("ENGRAVING_INSTALLED_BUILD")
+    if value is not None and fullmatch(r"[0-9a-f]{64}", value) is None:
+        raise WorkbenchError("BUILD_MISMATCH", "已安装构建身份不可核对。")
+    return value
 
 
 def error_reply(code: str, message: str) -> dict:
@@ -71,6 +80,7 @@ class LocalCommandServer(QObject):
     def __init__(self, commands: Commands, workspace: Path, parent: QObject | None = None):
         super().__init__(parent)
         self.commands = commands
+        self._installed_build = installed_build()
         self.workspace = workspace.resolve()
         if not self.workspace.is_dir():
             raise WorkbenchError("INVALID_WORKSPACE", "找不到项目目录。")
@@ -191,9 +201,15 @@ class LocalCommandServer(QObject):
     def _execute(self, data: bytearray) -> dict:
         try:
             request = json.loads(data)
-            if (type(request) is not dict or request.keys() != {"tool", "arguments"}
+            if (type(request) is not dict
+                    or request.keys() not in ({"tool", "arguments"}, {"tool", "arguments", "installed_build"})
                     or type(request["tool"]) is not str or type(request["arguments"]) is not dict):
                 raise ValueError("invalid request shape")
+            local_build = getattr(self, "_installed_build", None)
+            supplied = request.get("installed_build")
+            if ("installed_build" in request and (type(supplied) is not str or fullmatch(r"[0-9a-f]{64}", supplied) is None)
+                    or supplied != local_build):
+                return error_reply("BUILD_MISMATCH", "请使用同一已安装版本的桌面和 MCP 入口。")
             result = self.commands.call_local(request["tool"], request["arguments"], self.workspace)
             return {"ok": True, "result": result}
         except WorkbenchError as error:
@@ -225,7 +241,14 @@ def request_tool(workspace: Path, name: str, arguments: dict) -> dict:
         socket.connectToServer(socket_name(workspace))
         if not socket.waitForConnected(1200):
             return error_reply("APP_OFFLINE", "请先打开同一项目的二维精雕工作台。")
-        frame = _encode({"tool": name, "arguments": arguments})
+        try:
+            build = installed_build()
+        except WorkbenchError as error:
+            return error_reply(error.code, str(error))
+        request = {"tool": name, "arguments": arguments}
+        if build is not None:
+            request["installed_build"] = build
+        frame = _encode(request)
         if len(frame) > _FRAME_LIMIT:
             return error_reply("INVALID_ARGUMENT", "请求超过本地连接允许的大小。")
         if socket.write(frame) != len(frame):
