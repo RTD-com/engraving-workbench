@@ -6,6 +6,7 @@
 
 ### 新增功能
 
+- A-118 普通二维图纸跨入口联验：新增两套非同构公开合成木牌装饰图的真实 Qt 鼠标与真实 SDK stdio MCP 联验测试（`tests/test_a1_workflow.py`）、独立普通桥接冒烟用例 `test_a118_ordinary_stdio_smoke`（`tests/test_bridge.py`）与本地复核说明（`docs/a1-workflow.md`）；覆盖普通绘制、图层、有序选区、A-112/A-113 本机确认、共同撤销/重做及另存重开。桌面入口维持 **155**、MCP 工具维持 **334** 不变，未新增产品操作或权限，不等于真实 Codex 客户端验收。
 - A-117 操作帮助与错误引导：新增只读中文帮助主题窗口「帮助 → 操作与故障帮助…」，绑定 A-101 真实菜单、键位与条件；基础操作及主要数值、S29/S30 表单按已知错误码提示固定原因与安全下一步，支持定位明确字段/步骤及显式复制最少诊断；MCP 工具数维持 **334** 不变。
 - A-116 本机工程恢复：未保存图纸定期写入工作区隔离的本机恢复仓，完整副本与原子完成清单绑定；启动与「文件 → 查看工程恢复副本…」（`file.recovery`）支持只读预览、明确另存为全新工程或忽略保留副本，不自动打开、覆盖原件或标记当前工程已保存；MCP 工具数维持 **334** 不变。
 - A-115 MCP 连接与隐私：新增最小只读连接检查 MCP 工具 `get_bridge_status`（归类 `read`，MCP 工具数 `333 → 334`），支持比对本机工作区键而不读取工程、图纸、模型或令牌；在底栏与交接面板分别区分工作台、监听、实际短请求及已知中断，不冒充持久外部客户端身份。
@@ -329,6 +330,7 @@
 
 ### 修复
 
+- 修复 A-118 联验脚手架隔离与回收问题：`tests/test_a1_workflow.py` 向 `StdioServerParameters` 显式传入当前工作树 `src` 的 `PYTHONPATH`，并在窗口 `deleteLater()` 后刷新 Qt `DeferredDelete` 队列；核验选择/版本 ABA、错工作区、锁/隐藏参考、公共确认拒绝、取消和旧票据均不修改图纸。
 - 修复 A-117 错误诊断可能携带原异常、未知错误码、路径、凭据、对象、任务或票据的问题；补充 `CLOSE_NOT_APPROVED` 闭合允许提示与 `STALE_DOCUMENT`「重新打开」指引，并在 `preview_required` 轮廓修复表单中保留可信 `WorkbenchError` 屏显明细，剪贴板诊断仍严格按白名单脱敏；过期反馈不再更改新表单，不执行命令或自动重放/确认，A-113/A-114/A-115/A-116 语义保持不变；`tests/test_a1_feedback.py` 窗口回收补充 Qt `DeferredDelete` 刷新。
 - 修复 A-116 恢复写满、占用、回读不符、旧清单或过期回调时可能破坏前一完整记录的问题，失败时保留既有完整副本；临时清理错误不掩盖原发布结果，仅撤回本次运行明确保存/放弃所拥有的记录，不恢复历史、AI 票据或指令；`tests/test_a1_recovery.py` 窗口回收补充 Qt `DeferredDelete` 刷新。
 - 修复 A-115 泛型异常、未知参数名及连接诊断可能回显私有输入或异常堆栈的问题（`ToolError` / `ValidationError` 脱敏）；收紧请求封套、回应编码、帧大小与断线异常处理，已知未送达仅撤回完全匹配的受控 managed 票据，防同帧重入且不自动重放；同时修正 `LocalCommandServer` 误用不存在的 `QLockFile.Error.LockFailedError` 枚举（改为 PySide6 实际的 `QLockFile.LockError.LockFailedError`），确保同工作区重复启动稳定报 `APP_ALREADY_RUNNING` 而非 `AttributeError`；`tests/test_a1_privacy.py` 窗口回收补充 Qt `DeferredDelete` 刷新。
