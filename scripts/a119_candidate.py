@@ -163,30 +163,56 @@ def _check_parents(root, name, directories):
              "INSTALL_CHANGED", "安装目录身份已改变。")
 
 
+def _verify_dirs(root, dirs, selected):
+    root.check()
+    for name in sorted(selected, key=lambda n: (n.count("/"), n)):
+        info = (root.path / name).lstat()
+        need(core._regular(info, directory=True) and core._identity(info) == dirs[name],
+             "INSTALL_CHANGED", "原安装目录身份已改变。")
+
+
 def _verify_rows(root, state, *, wanted=None):
     dirs = _dir_rows(state)
-    for name, identity in dirs.items():
-        if wanted is None or wanted(name):
-            need(core._directory(root.path / name) == identity,
-                 "INSTALL_CHANGED", "原安装目录身份已改变。")
+    selected_files = [row for row in state["files"] if wanted is None or wanted(row["path"])]
+    selected_dirs = {name for name in dirs if wanted is None or wanted(name)}
+    for row in selected_files:
+        for parent in PurePosixPath(row["path"]).parents:
+            if parent == PurePosixPath("."):
+                break
+            name = parent.as_posix()
+            need(name in dirs, "INSTALL_CHANGED", "安装目录身份已改变。")
+            selected_dirs.add(name)
+    for name in tuple(selected_dirs):
+        for parent in PurePosixPath(name).parents:
+            if parent == PurePosixPath("."):
+                break
+            pname = parent.as_posix()
+            need(pname in dirs, "INSTALL_CHANGED", "安装目录身份已改变。")
+            selected_dirs.add(pname)
+    _verify_dirs(root, dirs, selected_dirs)
     if wanted is None or wanted("bin"):
         expected_host = {row["path"].split("/", 1)[1] for row in state["files"] if row["path"].startswith("bin/")}
         need({p.name for p in (root.path / "bin").iterdir()} == expected_host,
              "HOST_INVENTORY", "安装管理目录有缺失或额外文件。")
-    for row in state["files"]:
-        if wanted is None or wanted(row["path"]):
-            _check_parents(root, row["path"], dirs)
-            payload.validate_file(root.path / row["path"], row, identity=row["key"])
+    for row in selected_files:
+        payload.validate_file(root.path / row["path"], row, identity=row["key"])
+    _verify_dirs(root, dirs, selected_dirs)
 
 
 def _bound(root, workspace, state, version, *, hooks=None):
     _check_data_roots(root.path, workspace.path, hooks)
     r = state["versions"][version]
+    rt_root = f"runtimes/{r['runtime_sha']}"
+    rt_prefix = rt_root + "/runtime/"
     _verify_rows(root, state, wanted=lambda n: n == "bin" or n.startswith("bin/")
                  or n == "managed" or n == "managed/versions"
                  or n == f"managed/versions/{version}" or n.startswith(f"managed/versions/{version}/")
-                 or n == "runtimes" or n == f"runtimes/{r['runtime_sha']}"
-                 or n.startswith(f"runtimes/{r['runtime_sha']}/"))
+                 or n == "runtimes" or n == rt_root or n == rt_root + "/runtime-manifest.json")
+    dirs = _dir_rows(state)
+    rt_dirs = {name for name in dirs
+               if name == "runtimes" or name == rt_root or name == rt_root + "/runtime"
+               or name.startswith(rt_prefix)}
+    _verify_dirs(root, dirs, rt_dirs)
     source_root = core.Directory.capture(root.path / "managed" / "versions")
     core.InstallRoot._verify_version(source_root, version, r)
     source = source_root.path / version
@@ -195,6 +221,15 @@ def _bound(root, workspace, state, version, *, hooks=None):
     rt = root.path / "runtimes" / r["runtime_sha"]
     proof = win.verify_runtime(rt / "runtime", rt / "runtime-manifest.json", r["runtime_sha"], lock,
                                disjoint=(root.path / "managed", workspace.path), _owned_area=root)
+    ledger_rt = {
+        row["path"][len(rt_prefix):]: (row["bytes"], row["sha256"], tuple(row["key"]))
+        for row in state["files"] if row["path"].startswith(rt_prefix)
+    }
+    need(ledger_rt.keys() == proof.files.keys()
+         and all(ledger_rt[name] == (proof.files[name][0], proof.files[name][1], proof.stamps[name][0])
+                 for name in proof.files),
+         "INSTALL_CHANGED", "运行环境文件身份或内容与安装登记清单不符。")
+    _verify_dirs(root, dirs, rt_dirs)
     return source, proof
 
 
@@ -649,7 +684,7 @@ def launch(root_path, mode, workspace=None, *, spawn=subprocess.Popen):
         need(core._independent(root, project), "UNSAFE_WORKSPACE", "工程目录必须与安装位置独立。")
         version = state["active"]
         source, proof = _bound(root, project, state, version)
-        proof.check()
+        root.check()
         project.check()
         need(core._read(root.path / STATE, MAX_STATE) == (raw, stamp), "INSTALL_CHANGED", "活动安装版本已改变。")
         module = "engraving.desktop" if mode == "desktop" else "engraving.mcp_bridge"
@@ -662,6 +697,10 @@ def launch(root_path, mode, workspace=None, *, spawn=subprocess.Popen):
         # Child also acquires a shared lease itself after checking our exact
         # state digest, so a lost parent cannot leave a running app unprotected.
         options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        if mode == "mcp":
+            # On Windows, CREATE_NO_WINDOW without STARTF_USESTDHANDLES drops
+            # redirected stdio pipes; explicitly forward the standard streams.
+            options.update(stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr)
         process = spawn(argv, cwd=source, env=win._launch_env(proof.directory, os.environ), shell=False, **options)
         return process.wait()
 
@@ -692,7 +731,7 @@ def rollback(root_path, selected, *, confirmed=False, hooks=None):
         need(state["phase"] == "installed" and selected in state["versions"], "UNKNOWN_VERSION", "没有该已登记版本。")
         workspace = core.Directory.capture(state["workspace"])
         source, proof = _bound(root, workspace, state, selected, hooks=hooks)
-        proof.check()
+        root.check()
         before = _registry(root, state)
         after_state = state | {"active": selected}
         after = _registry(root, after_state)
