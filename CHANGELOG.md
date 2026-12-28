@@ -329,7 +329,7 @@
 
 ### 修复
 
-- 修复 A-117 错误诊断可能携带原异常、未知错误码、路径、凭据、对象、任务或票据的问题；过期反馈不再更改新表单，不执行命令或自动重放/确认，A-113/A-114/A-115/A-116 语义保持不变；`tests/test_a1_feedback.py` 窗口回收补充 Qt `DeferredDelete` 刷新。
+- 修复 A-117 错误诊断可能携带原异常、未知错误码、路径、凭据、对象、任务或票据的问题；补充 `CLOSE_NOT_APPROVED` 闭合允许提示与 `STALE_DOCUMENT`「重新打开」指引，并在 `preview_required` 轮廓修复表单中保留可信 `WorkbenchError` 屏显明细，剪贴板诊断仍严格按白名单脱敏；过期反馈不再更改新表单，不执行命令或自动重放/确认，A-113/A-114/A-115/A-116 语义保持不变；`tests/test_a1_feedback.py` 窗口回收补充 Qt `DeferredDelete` 刷新。
 - 修复 A-116 恢复写满、占用、回读不符、旧清单或过期回调时可能破坏前一完整记录的问题，失败时保留既有完整副本；临时清理错误不掩盖原发布结果，仅撤回本次运行明确保存/放弃所拥有的记录，不恢复历史、AI 票据或指令；`tests/test_a1_recovery.py` 窗口回收补充 Qt `DeferredDelete` 刷新。
 - 修复 A-115 泛型异常、未知参数名及连接诊断可能回显私有输入或异常堆栈的问题（`ToolError` / `ValidationError` 脱敏）；收紧请求封套、回应编码、帧大小与断线异常处理，已知未送达仅撤回完全匹配的受控 managed 票据，防同帧重入且不自动重放；同时修正 `LocalCommandServer` 误用不存在的 `QLockFile.Error.LockFailedError` 枚举（改为 PySide6 实际的 `QLockFile.LockError.LockFailedError`），确保同工作区重复启动稳定报 `APP_ALREADY_RUNNING` 而非 `AttributeError`；`tests/test_a1_privacy.py` 窗口回收补充 Qt `DeferredDelete` 刷新。
 - 修复 A-114 独立工序重算在路径计算或确认期间若工程、版本或原工序发生变更仍可能返回混合旧结果或误更新的问题，现在统一复核并拒绝（`STALE_DOCUMENT` / `STALE_SELECTION`）；保持旧确认字典、人工审批、启停与原路径算法，不默认计算、保存、输出或发布；`tests/test_a1_impact.py` 窗口回收补充 Qt `DeferredDelete` 刷新。

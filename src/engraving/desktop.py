@@ -2319,7 +2319,7 @@ class WorkbenchWindow(QMainWindow):
             self.canvas.set_preview(geometries, fit=fit, references=references)
 
     def _command_buttons(self, dialog, layout, operation, *, preview=None, fit_preview=False, guard=None,
-                         preview_required=False):
+                         preview_required=False, preserve_detail=False):
         error_label = FeedbackLabel(layout)
         feedback_generation = 0
 
@@ -2332,7 +2332,8 @@ class WorkbenchWindow(QMainWindow):
             context, epoch, generation = self._operation_context, self._form_preview_epoch, feedback_generation
             error_label.present(error, "form", lambda: current_form(self, dialog)
                                 and self._operation_context == context and self._form_preview_epoch == epoch
-                                and feedback_generation == generation)
+                                and feedback_generation == generation,
+                                show_detail=preserve_detail)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         confirm = buttons.button(QDialogButtonBox.StandardButton.Ok)

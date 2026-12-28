@@ -92,7 +92,7 @@ class EditorTools:
             dialog._repair_reset = action.clear
         self.window._command_buttons(dialog, layout, lambda: action(False),
                                      preview=(lambda: action(True)) if preview else None, fit_preview=fit_preview,
-                                     preview_required=preview_required)
+                                     preview_required=preview_required, preserve_detail=preview_required)
         dialog.open()
 
     @staticmethod
