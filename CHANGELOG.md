@@ -6,6 +6,7 @@
 
 ### 新增功能
 
+- A-513（现有功能部分 / partial）用户指南、公开练习 DXF 与离线帮助主题：新增中文无 Codex 手工绘图与现有外部 Codex/MCP 指南（`docs/a513-user-guide.md`、`docs/a513-support.md`）、两份公开 R12 练习图纸（`examples/a513-practice-a.dxf`、`examples/a513-practice-b.dxf`），并在 `src/engraving/help_topics.py` 只读帮助中新增 `quick_start`、`practice_a`、`practice_b`、`support` 四个主题；桌面入口维持 **155**、MCP 工具维持 **334** 不变。A-219 内置通用助手指南与实测仍待交付，本项不宣称 A-513 整项完成，不等于真实 Codex/安装/发布验收。
 - A-512 依赖许可与数据来源复核：新增只读逐组件许可/通知证据目录与分发复核工具（`scripts/a512_distribution.py`、`docs/a512-distribution.md`），复用已固定原档案映射核对实际运行成员及本地审核记录，缺项拒分发并输出固定脱敏诊断；零 `src/engraving/` 修改，桌面入口维持 **155**、MCP 工具维持 **334** 不变；真实许可、签名、安装、验收与发布仍待本地完成。
 - A-509 Windows 安装器分发加固：新增冻结 Git 文件树/原始 blob、S33 锁与输入档案、A-119 管理资源和运行环境逐成员及独立下载 Setup 字节的只读复核工具（`scripts/a509_distribution.py`、`scripts/a509_source.py`、`docs/a509-distribution.md`），绑定系统兼容表、签名/来源/封装/A-118/原生记录与固定脱敏诊断。Windows 10/7 当前不支持；桌面入口维持 **155**、MCP 工具维持 **334** 不变；真实构建、签名、安装与发布仍待本地完成。
 - A-119 Windows 11 x64 独立安装程序源：新增中文安装向导（`installer/setup.iss`）、原生 C++ 启动器源（`installer/native_launcher.cpp`）及本地构建/校验工具（`scripts/a119_candidate.py`、`a119_lease.py`、`a119_payload.py`、`build_a119_installer.py`），支持普通用户指定独立固定 NTFS 盘路径、单活动版本绑定与桌面/MCP 稳定双入口。桌面入口维持 **155**、MCP 工具维持 **334** 不变；仅合入源码与合成回归，真实 Inno Setup 编译、签名及干净机安装卸载验收待本地工具链完成。
@@ -333,6 +334,7 @@
 
 ### 修复
 
+- 修复 A-513 测试视口重排时机与 Windows 换行符一致性：`tests/test_a513_support.py` 在触发 `draw.line.mouse` 后补充 `self.app.processEvents()` 再记录 `viewport` 尺寸；在 `.gitattributes` 锁定 `examples/a513-practice-*.dxf` 为 LF（`text eol=lf`）并重写两份练习 DXF 为 LF，避免 Windows `core.autocrlf=true` 检出 CRLF 导致字节断言失败；保留 A-117 `CLOSE_NOT_APPROVED`/`STALE_DOCUMENT`「重新打开」指引与 A-119 `BUILD_MISMATCH`。
 - 修复 A-512 测试动态加载模块名冲突：`tests/test_a512_distribution.py:18` 由 `test_a512_distribution` 改为 `_a512_distribution_under_test`，避免 `unittest discover` 报 `ImportError`；保留既有模型逐次确认与 A-509 包装保护。
 - 修复 A-509 安装器源码核查与目录分离边界：拒绝 `git clean` 未覆盖的 ignored/额外运行 Python 文件；在 `desktop.py` 与安装器侧独立复核程序目录与 Qt 实际用户配置、恢复和工程目录分离，增加有界所有权登记及原子/租约/卸载保护，保留 A-119 入口冲突拒绝与本地 A-118/A-120 门槛；修复 `tests/test_a509_distribution.py` 动态加载模块名与测试文件名冲突导致 `unittest discover` 报 `ImportError` 的问题（改为 `_a509_distribution_under_test`）。
 - 修复 A-119 安装版桌面与 MCP 混连及升级/卸载安全边界：新增逐请求已安装构建身份守卫（`BUILD_MISMATCH`，登记于 `help_topics.py` 与 `bridge_diagnostics.py` 并保留 A-115 `QLockFile.LockError.LockFailedError` 与 A-117 `CLOSE_NOT_APPROVED`/`STALE_DOCUMENT` 指引）、共享运行租约阻止运行中升级/卸载、显式版本回滚及按身份与字节清单卸载并保留用户工程和陌生文件；修复 `scripts/build_a119_installer.py` 与 `tests/test_a1_candidate.py` 在 Windows 下按 `Path` 不区分大小写排序导致 `bundle.json` 宿主清单与 `a119_payload._rows` 字节序校验不符的问题（改为 `key=lambda p: p.name`）。

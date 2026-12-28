@@ -50,6 +50,8 @@
 
 [依赖许可、来源与数据隐私（A-512）](docs/a512-distribution.md)：独立核对实际原档案与运行成员、许可通知身份、本地许可和数据审核记录；缺项拒绝分发，公开诊断不含原文/私有路径。现有按次模型审阅、手工与 MCP 权限不变；许可权、Windows 和正式发布仍待本地核实。
 
+[用户入门、公开练习与故障支持（A-513 现有功能部分）](docs/a513-user-guide.md) · [故障、恢复和隐私反馈](docs/a513-support.md)：普通二维手工和现有外部 Codex/MCP、两份公开自建 R12 练习、安装/升级安全边界与离线帮助。A219 内置助手尚未交付，A513 不宣称整项完成；真实 A118/A120、签名、许可与 Windows 验收仍本地。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动
