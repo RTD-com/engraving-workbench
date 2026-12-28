@@ -38,6 +38,8 @@
 
 [MCP 连接与隐私（A-115）](docs/a1-privacy.md)：状态栏分辨实际本地监听、真实短请求、已知中断与未知持久客户端；`get_bridge_status` 是最少字段只读探针，无项目/令牌数据。已知未完整送达仅撤当次明确 managed 票，不重放写入；原模型建议按次授权不变。
 
+[本机工程恢复（A-116）](docs/a1-recovery.md)：独立有界恢复仓定期记录已提交的未保存图纸，完整清单原子发布；启动可明确预览、另存为新工程或忽略。原件、当前工程保存点和 AI 票据不被自动恢复/覆盖；故障保留上一完整记录。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动

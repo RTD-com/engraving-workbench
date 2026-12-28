@@ -941,7 +941,13 @@ def _atomic_write(path: Path, write, *, encoding: str = "utf-8", newline: str = 
         raise WorkbenchError("IO_ERROR", f"无法写入 {path.name}。{error}") from error
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            # Cleanup is not the publication boundary. A failed unlink must
+            # neither hide the original error nor report a successful atomic
+            # installation as failed. Never try to remove the destination.
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 MAX_AUDIT_REPORT_BYTES = 8 * 1024 * 1024
