@@ -2793,6 +2793,24 @@ def main():
             actual = None
         if actual == declared and isinstance(actual, str):
             installed_version = actual
+    # A509: independently recheck Qt's actual chosen user data directory in
+    # the installed layout. The native manager reserves the standard roots;
+    # do not assume a platform-specific Qt location can be guessed exactly.
+    if installed_version and layout_path is not None:
+        source = Path(__file__).resolve().parents[2]
+        if source.parent.name == "versions" and source.parent.parent.name == "managed":
+            try:
+                program = source.parent.parent.parent.resolve()
+                data = layout_path.parent.resolve()
+                workspace = args.workspace.resolve()
+                separated = all(not a.is_relative_to(b) and not b.is_relative_to(a)
+                                for a, b in ((program, data), (workspace, data), (program, workspace)))
+            except (OSError, RuntimeError, ValueError):
+                separated = False
+            if not separated:
+                QMessageBox.critical(None, "用户数据位置冲突",
+                                     "程序、工程和实际用户配置/恢复目录必须独立。请保留原文件并由本地负责人核对。")
+                raise SystemExit(1)
     window = WorkbenchWindow(args.workspace, layout_path=layout_path, installed_version=installed_version)
     try:
         bridge = LocalCommandServer(window.commands, args.workspace, parent=window)

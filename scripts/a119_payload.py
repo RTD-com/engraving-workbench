@@ -1,5 +1,5 @@
 """A119 install-resource definitions. Reuse S33 exact package/runtime validation."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
 import importlib.util
@@ -230,8 +230,9 @@ class Owned:
                 pass
 
 
-def extract_runtime(bundle, root, owned):
-    """Only extract exact, uncompressed declared runtime members, streaming."""
+def _walk_runtime(bundle, root=None, owned=None):
+    """One exact member/byte verifier for extraction and read-only review."""
+    need((root is None) == (owned is None), "RUNTIME_ARCHIVE", "运行资源核对模式无效。")
     archive_path = bundle.source.path / "runtime.zip"
     bundle.verify_resource("runtime.zip")
     expected = bundle.runtime_files
@@ -240,7 +241,7 @@ def extract_runtime(bundle, root, owned):
             entries = archive.infolist()
             names = [entry.filename for entry in entries]
             wanted = ["runtime/" + name for name in expected]
-            need(names == wanted and len(names) == len(set(names)),
+            need(not archive.comment and names == wanted and len(names) == len(set(names)),
                  "RUNTIME_ARCHIVE", "运行资源有额外、缺失、重复或乱序成员。")
             for entry, name in zip(entries, expected, strict=True):
                 size, checksum = expected[name]
@@ -251,19 +252,35 @@ def extract_runtime(bundle, root, owned):
                      and not entry.comment and not entry.extra and stat.S_IFMT(mode) == stat.S_IFREG
                      and entry.external_attr & 0x400 == 0,
                      "RUNTIME_ARCHIVE", "运行资源成员类型、长度或压缩方式不符。")
-                destination = root / "runtime" / PurePosixPath(name)
-                owned.parents(destination)
+                if owned is None:
+                    sink = nullcontext(None)
+                else:
+                    destination = root / "runtime" / PurePosixPath(name)
+                    owned.parents(destination)
+                    sink = owned.create(destination)
                 digest = sha256()
                 count = 0
-                with archive.open(entry) as src, owned.create(destination) as output:
+                with archive.open(entry) as src, sink as output:
                     while block := src.read(CHUNK):
                         count += len(block)
                         need(count <= size, "RUNTIME_ARCHIVE", "运行资源成员超出清单长度。")
                         digest.update(block)
-                        output.write(block)
+                        if output is not None:
+                            output.write(block)
                 need((count, digest.hexdigest()) == (size, checksum),
                      "RUNTIME_ARCHIVE", "运行资源成员实际字节不符。")
-        owned.write(root / "runtime-manifest.json", bundle.manifest)
+        if owned is not None:
+            owned.write(root / "runtime-manifest.json", bundle.manifest)
         bundle.verify_resource("runtime.zip")
     except (BadZipFile, RuntimeError, NotImplementedError) as exc:
         raise core.CandidateError("RUNTIME_ARCHIVE", "运行资源不能可靠读取。") from exc
+
+
+def extract_runtime(bundle, root, owned):
+    """Extract only exact declared runtime members into the owned directory."""
+    _walk_runtime(bundle, root, owned)
+
+
+def verify_runtime_archive(bundle):
+    """Check the archive's actual member bytes without extracting anything."""
+    _walk_runtime(bundle)

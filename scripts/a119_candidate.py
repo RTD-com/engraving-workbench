@@ -42,6 +42,10 @@ REGKEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\EngravingWorkbenc
 APP = "精雕 AI 工作台"
 MAX_ROWS = 65_536
 MAX_VERSIONS = 16
+# S33 small package metadata and the installed per-file ledger are different.
+# The reviewed runtime alone contains thousands of entries; keep a separate,
+# explicit bounded limit for this ledger, used consistently by every reader.
+MAX_STATE = 32 * 1024**2
 
 
 def _id(x):
@@ -175,7 +179,8 @@ def _verify_rows(root, state, *, wanted=None):
             payload.validate_file(root.path / row["path"], row, identity=row["key"])
 
 
-def _bound(root, workspace, state, version):
+def _bound(root, workspace, state, version, *, hooks=None):
+    _check_data_roots(root.path, workspace.path, hooks)
     r = state["versions"][version]
     _verify_rows(root, state, wanted=lambda n: n == "bin" or n.startswith("bin/")
                  or n == "managed" or n == "managed/versions"
@@ -198,6 +203,8 @@ class WindowsHooks:
     def system(self, target):
         need(os.name == "nt", "WINDOWS_REQUIRED", "A119 仅支持原生 Windows 11 x64。")
         version = sys.getwindowsversion()
+        need(version.platform_version >= (10, 0, 22000) and version.product_type == 1,
+             "WINDOWS_REQUIRED", "本安装程序仅面向 Windows 11 x64 工作站，旧系统待独立评估。")
         native = ctypes.c_ushort()
         process = ctypes.c_ushort()
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -273,13 +280,13 @@ class WindowsHooks:
                     winreg.DeleteValue(key, name)
         need(self.reg() == after, "REGISTRY_IO", "不能核实卸载登记。")
 
-    def desktop(self):
+    def _known_folder(self, folder_id):
         from ctypes import wintypes
         class GUID(ctypes.Structure):
             _fields_ = [("data1", wintypes.DWORD), ("data2", wintypes.WORD), ("data3", wintypes.WORD),
                         ("data4", ctypes.c_ubyte * 8)]
         import uuid
-        guid = GUID.from_buffer_copy(uuid.UUID("B4BFCC3A-DB2C-424C-B029-7FE99A87C641").bytes_le)
+        guid = GUID.from_buffer_copy(uuid.UUID(folder_id).bytes_le)
         location = ctypes.c_void_p()
         shell = ctypes.WinDLL("shell32")
         ole = ctypes.WinDLL("ole32")
@@ -288,12 +295,26 @@ class WindowsHooks:
         shell.SHGetKnownFolderPath.restype = ctypes.c_long
         ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
         need(shell.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(location)) == 0,
-             "SHORTCUT_IO", "找不到当前用户桌面。")
+             "USER_FOLDER_UNKNOWN", "无法核实当前用户数据目录。")
         try:
-            directory = core.Directory.capture(ctypes.wstring_at(location))
-            return directory.path / "精雕 AI 工作台.lnk"
+            return core.Directory.capture(ctypes.wstring_at(location)).path
         finally:
             ole.CoTaskMemFree(location)
+
+    def desktop(self):
+        return self._known_folder("B4BFCC3A-DB2C-424C-B029-7FE99A87C641") / "精雕 AI 工作台.lnk"
+
+    def data_roots(self):
+        if os.name != "nt":
+            return ()
+        # Qt desktop main sets ApplicationName("Engraving Workbench") with
+        # AppLocalDataLocation; A116 recovery is a subdirectory of that root.
+        # Preserve its current location and conservatively reserve roaming
+        # per-app data as well. Do not change or create these directories here.
+        return tuple(self._known_folder(guid) / "Engraving Workbench" for guid in (
+            "F1B32785-6FBA-4FCF-9D55-7B8E7F157091",  # LocalAppData
+            "3EB685DB-65F9-4CF6-A03A-E3EF65729F3D",  # RoamingAppData
+        ))
 
     def shortcut(self, native, target, workspace, output):
         result = subprocess.run([str(native), "--make-shortcut", str(target), str(workspace), str(output)],
@@ -352,6 +373,26 @@ def _registry(root, state):
             "NoModify": (1, 4), "NoRepair": (1, 4)}
 
 
+def _check_data_roots(program, project, hooks=None):
+    """Reject overlap without creating or moving configuration/recovery data."""
+    hooks = hooks if hooks is not None else WindowsHooks()
+    roots = hooks.data_roots() if hasattr(hooks, "data_roots") else ()
+    for data in roots:
+        base = core._literal(data)
+        for path in (program, project):
+            need(not any(re.search(r"~[0-9]+(?:\.|$)", part) for part in path.parts)
+                 and core._separate(path, base), "USER_DATA_CONFLICT",
+                 "程序、工程及本机配置/恢复记录必须独立，不能使用重叠或别名路径。")
+            if _present(base):
+                known = core.Directory.capture(base)
+                if _present(path):
+                    need(core._independent(known, core.Directory.capture(path)), "USER_DATA_CONFLICT",
+                         "程序或工程实际目录与用户配置/恢复记录重叠。")
+                else:
+                    need(known.key not in core._directory_keys(path.parent), "USER_DATA_CONFLICT",
+                         "新目录的实际父目录与用户配置/恢复记录重叠。")
+
+
 def _root(root_path, workspace, hooks, *, source=None):
     path = core._literal(root_path)
     hooks.system(path)
@@ -359,6 +400,7 @@ def _root(root_path, workspace, hooks, *, source=None):
     project = core.Directory.capture(workspace)
     need(core._separate(path, project.path) and project.key not in core._directory_keys(parent.path),
          "UNSAFE_INSTALL_ROOT", "安装位置和工程目录必须独立。")
+    _check_data_roots(path, project.path, hooks)
     if source is not None:
         need(core._separate(path, source.path), "UNSAFE_INSTALL_ROOT", "不能安装到安装资源目录或其祖先。")
     new = not _present(path)
@@ -371,13 +413,13 @@ def _root(root_path, workspace, hooks, *, source=None):
 
 
 def _entry_state(root):
-    raw, stamp = core._read(root.path / STATE, core.MAX_META)
+    raw, stamp = core._read(root.path / STATE, MAX_STATE)
     return _state(raw, root), raw, stamp
 
 
 def _record(root, state, previous):
     raw = core._json(state)
-    need(len(raw) <= core.MAX_META, "INSTALL_LIMIT", "安装登记超出上限。")
+    need(len(raw) <= MAX_STATE, "INSTALL_LIMIT", "安装登记超出上限。")
     _state(raw, root)
 
     def verify():
@@ -385,7 +427,7 @@ def _record(root, state, previous):
         if previous is None:
             need(not _present(root.path / STATE), "INSTALL_CHANGED", "安装状态已出现。")
         else:
-            need(core._read(root.path / STATE, core.MAX_META) == previous, "INSTALL_CHANGED", "安装状态已变化。")
+            need(core._read(root.path / STATE, MAX_STATE) == previous, "INSTALL_CHANGED", "安装状态已变化。")
     core._atomic(root.path / STATE, raw, verify, replace=previous is not None)
 
 
@@ -556,11 +598,17 @@ lease_path, lease_module, state_path, expected, app, deps, work, module, version
 spec = importlib.util.spec_from_file_location("installed_lease", lease_module)
 lease = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lease)
-initial = Path(state_path).read_bytes()
+def read_state():
+    with Path(state_path).open("rb") as stream:
+        data = stream.read(32 * 1024**2 + 1)
+    if len(data) > 32 * 1024**2:
+        raise SystemExit("Installed state exceeds the bounded ledger size.")
+    return data
+initial = read_state()
 if hashlib.sha256(initial).hexdigest() != expected:
     raise SystemExit("Installed version changed before startup.")
 with lease.lease(lease_path, expected=json.loads(initial)["lease"]):
-    if hashlib.sha256(Path(state_path).read_bytes()).hexdigest() != expected:
+    if hashlib.sha256(read_state()).hexdigest() != expected:
         raise SystemExit("Installed version changed before startup.")
     from runpy import run_module
     package = Path(app) / "engraving"
@@ -603,7 +651,7 @@ def launch(root_path, mode, workspace=None, *, spawn=subprocess.Popen):
         source, proof = _bound(root, project, state, version)
         proof.check()
         project.check()
-        need(core._read(root.path / STATE, core.MAX_META) == (raw, stamp), "INSTALL_CHANGED", "活动安装版本已改变。")
+        need(core._read(root.path / STATE, MAX_STATE) == (raw, stamp), "INSTALL_CHANGED", "活动安装版本已改变。")
         module = "engraving.desktop" if mode == "desktop" else "engraving.mcp_bridge"
         binding = state["versions"][version]
         build_key = sha256((binding["manifest_sha256"] + ":" + binding["runtime_sha"]).encode("ascii")).hexdigest()
@@ -643,7 +691,7 @@ def rollback(root_path, selected, *, confirmed=False, hooks=None):
         need(state["lease"] == expected, "INSTALL_CHANGED", "安装租约身份不符。")
         need(state["phase"] == "installed" and selected in state["versions"], "UNKNOWN_VERSION", "没有该已登记版本。")
         workspace = core.Directory.capture(state["workspace"])
-        source, proof = _bound(root, workspace, state, selected)
+        source, proof = _bound(root, workspace, state, selected, hooks=hooks)
         proof.check()
         before = _registry(root, state)
         after_state = state | {"active": selected}
@@ -716,7 +764,7 @@ def uninstall(root_path, *, confirmed=False, hooks=None):
                 _check_parents(root, name, directories)
                 if core._directory(path) == directories[name]:
                     core._remove_owned(path, directories[name], directory=True)
-        need(core._read(root.path / STATE, core.MAX_META) == (raw, stamp), "INSTALL_CHANGED", "卸载状态改变。")
+        need(core._read(root.path / STATE, MAX_STATE) == (raw, stamp), "INSTALL_CHANGED", "卸载状态改变。")
         hooks.register(expected_reg, None)
         (root.path / STATE).unlink()
     core._remove_owned(lease_path, key)
@@ -831,7 +879,16 @@ def main(argv=None):
     except (core.CandidateError, locks.LeaseError, OSError, ValueError) as exc:
         code = exc.code if isinstance(exc, core.CandidateError) else "INSTALL_BUSY" if isinstance(exc, locks.LeaseError) else "INSTALL_IO"
         # No exception strings, paths, project names or token values in diagnostics.
-        text = "未完成安装操作 (" + code + ")。请先核对目录、空间、当前运行程序和已登记版本。"
+        guidance = {
+            "WINDOWS_REQUIRED": "当前候选仅面向原生 Windows 11 x64 工作站，旧系统不支持运行此包。",
+            "USER_DATA_CONFLICT": "请选择与程序、工程、用户配置和恢复记录均独立的位置；不要移动或删除记录。",
+            "HOST_VERSION_CONFLICT": "管理入口发生变化。不要覆盖旧版或强行修改登记；交本地负责人核对分离、卸载和下一版候选。",
+            "INSTALL_LIMIT": "安装登记达到安全上限；保留旧版，请负责人核对容量及文件清单。",
+            "INSTALL_CHANGED": "已登记程序或登记已改变，保留现场，请负责人核对实际来源。",
+            "USER_FOLDER_UNKNOWN": "无法核实用户数据目录，停止操作，保留工程。",
+        }
+        text = "未完成安装操作 (" + code + ")。" + guidance.get(
+            code, "请先核对目录、空间、当前运行程序和已登记版本。")
         if args.action in ("uninstall-worker", "uninstall-resume", "install") and os.name == "nt":
             WindowsHooks().message(text)
         print(text, file=sys.stderr)
