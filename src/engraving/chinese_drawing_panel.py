@@ -11,6 +11,7 @@ from .chinese_drawing_task import SCOPE
 from .chinese_edit_dxf_panel import ChineseDxfPanel
 from .chinese_edit_panel import _args
 from .document import WorkbenchError
+from .help_panel import FeedbackLabel, current_form
 from .relief_finishing_panel import _text
 
 MENU_TITLE = "空白图纸：中文批绘制…"
@@ -64,7 +65,6 @@ class ChineseDrawingPanel(QWidget):
         self.details.setReadOnly(True)
         self.details.setPlaceholderText("预览不改图。这里将逐项显示图层、几何、外框及待建 ID。")
         self.details.setTabChangesFocus(True)
-        self.error = _text("error")
         self.preview_button, self.confirm_button, self.read_button = map(_button, ("预览待建图元", "确认整批绘制", "复核当前图元"))
         self.revoke_button = _button("撤销预览")
         self.draw_page = QWidget()
@@ -78,7 +78,7 @@ class ChineseDrawingPanel(QWidget):
             row.addWidget(b)
         layout.addLayout(row)
         layout.addWidget(self.details, 1)
-        layout.addWidget(self.error)
+        self.error = FeedbackLabel(layout)
         self.tabs = QTabWidget(objectName="chineseBlankDrawingTabs")
         self.dxf = ChineseDxfPanel(self, whole_drawing=True)
         self.tabs.addTab(self.draw_page, "1. 中文批绘制")
@@ -200,6 +200,16 @@ class ChineseDrawingPanel(QWidget):
         elif self.tabs.currentWidget() is self.profile and self.result is not None and not self.profile.running:
             self.result_is_current()
 
+    def _indicate(self, issue, *, correcting=False, readback=False):
+        serial, context, observed = self.serial, self.window._operation_context, self.window._context_stamp()
+        self.error.present(issue, "chinese" if correcting else "confirm",
+                           lambda: (self.visible() if readback else current_form(self.window, self.dialog))
+                           and self.serial == serial and self.window._operation_context == context
+                           and self.window._context_stamp() == observed
+                           and self.tabs.currentWidget() is self.draw_page,
+                           target=self.task if correcting else None, field="task" if correcting else None,
+                           readback_unknown=readback)
+
     def stage(self):
         if not self.ready() or not self.preview_button.isEnabled():
             return
@@ -218,7 +228,7 @@ class ChineseDrawingPanel(QWidget):
             self.details.setPlainText(_review(p))
         except WorkbenchError as err:
             if self.ready() and version == self.serial:
-                self.error.setText(f"{err.code}：{err}")
+                self._indicate(err, correcting=True)
         finally:
             self.busy = False
             self.update_controls()
@@ -266,8 +276,7 @@ class ChineseDrawingPanel(QWidget):
             self.error.clear()
         except WorkbenchError as err:
             if self.owned() and version == self.serial:
-                prefix = "图元已提交，但当前无法复核；不要重复提交。" if committed else ""
-                self.error.setText(f"{prefix}{err.code}：{err}")
+                self._indicate(err, readback=committed)
         finally:
             self.c._dismiss_chinese_drawing_preview(p)
             self.busy, self.pending = False, None
@@ -281,7 +290,7 @@ class ChineseDrawingPanel(QWidget):
             actual = self.c.read_chinese_drawing_result(**_args(r, "result_id", "result_hash"))
         except WorkbenchError as err:
             self.retire()
-            self.error.setText(f"{err.code}：{err}")
+            self._indicate(err, readback=True)
         else:
             if self.ready() and self.result is r:
                 if actual == r:

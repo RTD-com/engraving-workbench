@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 from .contour_diagnostics import ISSUE_LIMIT
 from .document import CONTOUR_ROLES, WorkbenchError
+from .help_topics import FieldProblem
 from .drawing_tools import DrawingTools
 from .geometry import MAX_EDIT_VERTICES, Polyline, Vertex, geometry_from_dict, geometry_type
 from .segments import is_closed, segments_of
@@ -254,9 +255,9 @@ class EditorTools:
                 try:
                     values = [float(value) for value in tokens]
                 except ValueError as error:
-                    raise WorkbenchError("INVALID_ARGUMENT", f"第 {row} 行含无效数字。") from error
+                    raise FieldProblem("INVALID_ARGUMENT", f"第 {row} 行含无效数字。", editor, "vertices", row=row) from error
                 if len(values) not in (2, 3) or not all(map(isfinite, values)):
-                    raise WorkbenchError("INVALID_ARGUMENT", f"第 {row} 行需要 X、Y 和可选的有限凸度。")
+                    raise FieldProblem("INVALID_ARGUMENT", f"第 {row} 行需要 X、Y 和可选的有限凸度。", editor, "vertices", row=row)
                 vertices.append(values)
             return {"vertices": vertices, "closed": closed.isChecked()}
 

@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
 )
 
 from .document import WorkbenchError
+from .help_panel import FeedbackLabel
 from .handoff_context import context_arguments
 
 MENU_TITLE = "Codex 交接复核…"
@@ -38,9 +39,7 @@ class HandoffReview(QDialog):
         self.page = None
         self._stamp = None
         self._generation = 0
-        self.summary = _plain_label("handoffSummary")
         self.connection = _plain_label("handoffConnection")
-        self.target = _plain_label("handoffTarget")
         self.rows = QTableWidget(objectName="handoffRows")
         self.rows.setColumnCount(5)
         self.rows.setHorizontalHeaderLabels(("复核", "选区顺序 / 类型", "图层", "对象 ID", "编辑条件"))
@@ -62,9 +61,11 @@ class HandoffReview(QDialog):
         row.addWidget(close)
         layout = QVBoxLayout(self)
         layout.addWidget(self.connection)
-        layout.addWidget(self.summary)
+        self.summary = FeedbackLabel(layout, name="handoffSummary", prefix="handoffSummary")
+        self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.rows, 1)
-        layout.addWidget(self.target)
+        self.target = FeedbackLabel(layout, name="handoffTarget", prefix="handoffTarget")
+        self.target.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addLayout(row)
         self.refresh_button.clicked.connect(self.refresh)
         self.previous.clicked.connect(lambda: self.navigate(-1))
@@ -120,6 +121,14 @@ class HandoffReview(QDialog):
         self.invalidate()
         self._read_page(0)
 
+    def _indicate(self, target, error, *, retire=False):
+        if retire:
+            self.invalidate()
+        generation, observed = self._generation, self._context()
+        target.present(error, "handoff", lambda: self._generation == generation
+                       and self.isVisible() and not self.isMinimized()
+                       and self._window.isVisible() and self._context() == observed)
+
     def _read_page(self, offset, context=None):
         start = self._context()
         generation = self._generation
@@ -129,7 +138,7 @@ class HandoffReview(QDialog):
                                                              **(context or {}))
         except WorkbenchError as error:
             if generation == self._generation:
-                self.invalidate(f"{error.code}：{error}")
+                self._indicate(self.summary, error, retire=True)
             return
         if (generation != self._generation or not self.isVisible() or self.isMinimized()
                 or start != self._context() or self._window._switching_command):
@@ -169,7 +178,7 @@ class HandoffReview(QDialog):
             ticket = commands._read_managed_edit_handoff(self._window.workspace, context_arguments(self.page))
         except WorkbenchError as error:
             if generation == self._generation:
-                self.target.setText(f"{error.code}：{error}")
+                self._indicate(self.target, error)
             return
         if generation != self._generation or not self._current() or not self._window._bridge_ready:
             return
@@ -204,7 +213,7 @@ class HandoffReview(QDialog):
                 offset=self.page["offset"], limit=_PAGE)
         except WorkbenchError as error:
             if generation == self._generation:
-                self.invalidate(f"{error.code}：{error}")
+                self._indicate(self.summary, error, retire=True)
             return
         if generation != self._generation or not self._current():
             return
