@@ -334,6 +334,7 @@
 
 ### 修复
 
+- 修复 A-119/A-120 安装器真实构建失败：在 `installer/native_launcher.cpp` 补充 `#pragma comment(lib, "user32.lib")` 修复 MSVC 链接 `MessageBoxW` 报错（`LNK2019`）；在 `installer/setup.iss` 将官方 Inno Setup 6.7.3 未内置的 `ChineseSimplified.isl` 改为 `compiler:Default.isl` 并内置简体中文 `[Messages]` 标准向导文案，避免依赖未固定的外部语言文件。
 - 修复 A-513 测试视口重排时机与 Windows 换行符一致性：`tests/test_a513_support.py` 在触发 `draw.line.mouse` 后补充 `self.app.processEvents()` 再记录 `viewport` 尺寸；在 `.gitattributes` 锁定 `examples/a513-practice-*.dxf` 为 LF（`text eol=lf`）并重写两份练习 DXF 为 LF，避免 Windows `core.autocrlf=true` 检出 CRLF 导致字节断言失败；保留 A-117 `CLOSE_NOT_APPROVED`/`STALE_DOCUMENT`「重新打开」指引与 A-119 `BUILD_MISMATCH`。
 - 修复 A-512 测试动态加载模块名冲突：`tests/test_a512_distribution.py:18` 由 `test_a512_distribution` 改为 `_a512_distribution_under_test`，避免 `unittest discover` 报 `ImportError`；保留既有模型逐次确认与 A-509 包装保护。
 - 修复 A-509 安装器源码核查与目录分离边界：拒绝 `git clean` 未覆盖的 ignored/额外运行 Python 文件；在 `desktop.py` 与安装器侧独立复核程序目录与 Qt 实际用户配置、恢复和工程目录分离，增加有界所有权登记及原子/租约/卸载保护，保留 A-119 入口冲突拒绝与本地 A-118/A-120 门槛；修复 `tests/test_a509_distribution.py` 动态加载模块名与测试文件名冲突导致 `unittest discover` 报 `ImportError` 的问题（改为 `_a509_distribution_under_test`）。
