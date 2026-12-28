@@ -18,6 +18,19 @@ from engraving.precision import parse_point_entry, resolve_mouse_snap
 
 
 class PointEntryTests(unittest.TestCase):
+    def test_decimal_expressions_keep_exact_offsets_and_cardinal_angles(self):
+        self.assertEqual(parse_point_entry("0.3-0.2-0.1,1/3*3"), (0, 1))
+        self.assertEqual(parse_point_entry("@0.1+0.2-0.3,2", (100, 100)), (100, 102))
+        self.assertEqual(parse_point_entry("~10,(0.1+0.2)*300", (100, 100)), (100, 110))
+        self.assertEqual(parse_point_entry("~10,-(0.1+0.2)*300", (100, 100)), (100, 90))
+        self.assertLess(parse_point_entry("~10,-1e-15", (0, 0))[1], 0)
+
+    def test_nonzero_input_must_not_underflow_to_zero(self):
+        for text in ("1e-999,2", "@1e-300*1e-300,3", "1e-300/1e300,4", "~5e-324,1"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                parse_point_entry(text, (0, 0))
+        self.assertEqual(parse_point_entry("0e-999,0/3"), (0, 0))
+
     def test_absolute_relative_polar_arithmetic_and_exact_cardinals(self):
         cases = (
             ("-1.25，3.125e1", None, (-1.25, 31.25)),
@@ -94,7 +107,10 @@ class SnapWindowTests(unittest.TestCase):
         return p
 
     def move(self, x, y):
-        QTest.mouseMove(self.canvas.viewport(), self.at(x, y))
+        # The QWidget overload can move the system cursor without delivering
+        # MouseMove on a non-interactive Windows desktop. Route via Qt's window.
+        position = self.canvas.viewport().mapTo(self.w, self.at(x, y))
+        QTest.mouseMove(self.w.windowHandle(), position)
         self.app.processEvents()
         return self.canvas.capture_feedback()
 
@@ -205,6 +221,20 @@ class SnapWindowTests(unittest.TestCase):
         self.assertEqual(self.move(2, 7)["point_mm"], [0, vertical[1]])
         self.click(12, 1)
         self.assertEqual(self.c.document.drawing.entities[-1].geometry, Line((0, 0), (actual[0], 0)))
+
+    def test_rejected_offset_keeps_start_for_corrected_polar_entry_and_undo(self):
+        self.action("鼠标画直线")
+        self.enter("100,100")
+        before = self.c.guard()
+        with patch.object(self.w, "show_error") as error:
+            self.enter("@1e-999,3")
+        self.assertEqual(self.c.guard(), before)
+        self.assertEqual(error.call_args.args[0].code, "INVALID_ARGUMENT")
+        self.assertTrue(self.canvas.picking)
+        self.enter("~10,(0.1+0.2)*300")
+        self.assertEqual(self.c.document.drawing.entities[-1].geometry, Line((100, 100), (100, 110)))
+        self.c.undo(**self.c.guard())
+        self.assertEqual(self.c.document.drawing.entities, ())
 
     def test_exact_typed_point_beats_both_feature_snap_and_orthogonal(self):
         self.line((2.01, 3.01), (10, 10))

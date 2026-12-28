@@ -6,6 +6,7 @@
 
 ### 新增功能
 
+- 桌面标题显示产品名「森鑫墨琢 SenxinCraft」，保留当前工程名和安装版本号。原有启动路径和 MCP 配置不变。
 - A-513（现有功能部分 / partial）用户指南、公开练习 DXF 与离线帮助主题：新增中文无 Codex 手工绘图与现有外部 Codex/MCP 指南（`docs/a513-user-guide.md`、`docs/a513-support.md`）、两份公开 R12 练习图纸（`examples/a513-practice-a.dxf`、`examples/a513-practice-b.dxf`），并在 `src/engraving/help_topics.py` 只读帮助中新增 `quick_start`、`practice_a`、`practice_b`、`support` 四个主题；桌面入口维持 **155**、MCP 工具维持 **334** 不变。A-219 内置通用助手指南与实测仍待交付，本项不宣称 A-513 整项完成，不等于真实 Codex/安装/发布验收。
 - A-512 依赖许可与数据来源复核：新增只读逐组件许可/通知证据目录与分发复核工具（`scripts/a512_distribution.py`、`docs/a512-distribution.md`），复用已固定原档案映射核对实际运行成员及本地审核记录，缺项拒分发并输出固定脱敏诊断；零 `src/engraving/` 修改，桌面入口维持 **155**、MCP 工具维持 **334** 不变；真实许可、签名、安装、验收与发布仍待本地完成。
 - A-509 Windows 安装器分发加固：新增冻结 Git 文件树/原始 blob、S33 锁与输入档案、A-119 管理资源和运行环境逐成员及独立下载 Setup 字节的只读复核工具（`scripts/a509_distribution.py`、`scripts/a509_source.py`、`docs/a509-distribution.md`），绑定系统兼容表、签名/来源/封装/A-118/原生记录与固定脱敏诊断。Windows 10/7 当前不支持；桌面入口维持 **155**、MCP 工具维持 **334** 不变；真实构建、签名、安装与发布仍待本地完成。
@@ -334,6 +335,9 @@
 
 ### 修复
 
+- 修复 S17、S21 测试直接导入其他测试类导致五个用例被重复收集的问题。仍复用原测试辅助方法，保留全部独立用例与断言。
+- 修复 A-108 精确点输入时小数算式的舍入残差导致正交方向误报、非零位移下溢后静默落图的问题。等价的十进制算式与直接键入的轴向角度结果一致，无法表示的位移会被拒绝并保留上一点。
+- 修复 A-108 在非交互 Windows 桌面复测时移动光标却未送达画布、误读上次捕捉结果的问题。测试通过 Qt 窗口投递鼠标移动事件，仍逐项检查捕捉反馈及实际落点。
 - 修复 A-119/A-120 安装版 `EngravingMCP.exe` 在 Windows 下 stdio `initialize` 永久阻塞及冷启动过慢问题：在 `scripts/a119_candidate.py` 的 `launch()` 中对 `mcp` 入口显式透传 `stdin/stdout/stderr`，避免 `CREATE_NO_WINDOW` 未设置 `STARTF_USESTDHANDLES` 导致重定向管道丢失；同时消除 `_bound()` / `_verify_rows()` 与 `scripts/windows_candidate.py` 中的重复全量运行时哈希、重复 `proof.check()` 及每文件重复祖先目录遍历，保持全部文件 SHA-256、句柄与目录身份核验不变，显著缩短桌面与 MCP 冷启动耗时。
 - 修复 A-119/A-120 安装器真实构建失败：在 `installer/native_launcher.cpp` 补充 `#pragma comment(lib, "user32.lib")` 修复 MSVC 链接 `MessageBoxW` 报错（`LNK2019`）；在 `installer/setup.iss` 将官方 Inno Setup 6.7.3 未内置的 `ChineseSimplified.isl` 改为 `compiler:Default.isl` 并内置简体中文 `[Messages]` 标准向导文案，避免依赖未固定的外部语言文件。
 - 修复 A-513 测试视口重排时机与 Windows 换行符一致性：`tests/test_a513_support.py` 在触发 `draw.line.mouse` 后补充 `self.app.processEvents()` 再记录 `viewport` 尺寸；在 `.gitattributes` 锁定 `examples/a513-practice-*.dxf` 为 LF（`text eol=lf`）并重写两份练习 DXF 为 LF，避免 Windows `core.autocrlf=true` 检出 CRLF 导致字节断言失败；保留 A-117 `CLOSE_NOT_APPROVED`/`STALE_DOCUMENT`「重新打开」指引与 A-119 `BUILD_MISMATCH`。

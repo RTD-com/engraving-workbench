@@ -10,10 +10,11 @@ from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QPushButton
 from engraving import cam
 from engraving.desktop import WorkbenchWindow
 from test_s13_machining_setup import declare
-from test_s17_r12_ignored_sources import S17R12IgnoredSourcesTests as Project
+import test_s17_r12_ignored_sources as shared
 
 
 class LegacyCAMIgnoredSourcesTests(unittest.TestCase):
+    Project = shared.S17R12IgnoredSourcesTests
     setUp, fixture, tool, state = Project.setUp, Project.fixture, Project.tool, Project.state
     assign, save_open = Project.assign, Project.save_open
 
