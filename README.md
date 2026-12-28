@@ -42,6 +42,8 @@
 
 [操作帮助与错误引导（A-117）](docs/a1-feedback.md)：「帮助 → 操作与故障帮助…」用真实命令目录定位现有入口；基础操作、数值表单及中文/整批编辑的已知错误给出安全原因和纠正位置。复制诊断仅含固定类别和有界步骤，不包含原始路径、凭据、对象或任务。
 
+[普通木牌二维图纸跨入口联验（A-118）](docs/a1-workflow.md)：新增两套非同构公开合成图的真实 Qt 鼠标和 SDK stdio 联验源码，覆盖实际图层/选区/本机审阅确认、共同历史、保存重开及 ABA/陈旧上下文拒绝。真实 Codex、Windows 和本地验收仍待执行，不新增操作权限。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动
