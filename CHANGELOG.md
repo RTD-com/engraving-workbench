@@ -6,6 +6,7 @@
 
 ### 新增功能
 
+- A-115 MCP 连接与隐私：新增最小只读连接检查 MCP 工具 `get_bridge_status`（归类 `read`，MCP 工具数 `333 → 334`），支持比对本机工作区键而不读取工程、图纸、模型或令牌；在底栏与交接面板分别区分工作台、监听、实际短请求及已知中断，不冒充持久外部客户端身份。
 - A-114 编辑影响与独立重算：同一 S29/A-113 试算摘要完整列出已存工序与具名声明的实际变化关联、前后依赖状态、原过期/未知/无关/新增过期与恢复来源（`operation_impact`）；桌面新增「加工 → 工序影响复核…」（`view.operation_impact`）只读查看当前状态并按确切二维工序 ID 跳转原重算控件；MCP 工具数保持 **333** 不变。
 - A-113 外部试算与本机确认：显式 A-112 交接摘要（`handoff`）绑定既有 S29 真实一次性预览；「视图 → Codex 交接复核…」支持接回本机只读审阅并显示原票据、参数、前后值及关联工序影响，仅由桌面用户明确确认或取消；MCP 工具数保持 **333** 不变，未新增保存、自动重算或机床输出能力。
 - A-112 指令与参数核对：新增只读 MCP 工具 `validate_edit_intent`（登记于 `read` 分类，MCP 工具数 `332 → 333`），按同一交接工作区、工程 ID、修订、选区代数及明确毫米单位（`units="mm"`）复用 S29 隔离校验明确 ID 的平移或轮廓角色意图，返回 `applied: false`、`writes_files: false` 且不生成 `preview_id` 或 `plan_hash`；原 S30 中文任务向导不变。
@@ -326,6 +327,7 @@
 
 ### 修复
 
+- 修复 A-115 泛型异常、未知参数名及连接诊断可能回显私有输入或异常堆栈的问题（`ToolError` / `ValidationError` 脱敏）；收紧请求封套、回应编码、帧大小与断线异常处理，已知未送达仅撤回完全匹配的受控 managed 票据，防同帧重入且不自动重放；同时修正 `LocalCommandServer` 误用不存在的 `QLockFile.Error.LockFailedError` 枚举（改为 PySide6 实际的 `QLockFile.LockError.LockFailedError`），确保同工作区重复启动稳定报 `APP_ALREADY_RUNNING` 而非 `AttributeError`；`tests/test_a1_privacy.py` 窗口回收补充 Qt `DeferredDelete` 刷新。
 - 修复 A-114 独立工序重算在路径计算或确认期间若工程、版本或原工序发生变更仍可能返回混合旧结果或误更新的问题，现在统一复核并拒绝（`STALE_DOCUMENT` / `STALE_SELECTION`）；保持旧确认字典、人工审批、启停与原路径算法，不默认计算、保存、输出或发布；`tests/test_a1_impact.py` 窗口回收补充 Qt `DeferredDelete` 刷新。
 - 修复 A-113 外部通道可能尝试直接确认受控交接票据的问题：公共 `confirm_edit_transaction` 即使传入 `confirmed=true` 也以 `LOCAL_CONFIRMATION_REQUIRED` 拒绝且不消耗票据；改参、改选 ABA、改图、保存状态变化、超时、监听停止和明确未送达使旧票据失效，防止旧窗口误撤新票据和重复确认。
 - 修复 A-112 歧义意图、缺失单位/参数、错工作区、未选/隐藏/锁定对象、过期选区及中途换图时可能产生误导或部分核对结果的问题，现在整批拒绝且不创建、替换、撤销或消费事务票据，不改工程或历史，不扩展写入权限。

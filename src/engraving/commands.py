@@ -23,7 +23,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import handoff_context, operation_impact
+from . import bridge_diagnostics, handoff_context, operation_impact
 from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, rectangle_contour_toolpath, regions, relief_finishing, relief_job, relief_keepout, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from . import r12_source_index, r12_trace_plan, r12_trace_probe
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
@@ -83,7 +83,7 @@ FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
     "inspect_project_jdp_sources",
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
-    "inspect_r12_source_index", "get_document", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
+    "inspect_r12_source_index", "get_document", "get_bridge_status", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
     "query_selection_candidates", "read_selection_candidates", "confirm_selection_candidates",
     "validate_edit_intent", "preview_edit_transaction", "preview_r12_contour_role_edit", "confirm_edit_transaction",
     "resolve_chinese_edit_task", "preview_chinese_edit_task", "confirm_chinese_edit_task", "read_chinese_edit_result",
@@ -353,6 +353,10 @@ class Commands:
             "height_grid_count": len(doc.drawing.height_grids),
             "can_undo": doc.can_undo, "can_redo": doc.can_redo,
         }
+
+    def get_bridge_status(self, expected_workspace_key: str | None = None, *, workspace: Path) -> dict:
+        """Minimal read-only context probe. Only the transport may attest a received response."""
+        return bridge_diagnostics.probe_context(workspace, expected_workspace_key)
 
     def read_handoff_context(self, workspace: Path, **arguments) -> dict:
         return handoff_context.read_context(self, workspace, **arguments)
@@ -9024,7 +9028,7 @@ class Commands:
             if name == "get_document":
                 # The workspace is supplied by the same-user dispatcher, not the caller.
                 return self._local_document(workspace, **params)
-            if name in {"validate_edit_intent", "preview_edit_transaction"}:
+            if name in {"get_bridge_status", "validate_edit_intent", "preview_edit_transaction"}:
                 return getattr(self, name)(workspace=workspace, **params)
             if name in RAW_WORKSPACE_FILE_TOOLS | {"inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath",
                         "verify_open_chain_source_audit", "save_mixed_trace_depth_recipe",
@@ -9073,6 +9077,7 @@ class Commands:
                     raise WorkbenchError("TRACE_UNAVAILABLE", "当前工作台没有图片描线会话。")
                 return getattr(self.trace_session, name)(**params)
             return getattr(self, name)(**params)
-        except (KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
-            raise WorkbenchError("INVALID_ARGUMENT", f"工具参数无效。{error}") from error
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError):
+            # Runtime exceptions may contain untrusted argument keys/values or private paths.
+            raise WorkbenchError("INVALID_ARGUMENT", "工具参数无效，请核对必填字段、类型和工作区。") from None
 

@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, ValidationError
 from PySide6.QtCore import QCoreApplication
 
 from .cam import canonical_digest
@@ -41,6 +41,7 @@ from .line_depth_profile import MAX_DEPTH_ANCHORS, MAX_DEPTH_SAMPLES, MAX_GEOMET
 from .segments import EPSILON
 from .local_ipc import error_reply, request_tool
 from .handoff_context import DEFAULT_PAGE as HANDOFF_DEFAULT_PAGE, PAGE_LIMIT as HANDOFF_PAGE_LIMIT, workspace_key
+from .bridge_diagnostics import probe_error, verified_probe
 from .rectangle_contour_plan import MAX_PROBE_POINTS as MAX_RECTANGLE_PLAN_PROBE_POINTS
 from .rectangle_contour_plan import NAME_LIMIT as RECTANGLE_PLAN_NAME_LIMIT
 from .recipe_pair_probe import MAX_POINTS_PER_LANE as MAX_RECIPE_PAIR_PROBE_POINTS
@@ -636,11 +637,14 @@ class WorkbenchMCPServer(MCPServer):
 
     async def call_tool(self, name, arguments, context=None):
         allowed = self._strict_fields.get(name)
-        if allowed is not None:
-            unexpected = arguments.keys() - allowed
-            if unexpected:
-                raise ToolError(f"未识别的工具参数 {', '.join(sorted(unexpected))}。")
-        return await super().call_tool(name, arguments, context)
+        if allowed is not None and (not isinstance(arguments, dict) or arguments.keys() - allowed):
+            raise ToolError("未识别的工具参数，请核对工具定义。")
+        try:
+            return await super().call_tool(name, arguments, context)
+        except (ToolError, ValidationError):
+            # SDK exceptions may embed the original submitted value or field name.
+            # Preserve strict rejection without echoing the request in our error.
+            raise ToolError("工具参数无效或本地请求失败，请核对工具定义和当前工作台。") from None
 
 
 def make_server(workspace: Path) -> MCPServer:
@@ -653,6 +657,19 @@ def _register_tools(server, workspace: Path) -> None:
     """Register the existing endpoint declarations on the given registry."""
     def call(tool_name: str, /, **arguments) -> dict:
         return request_tool(workspace, tool_name, arguments)
+
+    @server.strict_tool
+    def get_bridge_status(
+        expected_workspace_key: Annotated[StrictStr, Field(pattern=r"^engraving-[a-f0-9]{24}$")] | None = None,
+    ) -> dict[str, Any]:
+        """A115 最小只读连接检查。可比对本机工作区键，不读取工程、图纸、模型或令牌；非持久在线或写入授权。"""
+        try:
+            key = workspace_key(workspace)
+        except (OSError, RuntimeError, TypeError, AttributeError):
+            return probe_error("INVALID_WORKSPACE")
+        if expected_workspace_key is not None and expected_workspace_key != key:
+            return probe_error("WORKSPACE_MISMATCH")
+        return verified_probe(call("get_bridge_status", expected_workspace_key=key), key)
 
     @server.strict_tool
     def get_document(review_selection: StrictBool = False,

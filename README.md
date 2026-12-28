@@ -36,6 +36,8 @@
 
 [编辑影响与独立重算（A-114）](docs/a1-impact.md)：同一试算区分实际新增过期、原过期、未知、无关和具名方案；从「加工 → 工序影响复核…」只读查看当前状态，明确打开原工序的重算入口，另行预览和确认。不会随图形编辑或检查自动计算、启停或导出。
 
+[MCP 连接与隐私（A-115）](docs/a1-privacy.md)：状态栏分辨实际本地监听、真实短请求、已知中断与未知持久客户端；`get_bridge_status` 是最少字段只读探针，无项目/令牌数据。已知未完整送达仅撤当次明确 managed 票，不重放写入；原模型建议按次授权不变。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动
@@ -125,7 +127,7 @@ py -3.12 -m venv .venv
 
 ## 在 Codex 中使用
 
-启动工作台后，在本地 Codex 项目配置中注册 `engraving`。以下示例路径换成实际的 Python 环境和启动时的工作区。
+启动工作台后，在本地 Codex 项目配置中注册 `engraving`。以下示例路径换成实际的 Python 环境和启动时的工作区。先用 [最小连接探针](docs/a1-privacy.md) 核对同一工作区，不必为检查连接读取工程或填写模型凭据。
 
 ```toml
 [mcp_servers.engraving]
