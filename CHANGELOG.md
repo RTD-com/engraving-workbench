@@ -332,7 +332,7 @@
 
 ### 修复
 
-- 修复 A-509 安装器源码核查与目录分离边界：拒绝 `git clean` 未覆盖的 ignored/额外运行 Python 文件；在 `desktop.py` 与安装器侧独立复核程序目录与 Qt 实际用户配置、恢复和工程目录分离，增加有界所有权登记及原子/租约/卸载保护，保留 A-119 入口冲突拒绝与本地 A-118/A-120 门槛。
+- 修复 A-509 安装器源码核查与目录分离边界：拒绝 `git clean` 未覆盖的 ignored/额外运行 Python 文件；在 `desktop.py` 与安装器侧独立复核程序目录与 Qt 实际用户配置、恢复和工程目录分离，增加有界所有权登记及原子/租约/卸载保护，保留 A-119 入口冲突拒绝与本地 A-118/A-120 门槛；修复 `tests/test_a509_distribution.py` 动态加载模块名与测试文件名冲突导致 `unittest discover` 报 `ImportError` 的问题（改为 `_a509_distribution_under_test`）。
 - 修复 A-119 安装版桌面与 MCP 混连及升级/卸载安全边界：新增逐请求已安装构建身份守卫（`BUILD_MISMATCH`，登记于 `help_topics.py` 与 `bridge_diagnostics.py` 并保留 A-115 `QLockFile.LockError.LockFailedError` 与 A-117 `CLOSE_NOT_APPROVED`/`STALE_DOCUMENT` 指引）、共享运行租约阻止运行中升级/卸载、显式版本回滚及按身份与字节清单卸载并保留用户工程和陌生文件；修复 `scripts/build_a119_installer.py` 与 `tests/test_a1_candidate.py` 在 Windows 下按 `Path` 不区分大小写排序导致 `bundle.json` 宿主清单与 `a119_payload._rows` 字节序校验不符的问题（改为 `key=lambda p: p.name`）。
 - 修复 A-118 联验脚手架隔离与回收问题：`tests/test_a1_workflow.py` 向 `StdioServerParameters` 显式传入当前工作树 `src` 的 `PYTHONPATH`，并在窗口 `deleteLater()` 后刷新 Qt `DeferredDelete` 队列；核验选择/版本 ABA、错工作区、锁/隐藏参考、公共确认拒绝、取消和旧票据均不修改图纸。
 - 修复 A-117 错误诊断可能携带原异常、未知错误码、路径、凭据、对象、任务或票据的问题；补充 `CLOSE_NOT_APPROVED` 闭合允许提示与 `STALE_DOCUMENT`「重新打开」指引，并在 `preview_required` 轮廓修复表单中保留可信 `WorkbenchError` 屏显明细，剪贴板诊断仍严格按白名单脱敏；过期反馈不再更改新表单，不执行命令或自动重放/确认，A-113/A-114/A-115/A-116 语义保持不变；`tests/test_a1_feedback.py` 窗口回收补充 Qt `DeferredDelete` 刷新。
