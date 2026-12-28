@@ -6,6 +6,7 @@
 
 ### 新增功能
 
+- A-119 Windows 11 x64 独立安装程序源：新增中文安装向导（`installer/setup.iss`）、原生 C++ 启动器源（`installer/native_launcher.cpp`）及本地构建/校验工具（`scripts/a119_candidate.py`、`a119_lease.py`、`a119_payload.py`、`build_a119_installer.py`），支持普通用户指定独立固定 NTFS 盘路径、单活动版本绑定与桌面/MCP 稳定双入口。桌面入口维持 **155**、MCP 工具维持 **334** 不变；仅合入源码与合成回归，真实 Inno Setup 编译、签名及干净机安装卸载验收待本地工具链完成。
 - A-118 普通二维图纸跨入口联验：新增两套非同构公开合成木牌装饰图的真实 Qt 鼠标与真实 SDK stdio MCP 联验测试（`tests/test_a1_workflow.py`）、独立普通桥接冒烟用例 `test_a118_ordinary_stdio_smoke`（`tests/test_bridge.py`）与本地复核说明（`docs/a1-workflow.md`）；覆盖普通绘制、图层、有序选区、A-112/A-113 本机确认、共同撤销/重做及另存重开。桌面入口维持 **155**、MCP 工具维持 **334** 不变，未新增产品操作或权限，不等于真实 Codex 客户端验收。
 - A-117 操作帮助与错误引导：新增只读中文帮助主题窗口「帮助 → 操作与故障帮助…」，绑定 A-101 真实菜单、键位与条件；基础操作及主要数值、S29/S30 表单按已知错误码提示固定原因与安全下一步，支持定位明确字段/步骤及显式复制最少诊断；MCP 工具数维持 **334** 不变。
 - A-116 本机工程恢复：未保存图纸定期写入工作区隔离的本机恢复仓，完整副本与原子完成清单绑定；启动与「文件 → 查看工程恢复副本…」（`file.recovery`）支持只读预览、明确另存为全新工程或忽略保留副本，不自动打开、覆盖原件或标记当前工程已保存；MCP 工具数维持 **334** 不变。
@@ -330,6 +331,7 @@
 
 ### 修复
 
+- 修复 A-119 安装版桌面与 MCP 混连及升级/卸载安全边界：新增逐请求已安装构建身份守卫（`BUILD_MISMATCH`，登记于 `help_topics.py` 与 `bridge_diagnostics.py` 并保留 A-115 `QLockFile.LockError.LockFailedError` 与 A-117 `CLOSE_NOT_APPROVED`/`STALE_DOCUMENT` 指引）、共享运行租约阻止运行中升级/卸载、显式版本回滚及按身份与字节清单卸载并保留用户工程和陌生文件；修复 `scripts/build_a119_installer.py` 与 `tests/test_a1_candidate.py` 在 Windows 下按 `Path` 不区分大小写排序导致 `bundle.json` 宿主清单与 `a119_payload._rows` 字节序校验不符的问题（改为 `key=lambda p: p.name`）。
 - 修复 A-118 联验脚手架隔离与回收问题：`tests/test_a1_workflow.py` 向 `StdioServerParameters` 显式传入当前工作树 `src` 的 `PYTHONPATH`，并在窗口 `deleteLater()` 后刷新 Qt `DeferredDelete` 队列；核验选择/版本 ABA、错工作区、锁/隐藏参考、公共确认拒绝、取消和旧票据均不修改图纸。
 - 修复 A-117 错误诊断可能携带原异常、未知错误码、路径、凭据、对象、任务或票据的问题；补充 `CLOSE_NOT_APPROVED` 闭合允许提示与 `STALE_DOCUMENT`「重新打开」指引，并在 `preview_required` 轮廓修复表单中保留可信 `WorkbenchError` 屏显明细，剪贴板诊断仍严格按白名单脱敏；过期反馈不再更改新表单，不执行命令或自动重放/确认，A-113/A-114/A-115/A-116 语义保持不变；`tests/test_a1_feedback.py` 窗口回收补充 Qt `DeferredDelete` 刷新。
 - 修复 A-116 恢复写满、占用、回读不符、旧清单或过期回调时可能破坏前一完整记录的问题，失败时保留既有完整副本；临时清理错误不掩盖原发布结果，仅撤回本次运行明确保存/放弃所拥有的记录，不恢复历史、AI 票据或指令；`tests/test_a1_recovery.py` 窗口回收补充 Qt `DeferredDelete` 刷新。

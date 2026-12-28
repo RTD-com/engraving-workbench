@@ -44,6 +44,8 @@
 
 [普通木牌二维图纸跨入口联验（A-118）](docs/a1-workflow.md)：新增两套非同构公开合成图的真实 Qt 鼠标和 SDK stdio 联验源码，覆盖实际图层/选区/本机审阅确认、共同历史、保存重开及 ABA/陈旧上下文拒绝。真实 Codex、Windows 和本地验收仍待执行，不新增操作权限。
 
+[Windows 11 x64 独立安装程序源（A-119）](docs/a1-candidate.md)：提供中文安装向导、原生桌面/MCP 入口及自带核验运行时的构建定义、明确用户路径、版本绑定、升级回退与登记文件真实卸载。普通最终用户不需要 Python 或 Codex；成品编译、签名及 A118/Windows 原生验收仍由本地完成，当前未提供/发布 EXE。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动
