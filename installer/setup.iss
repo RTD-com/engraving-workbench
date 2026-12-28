@@ -28,7 +28,24 @@ SolidCompression=no
 WizardStyle=modern
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "chinesesimplified"; MessagesFile: "compiler:Default.isl"
+
+[Messages]
+ButtonNext=下一步(&N) >
+ButtonBack=< 上一步(&B)
+ButtonInstall=安装(&I)
+ButtonFinish=完成(&F)
+ButtonCancel=取消
+ButtonBrowse=浏览(&R)...
+SetupWindowTitle=安装 - %1
+WelcomeLabel1=欢迎使用 [name] 安装向导
+WelcomeLabel2=本向导将在您的计算机上安装 [name/ver]。
+WizardReady=准备安装
+WizardInstalling=正在安装
+FinishedHeadingLabel=[name] 安装完成
+FinishedLabel=安装向导已完成 [name] 的安装。
+ExitSetupTitle=退出安装
+ExitSetupMessage=安装尚未完成。如果现在退出，将不会安装程序。%n%n确定要退出安装吗？
 
 [Files]
 ; @A119_FILES@
