@@ -327,7 +327,7 @@
 
 ### 修复
 
-- 修复 A-115 泛型异常、未知参数名及连接诊断可能回显私有输入或异常堆栈的问题（`ToolError` / `ValidationError` 脱敏）；收紧请求封套、回应编码、帧大小与断线异常处理，已知未送达仅撤回完全匹配的受控 managed 票据，防同帧重入且不自动重放；`tests/test_a1_privacy.py` 窗口回收补充 Qt `DeferredDelete` 刷新。
+- 修复 A-115 泛型异常、未知参数名及连接诊断可能回显私有输入或异常堆栈的问题（`ToolError` / `ValidationError` 脱敏）；收紧请求封套、回应编码、帧大小与断线异常处理，已知未送达仅撤回完全匹配的受控 managed 票据，防同帧重入且不自动重放；同时修正 `LocalCommandServer` 误用不存在的 `QLockFile.Error.LockFailedError` 枚举（改为 PySide6 实际的 `QLockFile.LockError.LockFailedError`），确保同工作区重复启动稳定报 `APP_ALREADY_RUNNING` 而非 `AttributeError`；`tests/test_a1_privacy.py` 窗口回收补充 Qt `DeferredDelete` 刷新。
 - 修复 A-114 独立工序重算在路径计算或确认期间若工程、版本或原工序发生变更仍可能返回混合旧结果或误更新的问题，现在统一复核并拒绝（`STALE_DOCUMENT` / `STALE_SELECTION`）；保持旧确认字典、人工审批、启停与原路径算法，不默认计算、保存、输出或发布；`tests/test_a1_impact.py` 窗口回收补充 Qt `DeferredDelete` 刷新。
 - 修复 A-113 外部通道可能尝试直接确认受控交接票据的问题：公共 `confirm_edit_transaction` 即使传入 `confirmed=true` 也以 `LOCAL_CONFIRMATION_REQUIRED` 拒绝且不消耗票据；改参、改选 ABA、改图、保存状态变化、超时、监听停止和明确未送达使旧票据失效，防止旧窗口误撤新票据和重复确认。
 - 修复 A-112 歧义意图、缺失单位/参数、错工作区、未选/隐藏/锁定对象、过期选区及中途换图时可能产生误导或部分核对结果的问题，现在整批拒绝且不创建、替换、撤销或消费事务票据，不改工程或历史，不扩展写入权限。

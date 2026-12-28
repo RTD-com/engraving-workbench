@@ -77,7 +77,7 @@ class LocalCommandServer(QObject):
         self.lock = QLockFile(str(self.workspace / ".engraving.lock"))
         self.lock.setStaleLockTime(0)
         if not self.lock.tryLock(0):
-            if self.lock.error() == QLockFile.Error.LockFailedError:
+            if self.lock.error() == QLockFile.LockError.LockFailedError:
                 raise WorkbenchError("APP_ALREADY_RUNNING", "这个项目已经打开了一个二维精雕工作台。")
             raise WorkbenchError("PIPE_UNAVAILABLE", "无法在项目目录建立本地连接锁。")
         self.server = QLocalServer(self)
