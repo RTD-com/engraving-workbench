@@ -138,32 +138,37 @@ def _folders(files):
 
 def _inventory(directory, files):
     """Strict no-follow inventory; collect only identities, never import from this tree."""
+    directory.check()
     wanted_dirs = _folders(files)
-    found_files, dirs = {}, set()
+    found_files, dirs, dir_ids = {}, set(), {}
     stack = [(directory.path, "")]
     while stack:
         base, prefix = stack.pop()
-        anchored = core.Directory.capture(base)
         for leaf in base.iterdir():
             name = prefix + leaf.name
             info = leaf.lstat()
             if name in wanted_dirs:
                 _need(core._regular(info, directory=True), "UNSAFE_RUNTIME_FILE", f"运行环境目录不是普通目录：{name}。")
                 dirs.add(name)
+                dir_ids[name] = core._identity(info)
                 stack.append((leaf, name + "/"))
             else:
                 _need(name in files and core._regular(info) and info.st_size == files[name][0],
                       "RUNTIME_INVENTORY_CHANGED", f"有多余、非普通或长度不符的运行环境文件：{name}。")
                 found_files[name] = core._stamp(info)
-        anchored.check()
     directory.check()
+    for name in sorted(dir_ids, key=lambda n: (n.count("/"), n)):
+        info = (directory.path / name).lstat()
+        _need(core._regular(info, directory=True) and core._identity(info) == dir_ids[name],
+              "UNSAFE_RUNTIME_FILE", f"运行环境目录在清点期间已变化：{name}。")
     _need(files.keys() == found_files.keys() and dirs == wanted_dirs,
           "RUNTIME_INVENTORY_CHANGED", "运行环境中缺少已锁定的文件或子目录。")
     return found_files
 
 
-def _hash_file(path, stamp, size, expected):
-    core._directory(path.parent)
+def _hash_file(path, stamp, size, expected, *, check_parent=True):
+    if check_parent:
+        core._directory(path.parent)
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     initial = path.lstat()
     _need(core._regular(initial) and core._stamp(initial) == stamp,
@@ -296,7 +301,6 @@ class RuntimeProof:
             # as well to detect writes that restored the public mtime.
             for name, stamp in self.handle_stamps.items():
                 path = self.directory.path / name
-                core._directory(path.parent)
                 descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
                 try:
                     current = os.fstat(descriptor)
@@ -304,6 +308,7 @@ class RuntimeProof:
                           f"运行环境的实际文件句柄已在核对后变化：{name}。")
                 finally:
                     os.close(descriptor)
+            self.directory.check()
 
     def info(self):
         return {"runtime_sha256": self.manifest_sha256, "lock_sha256": self.lock_sha256,
@@ -333,7 +338,7 @@ def verify_runtime(runtime, manifest_path, expected, lock, *, disjoint=(), _owne
           "RUNTIME_SHA_MISMATCH", "独立取得的运行环境清单 SHA-256 不匹配。")
     files = _runtime_manifest(raw, lock)
     actual = _inventory(directory, files)
-    handles = {name: _hash_file(directory.path / name, actual[name], size, entry_hash)
+    handles = {name: _hash_file(directory.path / name, actual[name], size, entry_hash, check_parent=False)
                for name, (size, entry_hash) in files.items()}
     count = _python_layout(directory, files, lock)
     proof = RuntimeProof(directory, files, actual, handles, path, stamp, expected, core.digest(lock), count)

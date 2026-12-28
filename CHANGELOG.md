@@ -334,6 +334,7 @@
 
 ### 修复
 
+- 修复 A-119/A-120 安装版 `EngravingMCP.exe` 在 Windows 下 stdio `initialize` 永久阻塞及冷启动过慢问题：在 `scripts/a119_candidate.py` 的 `launch()` 中对 `mcp` 入口显式透传 `stdin/stdout/stderr`，避免 `CREATE_NO_WINDOW` 未设置 `STARTF_USESTDHANDLES` 导致重定向管道丢失；同时消除 `_bound()` / `_verify_rows()` 与 `scripts/windows_candidate.py` 中的重复全量运行时哈希、重复 `proof.check()` 及每文件重复祖先目录遍历，保持全部文件 SHA-256、句柄与目录身份核验不变，显著缩短桌面与 MCP 冷启动耗时。
 - 修复 A-119/A-120 安装器真实构建失败：在 `installer/native_launcher.cpp` 补充 `#pragma comment(lib, "user32.lib")` 修复 MSVC 链接 `MessageBoxW` 报错（`LNK2019`）；在 `installer/setup.iss` 将官方 Inno Setup 6.7.3 未内置的 `ChineseSimplified.isl` 改为 `compiler:Default.isl` 并内置简体中文 `[Messages]` 标准向导文案，避免依赖未固定的外部语言文件。
 - 修复 A-513 测试视口重排时机与 Windows 换行符一致性：`tests/test_a513_support.py` 在触发 `draw.line.mouse` 后补充 `self.app.processEvents()` 再记录 `viewport` 尺寸；在 `.gitattributes` 锁定 `examples/a513-practice-*.dxf` 为 LF（`text eol=lf`）并重写两份练习 DXF 为 LF，避免 Windows `core.autocrlf=true` 检出 CRLF 导致字节断言失败；保留 A-117 `CLOSE_NOT_APPROVED`/`STALE_DOCUMENT`「重新打开」指引与 A-119 `BUILD_MISMATCH`。
 - 修复 A-512 测试动态加载模块名冲突：`tests/test_a512_distribution.py:18` 由 `test_a512_distribution` 改为 `_a512_distribution_under_test`，避免 `unittest discover` 报 `ImportError`；保留既有模型逐次确认与 A-509 包装保护。

@@ -256,6 +256,12 @@ class InstalledCandidateTests(unittest.TestCase):
         self.assertEqual(desktop[0][-1], mcp[0][-1])  # exact source/runtime build identity
         self.assertIn("engraving.desktop", desktop[0])
         self.assertIn("engraving.mcp_bridge", mcp[0])
+        self.assertNotIn("stdin", desktop[1])
+        self.assertNotIn("stdout", desktop[1])
+        self.assertNotIn("stderr", desktop[1])
+        self.assertIs(mcp[1]["stdin"], sys.stdin)
+        self.assertIs(mcp[1]["stdout"], sys.stdout)
+        self.assertIs(mcp[1]["stderr"], sys.stderr)
         for argv, kw in observed:
             self.assertEqual(argv[1:5], ["-I", "-S", "-B", "-X"])
             self.assertFalse(kw["shell"])
@@ -275,6 +281,40 @@ class InstalledCandidateTests(unittest.TestCase):
             engine.uninstall(self.root, hooks=hooks)
         self.assertEqual((self.root / engine.STATE).read_bytes(), before)
         self.assertEqual(self.work_state(), self.witness)
+
+    def test_bound_still_rejects_runtime_ledger_key_or_content_tampering(self):
+        hooks = self.platform()
+        self.install(self.make_bundle("2.8.1"), hooks)
+        state = self.state()
+        rt_sha = state["versions"]["2.8.1"]["runtime_sha"]
+        target_rel = f"runtimes/{rt_sha}/runtime/python.exe"
+        tampered = json.loads((self.root / engine.STATE).read_bytes())
+        row = next(r for r in tampered["files"] if r["path"] == target_rel)
+        row["key"] = [row["key"][0], row["key"][1] + 1, row["key"][2]]
+        (self.root / engine.STATE).write_bytes(core._json(tampered))
+        with self.assertRaises(core.CandidateError) as err:
+            engine.configuration(self.root, self.workspace)
+        self.assertEqual(err.exception.code, "INSTALL_CHANGED")
+
+    def test_mcp_launch_preserves_redirected_stdio_with_create_no_window(self):
+        if os.name != "nt":
+            self.skipTest("Windows CREATE_NO_WINDOW stdio forwarding check")
+        import subprocess
+        child = "import sys; line = sys.stdin.readline(); sys.stdout.write('ECHO:' + line); sys.stdout.flush()"
+        middle = (
+            "import subprocess, sys; "
+            f"p = subprocess.Popen([sys.executable, '-c', {child!r}], "
+            "stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, "
+            "creationflags=subprocess.CREATE_NO_WINDOW); "
+            "raise SystemExit(p.wait())"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", middle],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        out, err = proc.communicate(b"PING\n", timeout=15)
+        self.assertEqual(proc.returncode, 0, err.decode("utf-8", "replace"))
+        self.assertEqual(out.strip(), b"ECHO:PING")
 
 
 class BuildBoundRequestTests(unittest.TestCase):
