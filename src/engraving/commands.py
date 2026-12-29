@@ -41,7 +41,7 @@ from . import recipe_pair_probe, relief_two_tool_playback, relief_two_tools, spl
 from . import pocket_multispan, pocket_slanted, pocket_slanted_islands, pocket_split_slanted
 from . import rectangle_contour_plan, split_convex_round_island_probe
 from .precision import (
-    ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count,
+    ARRAY_LIMIT, DEFAULT_SNAP_KINDS, SNAP_ORDER, SnapCandidate, alignment_delta, array_copy_count, rectangular_offsets, polar_angles,
     intersection_segments, nearest_intersection, nearest_snap, snap_candidates,
 )
 from .segments import EPSILON, arc_through, is_closed, segments_of
@@ -8592,7 +8592,10 @@ class Commands:
         layers = {l.name.casefold():l for l in doc.drawing.layers}
         if any(not layers[e.layer.casefold()].visible for e in items):
             raise WorkbenchError("LAYER_NOT_EDITABLE","选区包含不可见对象。")
-        self._require_editable(doc, items[-1:] if mode in ("trim","extend") else items)
+        editable = items[-1:] if mode in ("trim", "extend") else items
+        if mode == "transform" and specification.get("mode") == "along":
+            editable = items[:-1]  # the visible guide is read-only, not copied/edited
+        self._require_editable(doc, editable)
         t = self._calculate(lambda: design_repair.stage(doc,items,specification,selection_epoch))
         self._verify_extent(e.geometry for e in t.staged.entities)
         if not t.current(self.document):
@@ -9052,18 +9055,12 @@ class Commands:
                 dx, dy = number(bounds.width + dx), number(bounds.height + dy)
             elif spacing_mode != "step":
                 raise ValueError("阵列间距类型应为步距或净间隙。")
-            if (columns > 1 and dx == 0) or (rows > 1 and dy == 0):
-                raise ValueError("重复方向的步距必须为非零毫米数。")
             copies = []
-            for row in range(rows):
-                for column in range(columns):
-                    if row == 0 and column == 0:
-                        continue
-                    delta = (column * dx, row * dy)
-                    for item in selected:
-                        geometry = translate(item.geometry, delta)
-                        validate_extents(geometry)
-                        copies.append(replace(item, id=uuid4().hex, geometry=geometry))
+            for delta in rectangular_offsets(rows, columns, len(selected), dx, dy, ARRAY_LIMIT):
+                for item in selected:
+                    geometry = translate(item.geometry, delta)
+                    validate_extents(geometry)
+                    copies.append(replace(item, id=uuid4().hex, geometry=geometry))
         except (ValueError, OverflowError) as error:
             raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
         return self._commit_entities(doc, copies, append=True)
@@ -9075,20 +9072,14 @@ class Commands:
         self._require_editable(doc, selected)
 
         def copies():
-            if not selected or type(count) is not int or count < 2 or (count - 1) * len(selected) > ARRAY_LIMIT:
-                raise ValueError(f"环形阵列需至少两个位置，单次最多新增 {ARRAY_LIMIT:,} 个对象。")
             if type(rotate_items) is not bool:
                 raise ValueError("随阵列旋转选项需要布尔值。")
             center = point(center_mm)
-            sweep = number(sweep_deg)
-            if not 0 < abs(sweep) <= 360:
-                raise ValueError("环形阵列的总角度绝对值须大于 0° 且不超过 360°。")
-            step = sweep / (count if abs(sweep) == 360 else count - 1)
+            angles = polar_angles(count, len(selected), sweep_deg, ARRAY_LIMIT)
             limits = combined_bounds(item.geometry for item in selected)
             anchor = (limits.min_x / 2 + limits.max_x / 2, limits.min_y / 2 + limits.max_y / 2)
             items = []
-            for index in range(1, count):
-                angle = index * step
+            for angle in angles:
                 if not rotate_items:
                     destination = rotate(Line(anchor, anchor), center, angle).start
                     delta = destination[0] - anchor[0], destination[1] - anchor[1]

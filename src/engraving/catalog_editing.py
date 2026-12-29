@@ -73,6 +73,8 @@ EDITING: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], tuple[tuple
     "contour.set_roles": (
         "document", "edit_selection", ("set_contour_roles",), ("set_contour_roles",),
         (("assignments", "id/role[]"),)),
+    "transform.design.review": ("workflow","edit_selection",("preview_design_repair",),("preview_design_repair",),
+        (("entity_ids","id[]"),("selection_epoch","index"),("specification","object"))),
     "region.design.review": ("read", "selection", ("review_design_region",), ("review_design_region",),
         (("entity_ids","id[]"), ("selection_epoch","index"))),
     "region.design.boolean": ("workflow", "cut_selection", ("preview_design_repair",), ("preview_design_repair",),

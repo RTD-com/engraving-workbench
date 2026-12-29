@@ -159,6 +159,24 @@ def array_copy_count(rows: int, columns: int, selection_size: int) -> int:
     return (rows * columns - 1) * selection_size
 
 
+def rectangular_offsets(rows, columns, selection_size, dx, dy, limit):
+    count = array_copy_count(rows, columns, selection_size)
+    if count > limit or (columns > 1 and dx == 0) or (rows > 1 and dy == 0):
+        raise ValueError(f"阵列步距须非零，单次新增上限为 {limit:,}。")
+    return (point((column * dx, row * dy))
+            for row in range(rows) for column in range(columns) if row or column)
+
+
+def polar_angles(count, selection_size, sweep, limit):
+    if type(count) is not int or count < 2 or not selection_size or (count - 1) * selection_size > limit:
+        raise ValueError(f"环形阵列需至少两个位置，单次最多新增 {limit:,} 个对象。")
+    sweep = number(sweep)
+    if not 0 < abs(sweep) <= 360:
+        raise ValueError("环形阵列的总角度绝对值须大于 0° 且不超过 360°。")
+    step = sweep / (count if abs(sweep) == 360 else count - 1)
+    return (index * step for index in range(1, count))
+
+
 @dataclass(frozen=True, slots=True)
 class SnapCandidate:
     entity_id: str
