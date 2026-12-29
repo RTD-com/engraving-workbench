@@ -82,7 +82,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
-    "review_file_exchange", "preview_node_edit", "preview_design_repair",
+    "review_design_region", "review_file_exchange", "preview_node_edit", "preview_design_repair",
     "inspect_project_jdp_sources",
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "inspect_r12_source_index", "get_document", "get_bridge_status", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
@@ -8544,6 +8544,35 @@ class Commands:
             return (shape,)
         return self._edit_one_path(entity_id, edited,
                                    document_id=document_id, expected_revision=expected_revision, preview=preview)
+
+    def review_design_region(self, entity_ids: list[str], selection_epoch: int, *, document_id: str,
+                             expected_revision: int, operation=None, subject_ids=None) -> dict:
+        """Inspect current selected boundaries or a Boolean result; neither prepares nor consumes a ticket."""
+        from . import region_topology
+        doc = self._write_guard(document_id, expected_revision)
+        base = doc.drawing
+        if (type(entity_ids) is not list or not 1 <= len(entity_ids) <= region_topology.MAX_RINGS
+                or any(type(i) is not str or not i or len(i) > 128 for i in entity_ids)
+                or len(set(entity_ids)) != len(entity_ids)):
+            raise WorkbenchError("INVALID_ARGUMENT", "需要不重复、有序的 1 至 32 个轮廓 ID。")
+        def current():
+            return (self.document is doc and doc.drawing is base and doc.revision == expected_revision
+                    and doc.selection == tuple(entity_ids) and type(selection_epoch) is int
+                    and doc.selection_epoch == selection_epoch)
+        if not current():
+            raise WorkbenchError("STALE_SELECTION", "工程或有序选区已变化，请重新选取。")
+        items = self._entities(doc, entity_ids)
+        visible = {l.name.casefold() for l in base.layers if l.visible}
+        if any(e.layer.casefold() not in visible for e in items):
+            raise WorkbenchError("INVALID_ARGUMENT", "不能以隐藏边界代替可见选区。")
+        if (operation is None) != (subject_ids is None):
+            raise WorkbenchError("INVALID_ARGUMENT", "要核对布尔结果，须同时给出方式和主体。")
+        result = self._calculate(lambda: region_topology.inspect(items) if operation is None else
+                                 region_topology.boolean_review(items, subject_ids, operation)[0])
+        if not current():
+            raise WorkbenchError("STALE_SELECTION", "诊断期间工程、修订或选区已变化。")
+        return {"document_id": doc.id, "revision": expected_revision, "selection_epoch": selection_epoch,
+                "read_only": True, **result}
 
     def preview_design_repair(self, entity_ids: list[str], specification: dict, selection_epoch: int, *,
                               document_id: str, expected_revision: int) -> dict:
