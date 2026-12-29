@@ -156,6 +156,8 @@ class LocalCommandServer(QObject):
 
         def withdraw_trial():
             result = response.get("result") if type(response) is dict else None
+            if type(result) is dict and type(result.get("design_paint_preview_id")) is str:
+                self.commands._drop_design_paint(result["design_paint_preview_id"])
             if type(result) is dict and type(result.get("node_preview_id")) is str:
                 self.commands._drop_node_edit(result["node_preview_id"])
             if type(result) is dict and type(result.get("path_text_preview_id")) is str:
@@ -235,6 +237,7 @@ class LocalCommandServer(QObject):
     def close(self) -> None:
         self.server.close()
         # Actual listener shutdown, not each request socket's normal disconnect.
+        self.commands._paint_ticket = None
         self.commands._path_text_ticket = None
         self.commands._text_ticket = None
         self.commands._repair_proposal = None

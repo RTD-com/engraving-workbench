@@ -3950,6 +3950,18 @@ def _register_tools(server, workspace: Path) -> None:
                     document_id=document_id, expected_revision=expected_revision, operation=operation, subject_ids=subject_ids)
 
     @server.strict_tool
+    def preview_design_paint(entity_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=32)],
+                             action: Literal["apply", "clear", "front", "back"], selection_epoch: NonNegativeInt,
+                             document_id: str, expected_revision: NonNegativeInt,
+                             specification: dict[str, Any] | None = None) -> dict[str, Any]:
+        """仅提议二维设计显示外观，须选齐所涉及的已有样式组，并由桌面复核。
+        apply 明确给出 fill_rgb / stroke_rgb（#RRGGBB；null 分别表示无填色 / 保留 ACI）、
+        stroke_visible 布尔和 opacity 整数百分比。clear/front/back 不接受新参数。
+        不改变加工域、几何、图层可见性或设备。"""
+        return call("preview_design_paint", entity_ids=entity_ids, action=action, specification=specification,
+                    selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def preview_path_text(entity_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=2)],
                           action: Literal["bind", "detach", "outlines"], selection_epoch: NonNegativeInt,
                           document_id: str, expected_revision: NonNegativeInt,
