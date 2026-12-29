@@ -476,7 +476,7 @@ class TraceCheckInput(BaseModel):
     p0_px: TracePixelPoint
     p1_px: TracePixelPoint
     length_mm: Annotated[StrictFloat, Field(gt=0)]
-    label: str = "独立尺寸"
+    label: Annotated[StrictStr, Field(max_length=96)] = "独立尺寸"
 
 
 class TraceSettingsInput(BaseModel):
@@ -485,8 +485,12 @@ class TraceSettingsInput(BaseModel):
     roi: Annotated[list[NonNegativeInt], Field(min_length=4, max_length=4)] | None = None
     threshold: Annotated[StrictInt, Field(ge=0, le=255)] | None = None
     invert: StrictBool = False
+    mode: Literal["centerline", "outer", "inner", "both"] = "centerline"
+    flip_x: StrictBool = False
+    flip_y: StrictBool = False
+    image_view: Literal["original", "grayscale", "binary"] = "original"
     calibration: TraceCalibrationInput | None = None
-    checks: list[TraceCheckInput] = Field(default_factory=list)
+    checks: list[TraceCheckInput] = Field(default_factory=list, max_length=64)
     tolerance_px: Annotated[StrictFloat, Field(gt=0)] = 0.85
 
 
@@ -4279,8 +4283,8 @@ def _register_tools(server, workspace: Path) -> None:
                           expected_review_revision: NonNegativeInt,
                           role_overrides: dict[str, Literal["body", "annotation", "ignored"]] | None = None,
                           confirm_issues: StrictBool = False) -> dict[str, Any]:
-        """应用已复核和已标定的候选。按路径 ID 指定主体、标注或忽略。
-        复核提示后传 confirm_issues=true。查询作业的 applied 结果可取得生成对象和图层。
+        """准备已标定的实际几何供桌面复核。按路径 ID 建议设计主体、标注或忽略。
+        只生成预览；confirm_issues 不代表人工确认。必须由用户在本机确认后才写入设计图。
         """
         return call("apply_image_trace", job_id=job_id, document_id=document_id, expected_revision=expected_revision,
                     expected_review_revision=expected_review_revision, role_overrides=role_overrides,

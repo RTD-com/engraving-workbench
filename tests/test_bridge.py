@@ -1000,24 +1000,16 @@ class BridgeTests(unittest.TestCase):
                 arguments = {"job_id": job_id, "expected_review_revision": ready["review_revision"],
                              "role_overrides": {page["paths"][0]["id"]: "annotation"}, "confirm_issues": True}
                 await self.bridge_ok(client, "apply_image_trace", **arguments, **guard)
-                applied = (await self.wait_for_trace(client, job_id, "applied"))["applied"]
-                document = await self.bridge_ok(client, "get_document")
-                self.assertEqual(document["revision"], initial["revision"] + 1)
-                self.assertEqual(document["entity_count"], 2)
-                selection = await self.bridge_ok(client, "get_selection", document_id=initial["document_id"])
-                self.assertEqual([item["id"] for item in selection["entities"]], applied["entity_ids"])
-                repeated = await self.bridge_ok(client, "apply_image_trace", **arguments, **guard)
-                self.assertEqual(repeated["applied"], applied)
-                self.assertEqual(await self.bridge_ok(client, "get_document"), document)
-
-                layer = applied["layer_names"]["body"]
-                guard["expected_revision"] = document["revision"]
-                exported = await self.bridge_ok(client, "export_dxf", path="body.dxf", layer_names=[layer], **guard)
-                self.assertEqual(exported["entity_count"], 1)
-                bodies = list(ezdxf.readfile(workspace / "body.dxf").modelspace())
-                self.assertEqual([item.dxf.layer for item in bodies], [layer])
-                self.assertEqual(bodies[0].dxftype(), "LINE")
-                self.assertAlmostEqual((bodies[0].dxf.end - bodies[0].dxf.start).magnitude, 34.5)
+                fitted = await self.wait_for_trace(client, job_id, "review")
+                self.assertTrue(fitted["awaiting_local_confirmation"])
+                self.assertEqual(fitted["prepared_entity_count"], 2)
+                self.assertIsNone(fitted["applied"])
+                self.assertEqual((await self.bridge_ok(client, "get_document")), initial)
+                # No simulated human approval is sent over stdio. Desktop-only
+                # acceptance and selected-layer DXF are covered in test_trace_desktop.
+                stale = await self.bridge_reply(client, "apply_image_trace", **arguments, **guard)
+                self.assertEqual(stale["error"]["code"], "STALE_TRACE")
+                self.assertEqual((await self.bridge_ok(client, "get_document")), initial)
 
         asyncio.run(exercise())
 

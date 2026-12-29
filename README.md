@@ -190,7 +190,8 @@ args = ["-B", "-X", "utf8", "-m", "engraving.mcp_bridge", "--workspace", 'D:\Pro
 
 - `start_image_trace` 接收项目内图片路径和 `settings`。例如 `{"roi":[154,116,481,262],"calibration":{"p0_px":[299,210],"p1_px":[432,210],"length_mm":80}}`。标定和选区也可在工作台里点取。
 - `get_image_trace` 按作业 ID 查询。`offset` 和 `limit` 同时用于候选路径和提示的页。状态为 `loaded` 时底图已可显示，可调整选区或参数。状态为 `review` 时可核对分层与提示。
-- `apply_image_trace` 使用当前文档版本、候选的 `review_revision` 及已确认的路径角色。确认后查到 `applied`，用返回图层名传给 `export_dxf(layer_names=...)`。MCP 和桌面使用同一个作业。
+- `apply_image_trace` 准备将写入的毫米几何，不是自动提交。即使传 `confirm_issues=true` 也不能代替本机人工确认。确认后可用返回图层名另存 R12 的设计线稿。
+- [A-215 非破坏性图像处理与描线](docs/a215-image-trace.md)：在原图坐标中框选、翻转、观察灰度或二值前景，分别提取中心线或内外轮廓；准备后的最终几何与写入后的几何一致。
 
 ### 单行文字排版
 

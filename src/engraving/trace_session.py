@@ -1,10 +1,12 @@
 """One window's image-trace jobs, review state, and guarded CAD publication."""
 
 from collections import defaultdict
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from math import dist, isfinite
 from pathlib import Path
 from threading import Event
+from time import monotonic
 from uuid import uuid4
 import logging
 
@@ -13,6 +15,9 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Slot
 from .document import WorkbenchError
 from .image_trace import TracePath, TraceSettings, fit_paths, reconnect_paths, trace_centerlines
 from .raster import build_calibration, load_raster
+from .raster_outline import trace_outlines
+from .raster_view import prepare_raster
+from .geometry import MAX_EDIT_VERTICES, Polyline, Vertex, validate_extents
 
 
 ROLES = ("body", "annotation", "ignored")
@@ -29,7 +34,13 @@ class TraceJob:
     cancelled: Event = field(default_factory=Event)
     status: str = "processing"
     review_revision: int = 0
-    source: object = None
+    source: object = None  # immutable original. Neither source nor derived pixels go into a drawing.
+    display_source: object = None
+    review_required: bool = False
+    prepared_items: tuple | None = None
+    prepared_epoch: int | None = None
+    proposal_key: str | None = None
+    expires: float | None = None
     calibration: object = None
     paths: dict = field(default_factory=dict)
     roles: dict = field(default_factory=dict)
@@ -78,19 +89,37 @@ def _settings(options):
         options = {}
     if not isinstance(options, dict):
         raise WorkbenchError("INVALID_TRACE", "描线参数应为对象。")
-    allowed = {"roi", "threshold", "invert", "calibration", "checks", "tolerance_px"}
+    allowed = {"roi", "threshold", "invert", "calibration", "checks", "tolerance_px",
+               "mode", "flip_x", "flip_y", "image_view"}
     if set(options) - allowed:
         raise WorkbenchError("INVALID_TRACE", "存在未知的描线参数。")
     tolerance = options.get("tolerance_px", 0.85)
     if type(tolerance) not in (int, float) or not isfinite(tolerance) or tolerance <= 0:
         raise WorkbenchError("INVALID_TRACE", "拟合容差需为正的像素数。")
-    return options.copy(), TraceSettings(
-        roi=options.get("roi"), threshold=options.get("threshold"), invert=options.get("invert", False),
+    mode = options.get("mode", "centerline")
+    view = options.get("image_view", "original")
+    if mode not in ("centerline", "outer", "inner", "both") or view not in ("original", "grayscale", "binary"):
+        raise WorkbenchError("INVALID_TRACE", "描线类型或底图视图无效。")
+    if any(type(options.get(name, False)) is not bool for name in ("flip_x", "flip_y", "invert")):
+        raise WorkbenchError("INVALID_TRACE", "翻转和前景极性必须为布尔值。")
+    t = options.get("threshold")
+    roi = options.get("roi")
+    if (t is not None and (type(t) is not int or not 0 <= t <= 255) or roi is not None and
+        (not isinstance(roi, (list, tuple)) or len(roi) != 4 or any(type(n) is not int or n < 0 for n in roi)
+         or roi[2] <= roi[0] or roi[3] <= roi[1])):
+        raise WorkbenchError("INVALID_TRACE", "请提供合法的像素半开选区和 0–255 的阈值。")
+    checks = options.get("checks", [])
+    if not isinstance(checks, list) or len(checks) > 64:
+        raise WorkbenchError("INVALID_CALIBRATION", "每份描线作业最多提供 64 个独立核对尺寸。")
+    return deepcopy(options), TraceSettings(
+        roi=tuple(roi) if roi is not None else None, threshold=t, invert=options.get("invert", False),
+        mode=mode, flip_x=options.get("flip_x", False), flip_y=options.get("flip_y", False), image_view=view,
     )
 
 
 def measure_check(calibration, check, image_size):
-    if not isinstance(check, dict) or set(check) - {"label", "p0_px", "p1_px", "length_mm"}:
+    if (not isinstance(check, dict) or set(check) - {"label", "p0_px", "p1_px", "length_mm"}
+            or "label" in check and (not isinstance(check["label"], str) or len(check["label"]) > 96)):
         raise WorkbenchError("INVALID_CALIBRATION", "独立尺寸需有两点、长度及可选名称。")
     try:
         p0, p1, length = check["p0_px"], check["p1_px"], check["length_mm"]
@@ -100,6 +129,35 @@ def measure_check(calibration, check, image_size):
     measured = dist(calibration.to_world(p0), calibration.to_world(p1))
     return {"label": str(check.get("label", "独立尺寸")), "length_mm": length,
             "measured_mm": measured, "error_mm": abs(measured - length)}
+
+
+def _edge_geometry(paths, roles, calibration, cancelled):
+    """Preserve exact cell-corner rings; never fit a square hole to a circle."""
+    items = []
+    for path in paths:
+        if roles[path.id] == "ignored":
+            continue
+        if len(path.points_px) > MAX_EDIT_VERTICES:
+            raise WorkbenchError("TRACE_LIMIT", "单条边界超出可编辑顶点数，请缩小选区。")
+        vertices = []
+        world_points = set()
+        for i, point in enumerate(path.points_px):
+            if i % 256 == 0 and cancelled():
+                raise WorkbenchError("TRACE_CANCELLED", "已取消边界转换。")
+            xy = calibration.to_world(point)
+            # An open manually split loop may legitimately return to its start once.
+            if xy in world_points and not (not path.closed and i == len(path.points_px) - 1
+                                           and point == path.points_px[0]):
+                raise WorkbenchError("INVALID_CALIBRATION", "边界点在毫米坐标中重合，请检查标定或坐标原点。")
+            world_points.add(xy)
+            vertices.append(Vertex(*xy))
+        geometry = Polyline(tuple(vertices), path.closed)
+        try:
+            validate_extents(geometry)
+        except (ValueError, OverflowError) as exc:
+            raise WorkbenchError("INVALID_CALIBRATION", "毫米边界超出可表示的范围。") from exc
+        items.append((roles[path.id], geometry))
+    return tuple(items), 0.0, 0.0
 
 
 def fit_reviewed_paths(paths, roles, calibration, tolerance_px, cancelled):
@@ -189,12 +247,58 @@ class TraceSession(QObject):
         self.changed.emit()
         return self.get_image_trace(job.id)
 
+    def _trace(self, job):
+        def process():
+            analysis, display = prepare_raster(job.source, job.settings, cancelled=job.cancelled.is_set)
+            extract = trace_centerlines if job.settings.mode == "centerline" else trace_outlines
+            return display, extract(analysis, job.settings, cancelled=job.cancelled.is_set)
+        self._submit(job, "trace", process)
+
+    def restart_preview(self, job_id, document_id, expected_revision, expected_review_revision, settings):
+        """Reprocess the immutable decoded image; never reopen a changed file name."""
+        self._check_guard(document_id, expected_revision)
+        old = self._lookup(job_id)
+        self._review(allow_loaded=True)
+        if type(expected_review_revision) is not int or old.review_revision != expected_review_revision:
+            raise WorkbenchError("STALE_TRACE", "描线预览已变更。")
+        options, tracing = _settings(settings)
+        if any(options.get(key) != old.options.get(key) for key in ("calibration", "checks")):
+            raise WorkbenchError("INVALID_CALIBRATION", "重新预览保留原图坐标标定；修改尺寸请另行标定。")
+        old.cancelled.set()
+        self.pool.clear()
+        job = self.job = TraceJob(uuid4().hex, old.path, old.guard, tracing, options,
+                                  source=old.source, calibration=old.calibration, checks=list(old.checks))
+        self._trace(job)
+        self.changed.emit()
+        return self.get_image_trace(job.id)
+
+    @staticmethod
+    def _invalidate_prepared(job):
+        job.prepared_items = None
+        job.prepared_epoch = None
+        job.review_required = False
+        job.proposal_key = job.expires = None
+        job.maximum_fit_mm = job.p95_fit_mm = None
+        job.review_revision += 1
+
+    def withdraw_external(self, proposal_key=None):
+        job = self.job
+        if (job and job.review_required and job.proposal_key is not None
+                and (proposal_key is None or proposal_key == job.proposal_key)
+                and job.status in {"review", "applying"}):
+            self.cancel()  # discards late fit callbacks; original image remains unmodified
+
     def refresh_document(self):
         job = self.job
         if (job and job.status in {"processing", "loaded", "review", "applying"} and
                 self.commands.guard() != job.guard):
             job.cancelled.set()
             job.status = "stale"
+            self.changed.emit()
+        elif (job and job.status == "review" and job.prepared_items is not None
+              and self.commands.document.selection_epoch != job.prepared_epoch):
+            self._invalidate_prepared(job)
+            job.error = WorkbenchError("STALE_TRACE", "当前选区已改变，毫米预览需要重新生成。")
             self.changed.emit()
 
     def cancel(self):
@@ -227,24 +331,24 @@ class TraceSession(QObject):
                 job.status = "review"
         elif stage == "load":
             job.source, job.calibration, job.checks = result
-            self._submit(job, "trace", lambda: trace_centerlines(
-                job.source, job.settings, cancelled=job.cancelled.is_set,
-            ))
+            self._trace(job)
         elif stage == "trace":
+            job.display_source, result = result
             job.paths = {path.id: path for path in result.paths}
             job.roles = dict.fromkeys(job.paths, "body")
             job.issues = result.issues
             job.threshold = result.threshold
             job.status = "review"
-        else:
-            items, job.maximum_fit_mm, job.p95_fit_mm = result
-            try:
-                # Publication refreshes the window synchronously with a new revision.
-                job.status = "applied"
-                job.applied = self.commands.commit_image_trace(items, **job.guard)
-            except WorkbenchError as exc:
-                job.error = exc
-                job.status = "review"
+        elif stage == "fit":
+            # The GUI first displays the actual fitted primitives. No asynchronous
+            # worker, externally supplied boolean or IPC call can publish them.
+            job.status = "review"
+            if self.commands.document.selection_epoch != job.prepared_epoch:
+                self._invalidate_prepared(job)
+                job.error = WorkbenchError("STALE_TRACE", "拟合期间选区已变更，请重新生成预览。")
+            else:
+                job.prepared_items, job.maximum_fit_mm, job.p95_fit_mm = result
+                job.review_revision += 1
         self.changed.emit()
 
     def _review(self, *, allow_loaded=False):
@@ -262,7 +366,7 @@ class TraceSession(QObject):
         job.options["calibration"] = config
         job.checks.clear()
         job.options.pop("checks", None)
-        job.review_revision += 1
+        self._invalidate_prepared(job)
         self.changed.emit()
 
     def add_check(self, p0, p1, length_mm):
@@ -271,9 +375,11 @@ class TraceSession(QObject):
             raise WorkbenchError("INVALID_CALIBRATION", "核对尺寸前请先标定。")
         check = {"label": f"复核尺寸 {len(job.checks) + 1}", "p0_px": p0, "p1_px": p1, "length_mm": length_mm}
         result = measure_check(job.calibration, check, (job.source.width, job.source.height))
+        if len(job.checks) >= 64:
+            raise WorkbenchError("TRACE_LIMIT", "独立尺寸最多 64 项。")
         job.checks.append(result)
         job.options.setdefault("checks", []).append(check)
-        job.review_revision += 1
+        self._invalidate_prepared(job)
         self.changed.emit()
         return result
 
@@ -288,7 +394,7 @@ class TraceSession(QObject):
         job = self._review()
         self._validate_roles(job, roles)
         job.roles.update(roles)
-        job.review_revision += 1
+        self._invalidate_prepared(job)
         self.changed.emit()
 
     def split(self, path_id, point_px):
@@ -308,7 +414,7 @@ class TraceSession(QObject):
             job.paths[path_id] = replace(path, points_px=points[:index + 1], end_node=added)
             job.paths[added] = TracePath(added, points[index:], False, added, path.end_node)
             job.roles[added] = job.roles[path_id]
-        job.review_revision += 1
+        self._invalidate_prepared(job)
         self.changed.emit()
 
     def connect_ends(self, first, second):
@@ -327,44 +433,85 @@ class TraceSession(QObject):
         added = f"review_{uuid4().hex}"
         job.paths[added] = TracePath(added, (end_a, end_b), False, node_a, node_b)
         job.roles[added] = role
-        job.review_revision += 1
+        self._invalidate_prepared(job)
         self.changed.emit()
 
     def apply_image_trace(self, job_id, document_id, expected_revision, expected_review_revision,
                           *, role_overrides=None, confirm_issues=False):
+        """Public/MCP proposal: external confirmation never writes the document."""
+        return self._prepare(job_id, document_id, expected_revision, expected_review_revision,
+                             role_overrides, confirm_issues, external=True)
+
+    def prepare_local_trace(self, job_id, document_id, expected_revision, expected_review_revision,
+                            *, role_overrides=None, confirm_issues=False):
+        return self._prepare(job_id, document_id, expected_revision, expected_review_revision,
+                             role_overrides, confirm_issues, external=False)
+
+    def _prepare(self, job_id, document_id, expected_revision, expected_review_revision,
+                 role_overrides, confirm_issues, *, external):
         job = self._lookup(job_id)
-        current = self.commands.guard()
-        if (job.status == "applied" and current["document_id"] == document_id == job.guard["document_id"]
-                and type(expected_revision) is int
-                and expected_revision in (job.guard["expected_revision"], current["expected_revision"])):
-            return self.get_image_trace(job_id)
-        new_guard = self._check_guard(document_id, expected_revision)
-        if job.status == "applying" and job.guard == new_guard:
-            return self.get_image_trace(job_id)
+        self._check_guard(document_id, expected_revision)
         self._review()
         if type(expected_review_revision) is not int or job.review_revision != expected_review_revision:
             raise WorkbenchError("STALE_TRACE", "描线预览已编辑，请读取最新候选后再应用。")
         if job.calibration is None:
-            raise WorkbenchError("INVALID_CALIBRATION", "请先输入已知尺寸，再应用毫米线稿。")
-        if type(confirm_issues) is not bool or (job.issues and not confirm_issues):
-            raise WorkbenchError("TRACE_REVIEW_REQUIRED", "请在叠图上复核描线提示。")
+            raise WorkbenchError("INVALID_CALIBRATION", "请先输入已知尺寸，再计算毫米线稿。")
+        if type(confirm_issues) is not bool:
+            raise WorkbenchError("INVALID_TRACE", "复核标记需要布尔值。")
         roles = job.roles.copy()
         if role_overrides is not None:
             self._validate_roles(job, role_overrides)
             roles.update(role_overrides)
         if not any(role != "ignored" for role in roles.values()):
             raise WorkbenchError("EMPTY_TRACE", "请至少保留一条有效路径。")
-        if roles != job.roles:
-            job.roles = roles.copy()
-            job.review_revision += 1
+        self._invalidate_prepared(job)
+        job.roles = roles.copy()
+        job.review_required = external
+        job.prepared_epoch = self.commands.document.selection_epoch
+        if external:
+            job.proposal_key = uuid4().hex
+            job.expires = monotonic() + 600
         paths = tuple(job.paths.values())
         calibration = job.calibration
         tolerance_px = job.options.get("tolerance_px", 0.85)
         job.status = "applying"
         job.error = None
-        self._submit(job, "fit", lambda: fit_reviewed_paths(
-            paths, roles, calibration, tolerance_px, job.cancelled.is_set,
-        ))
+        if job.settings.mode == "centerline":
+            action = lambda: fit_reviewed_paths(paths, roles, calibration, tolerance_px, job.cancelled.is_set)
+        else:
+            action = lambda: _edge_geometry(paths, roles, calibration, job.cancelled.is_set)
+        self._submit(job, "fit", action)
+        self.changed.emit()
+        result = self.get_image_trace(job_id)
+        if external:
+            # Only the response for the creating request has this key. A failed
+            # poll must not withdraw somebody else's pending local review.
+            result["trace_proposal_id"] = job.proposal_key
+        return result
+
+    def confirm_local_trace(self, job_id, document_id, expected_revision, expected_review_revision,
+                            *, confirm_issues=False, role_overrides=None):
+        """Desktop-only: publish exactly the frozen geometry in the displayed review."""
+        self._check_guard(document_id, expected_revision)
+        job = self._lookup(job_id)
+        self._review()
+        if job.review_required and job.expires is not None and monotonic() >= job.expires:
+            self._invalidate_prepared(job)
+            self.changed.emit()
+            raise WorkbenchError("STALE_TRACE", "外部描线提案已过期，请重新准备。")
+        if (type(expected_review_revision) is not int or expected_review_revision != job.review_revision
+                or job.prepared_items is None or self.commands.document.selection_epoch != job.prepared_epoch
+                or role_overrides is not None):
+            raise WorkbenchError("STALE_TRACE", "请先更新并检查当前选区对应的毫米几何预览。")
+        if type(confirm_issues) is not bool or (job.issues and not confirm_issues):
+            raise WorkbenchError("TRACE_REVIEW_REQUIRED", "请在本机对照原图复核描线提示。")
+        job.status = "applied"  # commit refreshes the window synchronously
+        try:
+            job.applied = self.commands.commit_image_trace(job.prepared_items, **job.guard)
+        except WorkbenchError:
+            job.status = "review"
+            raise
+        job.review_required = False
         self.changed.emit()
         return self.get_image_trace(job_id)
 
@@ -384,6 +531,11 @@ class TraceSession(QObject):
             "job_id": job.id, "status": job.status, "review_revision": job.review_revision,
             "document_id": job.guard["document_id"], "source": job.path.name,
             "image_size": [job.source.width, job.source.height] if job.source else None,
+            "mode": job.settings.mode, "image_view": job.settings.image_view,
+            "flip_x": job.settings.flip_x, "flip_y": job.settings.flip_y, "roi": job.settings.roi,
+            "pixel_frame": "decoded_top_down_pixel_centers", "design_only": True,
+            "awaiting_local_confirmation": job.status == "review" and job.prepared_items is not None,
+            "prepared_entity_count": len(job.prepared_items) if job.prepared_items is not None else 0,
             "threshold": job.threshold, "path_count": len(job.paths), "offset": offset,
             "paths": [self.path_info(path, job.roles[path.id]) for path in paths],
             "issue_count": len(job.issues),
