@@ -6,10 +6,10 @@ from re import fullmatch
 from time import monotonic
 from uuid import uuid4
 
-from . import basic_constructions, edit_transaction, geometry_review, selection_candidates
+from . import basic_constructions, native_curves, edit_transaction, geometry_review, selection_candidates
 from .cam import canonical_digest
 from .document import Document, Drawing, Entity, WorkbenchError
-from .geometry import Circle, DesignPoint, Ellipse, Line, Polyline, bounds_of, point, positive_radius, validate_extents
+from .geometry import Circle, CurveChain, DesignPoint, Ellipse, Line, Polyline, bounds_of, point, positive_radius, validate_extents
 from .segments import EPSILON
 
 MAX_ITEMS = 12
@@ -89,12 +89,14 @@ def _xy(raw):
 
 def _geometry(row):
     if type(row) is not dict or type(row.get("kind")) is not str:
-        raise ValueError("须明确声明 line、circle 或 basic 的绘制方式。")
+        raise ValueError("须明确声明 line、circle、basic 或 curve 的绘制方式。")
     kind = row["kind"]
     if kind == "line" and row.keys() == {"kind", "layer", "start_mm", "end_mm"}:
         return Line(_xy(row["start_mm"]), _xy(row["end_mm"]))
     if kind == "circle" and row.keys() == {"kind", "layer", "center_mm", "radius_mm"}:
         return Circle(_xy(row["center_mm"]), positive_radius(row["radius_mm"]))
+    if kind == "curve" and row.keys() == {"kind", "layer", "spec"}:
+        return native_curves.construct(row["spec"])
     if kind == "basic" and row.keys() == {"kind", "layer", "spec"}:
         return basic_constructions.construct(row["spec"])
     raise ValueError("须明确图元、对应参数和现有图层；不接受额外字段。")
@@ -103,7 +105,7 @@ def _geometry(row):
 def _validate_geometry(geometry):
     validate_extents(geometry)
     # Keep established line/circle rejection rules and their first diagnostic.
-    if isinstance(geometry, (Polyline, Ellipse, DesignPoint)):
+    if isinstance(geometry, (Polyline, CurveChain, Ellipse, DesignPoint)):
         geometry_review.require_new_shape(geometry)
     limit = edit_transaction.MAX_XY_MM
     if any(abs(value) > limit for value in bounds_of(geometry).as_dict().values()):
@@ -114,8 +116,11 @@ def _validate_geometry(geometry):
         if sum(value**2 for value in differences) <= min_feature**2:
             raise ValueError("直线重合或短于可用最小长度。")
     elif isinstance(geometry, Polyline):
-        if not geometry.closed or any(a.xy == b.xy for a, b in geometry.segments()):
-            raise ValueError("基础绘图的闭合多段线含退化边。")
+        if any(a.xy == b.xy for a, b in geometry.segments()):
+            raise ValueError("绘制的多段线含退化边。")
+    elif isinstance(geometry, CurveChain):
+        if any(abs(value) > limit for p in geometry.points for value in p):
+            raise ValueError("曲线控制柄超过本入口的毫米范围。")
     elif isinstance(geometry, (DesignPoint, Ellipse)):
         return  # no implied drill or circular primitive; already checked analytic bounds
     else:
@@ -152,7 +157,7 @@ def _stage(commands, context, items):
         try:
             geometry = _geometry(item)
             _validate_geometry(geometry)
-            vertices += len(geometry.vertices) if isinstance(geometry, Polyline) else 1
+            vertices += len(geometry.vertices) if isinstance(geometry, Polyline) else (len(geometry.points) if isinstance(geometry, CurveChain) else 1)
             if vertices > 8192:
                 raise ValueError("同批几何超过 8192 个控制点，请拆分成多次明确的绘制。")
             name = item["layer"]

@@ -9,7 +9,7 @@ from pathlib import Path
 from .cam import canonical_digest
 from . import operation_impact
 from .document import CONTOUR_ROLES, CamOperation, Document, Drawing, WorkbenchError
-from .geometry import (Arc, BezierPath, Circle, DesignPoint, Ellipse, Line, Polyline, arc_span, bounds_of, bulge_span,
+from .geometry import (Arc, BezierPath, CurveChain, Circle, DesignPoint, Ellipse, Line, Polyline, arc_span, bounds_of, bulge_span,
                        geometry_dict, geometry_type, number)
 from .selection_candidates import valid_id
 
@@ -144,7 +144,7 @@ def parameters(steps) -> tuple[Step, ...]:
 
 
 def _weight(geometry):
-    if isinstance(geometry, BezierPath):
+    if isinstance(geometry, (BezierPath, CurveChain)):
         return len(geometry.points)
     if isinstance(geometry, Polyline):
         return len(geometry.vertices)
@@ -170,6 +170,8 @@ def _geometry(geometry):
             return (center,), (radius, start, end)
         case Polyline(vertices, closed):
             return tuple(v.xy for v in vertices), (closed, *(v.bulge for v in vertices))
+        case CurveChain(_, steps, closed):
+            return geometry.points, (closed, *((len(s.handles), s.bulge) for s in steps))
         case BezierPath(points):
             return points, ()
         case _:
@@ -247,6 +249,9 @@ def verify_translation(before, after, delta, *, allow_existing_straight_repeats=
                     raise ValueError("多段线的有向原弧无法保持。")
                 _witness_arc(span)
                 _arc_axes(original, span)
+    elif isinstance(after, CurveChain):
+        for old, new in zip(before.pieces(), after.pieces(), strict=True):
+            verify_translation(old, new, delta)
     elif isinstance(after, BezierPath) and any(a[0] == a[-1] for a in after.spans()):
         raise ValueError("Bézier 段的两个锚点在当前坐标精度下重合。")
 

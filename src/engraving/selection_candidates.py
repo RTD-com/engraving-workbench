@@ -7,7 +7,7 @@ from typing import Literal
 
 from .cam import canonical_digest
 from .document import CONTOUR_ROLES, Drawing, WorkbenchError
-from .geometry import BezierPath, Polyline, bounds_of, geometry_type
+from .geometry import BezierPath, CurveChain, Polyline, bounds_of, geometry_type
 
 SCOPE = "selection_candidate_review"
 VERSION = 1
@@ -19,11 +19,11 @@ MAX_BOUND_POINTS = 120_000
 MAX_CHOICES = 100
 SOURCE_SCOPES = ("drawing", "selected")
 LAYER_STATES = ("visible", "selectable", "all")
-ENTITY_TYPES = ("ELLIPSE", "POINT", "LINE", "CIRCLE", "ARC", "POLYLINE", "BEZIERPATH")
+ENTITY_TYPES = ("ELLIPSE", "POINT", "LINE", "CIRCLE", "ARC", "POLYLINE", "BEZIERPATH", "CURVECHAIN")
 ROLES = (*CONTOUR_ROLES, "unassigned")
 type SourceScope = Literal["drawing", "selected"]
 type LayerState = Literal["visible", "selectable", "all"]
-type EntityType = Literal["ELLIPSE", "POINT", "LINE", "CIRCLE", "ARC", "POLYLINE", "BEZIERPATH"]
+type EntityType = Literal["ELLIPSE", "POINT", "LINE", "CIRCLE", "ARC", "POLYLINE", "BEZIERPATH", "CURVECHAIN"]
 type Role = Literal["on_line", "region", "outline", "ignore", "unassigned"]
 type Box = tuple[float, float, float, float]
 
@@ -192,7 +192,7 @@ def build(drawing: Drawing, selection: tuple[str, ...], query: Query,
         if layer.visible:
             geometry = entity.geometry
             bound_points += len(geometry.vertices) if isinstance(geometry, Polyline) else (
-                len(geometry.points) if isinstance(geometry, BezierPath) else 1)
+                len(geometry.points) if isinstance(geometry, (BezierPath, CurveChain)) else 1)
             if bound_points > MAX_BOUND_POINTS:
                 raise WorkbenchError("SELECTION_QUERY_LIMIT", "候选图形的外框计算量超限，请明确缩小范围。")
             try:
