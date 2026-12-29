@@ -117,6 +117,27 @@ def endpoint(value, protocol=PROTOCOL):
     return Endpoint(f"https://{host}{parts.path}", host, parts.path)
 
 
+def _checked_model(name):
+    if type(name) is not str or not MODEL.fullmatch(name):
+        raise error("MODEL_NAME_INVALID")
+    return name
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class SessionRoute:
+    """Explicitly remembered, local to one running window; never a send permission."""
+
+    protocol: str
+    destination: str
+    model: str
+
+    @classmethod
+    def from_fields(cls, protocol, destination, model):
+        # Use the *same* validation and canonical endpoint as an actual review.
+        target = endpoint(destination, protocol)
+        return cls(protocol, target.url, _checked_model(model))
+
+
 @dataclass(frozen=True, slots=True)
 class Outbound:
     endpoint: Endpoint
@@ -151,8 +172,7 @@ def _claude_body(prompt, model):
 
 def _outbound(prompt, destination, model, protocol=PROTOCOL):
     target = endpoint(destination, protocol)
-    if type(model) is not str or not MODEL.fullmatch(model):
-        raise error("MODEL_NAME_INVALID")
+    model = _checked_model(model)
     if (type(prompt) is not str or not prompt.strip() or len(prompt) > PROMPT_BYTES
             or any(not c.isprintable() and c not in ("\r", "\n", "\t") for c in prompt)):
         raise error("MODEL_PROMPT_INVALID")

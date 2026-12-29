@@ -512,3 +512,4 @@ def open_chinese_edit_task(window):
 
     dialog.finished.connect(detach)
     dialog.show()
+    return panel

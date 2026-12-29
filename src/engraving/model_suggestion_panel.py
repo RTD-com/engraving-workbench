@@ -6,7 +6,7 @@ from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import QComboBox, QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
 from .document import WorkbenchError
-from .model_suggestion import CLAUDE_ENDPOINT, CLAUDE_PROTOCOL, ERRORS, PROTOCOL
+from .model_suggestion import CLAUDE_ENDPOINT, CLAUDE_PROTOCOL, ERRORS, PROTOCOL, SessionRoute
 from .relief_finishing_panel import _text
 
 _PREFIX = "chineseTaskModel"
@@ -91,6 +91,10 @@ class ModelSuggestionPanel(QWidget):
         self.existing = _plain("ExistingDraft", "当前手工编辑草稿，尚未替换", readonly=True)
         self.existing.setMaximumHeight(76)
         self.status = _text(_PREFIX + "Status")
+        self.remember_button = _button("RememberRoute", "记住本窗口服务设置")
+        self.recall_button = _button("RecallRoute", "载入服务设置")
+        self.forget_button = _button("ForgetRoute", "忘记服务设置")
+        self.remember_button.setToolTip("仅记住协议、公开服务地址和模型名；不保存密钥、内容或授权，不写入磁盘。")
         self.prepare_button = _button("Prepare", "预览本次外发内容")
         self.send_button = _button("Send", "明确同意并发送一次")
         self.cancel_button = _button("Cancel", "取消本次建议")
@@ -119,6 +123,7 @@ class ModelSuggestionPanel(QWidget):
                          "模型只建议文字，不读工程、不查找或改图。仅发送你审阅并同意的手填文字和固定说明；"
                          "服务可能留存或计费，取消不能撤回已经发送的内容。"))
         layout.addLayout(form)
+        layout.addLayout(self._row(self.remember_button, self.recall_button, self.forget_button))
         layout.addWidget(self.prompt)
         layout.addLayout(self._row(self.prepare_button, self.send_button, self.cancel_button))
         layout.addWidget(self.destination)
@@ -133,6 +138,9 @@ class ModelSuggestionPanel(QWidget):
         self.model.textChanged.connect(self._input_changed)
         self.prompt.textChanged.connect(self._input_changed)
         self.token.textChanged.connect(self._input_changed)
+        self.remember_button.clicked.connect(self._remember_route)
+        self.recall_button.clicked.connect(self._recall_route)
+        self.forget_button.clicked.connect(self._forget_route)
         self.prepare_button.clicked.connect(self._prepare)
         self.send_button.clicked.connect(self._send)
         self.cancel_button.clicked.connect(self._cancel)
@@ -173,6 +181,12 @@ class ModelSuggestionPanel(QWidget):
         ready = self._ready()
         busy_here = self._starting or self._exchange is not None
         has_review = self.review is not None and not self._sent
+        route = getattr(self.host.window, "_a219_session_route", None)
+        idle = ready and not busy_here and self.review is None and self.response is None
+        self.remember_button.setEnabled(idle and bool(self.endpoint.text() and self.model.text()))
+        self.recall_button.setEnabled(idle and route is not None and not any(
+            field.text() for field in (self.endpoint, self.model, self.token)))
+        self.forget_button.setEnabled(ready and not busy_here and route is not None)
         self.prepare_button.setEnabled(ready and not busy_here and self._fields_complete())
         self.send_button.setEnabled(ready and not busy_here and has_review and bool(self.token.text()))
         self.cancel_button.setEnabled(ready and (self.review is not None or self.response is not None
@@ -188,6 +202,43 @@ class ModelSuggestionPanel(QWidget):
                 self._timer.start()
         else:
             self._timer.stop()
+
+    def _remember_route(self):
+        if not self._active() or not self.remember_button.isEnabled():
+            return
+        destination, model = self.endpoint.text(), self.model.text()
+        if self._secret_in((destination, model)):
+            self.status.setText("本次凭据出现在服务设置中，不能记住。")
+            return
+        try:
+            route = SessionRoute.from_fields(self.protocol.currentData(), destination, model)
+        except WorkbenchError as fault:
+            self.status.setText(ERRORS.get(fault.code, _FAILURE))
+            return
+        if self._secret_in((route.destination, route.model)):
+            self.status.setText("规范服务设置含本次凭据，不能记住。")
+            return
+        self.host.window._a219_session_route = route
+        self.status.setText("仅记住本窗口的协议、地址和模型。未保存凭据、文字或许可，未联网。")
+        self.update_controls()
+
+    def _recall_route(self):
+        if not self._active() or not self.recall_button.isEnabled():
+            return
+        route = getattr(self.host.window, "_a219_session_route", None)
+        if route is None or any(field.text() for field in (self.endpoint, self.model, self.token)):
+            return  # Never replace another destination, draft service name or credential.
+        self.protocol.setCurrentIndex(self.protocol.findData(route.protocol))
+        self.endpoint.setText(route.destination)
+        self.model.setText(route.model)
+        self.status.setText("已载入本窗口的服务设置，未联网。请重新填写本次凭据并审阅。")
+        self.update_controls()
+
+    def _forget_route(self):
+        if not self._active() or not self.forget_button.isEnabled():
+            return
+        self.host.window._a219_session_route = None
+        self.retire(message="已忘记保存的服务设置，并撤回本次许可。当前手填的地址和模型仍可编辑。")
 
     def _forget_token(self):
         # Programmatic setText resets the undo buffer; this is not a user edit of the credential.

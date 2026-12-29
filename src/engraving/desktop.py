@@ -22,6 +22,7 @@ from .operation_impact_panel import MENU_TITLE as OPERATION_IMPACT_TITLE, open_o
 from .cam_display import depth_text
 from .cam_operation_panel import MENU_TITLE as CAM_OPERATION_TITLE, open_cam_operation_state, operation_mode_text, operation_status_text
 from .canvas import Canvas
+from .builtin_assistant import BuiltinAssistantDock, TITLE as ASSISTANT_TITLE
 from .rounded_board_panel import (
     ENGRAVE_MENU_TITLE as ROUNDED_BOARD_ENGRAVE_TITLE, MENU_TITLE as ROUNDED_BOARD_TITLE,
     open_rounded_board_preview,
@@ -334,6 +335,10 @@ class WorkbenchWindow(QMainWindow):
         self.trace_dock.hide()
         self.trace_dock.visibilityChanged.connect(self._trace_panel_visibility)
         self.trace.changed.connect(self._trace_changed)
+        self.assistant_dock = BuiltinAssistantDock(self)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.assistant_dock)
+        self.assistant_dock.hide()
+        self.assistant_dock.visibilityChanged.connect(self.assistant_action.setChecked)
         self.resize(1380, 880)
         self.workspace_layout = WorkspaceLayout(self, layout_path)
         self.workspace_layout.load()
@@ -504,6 +509,11 @@ class WorkbenchWindow(QMainWindow):
         self.fit_selection_action.setEnabled(False)
         self.previous_view_action.setEnabled(False)
         self.inspector_action = self._action(view_menu, "显示属性面板", self._toggle_inspector, switch=False)
+        self.assistant_action = self._action(
+            view_menu, ASSISTANT_TITLE,
+            tag_entry("view.builtin_assistant", lambda checked: self.assistant_dock.show_from_menu(checked)),
+            switch=False)
+        self.assistant_action.setCheckable(True)
         workspace_menu = view_menu.addMenu("工作面板")
         for page, title in zip(PAGES, ("对象属性", "图层与绘制图层", "已保存工序"), strict=True):
             self._action(workspace_menu, title,
