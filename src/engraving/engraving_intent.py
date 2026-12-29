@@ -7,7 +7,7 @@ from typing import Literal
 
 from .cam import canonical_digest
 from .document import WorkbenchError
-from .geometry import Arc, BezierPath, CurveChain, Circle, DesignPoint, Ellipse, Line, Polyline, arc_span, geometry_dict, geometry_type, number
+from .geometry import Arc, BezierPath, CurveChain, Circle, DesignPoint, EditableText, Ellipse, Line, Polyline, arc_span, geometry_dict, geometry_type, number
 from .segments import is_closed
 
 type IntentRole = Literal["frame", "ignore", "hold", "on_line", "pocket", "island"]
@@ -75,9 +75,9 @@ def _ends(shape):
 
 
 def _endpoints(shape, role, intent, maximum):
-    if isinstance(shape, (DesignPoint, Ellipse, CurveChain)) and (role not in ("ignore", "frame", "hold") or intent != "keep"):
-        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "设计点、解析椭圆和原生混合曲线只接受参考/保留/忽略，不推断可加工边界。")
-    if isinstance(shape, DesignPoint):
+    if isinstance(shape, (DesignPoint, EditableText, Ellipse, CurveChain)) and (role not in ("ignore", "frame", "hold") or intent != "keep"):
+        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "可编辑文字、设计点、解析椭圆和原生混合曲线只接受参考/保留/忽略，不推断可加工边界。")
+    if isinstance(shape, (DesignPoint, EditableText)):
         return {"source_closed": False, "start_mm": None, "end_mm": None, "gap_mm": None,
                 "endpoint_state": "not_a_contour", "proposed_closure": None, "boundary_status": "not_applicable"}
     closed = is_closed(shape)

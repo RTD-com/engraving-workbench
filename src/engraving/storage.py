@@ -38,7 +38,7 @@ from .dxf_ellipse import (
 )
 from .dxf_spline import MAX_FILE_SPLINE_VERTICES, checked_tolerance, cubic_polyline
 from .geometry import (
-    Arc, BezierPath, CurveChain, Circle, DesignPoint, Ellipse, Geometry, Line, Polyline, Vertex, arc_span, bulge_span, geometry_from_dict, number,
+    Arc, BezierPath, CurveChain, Circle, DesignPoint, EditableText, Ellipse, Geometry, Line, Polyline, Vertex, arc_span, bulge_span, geometry_from_dict, number,
     positive_radius, validate_extents,
 )
 
@@ -670,6 +670,14 @@ def read_project(path: Path) -> Drawing:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
+        # An editable text payload is never smuggled into an old geometry version.
+        text_format = type(version) is int and version == 28
+        if text_format:
+            version = data["schema_version"] = data.pop("text_base_schema_version")
+            if type(version) is not int or not 2 <= version <= 27 or nonrepresentable:
+                raise ValueError("v28 文字对象的基础版本或数值无效。")
+        elif "text_base_schema_version" in data:
+            raise ValueError("原生可编辑文字需要工程格式 v28。")
         # v27 wraps, rather than loosens, the versioned base document. Only
         # stable group identities are stored here, never stale geometry/area.
         collection_ids = ()
@@ -727,7 +735,7 @@ def read_project(path: Path) -> Drawing:
             raise ValueError("具名原序沿线声明须使用工程格式 v23。")
         if type(version) is not int or not 1 <= version <= 21 or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
-        if (point_format or curve_format) and version in (2, 3):
+        if (point_format or curve_format or text_format) and version in (2, 3):
             expected = {"schema_version", "units", "layers", "entities"}
             if version == 3:
                 expected.add("cam_operations")
@@ -784,7 +792,7 @@ def read_project(path: Path) -> Drawing:
             if any(type(value) is not bool for value in flags.values()):
                 raise ValueError("图层状态必须是布尔值。")
             layer = Layer(name, _display_color(row["color"], layer=True), **flags)
-            if version >= 4 or point_format or curve_format:
+            if version >= 4 or point_format or curve_format or text_format:
                 _require_fields(row, layer.as_dict().keys())
             layers.append(layer)
         if "0" not in names:
@@ -798,6 +806,8 @@ def read_project(path: Path) -> Drawing:
             if not isinstance(layer, str) or layer.casefold() not in names:
                 raise ValueError("对象引用了缺失图层。")
             geometry = geometry_from_dict(row["type"], row)
+            if isinstance(geometry, EditableText) and not text_format:
+                raise ValueError("原生可编辑文字需要工程格式 v28。")
             if isinstance(geometry, (DesignPoint, Ellipse)) and not point_format:
                 raise ValueError("设计点或解析椭圆需要工程格式 v24。")
             if isinstance(geometry, CurveChain) and geometry.joins and not joined_format:
@@ -808,10 +818,13 @@ def read_project(path: Path) -> Drawing:
                 raise ValueError("原生 Bézier 路径需要工程格式 v5。")
             validate_extents(geometry)
             entity = Entity(entity_id, geometry, layer, _display_color(row["color"]))
-            if version >= 4 or point_format or curve_format:
+            if version >= 4 or point_format or curve_format or text_format:
                 _require_fields(row, entity.as_dict().keys())
             entities.append(entity)
             identifiers.add(entity_id)
+        text_ids = {item.id for item in entities if isinstance(item.geometry, EditableText)}
+        if text_format and not text_ids:
+            raise ValueError("v28 工程缺少声明的可编辑文字对象。")
         if curve_format and not any(isinstance(e.geometry, CurveChain) for e in entities):
             raise ValueError("v25 工程缺少其声明的原生混合曲线。")
         if joined_format and not any(isinstance(e.geometry, CurveChain) and e.geometry.joins for e in entities):
@@ -905,6 +918,8 @@ def read_project(path: Path) -> Drawing:
                         or any(not isinstance(item, str) or not item for item in refs)
                         or len(set(refs)) != len(refs)):
                     raise ValueError("工序对象引用无效。")
+                if text_ids.intersection(refs):
+                    raise ValueError("平面加工工序不能引用尚未转换的可编辑文字。")
                 try:
                     settings = parameters(row["parameters"])
                 except WorkbenchError as error:
@@ -941,6 +956,8 @@ def read_project(path: Path) -> Drawing:
                 raise ValueError("轮廓角色列表无效或超限。")
             for row in rows:
                 _require_fields(row, {"entity_id", "role"})
+                if row["entity_id"] in text_ids and row["role"] != "ignore":
+                    raise ValueError("可编辑文字不能指定为加工轮廓。")
                 roles.append((row["entity_id"], row["role"]))
         draft = None
         if version == 12 and not any(isinstance(row, LReliefOperation) for row in operations):
@@ -1139,6 +1156,11 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
         raise WorkbenchError("INVALID_FILE", "工程文件名应以 .cad.json 结尾。")
     try:
         validate_project_metadata(drawing)
+        text_ids = {e.id for e in drawing.entities if isinstance(e.geometry, EditableText)}
+        if text_ids and (any(key in text_ids and role != "ignore" for key, role in drawing.contour_roles)
+                         or any(isinstance(op, CamOperation) and text_ids.intersection(op.entity_ids)
+                                for op in drawing.cam_operations)):
+            raise ValueError("尚未转换的可编辑文字不能作为加工轮廓或刀路来源。")
         for operation in drawing.cam_operations:
             _validate_cam_state(operation.enabled, operation.dependency_hash)
         draft = None if drawing.recipe_pair_draft is None else engraving_recipe_pair_preset.project_draft_row(
@@ -1273,6 +1295,8 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
     if collections:
         data.update(schema_version=27, layout_base_schema_version=data["schema_version"],
                     design_collection_ids=collections)
+    if any(isinstance(item.geometry, EditableText) for item in drawing.entities):
+        data.update(schema_version=28, text_base_schema_version=data["schema_version"])
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)

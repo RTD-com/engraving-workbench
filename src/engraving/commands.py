@@ -23,7 +23,8 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import file_exchange, node_workflow, design_repair
+from . import file_exchange, node_workflow, design_repair, editable_text_workflow
+from .editable_text import EditableText
 from . import bridge_diagnostics, geometry_review, handoff_context, operation_impact
 from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, rectangle_contour_toolpath, regions, relief_finishing, relief_job, relief_keepout, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from . import r12_source_index, r12_trace_plan, r12_trace_probe
@@ -82,7 +83,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
-    "review_design_region", "review_file_exchange", "preview_node_edit", "preview_design_repair",
+    "review_design_region", "review_file_exchange", "preview_node_edit", "preview_design_repair", "preview_editable_text",
     "inspect_project_jdp_sources",
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "inspect_r12_source_index", "get_document", "get_bridge_status", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
@@ -207,6 +208,7 @@ class Commands:
         self._model_suggestions = model_suggestion.Workflow(model_suggestion_transport)
         self._repair_proposal: design_repair.Repair | None = None
         self._node_ticket: node_workflow.Ticket | None = None
+        self._text_ticket: editable_text_workflow.TextTicket | None = None
         self._preview_ticket: tuple[str, str] | None = None
 
     def _issue_preview(self, result: dict, fingerprint: str) -> dict:
@@ -225,6 +227,8 @@ class Commands:
         doc = self.document
         if self._repair_proposal is not None and not self._repair_proposal.current(doc):
             self._repair_proposal = None
+        if self._text_ticket is not None and not self._text_ticket.current(doc):
+            self._text_ticket = None
         if self._node_ticket is not None and not self._node_ticket.current(doc):
             self._node_ticket = None
         if ticket is not None and (ticket.document is not doc or ticket.drawing is not doc.drawing
@@ -4652,7 +4656,10 @@ class Commands:
                     or (role is not None and (type(role) is not str or role not in CONTOUR_ROLES))):
                 raise WorkbenchError("INVALID_ARGUMENT", "轮廓角色或引用无效，或一项重复指定。")
             roles[entity_id] = role
-        self._require_editable(doc, self._entities(doc, list(roles)))
+        entities = self._entities(doc, list(roles))
+        self._require_editable(doc, entities)
+        if any(isinstance(e.geometry, EditableText) and roles[e.id] not in (None, "ignore") for e in entities):
+            raise WorkbenchError("UNSUPPORTED_GEOMETRY", "原生文字不是加工轮廓，不能赋予切削角色。")
         updated = dict(doc.drawing.contour_roles)
         for entity_id, role in roles.items():
             if role is None:
@@ -4749,6 +4756,8 @@ class Commands:
     @classmethod
     def _cam_entities(cls, doc, entity_ids):
         selected = cls._entities(doc, entity_ids)
+        if any(isinstance(e.geometry, EditableText) for e in selected):
+            raise WorkbenchError("UNSUPPORTED_GEOMETRY", "文字排版不是刀路几何，不能以字格、墨迹或替代字形参与加工。")
         if len(selected) != len(entity_ids):
             raise WorkbenchError("INVALID_ARGUMENT", "刀路选区不能包含重复对象。")
         return selected
@@ -8574,6 +8583,56 @@ class Commands:
             raise WorkbenchError("STALE_SELECTION", "诊断期间工程、修订或选区已变化。")
         return {"document_id": doc.id, "revision": expected_revision, "selection_epoch": selection_epoch,
                 "read_only": True, **result}
+
+    def preview_editable_text(self, entity_ids: list[str], specification: dict, selection_epoch: int, *,
+                              document_id: str, expected_revision: int, layer: str | None = None) -> dict:
+        """Create on an explicit layer or edit one selected native object without changing its ID."""
+        doc = self._write_guard(document_id, expected_revision)
+        if (type(entity_ids) is not list or len(entity_ids) > 1 or
+                any(type(k) is not str or not 1 <= len(k) <= 128 for k in entity_ids)):
+            raise WorkbenchError("INVALID_ARGUMENT", "请传空列表新建，或单个已选文字对象 ID 编辑。")
+        target = self._entities(doc, entity_ids)[0] if entity_ids else None
+        if target is not None and layer is not None:
+            raise WorkbenchError("INVALID_ARGUMENT", "编辑原文字请保留其图层，不传新图层。")
+        selected_layer = self._target_layer(doc, target.layer if target is not None else ("0" if layer is None else layer))
+        t = self._calculate(lambda: editable_text_workflow.stage(doc, target, specification, selection_epoch, selected_layer))
+        self._verify_extent(e.geometry for e in t.staged.entities)
+        if not t.current(self.document):
+            raise WorkbenchError("STALE_DOCUMENT", "文字预览期间，工程或选区已经改变。")
+        self._text_ticket = t
+        return t.report()
+
+    def _pending_editable_text(self, token=None):
+        t = self._text_ticket
+        if t is None or not t.current(self.document) or token is not None and token != t.token:
+            raise WorkbenchError("STALE_PREVIEW", "没有当前有效的文字提案，请重新预览。")
+        return t
+
+    def review_editable_text_preview(self):
+        return self._pending_editable_text().report()
+
+    def _drop_editable_text(self, token):
+        if self._text_ticket is not None and self._text_ticket.token == token:
+            self._text_ticket = None
+
+    def _confirm_editable_text(self, token):
+        if type(token) is not str or not token:
+            raise WorkbenchError("STALE_PREVIEW", "需要桌面复核当前文字提案。")
+        t = self._pending_editable_text(token)
+        # Recheck the actual local font choice before recording the reviewed layout.
+        from .editable_text_display import font_report
+        entity = next(e for e in t.staged.entities if e.id == t.results[0])
+        evidence = self._calculate(lambda: font_report(entity.geometry))
+        if evidence != json.loads(t.font_evidence_json):
+            self._drop_editable_text(token)
+            raise WorkbenchError("STALE_PREVIEW", "本机字体显示条件已变化，请重新核对文字。")
+        if self._pending_editable_text(token) is not t:
+            raise WorkbenchError("STALE_PREVIEW", "文字提案发生变化，请重新核对。")
+        self._drop_editable_text(token)
+        self.document.edit(t.staged)
+        self.document.selection = t.results
+        self._changed()
+        return {**self.guard(), "entity_ids": list(t.results)}
 
     def preview_design_repair(self, entity_ids: list[str], specification: dict, selection_epoch: int, *,
                               document_id: str, expected_revision: int) -> dict:

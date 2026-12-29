@@ -3947,6 +3947,17 @@ def _register_tools(server, workspace: Path) -> None:
                     document_id=document_id, expected_revision=expected_revision, operation=operation, subject_ids=subject_ids)
 
     @server.strict_tool
+    def preview_editable_text(entity_ids: Annotated[list[StrictStr], Field(max_length=1)],
+                              specification: dict[str, Any], selection_epoch: NonNegativeInt,
+                              document_id: str, expected_revision: NonNegativeInt, layer: StrictStr | None = None) -> dict[str, Any]:
+        """仅试算原生可编辑文字；空选区新建，一个已选文字 ID 原位修改。新建可指定 layer。
+        specification 必须明确给出 anchor_mm、text、font_family、fallback_family（不替代时 null）、
+        direction（horizontal/vertical）、height_mm、letter_spacing_mm、line_spacing_mm。定位点为首字格左上角，
+        间距均为额外毫米。返回本机字体核对及提案，不能远程确认、导出轮廓或加工。"""
+        return call("preview_editable_text", entity_ids=entity_ids, specification=specification,
+                    selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision, layer=layer)
+
+    @server.strict_tool
     def preview_design_repair(entity_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=32)],
                               specification: dict[str, Any], selection_epoch: NonNegativeInt, document_id: str,
                               expected_revision: NonNegativeInt) -> dict[str, Any]:

@@ -1,5 +1,6 @@
 """Qt rendering and selection for the workbench canvas."""
 
+from html import escape
 from math import ceil, floor, isclose, isfinite, log10, hypot
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Signal, Qt, QSignalBlocker, QTimer
@@ -7,6 +8,8 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, Q
 from PySide6.QtWidgets import QApplication, QGraphicsPathItem, QGraphicsScene, QGraphicsView, QRubberBand
 
 from .document import Drawing
+from .editable_text import EditableText
+from .editable_text_display import render_text
 from .geometry import Arc, BezierPath, CurveChain, Circle, DesignPoint, Ellipse, Line, Polyline, arc_span, bulge_span, point
 from .view_geometry import (
     ANCHOR_ERROR_PX, MAX_SCALE, MIN_SCALE, SCROLL_RADIUS_PX, ViewState, anchored_zoom, fit_state,
@@ -37,6 +40,8 @@ def _rect(center, radius) -> QRectF:
 def drawing_path(geometry) -> QPainterPath:
     path = QPainterPath()
     match geometry:
+        case EditableText():
+            return render_text(geometry).path
         case DesignPoint(location):
             path.moveTo(_pt(location))  # position only; pixel glyphs are never model geometry
         case Line(start, end):
@@ -100,8 +105,18 @@ def line_color(color: int) -> QColor:
 
 
 class ContourItem(QGraphicsPathItem):
-    def __init__(self, item, color: QColor):
-        super().__init__(drawing_path(item.geometry))
+    def __init__(self, item, color: QColor, *, available_text_elements=120_000):
+        display = (render_text(item.geometry, available_elements=available_text_elements)
+                   if isinstance(item.geometry, EditableText) else None)
+        super().__init__(display.path if display is not None else drawing_path(item.geometry))
+        self.text_report = None if display is None else display.report
+        self._text_box = None
+        if display is not None:
+            l, b, r, t = item.geometry.layout_box_mm()
+            self._text_box = QRectF(l, -t, r-l, t-b)
+            msg = display.report["message"]
+            extras = " ".join(display.report["missing_codepoints"])
+            self.setToolTip("<p>可编辑设计文字<br>" + escape(msg + " " + extras) + "</p>")
         self.is_design_point = isinstance(item.geometry, DesignPoint)
         if self.is_design_point:
             mark = QPainterPath()
@@ -120,7 +135,32 @@ class ContourItem(QGraphicsPathItem):
         pen.setCosmetic(True)
         self.setPen(pen)
 
+    def boundingRect(self):
+        rect = super().boundingRect()
+        box = getattr(self, "_text_box", None)
+        return rect if box is None else rect.united(box)
+
     def paint(self, painter, option, widget=None):
+        if self.text_report is not None:
+            color = SELECTED_COLOR if self.isSelected() else self.color
+            painter.save()
+            if self.text_report["used_family"] is not None:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(color)
+            else:
+                pen = QPen(color if self.isSelected() else QColor("#945900"), 1.1)
+                pen.setCosmetic(True)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(self.path())
+            if self.isSelected():
+                pen = QPen(SELECTED_COLOR, 1.0, Qt.PenStyle.DashLine)
+                pen.setCosmetic(True)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(self._text_box)
+            painter.restore()
+            return
         painter.setPen(QPen(SELECTED_COLOR, 2.0) if self.isSelected() else self.pen())
         if self.isSelected():
             pen = painter.pen()
@@ -478,7 +518,8 @@ class Canvas(QGraphicsView):
                 continue
             path = (item.deviceTransform(self.viewportTransform()).map(item.path()) if item.is_design_point
                     else self.mapFromScene(item.mapToScene(item.path())))
-            if stroker.createStroke(path).contains(viewport_position):
+            if (item.text_report is not None and item.text_report["used_family"] is not None
+                    and path.contains(viewport_position)) or stroker.createStroke(path).contains(viewport_position):
                 hits.append(item.entity_id)
         return tuple(hits)
 
@@ -524,12 +565,18 @@ class Canvas(QGraphicsView):
                 layers = {layer.name.casefold(): layer for layer in drawing.layers}
                 self.items_by_id.clear()
                 self._has_visible_design_points = False
+                text_budget = 500_000  # bound native font geometry retained across the scene
+                text_count = 0
                 for entity in drawing.entities:
                     layer = layers[entity.layer.casefold()]
                     if not layer.visible:
                         continue
                     aci = entity.color if 1 <= entity.color <= 255 else layer.color
-                    item = ContourItem(entity, line_color(aci))
+                    item = ContourItem(entity, line_color(aci),
+                                       available_text_elements=text_budget if text_count < 256 else 0)
+                    if item.text_report is not None:
+                        text_count += 1
+                        text_budget -= item.path().elementCount()
                     self.scene().addItem(item)
                     self.items_by_id[entity.id] = item
                     if item.is_design_point:

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from math import atan2, degrees, dist, fsum, hypot, radians, sqrt, tan
 
 from .document import WorkbenchError
-from .geometry import Arc, ArcSpan, BezierPath, CurveChain, Circle, DesignPoint, Ellipse, Geometry, Line, Point, Polyline, Vertex, arc_span, bulge_span, number
+from .geometry import Arc, ArcSpan, BezierPath, CurveChain, Circle, DesignPoint, EditableText, Ellipse, Geometry, Line, Point, Polyline, Vertex, arc_span, bulge_span, number
 
 EPSILON = 1e-8
 
@@ -100,6 +100,8 @@ def circular_segment(span: ArcSpan) -> Segment:
 
 def segments_of(geometry: Geometry) -> tuple[Segment, ...]:
     match geometry:
+        case EditableText():
+            raise WorkbenchError("UNSUPPORTED_GEOMETRY", "可编辑文字不是线弧几何，不把字格或字体轮廓隐式转为路径。")
         case DesignPoint():
             return ()  # A design marker has no traversable edge.
         case Line(start, end):

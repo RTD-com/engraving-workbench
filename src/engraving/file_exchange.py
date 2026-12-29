@@ -5,7 +5,7 @@ from collections import Counter
 from dataclasses import fields
 
 from .document import Drawing
-from .geometry import Arc, BezierPath, Circle, CurveChain, DesignPoint, Ellipse, Line, Polyline, geometry_type
+from .geometry import Arc, BezierPath, Circle, CurveChain, DesignPoint, EditableText, Ellipse, Line, Polyline, geometry_type
 
 # Separate directions: a supported extension is not a claim that every object
 # inside it can be represented, much less imported back as a whole project.
@@ -51,6 +51,8 @@ def capabilities():
 def geometry_blocker(geometry):
     if isinstance(geometry, (DesignPoint, Line, Circle, Arc, Polyline)):
         return None
+    if isinstance(geometry, EditableText):
+        return "EDITABLE_TEXT", "R12 写出未实现原生排版；请保留工程，不会自动替换字体或导出字形。"
     if isinstance(geometry, Ellipse):
         return "NATIVE_ELLIPSE", "R12 不能原生保存椭圆；不会自动转成折线。"
     if isinstance(geometry, BezierPath):
