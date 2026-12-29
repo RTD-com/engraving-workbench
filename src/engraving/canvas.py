@@ -177,6 +177,8 @@ class Canvas(QGraphicsView):
         self._observed_selection = ()
         self._selection_serial = 0
         self._pick_callback = None
+        self._drag_pair = False
+        self._drag_start_mm = None
         self._pick_generation = 0
         self._pressed_pick = None
         self._consume_left_release = False
@@ -200,6 +202,7 @@ class Canvas(QGraphicsView):
         self._preview_references = ()
         self._cam_paths = ()
         self._cam_travel = ()
+        self.node_guides = ()
         self._marked = ()
         self.selection_candidate_marks = ()
         self.handoff_mark = None
@@ -257,12 +260,14 @@ class Canvas(QGraphicsView):
         self._publish_position()
 
     def begin_pick(self, callback, *, snap_query=None, reference_ids=None, reference_points=False,
-                   reference_filter=None, reference_ambiguous=None, reference_hits=False, accept=None, hover=None):
+                   reference_filter=None, reference_ambiguous=None, reference_hits=False, accept=None, hover=None, drag_pair=False):
         self.cancel_window_observation()
         self._end_directional_box()
         self._pick_generation += 1
         self.clear_snap_marker()
         self._pick_callback = callback
+        self._drag_pair = drag_pair
+        self._drag_start_mm = None
         self._pressed_pick = None
         self._snap_query = snap_query
         self._reference_ids = reference_ids
@@ -298,6 +303,8 @@ class Canvas(QGraphicsView):
     def _reset_pick(self):
         self._pick_generation += 1
         self._pick_callback = None
+        self._drag_pair = False
+        self._drag_start_mm = None
         self._pressed_pick = None
         self._snap_query = None
         self._reference_ids = None
@@ -332,6 +339,7 @@ class Canvas(QGraphicsView):
         self._preview_points = ()
         self._preview = ()
         self._preview_references = ()
+        self.node_guides = ()
         self._marked = ()
         self.set_selection_candidate_marks()
         self.clear_handoff_mark()
@@ -942,6 +950,7 @@ class Canvas(QGraphicsView):
             return
         if event.button() == Qt.MouseButton.LeftButton and (self.picking or self._pan_from is not None):
             self._consume_left_release = True
+            self._drag_start_mm = self._world_position(event.position()) if self.picking and self._drag_pair else None
             self._pressed_pick = self._pick_generation if self._pan_from is None else None
             self._pressed_pick_projection = self._projection()
             event.accept()
@@ -1076,6 +1085,10 @@ class Canvas(QGraphicsView):
                 point = self._world_position(event.position())
                 if point is None or self._current_view() is None:
                     return
+                if self._drag_pair:
+                    if self._drag_start_mm is not None and current():
+                        self._finish_pick((self._drag_start_mm,point))
+                    return
                 hit = self._snap_at(point)
                 if current():
                     self._finish_pick(tuple(hit["point_mm"]) if hit is not None else point)
@@ -1144,6 +1157,21 @@ class Canvas(QGraphicsView):
 
     def drawForeground(self, painter, rect):
         super().drawForeground(painter, rect)
+        if self.node_guides:
+            painter.save()
+            pen = QPen(QColor("#234b86"), 1)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            radius = 4 / abs(self.transform().m11())
+            painter.setBrush(QColor("#e4eeff"))
+            for anchor, pos, handle in self.node_guides:
+                a, p = _pt(anchor), _pt(pos)
+                if handle:
+                    painter.drawLine(a,p)
+                    painter.drawRect(QRectF(p.x()-radius,p.y()-radius,2*radius,2*radius))
+                else:
+                    painter.drawEllipse(p,radius,radius)
+            painter.restore()
         if self._window_view and self._window_first is not None and self._window_hover is not None:
             painter.save()
             band = QPen(SELECTED_COLOR, 1.4, Qt.PenStyle.DashLine)

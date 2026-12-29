@@ -670,6 +670,13 @@ def read_project(path: Path) -> Drawing:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
+        joined_format = type(version) is int and version == 26
+        if joined_format:
+            version = data["schema_version"] = data.pop("node_base_schema_version")
+            if type(version) is not int or version != 25:
+                raise ValueError("v26 节点约束需要 v25 原生曲线基础版本。")
+        elif "node_base_schema_version" in data:
+            raise ValueError("连接约束扩展需要工程格式 v26。")
         curve_format = type(version) is int and version == 25
         if curve_format:
             version = data["schema_version"] = data.pop("curve_base_schema_version")
@@ -779,6 +786,8 @@ def read_project(path: Path) -> Drawing:
             geometry = geometry_from_dict(row["type"], row)
             if isinstance(geometry, (DesignPoint, Ellipse)) and not point_format:
                 raise ValueError("设计点或解析椭圆需要工程格式 v24。")
+            if isinstance(geometry, CurveChain) and geometry.joins and not joined_format:
+                raise ValueError("节点约束需要工程格式 v26。")
             if isinstance(geometry, CurveChain) and not curve_format:
                 raise ValueError("原生混合曲线需要工程格式 v25。")
             if isinstance(geometry, BezierPath) and version < 5:
@@ -791,6 +800,8 @@ def read_project(path: Path) -> Drawing:
             identifiers.add(entity_id)
         if curve_format and not any(isinstance(e.geometry, CurveChain) for e in entities):
             raise ValueError("v25 工程缺少其声明的原生混合曲线。")
+        if joined_format and not any(isinstance(e.geometry, CurveChain) and e.geometry.joins for e in entities):
+            raise ValueError("v26 工程缺少声明的连接约束。")
         if point_format and not any(isinstance(e.geometry, (DesignPoint, Ellipse)) for e in entities):
             raise ValueError("v24 工程缺少其声明的扩展图元。")
         operations = []
@@ -1237,6 +1248,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
         data.update(schema_version=24, base_schema_version=data["schema_version"])
     if any(isinstance(item.geometry, CurveChain) for item in drawing.entities):
         data.update(schema_version=25, curve_base_schema_version=data["schema_version"])
+
+    if any(isinstance(e.geometry, CurveChain) and e.geometry.joins for e in drawing.entities):
+        data.update(schema_version=26, node_base_schema_version=data["schema_version"])
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)

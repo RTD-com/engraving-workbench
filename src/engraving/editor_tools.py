@@ -42,6 +42,9 @@ class EditorTools:
         self.window._action(draw, "正多边形", self.add_polygon)
         self.window._action(draw, "文字转轮廓", self.add_text)
         self.window._action(draw, "沿圆弧布字", self.add_arc_text)
+        from . import node_panel
+        self.window._action(edit, "原生节点编辑…", tag_entry("node.native.edit", lambda: node_panel.open_native(self)))
+        self.window._action(edit, "接回外部节点提议…", tag_entry("node.native.review", lambda: node_panel.open_proposal(self)))
         contours = edit.addMenu("轮廓")
         for title, callback in (
             ("拼接", self.join), ("鼠标拼接…", self.mouse_join), ("闭合", self.close),
