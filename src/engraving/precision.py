@@ -10,6 +10,7 @@ from typing import Literal
 
 from .document import Drawing
 from .geometry import Arc, BezierPath, CurveChain, Bounds, Circle, DesignPoint, EditableText, Ellipse, Geometry, Line, Point, Polyline, arc_span, bounds_of, bulge_span, number, point
+from .path_text import PathText
 from .segments import Segment, intersections, same_support, segments_of
 
 
@@ -177,6 +178,8 @@ def _midpoint(left: Point, right: Point) -> Point:
 
 def _feature_points(geometry: Geometry) -> Iterator[tuple[SnapKind, Point]]:
     match geometry:
+        case PathText():
+            return  # the detached master anchor is not a visible baseline/contour endpoint
         case EditableText(anchor_mm=location):
             yield "endpoint", location  # insertion anchor, not a contour or glyph corner
         case DesignPoint(location):

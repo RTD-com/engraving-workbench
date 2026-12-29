@@ -47,6 +47,14 @@ class EditorTools:
             (edit, "接回外部文字提案…", "external", "edit.text.review"),
         ):
             self.window._action(menu, label, tag_entry(key, lambda m=mode: editable_text_panel.open_text(self, m)))
+        from . import path_text_panel
+        for menu, label, mode, key in (
+            (draw, "沿基线排字…", "bind", "draw.path_text.bind"),
+            (edit, "解除文字基线关联…", "detach", "edit.path_text.detach"),
+            (edit, "制作沿线文字轮廓副本…", "outlines", "edit.path_text.outlines"),
+            (edit, "接回外部沿线排字提案…", "external", "edit.path_text.review"),
+        ):
+            self.window._action(menu, label, tag_entry(key, lambda m=mode: path_text_panel.open_form(self, m)))
         self.window._action(draw, "文字转轮廓", self.add_text)
         self.window._action(draw, "沿圆弧布字", self.add_arc_text)
         from . import node_panel, design_repair_panel, region_topology_panel
@@ -309,7 +317,7 @@ class EditorTools:
         entity_id, = selected
         entity = self.commands.get_entity(self.commands.document.id, entity_id)
         kind = entity["type"]
-        if kind == "EDITABLE_TEXT":
+        if kind in {"EDITABLE_TEXT", "PATH_TEXT"}:
             from . import editable_text_panel
             return editable_text_panel.open_text(self, "edit")
         if kind in {"CURVECHAIN", "BEZIERPATH"}:
@@ -1118,7 +1126,7 @@ class EditorTools:
         doc = self.commands.document.id
         for index, key in enumerate(selected, 1):
             entity = self.commands.get_entity(doc, key)
-            label = {"EDITABLE_TEXT": "可编辑文字", "ELLIPSE": "解析椭圆", "POINT": "设计点", "LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线",
+            label = {"PATH_TEXT": "沿基线文字", "EDITABLE_TEXT": "可编辑文字", "ELLIPSE": "解析椭圆", "POINT": "设计点", "LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线",
                      "BEZIERPATH": "Bézier 路径", "CURVECHAIN": "原生多义曲线"}[entity["type"]]
             yield f"{index} · {label} · {entity['layer']}", key
 
@@ -1126,7 +1134,7 @@ class EditorTools:
         selected = self._selection(2)
         if not selected:
             return
-        if any(self.commands.get_entity(self.commands.document.id, key)["type"] in {"POINT", "ELLIPSE", "BEZIERPATH", "CURVECHAIN", "EDITABLE_TEXT"} for key in selected):
+        if any(self.commands.get_entity(self.commands.document.id, key)["type"] in {"POINT", "ELLIPSE", "BEZIERPATH", "CURVECHAIN", "EDITABLE_TEXT", "PATH_TEXT"} for key in selected):
             self.window.status.setText("修剪或延伸只支持线弧轮廓；文字不自动转曲。")
             return
 

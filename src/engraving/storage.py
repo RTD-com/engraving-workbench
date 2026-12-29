@@ -27,6 +27,7 @@ from .document import (
 from . import file_exchange
 from . import capsule_contour_plan, convex_line_contour_plan, engraving_recipe_pair_preset, mixed_recipe_pair_plan, rectangle_contour_plan, split_convex_recipe_pair_plan
 from . import r12_source_index, r12_trace_plan
+from .path_text import PathText
 from .height_grid import read_grid_rows
 from .machining_setup import check_geometry as check_setup_geometry, check_shared_identities, normalize as normalize_machining_setup
 from .dxf_blocks import (
@@ -649,6 +650,19 @@ def _project_metadata(data: dict) -> tuple[tuple[DrawingGroup, ...], tuple[Drawi
     return groups, tuple(sources)
 
 
+def _text_bindings(entities, text_ids):
+    """Never resolve by position or matching shape. Missing/changed non-text references
+    keep their original snapshot; editable text can never be another text's baseline.
+    """
+    has_bound_text = False
+    for item in entities:
+        if isinstance(item.geometry, PathText):
+            has_bound_text = True
+            if item.geometry.baseline_id in text_ids:
+                raise ValueError("沿线文字基线不能引用自身或其他文字对象。")
+    return has_bound_text
+
+
 def read_project(path: Path) -> Drawing:
     _input_file(path, ".cad.json")
     try:
@@ -670,6 +684,13 @@ def read_project(path: Path) -> Drawing:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
+        path_text_format = type(version) is int and version == 29
+        if path_text_format:
+            version = data["schema_version"] = data.pop("path_text_base_schema_version")
+            if type(version) is not int or version != 28:
+                raise ValueError("v29 沿线文字需要 v28 可编辑文字基础版本。")
+        elif "path_text_base_schema_version" in data:
+            raise ValueError("沿线文字基线声明需要工程格式 v29。")
         # An editable text payload is never smuggled into an old geometry version.
         text_format = type(version) is int and version == 28
         if text_format:
@@ -805,6 +826,8 @@ def read_project(path: Path) -> Drawing:
                 raise ValueError("对象 ID 为空或重复。")
             if not isinstance(layer, str) or layer.casefold() not in names:
                 raise ValueError("对象引用了缺失图层。")
+            if row["type"] == "PATH_TEXT" and not path_text_format:
+                raise ValueError("沿线文字对象需要工程格式 v29。")
             geometry = geometry_from_dict(row["type"], row)
             if isinstance(geometry, EditableText) and not text_format:
                 raise ValueError("原生可编辑文字需要工程格式 v28。")
@@ -823,6 +846,8 @@ def read_project(path: Path) -> Drawing:
             entities.append(entity)
             identifiers.add(entity_id)
         text_ids = {item.id for item in entities if isinstance(item.geometry, EditableText)}
+        if path_text_format and not _text_bindings(entities, text_ids):
+            raise ValueError("v29 工程未包含声明的沿线文字对象。")
         if text_format and not text_ids:
             raise ValueError("v28 工程缺少声明的可编辑文字对象。")
         if curve_format and not any(isinstance(e.geometry, CurveChain) for e in entities):
@@ -1157,6 +1182,7 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
     try:
         validate_project_metadata(drawing)
         text_ids = {e.id for e in drawing.entities if isinstance(e.geometry, EditableText)}
+        has_bound_text = bool(text_ids) and _text_bindings(drawing.entities, text_ids)
         if text_ids and (any(key in text_ids and role != "ignore" for key, role in drawing.contour_roles)
                          or any(isinstance(op, CamOperation) and text_ids.intersection(op.entity_ids)
                                 for op in drawing.cam_operations)):
@@ -1295,8 +1321,10 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
     if collections:
         data.update(schema_version=27, layout_base_schema_version=data["schema_version"],
                     design_collection_ids=collections)
-    if any(isinstance(item.geometry, EditableText) for item in drawing.entities):
+    if text_ids:
         data.update(schema_version=28, text_base_schema_version=data["schema_version"])
+    if has_bound_text:
+        data.update(schema_version=29, path_text_base_schema_version=28)
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)

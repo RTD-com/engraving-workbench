@@ -3947,6 +3947,18 @@ def _register_tools(server, workspace: Path) -> None:
                     document_id=document_id, expected_revision=expected_revision, operation=operation, subject_ids=subject_ids)
 
     @server.strict_tool
+    def preview_path_text(entity_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=2)],
+                          action: Literal["bind", "detach", "outlines"], selection_epoch: NonNegativeInt,
+                          document_id: str, expected_revision: NonNegativeInt,
+                          layout: dict[str, Any] | None = None) -> dict[str, Any]:
+        """只提议。bind 按顺序选文字和基线，明确 distance_mm、offset_mm、alignment
+        (start/center/end)、reverse 和 orientation(tangent/upright)。detach 恢复源锚点，
+        outlines 只从一个当前关联的文字母版试算独立设计轮廓；这两者不传 layout。
+        不写工程、不联系设备、不代替桌面的人工确认和字体授权复核。"""
+        return call("preview_path_text", entity_ids=entity_ids, action=action, layout=layout,
+                    selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def preview_editable_text(entity_ids: Annotated[list[StrictStr], Field(max_length=1)],
                               specification: dict[str, Any], selection_epoch: NonNegativeInt,
                               document_id: str, expected_revision: NonNegativeInt, layer: StrictStr | None = None) -> dict[str, Any]:
