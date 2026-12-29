@@ -3958,7 +3958,8 @@ def _register_tools(server, workspace: Path) -> None:
         join: tolerance_mm、allow_bridge、allow_close；offset: distance_mm、side、join，点侧加 pick_mm。
         region_boolean: mode(union/intersection/difference)、subject_ids；其余选中项为工具，始终保留所有输入。
         transform: 选 mode=move/rotate/mirror/shear/scale/rectangular/polar/along，及 keep_original；
-        基点/角度/比例/阵列参数详见 docs/a209-transform.md。桌面“接回几何修整提案”预览后才可应用。"""
+        基点/角度/比例/阵列参数详见 docs/a209-transform.md。
+        layout: 分组/集合/解组、方向、对齐、等尺寸、均分和有界排版。字段见 docs/a210-design-layout.md。桌面“接回几何修整提案”预览后才可应用。"""
         return call("preview_design_repair",entity_ids=entity_ids,specification=specification,
                     selection_epoch=selection_epoch,document_id=document_id,expected_revision=expected_revision)
 
