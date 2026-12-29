@@ -245,12 +245,13 @@ class PaperPreview:
                 p.setPen(guide_pen)
                 font = QFont(p.font())
                 font.setPixelSize(64)
-                metrics = QFontMetricsF(font,p.device())
                 for row in self._annotations:
                     for a,b in row.guides:
                         p.drawLine(QPointF(*a),QPointF(*b))
                     tx,ty,tw,th = row.paper_rect
-                    rect = metrics.tightBoundingRect(row.text)
+                    path = QPainterPath()
+                    path.addText(QPointF(0.0,0.0),font,row.text)
+                    rect = path.boundingRect()
                     if rect.width() <= 0 or rect.height() <= 0:
                         continue
                     p.save()
@@ -259,8 +260,8 @@ class PaperPreview:
                         ink_scale = min((tw-.4)/rect.width(),(th-.4)/rect.height())
                         p.translate(tx+.2,ty+.2)
                         p.scale(ink_scale,ink_scale)
-                        p.setFont(font)
-                        p.drawText(QPointF(-rect.left(),-rect.top()),row.text)
+                        p.translate(-rect.left(),-rect.top())
+                        p.fillPath(path,guide_pen.color())
                     finally:
                         p.restore()
         finally:

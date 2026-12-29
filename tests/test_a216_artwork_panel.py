@@ -244,37 +244,55 @@ class ArtworkPanelTests(TestCase):
         self.assertEqual(self.doc.revision, rev)
 
     def test_external_replacement_stale_form_cannot_drop_successor(self):
-        from concurrent.futures import ThreadPoolExecutor
-        import asyncio
+        import json
+        import os
+        import subprocess
+        import sys
         from time import monotonic, sleep
         from engraving.local_ipc import LocalCommandServer
-        from engraving.mcp_bridge import make_server
 
         key = self.create_text("Head")
         self.c.select_entities([key])
         original = self.doc.drawing
         listener = LocalCommandServer(self.c, self.ws, self.w)
         self.addCleanup(listener.close)
-        server = make_server(self.ws)
 
         def proposal(value):
             args = dict(**self.c.guard(), entity_ids=[key], action="replace", selection_epoch=self.doc.selection_epoch,
                         specification={"find": "Head", "replacement": value})
-
-            async def call():
-                response = await server.call_tool("preview_artwork_library", args)
-                envelope = response.structured_content
-                self.assertTrue(envelope["ok"], envelope.get("error"))
-                return envelope["result"]
-
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                future = pool.submit(lambda: asyncio.run(call()))
-                deadline = monotonic() + 25
-                while not future.done() and monotonic() < deadline:
-                    self.app.processEvents()
-                    sleep(.002)
-                self.assertTrue(future.done(), "本机 MCP/Qt 请求超时")
-                return future.result()
+            code = (
+                "import asyncio, json, sys; from pathlib import Path; "
+                "from engraving.mcp_bridge import make_server; "
+                "ws, args = Path(sys.argv[1]), json.loads(sys.argv[2]); "
+                "resp = asyncio.run(make_server(ws).call_tool('preview_artwork_library', args)); "
+                "print(json.dumps(resp.structured_content, ensure_ascii=True))"
+            )
+            env = dict(os.environ)
+            src_dir = str(Path(__file__).resolve().parents[1] / "src")
+            env["PYTHONPATH"] = src_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+            env["PYTHONUTF8"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
+            proc = subprocess.Popen(
+                [sys.executable, "-c", code, str(self.ws), json.dumps(args, ensure_ascii=True)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                env=env,
+            )
+            deadline = monotonic() + 25
+            while proc.poll() is None and monotonic() < deadline:
+                self.app.processEvents()
+                sleep(.002)
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+                self.fail("本机 MCP/Qt 请求超时")
+            stdout, stderr = proc.communicate()
+            self.assertEqual(proc.returncode, 0, stderr or stdout)
+            envelope = json.loads(stdout.strip().splitlines()[-1])
+            self.assertTrue(envelope["ok"], envelope.get("error"))
+            return envelope["result"]
 
         a = proposal("One")
         f = self.menu("edit.artwork.review")

@@ -176,7 +176,15 @@ def _problem(code, detail):
     return {"code": code, "detail": detail}
 
 
-_PROJECT_FILE_READERS = frozenset(("file.r12_source_lookup", "file.jdp_project_sources", "file.grid_inspect"))
+_PROJECT_FILE_READERS = frozenset((
+    "file.r12_source_lookup",
+    "file.jdp_project_sources",
+    "file.grid_inspect",
+    "file.artwork.capture",
+    "file.artwork.insert",
+    "file.artwork.serial",
+    "file.paper.preview",
+))
 _DESKTOP_INTERNAL = frozenset(("new_project", "new_blank_project", "discard_unsaved", "save_current_project",
                                "select_entities", "call_local", "write_eng", "machine_start"))
 

@@ -16,7 +16,8 @@
 
 - A-217：将木牌排字、装饰圆阵、发饰图样与鞋形底稿拆分为工作台命令和待核的专用扩展。矩形/真圆边界内可按毫米网格试排设计圆，人工与 MCP 共享提案，本机确认才新增图元，可整组撤销；不调用行业插件或设备。
 
-- A-216：增加可移植用户图库、独立副本、变量与行列流水号、字面替换、选区/整图纸面预览。外部仅能提出设计更改，本机确认后一次撤销；不嵌字体、不写刀路、不调用打印设备。
+- A-216 用户图库复用、批量流水号与毫米纸面打印预览：新增用户图库（从选区建模板、插入独立副本、按变量/行列流水号批量插入、另存与导入 `.motif.cad.json`）、选中可编辑文字批量编号与字面替换、纸面打印预览（「文件 → 纸面打印预览」按选区/全图核对纸宽高、边距与固定/适配比例）及只读/试算 MCP 工具 `list_artwork_library`、`preview_artwork_library`、`review_paper_preview`（无公开外部提交、任意文件导入或打印输出工具，需本机接回确认并一步撤销；桌面入口 `184 → 193`，MCP 工具 `344 → 347`；不嵌入字体或改动加工角色）。 不生成刀路。
+- 修复 A-216 图库建库/插入、流水号替换与纸面预览在同名层冲突、包含无法无损保留的关系（分组/来源/外观/工序/关联标注/沿线文字）、变量缺失/重复/溢出或固定比例超边距时可能静默丢失关系、覆盖原项或自动缩放的问题：冲突项整批拒绝且不覆盖同名模板/文件，超边距固定比例显式裁切不自动缩放，纸面预览不调用打印机或写设备文件；同步修复 `src/engraving/paper_preview.py` 在 Windows Qt 离屏与小比例缩放变换下 `QPainter.drawText` 丢失标注标签文字的问题（改为 `QPainterPath.addText` + `fillPath` 绘制）、`src/engraving/command_catalog.py` 将不触及本机文件对话框的会话图库与只读纸面预览入口纳入 `_PROJECT_FILE_READERS` 避免误报 `FORBIDDEN_MCP`（`file.artwork.import`/`export` 仍保持无 MCP 同伴），以及 `tests/test_a216_artwork_panel.py` 在 Windows 同进程线程使用 `QLocalSocket` 发生命名管道超时与在英文 Windows `cp1252` 代码页下子进程输出中文 JSON 触发 `UnicodeEncodeError` 的问题（改为显式 `PYTHONPATH` / UTF-8 / ASCII 转义 JSON 独立子进程走真实 `LocalCommandServer` 管道）。
 
 - A-215 裁剪位图中心线与精确内外轮廓复核：扩展既有「文件 → 导入图片描线」及 `start_image_trace` / `get_image_trace` / `apply_image_trace`（不新增桌面入口、MCP 工具或工程版本；桌面入口维持 **184**、MCP 工具维持 **344**），支持原图坐标半开矩形裁框、框内非破坏性水平/垂直翻转、彩色/灰度/二值视图对照、精确四连通像素边界外/内/内外轮廓提取及与中心线拟合区分，准备好的实际毫米几何需在本机确认后单步撤销写入且不保存原位图或加工角色。
 - 修复 A-215 原 MCP `apply_image_trace` 可能绕过本机最后复核直接落图、以及参数重算重读同名替换文件沿用旧标定的问题：外部 `apply_image_trace` 仅提交拟合与候选准备（`awaiting_local_confirmation=true`），须由桌面用户明确确认后入图，参数重算严格复用本次已解码像素，取消/过期/断连自动撤回提案不留残图；同步修正 `tests/test_a215_trace_review.py` 中 `test_far_origin_collapse_rejects_ring` 远原点用例，先断言短标定段在 `build_calibration` 阶段报 `INVALID_CALIBRATION`，再以大跨度合法标定验证小轮廓环在 `_edge_geometry` 塌陷时被拒绝。
