@@ -1,5 +1,6 @@
 """Single circular exterior pocket, offline-only."""
 import asyncio
+from dataclasses import replace
 import json
 from math import hypot
 from pathlib import Path
@@ -10,7 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from engraving.commands import Commands
-from engraving.document import WorkbenchError
+from engraving.document import Entity, WorkbenchError
+from engraving.geometry import Circle
 
 SPEC = dict(mode="round_pocket", tool_diameter_mm=4, stepover_mm=3, depth_mm=2.5,
             max_stepdown_mm=1, safety_z_mm=6, stock_bounds_mm=[-10, -10, 50, 40],
@@ -104,7 +106,18 @@ class RoundPocketTests(unittest.TestCase):
             ((1e308, 20), 10, [-1e308, 0], [-10, 0, 10, 40]),
         ):
             with self.subTest(center=center, radius=radius):
-                ids = [c.create_circle(center, radius, **c.guard())["entity_id"]]
+                if center[0] + radius == center[0] or center[0] - radius == center[0]:
+                    with self.assertRaises(WorkbenchError) as rejected:
+                        c.create_circle(center, radius, **c.guard())
+                    self.assertEqual(rejected.exception.code, "INVALID_ARGUMENT")
+                    legacy_id = f"legacy_collapsed_{len(c.document.drawing.entities)}"
+                    c.document.edit(replace(
+                        c.document.drawing,
+                        entities=(*c.document.drawing.entities, Entity(legacy_id, Circle(center, radius))),
+                    ))
+                    ids = [legacy_id]
+                else:
+                    ids = [c.create_circle(center, radius, **c.guard())["entity_id"]]
                 before = c.get_document()
                 with self.assertRaises(WorkbenchError) as error:
                     c.cam_preview(ids, {**SPEC, "work_origin_mm": origin, "stock_bounds_mm": stock}, **c.guard())

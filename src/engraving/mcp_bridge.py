@@ -2012,9 +2012,13 @@ def _register_tools(server, workspace: Path) -> None:
                     offset=offset, limit=limit, layer=layer)
 
     @server.tool(structured_output=True)
-    def get_entity(document_id: str, entity_id: str) -> dict[str, Any]:
-        """读取单个对象的图层、ACI 色号、闭合状态或二维几何参数。"""
-        return call("get_entity", document_id=document_id, entity_id=entity_id)
+    def get_entity(document_id: str, entity_id: str, review_precision: StrictBool = False,
+                   expected_revision: NonNegativeInt | None = None) -> dict[str, Any]:
+        """读取单个对象。显式 review_precision=true 与当前版本返回有界二维表示报告，不改变原件。"""
+        options = {}
+        if review_precision or expected_revision is not None:
+            options = {"review_precision": review_precision, "expected_revision": expected_revision}
+        return call("get_entity", document_id=document_id, entity_id=entity_id, **options)
 
     @server.strict_tool
     def edit_entity_geometry(entity_id: DraftingId, geometry: SameTypeGeometryInput, document_id: str,

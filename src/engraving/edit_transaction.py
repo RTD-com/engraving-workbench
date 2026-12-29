@@ -202,7 +202,8 @@ def _arc_axes(before, after):
     _preserve_axis_order(positions(before), positions(after))
 
 
-def _verify_move(before, after, delta):
+def verify_translation(before, after, delta, *, allow_existing_straight_repeats=False):
+    """One numeric translation witness for ordinary edits and strict staged readback."""
     before_points, invariants = _geometry(before)
     after_points, target = _geometry(after)
     if type(before) is not type(after) or invariants != target or len(before_points) != len(after_points):
@@ -230,6 +231,8 @@ def _verify_move(before, after, delta):
     elif isinstance(after, Polyline):
         for (original_a, original_b), (a, b) in zip(before.segments(), after.segments(), strict=True):
             if a.xy == b.xy:
+                if allow_existing_straight_repeats and original_a.xy == original_b.xy and not a.bulge:
+                    continue
                 raise ValueError("多段线的相邻顶点在当前坐标精度下重合。")
             if a.bulge:
                 span = bulge_span(a, b)
@@ -301,7 +304,7 @@ def _step_evidence(shadow, staged, step, index):
     for key in step.entity_ids:
         if isinstance(step, Move) and any(step.delta_mm):
             try:
-                _verify_move(staged[key].geometry, live[key].geometry, step.delta_mm)
+                verify_translation(staged[key].geometry, live[key].geometry, step.delta_mm)
             except (ValueError, TypeError, OverflowError) as exc:
                 raise WorkbenchError("UNREPRESENTABLE_EDIT", f"对象 {key}：{exc}") from exc
         after = _state(live[key], roles.get(key))

@@ -54,6 +54,8 @@
 
 [用户入门、公开练习与故障支持（A-513 现有功能部分）](docs/a513-user-guide.md) · [故障、恢复和隐私反馈](docs/a513-support.md)：普通二维手工和现有外部 Codex/MCP、两份公开自建 R12 练习、安装/升级安全边界与离线帮助。A219 内置助手尚未交付，A513 不宣称整项完成；真实 A118/A120、签名、许可与 Windows 验收仍本地。
 
+[二维几何约定与精度报告（A-201）](docs/a201-geometry-conventions.md)：单选对象查看毫米单位、图纸方向、闭合语义和数值表示损失；桌面属性与现有 `get_entity` 的只读选项共用报告。不是原版或机床精度验收。
+
 [发布版本](https://github.com/RTD-com/engraving-workbench/releases) · [变更日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/RTD-com/engraving-workbench/issues)
 
 ## 安装与启动

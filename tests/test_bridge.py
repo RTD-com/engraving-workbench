@@ -1069,6 +1069,26 @@ class BridgeTests(unittest.TestCase):
             commands.call_local("get_image_trace", {"job_id": "missing"}, Path.cwd())
         self.assertEqual(failure.exception.code, "TRACE_UNAVAILABLE")
 
+    def test_a201_readonly_precision_stdio(self):
+        async def exercise():
+            async with self.desktop_bridge() as (client, _workspace, initial):
+                created = await self.bridge_ok(client, "create_circle", center_mm=[-1, 2], radius_mm=4,
+                                               document_id=initial["document_id"], expected_revision=initial["revision"])
+                target = {"entity_id": created["entity_id"], "document_id": created["document_id"]}
+                plain = await self.bridge_ok(client, "get_entity", **target)
+                self.assertNotIn("geometry_review", plain)
+                current = await self.bridge_ok(client, "get_document")
+                report = await self.bridge_ok(client, "get_entity", **target, expected_revision=current["revision"],
+                                              review_precision=True)
+                self.assertEqual(report["geometry_review"]["length_unit"], "mm")
+                self.assertEqual(report["geometry_review"]["status"], "no_issue_detected")
+                self.assertEqual(report["entity_id"], created["entity_id"])
+                old = await self.bridge_reply(client, "get_entity", **target, expected_revision=initial["revision"],
+                                              review_precision=True)
+                self.assertEqual(old["error"]["code"], "STALE_DOCUMENT")
+                self.assertEqual(current, await self.bridge_ok(client, "get_document"))
+        asyncio.run(exercise())
+
     def test_a118_ordinary_stdio_smoke(self):
         # Independently exercise a real managed desktop window + stdio with
         # one public synthetic ordinary circle and shared undo/redo. No native
