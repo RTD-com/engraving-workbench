@@ -123,7 +123,7 @@ _EFFECT_GROUPS = {
         'verify_capsule_plate_offline_audit', 'inspect_saved_paired_plaque_setup',
         'verify_saved_paired_plaque_check', 'render_paired_plaque_setup_review',
         'render_capsule_plate_layer_review', 'verify_capsule_plate_layer_handoff',
-        'verify_capsule_semicircle_handoff', 'inspect_contours', 'inspect_engraving_region',
+        'verify_capsule_semicircle_handoff', 'inspect_contours', 'review_design_region', 'inspect_engraving_region',
         'inspect_engraving_orthogonal_channels', 'inspect_engraving_linear_island_clearance',
         'inspect_engraving_round_island_clearance', 'inspect_engraving_region_recipe',
         'inspect_engraving_region_preview_points', 'inspect_engraving_region_preview_cells',

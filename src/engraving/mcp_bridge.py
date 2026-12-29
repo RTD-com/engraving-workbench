@@ -3941,12 +3941,22 @@ def _register_tools(server, workspace: Path) -> None:
                     expected_revision=expected_revision, preview=preview)
 
     @server.strict_tool
+    def review_design_region(entity_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=32)],
+                             selection_epoch: NonNegativeInt, document_id: str, expected_revision: NonNegativeInt,
+                             operation: Literal["union", "intersection", "difference"] | None = None,
+                             subject_ids: Annotated[list[StrictStr], Field(max_length=31)] | None = None) -> dict[str, Any]:
+        """只读区域边界、包含层级与冲突；给定 operation 和主体子集时还核对布尔结果，不建票据。"""
+        return call("review_design_region", entity_ids=entity_ids, selection_epoch=selection_epoch,
+                    document_id=document_id, expected_revision=expected_revision, operation=operation, subject_ids=subject_ids)
+
+    @server.strict_tool
     def preview_design_repair(entity_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=32)],
                               specification: dict[str, Any], selection_epoch: NonNegativeInt, document_id: str,
                               expected_revision: NonNegativeInt) -> dict[str, Any]:
         """有序选区二维修整试算，不提交。trim/extend: 边界在前、目标在末，pick_mm 在目标上；
         fillet/chamfer: first_keep_mm、second_keep_mm、trim_inputs 和 radius_mm/distances_mm；
         join: tolerance_mm、allow_bridge、allow_close；offset: distance_mm、side、join，点侧加 pick_mm。
+        region_boolean: mode(union/intersection/difference)、subject_ids；其余选中项为工具，始终保留所有输入。
         桌面“接回几何修整提案”预览后才可应用。"""
         return call("preview_design_repair",entity_ids=entity_ids,specification=specification,
                     selection_epoch=selection_epoch,document_id=document_id,expected_revision=expected_revision)

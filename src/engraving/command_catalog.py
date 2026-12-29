@@ -268,7 +268,12 @@ def _reason(key, rule, ctx):
     if rule == "cut_selection":
         if not ctx.editable:
             return "LAYER_NOT_EDITABLE"
-        if key == "contour.boolean":
+        if key == "region.design.boolean":
+            if len(selected) > 32 or any(not x.closed or x.kind not in {"POLYLINE", "ARC", "CIRCLE"} for x in selected):
+                return "INCOMPATIBLE_GEOMETRY"
+            if ctx.editable != count:
+                return "LAYER_NOT_EDITABLE"
+        elif key == "contour.boolean":
             candidates = [x for x in selected if x.closed and x.kind not in {"ELLIPSE", "BEZIERPATH", "CURVECHAIN"}]
             if len(candidates) < 2 or not any(x.editable for x in candidates):
                 return "INCOMPATIBLE_GEOMETRY"
