@@ -9,12 +9,13 @@ from engraving import cam
 from engraving.document import WorkbenchError
 from engraving.toolpath_model import parse_toolpath
 from test_s13_machining_setup import declare
-from test_s11_join_role_handoff import S11JoinRoleHandoffTests as Project
+import test_s11_join_role_handoff as shared
 
 _TOOL = "preview_design_toolpath"
 
 
 class S17R12IgnoredSourcesTests(unittest.TestCase):
+    Project = shared.S11JoinRoleHandoffTests
     setUp, tool, state = Project.setUp, Project.tool, Project.state
     assign, save_open = Project.assign, Project.save_open
 

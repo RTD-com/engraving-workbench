@@ -739,7 +739,7 @@ class WorkbenchWindow(QMainWindow):
         self.file_name.setText(f"{name}{suffix}    版本 {state['revision']}")
         self.file_name.setToolTip(self.file_name.text())
         installed = f" · {self._installed_version}" if self._installed_version else ""
-        self.setWindowTitle(f"{name} | 二维精雕工作台{installed}")
+        self.setWindowTitle(f"{name} | 森鑫墨琢 SenxinCraft{installed}")
         if new_document:
             self.canvas.set_layout_frame()
         self.canvas.render(document.drawing, selection, fit=new_document)

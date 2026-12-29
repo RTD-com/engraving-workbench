@@ -4,7 +4,8 @@ import ast
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import combinations
-from math import cos, dist, isfinite, radians, sin
+from fractions import Fraction
+from math import cos, dist, isfinite, radians, remainder, sin
 import re
 from typing import Literal
 
@@ -39,27 +40,39 @@ def _coordinate_number(text: str) -> float:
     if sum(1 for _ in ast.walk(parsed)) > _EXPRESSION_NODE_LIMIT:
         raise ValueError("坐标算式过于复杂。")
 
-    def read(node, depth=0):
+    def read(node, depth=0) -> Fraction:
         if depth > _EXPRESSION_DEPTH_LIMIT:
             raise ValueError("坐标算式嵌套过深。")
         if isinstance(node, ast.Constant) and type(node.value) in (int, float):
-            return number(node.value)
+            # Use the typed decimal, not the rounded float from the AST.
+            # Reject extreme exponents before constructing a large denominator.
+            number(node.value)
+            token = text[node.col_offset:node.end_col_offset]
+            if node.value == 0:
+                if re.search(r"[1-9]", token.lower().partition("e")[0]):
+                    raise ValueError("坐标小于可表示精度。")
+                return Fraction(0)
+            return Fraction(token)
         if isinstance(node, ast.UnaryOp) and type(node.op) in (ast.UAdd, ast.USub):
             value = read(node.operand, depth + 1)
-            return number(value if isinstance(node.op, ast.UAdd) else -value)
+            return value if isinstance(node.op, ast.UAdd) else -value
         if isinstance(node, ast.BinOp) and type(node.op) in (ast.Add, ast.Sub, ast.Mult, ast.Div):
             a, b = read(node.left, depth + 1), read(node.right, depth + 1)
             if isinstance(node.op, ast.Add):
-                return number(a + b)
-            if isinstance(node.op, ast.Sub):
-                return number(a - b)
-            if isinstance(node.op, ast.Mult):
-                return number(a * b)
-            return number(a / b)
+                result = a + b
+            elif isinstance(node.op, ast.Sub):
+                result = a - b
+            elif isinstance(node.op, ast.Mult):
+                result = a * b
+            else:
+                result = a / b
+            if result and not float(result):
+                raise ValueError("坐标算式结果小于可表示精度。")
+            return result
         raise ValueError("坐标仅支持数字、括号及加减乘除。")
 
     try:
-        return read(parsed.body)
+        return number(float(read(parsed.body)))
     except (OverflowError, ZeroDivisionError) as error:
         raise ValueError("坐标算式溢出或除以零。") from error
 
@@ -85,13 +98,13 @@ def parse_point_entry(text: str, anchor: Point | None = None) -> Point:
         raise ValueError("相对或极坐标需要先确定上一点。")
     x, y = point(anchor)
     if mode == "~":
-        angle = b % 360
+        angle = remainder(b, 360)
         # Cardinal directions must not acquire floating-point sine/cosine residue.
-        cardinal = {0: (1, 0), 90: (0, 1), 180: (-1, 0), 270: (0, -1)}
+        cardinal = {0: (1, 0), 90: (0, 1), -90: (0, -1), 180: (-1, 0), -180: (-1, 0)}
         ux, uy = cardinal[angle] if angle in cardinal else (cos(radians(angle)), sin(radians(angle)))
         length = a
         a, b = number(length * ux), number(length * uy)
-        if length and a == b == 0:
+        if length and angle not in cardinal and (a == 0 or b == 0):
             raise ValueError("极坐标位移小于可表示精度。")
     result = point((x + a, y + b))
     if (a and result[0] == x) or (b and result[1] == y):
