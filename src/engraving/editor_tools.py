@@ -42,7 +42,9 @@ class EditorTools:
         self.window._action(draw, "正多边形", self.add_polygon)
         self.window._action(draw, "文字转轮廓", self.add_text)
         self.window._action(draw, "沿圆弧布字", self.add_arc_text)
-        from . import node_panel
+        from . import node_panel, design_repair_panel
+        self.window._action(edit,"二维几何修整…",tag_entry("contour.design.repair",lambda: design_repair_panel.open_repair(self)))
+        self.window._action(edit,"接回几何修整提案…",tag_entry("contour.design.review",lambda: design_repair_panel.open_repair(self,external=True)))
         self.window._action(edit, "原生节点编辑…", tag_entry("node.native.edit", lambda: node_panel.open_native(self)))
         self.window._action(edit, "接回外部节点提议…", tag_entry("node.native.review", lambda: node_panel.open_proposal(self)))
         contours = edit.addMenu("轮廓")

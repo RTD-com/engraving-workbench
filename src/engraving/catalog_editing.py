@@ -73,6 +73,10 @@ EDITING: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], tuple[tuple
     "contour.set_roles": (
         "document", "edit_selection", ("set_contour_roles",), ("set_contour_roles",),
         (("assignments", "id/role[]"),)),
+    "contour.design.repair": ("workflow","selection",("preview_design_repair",),("preview_design_repair",),
+                              (("entity_ids","ordered current selection"),("specification","mm/mode"))),
+    "contour.design.review": ("workflow","selection",("preview_design_repair",),(),
+                              (("repair_preview_id","local current proposal"),)),
     "node.native.edit": ("workflow", "single_or_pair_edit", ("preview_node_edit",), ("preview_node_edit",),
                          (("entity_ids","ordered current selection"),("specification","native node edit"))),
     "node.native.review": ("workflow", "single_or_pair_edit", ("preview_node_edit",), (),

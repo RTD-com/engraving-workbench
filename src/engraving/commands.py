@@ -23,7 +23,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import file_exchange, node_workflow
+from . import file_exchange, node_workflow, design_repair
 from . import bridge_diagnostics, geometry_review, handoff_context, operation_impact
 from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, rectangle_contour_toolpath, regions, relief_finishing, relief_job, relief_keepout, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from . import r12_source_index, r12_trace_plan, r12_trace_probe
@@ -82,7 +82,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
-    "review_file_exchange", "preview_node_edit",
+    "review_file_exchange", "preview_node_edit", "preview_design_repair",
     "inspect_project_jdp_sources",
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "inspect_r12_source_index", "get_document", "get_bridge_status", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
@@ -205,6 +205,7 @@ class Commands:
         self._chinese_edit_exports = chinese_edit_dxf.Workflow()
         self._chinese_drawing_exports = chinese_edit_dxf.Workflow(drawing_result=True)
         self._model_suggestions = model_suggestion.Workflow(model_suggestion_transport)
+        self._repair_proposal: design_repair.Repair | None = None
         self._node_ticket: node_workflow.Ticket | None = None
         self._preview_ticket: tuple[str, str] | None = None
 
@@ -222,6 +223,8 @@ class Commands:
         self.cancel_pending_preview()
         ticket = self._edit_transaction_ticket
         doc = self.document
+        if self._repair_proposal is not None and not self._repair_proposal.current(doc):
+            self._repair_proposal = None
         if self._node_ticket is not None and not self._node_ticket.current(doc):
             self._node_ticket = None
         if ticket is not None and (ticket.document is not doc or ticket.drawing is not doc.drawing
@@ -8545,6 +8548,48 @@ class Commands:
             return (shape,)
         return self._edit_one_path(entity_id, edited,
                                    document_id=document_id, expected_revision=expected_revision, preview=preview)
+
+    def preview_design_repair(self, entity_ids: list[str], specification: dict, selection_epoch: int, *,
+                              document_id: str, expected_revision: int) -> dict:
+        """Read-only trial. Ordered selection: boundaries first and target last; corners first/second."""
+        doc = self._write_guard(document_id, expected_revision)
+        if (type(entity_ids) is not list or not 1 <= len(entity_ids) <= 32 or
+                any(type(i) is not str or not i or len(i)>128 for i in entity_ids) or
+                len(set(entity_ids)) != len(entity_ids) or type(specification) is not dict):
+            raise WorkbenchError("INVALID_ARGUMENT","需要不重复、按顺序的有限对象 ID 列表及修整参数。")
+        items = self._entities(doc,entity_ids)
+        mode = specification.get("operation")
+        # A visible, locked boundary may be consulted, but never modified.
+        layers = {l.name.casefold():l for l in doc.drawing.layers}
+        if any(not layers[e.layer.casefold()].visible for e in items):
+            raise WorkbenchError("LAYER_NOT_EDITABLE","选区包含不可见对象。")
+        self._require_editable(doc, items[-1:] if mode in ("trim","extend") else items)
+        t = self._calculate(lambda: design_repair.stage(doc,items,specification,selection_epoch))
+        self._verify_extent(e.geometry for e in t.staged.entities)
+        if not t.current(self.document):
+            raise WorkbenchError("STALE_DOCUMENT","修整试算期间工程或选区已变化。")
+        self._repair_proposal = t
+        return t.report()
+
+    def _pending_design_repair(self, token=None):
+        t = self._repair_proposal
+        if t is None or not t.current(self.document) or (token is not None and token!=t.token):
+            raise WorkbenchError("STALE_PREVIEW","没有当前有效的修整提案，请重新预览。")
+        return t
+
+    def _drop_design_repair(self, token):
+        if self._repair_proposal is not None and token == self._repair_proposal.token:
+            self._repair_proposal = None
+
+    def _confirm_design_repair(self, token):
+        if type(token) is not str or not token:
+            raise WorkbenchError("STALE_PREVIEW","需要在桌面预览后明确确认。")
+        t = self._pending_design_repair(token)
+        self._drop_design_repair(token)
+        self.document.edit(t.staged)
+        self.document.selection = t.results
+        self._changed()
+        return {**self.guard(),"entity_ids":list(t.results)}
 
     def preview_node_edit(self, entity_ids: list[str], specification: dict, selection_epoch: int, *,
                           document_id: str, expected_revision: int) -> dict:
