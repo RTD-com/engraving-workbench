@@ -1,8 +1,9 @@
 """Synthetic A-213 Qt, real menu/selection and SDK-to-local-socket review cases."""
-import asyncio
-from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from unittest import TestCase
@@ -17,7 +18,6 @@ from engraving.canvas import Canvas
 from engraving.desktop import WorkbenchWindow
 from engraving.document import WorkbenchError
 from engraving.local_ipc import LocalCommandServer
-from engraving.mcp_bridge import make_server
 
 
 class DesignPaintDesktopTests(TestCase):
@@ -89,27 +89,45 @@ class DesignPaintDesktopTests(TestCase):
         form.findChild(QSpinBox, "designPaintOpacity").setValue(opacity)
 
     def external(self, action, spec):
-        if not hasattr(self, "server"):
+        if not hasattr(self, "listener"):
             self.listener = LocalCommandServer(self.c, self.ws, self.w)
             self.addCleanup(self.listener.close)
-            self.server = make_server(self.ws)
         args = dict(**self.c.guard(), entity_ids=list(self.c.document.selection), action=action,
                     specification=spec, selection_epoch=self.c.document.selection_epoch)
-
-        async def call():
-            reply = await self.server.call_tool("preview_design_paint", args)
-            data = reply.structured_content
-            self.assertTrue(data["ok"], data.get("error"))
-            return data["result"]
-
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(lambda: asyncio.run(call()))
-            deadline = monotonic() + 25
-            while not future.done() and monotonic() < deadline:
-                self.app.processEvents()
-                sleep(.002)
-            self.assertTrue(future.done(), "本机 SDK/IPC 请求超时")
-            return future.result()
+        # Spawn a separate client process so Windows QLocalSocket I/O does not contend with the GUI thread.
+        code = (
+            "import asyncio, json, sys; from pathlib import Path; "
+            "from engraving.mcp_bridge import make_server; "
+            "ws, args = Path(sys.argv[1]), json.loads(sys.argv[2]); "
+            "reply = asyncio.run(make_server(ws).call_tool('preview_design_paint', args)); "
+            "print(json.dumps(reply.structured_content, ensure_ascii=True))"
+        )
+        env = dict(os.environ)
+        src_dir = str(Path(__file__).resolve().parents[1] / "src")
+        env["PYTHONPATH"] = src_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        proc = subprocess.Popen(
+            [sys.executable, "-c", code, str(self.ws), json.dumps(args, ensure_ascii=True)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            env=env,
+        )
+        deadline = monotonic() + 25
+        while proc.poll() is None and monotonic() < deadline:
+            self.app.processEvents()
+            sleep(.002)
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+            self.fail("本机 SDK/IPC 请求超时")
+        stdout, stderr = proc.communicate()
+        self.assertEqual(proc.returncode, 0, stderr or stdout)
+        data = json.loads(stdout.strip().splitlines()[-1])
+        self.assertTrue(data["ok"], data.get("error"))
+        return data["result"]
 
     def test_mouse_multiring_colour_proof_cancel_commit_and_undo(self):
         self.select_rings_by_mouse()
