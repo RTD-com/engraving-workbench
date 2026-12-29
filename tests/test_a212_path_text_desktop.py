@@ -1,8 +1,9 @@
 """Desktop acceptance scripts for mouse-baseline selection, review and explicit outline copies."""
-from concurrent.futures import ThreadPoolExecutor
-import asyncio
+import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
@@ -15,7 +16,6 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialogButtonBox, QLabel, Q
 from engraving.desktop import WorkbenchWindow
 from engraving.document import WorkbenchError
 from engraving.local_ipc import LocalCommandServer
-from engraving.mcp_bridge import make_server
 from outline_support import OutlineTestCase
 
 
@@ -93,24 +93,42 @@ class PathTextDesktopTests(OutlineTestCase):
         if not hasattr(self, "listener"):
             self.listener = LocalCommandServer(self.cmd, self.ws, self.win)
             self.addCleanup(self.listener.close)
-            self.server = make_server(self.ws)
         args = dict(**self.cmd.guard(), entity_ids=list(self.cmd.document.selection), action=action,
                     layout=layout, selection_epoch=self.cmd.document.selection_epoch)
-
-        async def call():
-            response = await self.server.call_tool("preview_path_text", args)
-            result = response.structured_content
-            self.assertTrue(result["ok"], result.get("error"))
-            return result["result"]
-        # SDK request goes through the actual QLocalServer, not a mock of Commands.
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(lambda: asyncio.run(call()))
-            deadline = monotonic() + 25
-            while not future.done() and monotonic() < deadline:
-                self.app.processEvents()
-                sleep(.002)
-            self.assertTrue(future.done(), "真实本机 IPC 请求未按时返回")
-            return future.result()
+        # Spawn a separate client process so Windows QLocalSocket I/O does not contend with the GUI thread.
+        code = (
+            "import asyncio, json, sys; from pathlib import Path; "
+            "from engraving.mcp_bridge import make_server; "
+            "ws, args = Path(sys.argv[1]), json.loads(sys.argv[2]); "
+            "resp = asyncio.run(make_server(ws).call_tool('preview_path_text', args)); "
+            "print(json.dumps(resp.structured_content, ensure_ascii=True))"
+        )
+        env = dict(os.environ)
+        src_dir = str(Path(__file__).resolve().parents[1] / "src")
+        env["PYTHONPATH"] = src_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        proc = subprocess.Popen(
+            [sys.executable, "-c", code, str(self.ws), json.dumps(args, ensure_ascii=True)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            env=env,
+        )
+        deadline = monotonic() + 25
+        while proc.poll() is None and monotonic() < deadline:
+            self.app.processEvents()
+            sleep(.002)
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+            self.fail("真实本机 IPC 请求未按时返回")
+        stdout, stderr = proc.communicate()
+        self.assertEqual(proc.returncode, 0, stderr or stdout)
+        result = json.loads(stdout.strip().splitlines()[-1])
+        self.assertTrue(result["ok"], result.get("error"))
+        return result["result"]
 
     def test_mouse_pick_review_change_confirm_detach_and_undo(self):
         original = self.cmd.document.drawing
