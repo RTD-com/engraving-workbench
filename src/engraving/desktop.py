@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
-from . import storage
+from . import file_exchange, storage
 from .cam import POCKET_MODES
 from .operation_impact import next_action as impact_next_action
 from .operation_impact_panel import MENU_TITLE as OPERATION_IMPACT_TITLE, open_operation_impact
@@ -136,6 +136,14 @@ def _dxf_preflight_text(data: dict) -> str:
     else:
         origin = "文件标注" if units["source"] == "header" else "手动指定"
         lines.append(f"单位来源：{origin}；1 图纸单位 = {units['scale_to_mm']:g} mm")
+    choice = data.get("exchange_units", {})
+    if choice.get("explicit_choice"):
+        lines.append(f"明确选择：{choice['explicit_choice']}；目标工程单位：mm。")
+    effects = data.get("exchange_effects", {})
+    if effects:
+        lines.append("范围：二维模型空间，不是整个 DXF 的无损往返。")
+        if not effects["paperspace_checked"]:
+            lines.append("此版本未核对图纸空间，不能据此判断布局或打印图也会保留。")
     if "translated_blocks" in data:
         block_info = data["translated_blocks"]
         lines.append(f"已核对的展开结果：{data['output_entity_count']} 个图形"
@@ -442,6 +450,8 @@ class WorkbenchWindow(QMainWindow):
         self._action(file_menu, "检查 JDP 图层与参考区段…", self.inspect_jdp_sections, switch=False)
         self._action(file_menu, "检查 ENG 参考结构…", self.inspect_eng_reference, switch=False)
         self._action(file_menu, "检查 ENG 块参考动作…", self.inspect_eng_block_motion, switch=False)
+        self._action(file_menu, "文件交换能力与损失预检…",
+                     tag_entry("file.exchange_review", lambda: self.review_file_exchange()), switch=False)
         export_dxf = self._action(file_menu, "导出 DXF", self.export, "Ctrl+E", icon="export")
         self._action(file_menu, "按图层导出 DXF", tag_entry("file.export_dxf_layers", lambda: self.export_layers()))
         self._action(file_menu, "导入图片描线…", self.open_trace_image)
@@ -1679,13 +1689,45 @@ class WorkbenchWindow(QMainWindow):
             self.show_error(error)
             return False
 
+    def review_file_exchange(self):
+        data = self.commands.review_file_exchange(**self.commands.guard())
+        dialog = QDialog(self)
+        dialog.setWindowTitle("文件交换能力与损失预检")
+        dialog.resize(690, 560)
+        layout = QVBoxLayout(dialog)
+        report = QPlainTextEdit(objectName="exchangeReviewText")
+        report.setReadOnly(True)
+        text = ["当前工程的只读快照，不打开、不另存文件。", ""]
+        for row in data["formats"]:
+            text.append(f"{row['name']} {row['suffix']}（读：{row['read_label']}；写：{row['write_label']}）\n{row['limits']}")
+        text += ["", file_exchange.summary(data["r12"])]
+        report.setPlainText("\n".join(text))
+        layout.addWidget(report)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+
+    def _reviewed_r12_output(self, target, guard, layer_names=None):
+        report = self.commands.review_file_exchange(**guard, layer_names=layer_names)["r12"]
+        text = file_exchange.summary(report)
+        if not report["representable"]:
+            self.show_error(WorkbenchError("EXCHANGE_BLOCKED", text))
+            return None
+        if QMessageBox.question(self, "确认 DXF 交换范围与毫米单位", text + "\n按此范围写入新 DXF？",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return None
+        return self.commands.export_dxf(target, **guard, layer_names=layer_names,
+                                        expected_exchange_review=report["review_key"])
+
     def export(self):
         guard = self.commands.guard()
         target = self._target("导出 DXF R12", ".dxf", "DXF (*.dxf)")
         if target is not None:
             try:
-                self.commands.export_dxf(target, **guard)
-                self.status.setText(f"已导出 {target.name} · 坐标单位为毫米")
+                if self._reviewed_r12_output(target, guard):
+                    self.status.setText(f"已导出 {target.name} · 坐标单位为毫米")
             except WorkbenchError as error:
                 self.show_error(error)
 
@@ -1767,8 +1809,9 @@ class WorkbenchWindow(QMainWindow):
         target = self._target("按图层导出 DXF R12", ".dxf", "DXF (*.dxf)")
         if target:
             try:
-                result = self.commands.export_dxf(target, **guard, layer_names=selected)
-                self.status.setText(f"已导出 {target.name} · {result['entity_count']} 个对象 · 毫米")
+                result = self._reviewed_r12_output(target, guard, selected)
+                if result:
+                    self.status.setText(f"已导出 {target.name} · {result['entity_count']} 个对象 · 毫米")
             except WorkbenchError as error:
                 self.show_error(error)
 

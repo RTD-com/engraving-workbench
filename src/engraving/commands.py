@@ -23,6 +23,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
+from . import file_exchange
 from . import bridge_diagnostics, geometry_review, handoff_context, operation_impact
 from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, rectangle_contour_toolpath, regions, relief_finishing, relief_job, relief_keepout, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from . import r12_source_index, r12_trace_plan, r12_trace_probe
@@ -81,6 +82,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
+    "review_file_exchange",
     "inspect_project_jdp_sources",
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "inspect_r12_source_index", "get_document", "get_bridge_status", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
@@ -9061,9 +9063,7 @@ class Commands:
             raise WorkbenchError("MISSING_PROJECT_PATH", "请先另存为工程文件。")
         return self._save_snapshot(doc, doc.project_path, overwrite=True)
 
-    def export_dxf(self, path: Path | str, *, document_id: str, expected_revision: int,
-                   layer_names: Sequence[str] | None = None) -> dict:
-        doc = self._write_guard(document_id, expected_revision)
+    def _exchange_scope(self, doc: Document, layer_names) -> Drawing:
         drawing = doc.drawing
         if layer_names is not None:
             if not isinstance(layer_names, Sequence) or isinstance(layer_names, (str, bytes)):
@@ -9074,12 +9074,47 @@ class Commands:
             entities = tuple(entity for entity in drawing.entities if entity.layer.casefold() in selected)
             if not entities:
                 raise WorkbenchError("INVALID_ARGUMENT", "所选图层没有可导出的对象。")
-            referenced = {"0", *(entity.layer.casefold() for entity in entities)}
+            referenced = {"0"} | selected
             layers = tuple(layer for layer in drawing.layers if layer.name.casefold() in referenced)
             drawing = Drawing(layers, entities)
+        return drawing
+
+    def _exchange_review(self, doc, drawing, scoped):
+        details = file_exchange.r12_review(doc.drawing, drawing, scoped=scoped)
+        # Bind the chosen layers, not just identical counts/types in two different ranges.
+        identity = [doc.id, doc.revision, details, [layer.name for layer in drawing.layers]]
+        stamp = sha256(json.dumps(identity, ensure_ascii=True, sort_keys=True,
+                                  separators=(",", ":")).encode("ascii")).hexdigest()
+        return {**details, "document_id": doc.id, "revision": doc.revision, "review_key": stamp}
+
+    def review_file_exchange(self, *, document_id: str, expected_revision: int,
+                             layer_names: Sequence[str] | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = self._exchange_scope(doc, layer_names)
+        return {"formats": file_exchange.capabilities(),
+                "r12": self._exchange_review(doc, drawing, layer_names is not None)}
+
+    def export_dxf(self, path: Path | str, *, document_id: str, expected_revision: int,
+                   layer_names: Sequence[str] | None = None, expected_exchange_review: str | None = None) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        original = doc.drawing
+        drawing = self._exchange_scope(doc, layer_names)
+        review = self._exchange_review(doc, drawing, layer_names is not None)
+        if expected_exchange_review is not None and expected_exchange_review != review["review_key"]:
+            raise WorkbenchError("STALE_EXCHANGE_REVIEW", "图层范围或复核版本已变化，请重新预检。")
+        if review["blockers"]:
+            row = review["blockers"][0]
+            raise WorkbenchError("IO_ERROR" if row["code"] == "LAYER_ENCODING" else "UNSUPPORTED_GEOMETRY",
+                                 row["reason"])
+
+        def still_current():
+            if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not original:
+                raise WorkbenchError("STALE_DOCUMENT", "写出期间工程已变化，未发布交换文件。")
+
         path = Path(path).resolve()
-        size = storage.export_dxf(drawing, path)
-        return {**self._written(doc, path, size), "entity_count": len(drawing.entities)}
+        size = storage.export_dxf(drawing, path, before_publish=still_current)
+        return {**self._written(doc, path, size), "entity_count": len(drawing.entities),
+                "exchange": {**review, "write_performed": True, "readback_verified": True}}
 
     def call_local(self, name: str, arguments: dict, workspace: Path) -> dict:
         if name not in PUBLIC_TOOLS:

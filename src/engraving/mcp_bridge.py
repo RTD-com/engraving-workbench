@@ -4190,11 +4190,18 @@ def _register_tools(server, workspace: Path) -> None:
                     confirm_issues=confirm_issues)
 
     @server.strict_tool
-    def export_dxf(path: str, document_id: str, expected_revision: StrictInt,
-                   layer_names: list[str] | None = None) -> dict[str, Any]:
-        """将活动工程导出为新的毫米 R12 DXF。提供 layer_names 时仅导出指定图层。"""
-        return call("export_dxf", path=path, document_id=document_id, expected_revision=expected_revision,
+    def review_file_exchange(document_id: StrictStr, expected_revision: NonNegativeInt,
+                             layer_names: list[StrictStr] | None = None) -> dict[str, Any]:
+        """只读查询文件格式实际读写范围、毫米依据、当前整图或选层的 R12 损失；不读或写用户文件。"""
+        return call("review_file_exchange", document_id=document_id, expected_revision=expected_revision,
                     layer_names=layer_names)
+
+    @server.strict_tool
+    def export_dxf(path: str, document_id: str, expected_revision: StrictInt,
+                   layer_names: list[str] | None = None, expected_exchange_review: StrictStr | None = None) -> dict[str, Any]:
+        """将活动工程导出为新的毫米 R12 DXF。先用 review_file_exchange 核对损失；可用返回的 review_key 绑定本次整图/选层范围。"""
+        return call("export_dxf", path=path, document_id=document_id, expected_revision=expected_revision,
+                    layer_names=layer_names, expected_exchange_review=expected_exchange_review)
 
 
 def main():
