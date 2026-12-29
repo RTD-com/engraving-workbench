@@ -91,6 +91,9 @@ def stage(doc, items, spec, epoch):
         raise WorkbenchError("STALE_SELECTION","请使用当前有序选区并重新核对。")
     if not 1 <= len(ids) <= 32 or type(spec) is not dict or type(spec.get("operation")) is not str:
         raise ValueError("需要 1 至 32 项有序选区及明确的操作。")
+    if spec["operation"] == "transform":
+        from . import design_transform
+        return design_transform.stage(doc, items, spec, epoch)
     if any(not isinstance(e.geometry,(Arc,Circle,Line,Polyline)) for e in items):
         raise WorkbenchError("UNSUPPORTED_GEOMETRY","仅处理解析直线、圆弧、圆和线弧多段线；不近似椭圆或原生三次/多义曲线。")
     require_repairable(items)

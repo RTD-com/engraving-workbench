@@ -409,7 +409,7 @@ def rotate(geometry: Geometry, pivot: Point, angle_deg: float) -> Geometry:
     angle = number(angle_deg) % 360
     if angle == 0:
         return geometry
-    cosine, sine = cos(radians(angle)), sin(radians(angle))
+    cosine, sine = _CARDINAL_DIRECTIONS.get(angle, (cos(radians(angle)), sin(radians(angle))))
 
     def rotated(p: Point) -> Point:
         dx, dy = p[0] - px, p[1] - py

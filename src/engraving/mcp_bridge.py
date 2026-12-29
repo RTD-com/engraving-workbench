@@ -3957,7 +3957,8 @@ def _register_tools(server, workspace: Path) -> None:
         fillet/chamfer: first_keep_mm、second_keep_mm、trim_inputs 和 radius_mm/distances_mm；
         join: tolerance_mm、allow_bridge、allow_close；offset: distance_mm、side、join，点侧加 pick_mm。
         region_boolean: mode(union/intersection/difference)、subject_ids；其余选中项为工具，始终保留所有输入。
-        桌面“接回几何修整提案”预览后才可应用。"""
+        transform: 选 mode=move/rotate/mirror/shear/scale/rectangular/polar/along，及 keep_original；
+        基点/角度/比例/阵列参数详见 docs/a209-transform.md。桌面“接回几何修整提案”预览后才可应用。"""
         return call("preview_design_repair",entity_ids=entity_ids,specification=specification,
                     selection_epoch=selection_epoch,document_id=document_id,expected_revision=expected_revision)
 
