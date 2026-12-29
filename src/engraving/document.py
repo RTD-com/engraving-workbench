@@ -204,6 +204,10 @@ class DrawingGroup:
     entity_ids: tuple[str, ...] = ()
     parent_id: str | None = None
 
+    # Group links are organizational; a collection is also a design-boundary set.
+    # Never infer a valid fill or toolpath from this tag; classify the current geometry.
+    kind: str = "group"
+
     def as_dict(self) -> dict:
         return {"id": self.id, "name": self.name, "parent_id": self.parent_id,
                 "entity_ids": list(self.entity_ids)}
@@ -327,6 +331,8 @@ def validate_project_metadata(drawing: Drawing) -> None:
         if (not isinstance(group.name, str) or not 1 <= len(group.name) <= 160
                 or not group.name.strip() or not group.name.isprintable()):
             raise ValueError("分组名称无效。")
+        if type(group.kind) is not str or group.kind not in ("group", "collection"):
+            raise ValueError("未知的设计组类型。")
         if group.parent_id is not None and not _metadata_id(group.parent_id):
             raise ValueError("父组 ID 无效。")
         _members(group.entity_ids, live, grouped, "分组")

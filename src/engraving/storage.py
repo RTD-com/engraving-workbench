@@ -670,6 +670,20 @@ def read_project(path: Path) -> Drawing:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
+        # v27 wraps, rather than loosens, the versioned base document. Only
+        # stable group identities are stored here, never stale geometry/area.
+        collection_ids = ()
+        if type(version) is int and version == 27:
+            version = data["schema_version"] = data.pop("layout_base_schema_version")
+            raw_ids = data.pop("design_collection_ids")
+            if (type(version) is not int or not 4 <= version <= 26 or nonrepresentable
+                    or type(raw_ids) is not list or not 1 <= len(raw_ids) <= MAX_PROJECT_METADATA_ROWS
+                    or any(type(k) is not str or not k or len(k) > 128 for k in raw_ids)
+                    or len(set(raw_ids)) != len(raw_ids)):
+                raise ValueError("v27 设计集合的基础版本或身份清单无效。")
+            collection_ids = frozenset(raw_ids)
+        elif "layout_base_schema_version" in data or "design_collection_ids" in data:
+            raise ValueError("设计集合身份需要工程格式 v27。")
         joined_format = type(version) is int and version == 26
         if joined_format:
             version = data["schema_version"] = data.pop("node_base_schema_version")
@@ -914,6 +928,10 @@ def read_project(path: Path) -> Drawing:
             check_shared_identities(json.loads(row.machining_setup_json) for row in operations
                                     if isinstance(row, CamOperation) and row.machining_setup_json is not None)
         groups, sources = _project_metadata(data) if version >= 4 else ((), ())
+        if collection_ids:
+            if not collection_ids.issubset(g.id for g in groups):
+                raise ValueError("设计集合引用了不存在的分组。")
+            groups = tuple(replace(g, kind="collection") if g.id in collection_ids else g for g in groups)
         grid_rows = data["height_grids"] if version >= 6 else []
         grids = () if version < 6 or (version >= 7 and grid_rows == []) else read_grid_rows(grid_rows)
         roles = []
@@ -1251,6 +1269,10 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
 
     if any(isinstance(e.geometry, CurveChain) and e.geometry.joins for e in drawing.entities):
         data.update(schema_version=26, node_base_schema_version=data["schema_version"])
+    collections = [g.id for g in drawing.groups if g.kind == "collection"]
+    if collections:
+        data.update(schema_version=27, layout_base_schema_version=data["schema_version"],
+                    design_collection_ids=collections)
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)
