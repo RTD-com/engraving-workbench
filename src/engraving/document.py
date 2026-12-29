@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import re
 from uuid import uuid4
 
+from . import design_paint
 from .geometry import Geometry, geometry_dict, geometry_type, number
 from .height_grid import HeightGrid, validate_grids
 
@@ -247,6 +248,7 @@ class Drawing:
     rectangle_contour_plan: SavedRectangleContourPlan | None = None
     r12_source_index: "R12SourceIndex | None" = None
     r12_trace_plan: SavedR12TracePlan | None = None
+    design_paints: tuple[design_paint.DesignPaint, ...] = ()
 
     def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
                            to_project_mm: AffineXY = IDENTITY_XY) -> "Drawing":
@@ -311,6 +313,9 @@ def validate_project_metadata(drawing: Drawing) -> None:
     roles = drawing.contour_roles
     if type(roles) is not tuple or len(roles) > MAX_PROJECT_METADATA_ROWS:
         raise ValueError("轮廓角色列表无效或超限。")
+    design_paint.validate_styles(drawing.design_paints)
+    if drawing.design_paints:
+        design_paint.validate_bindings(drawing.design_paints, drawing.entities)
     if not (drawing.groups or drawing.sources or roles):
         return
     live = {entity.id for entity in drawing.entities}
@@ -375,6 +380,15 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
     inherited_groups = bool(previous.groups) and previous.groups is edited.groups
     inherited_sources = bool(previous.sources) and previous.sources is edited.sources
     inherited_roles = bool(previous.contour_roles) and previous.contour_roles is edited.contour_roles
+    inherited_paints = bool(previous.design_paints) and previous.design_paints is edited.design_paints
+    if inherited_paints and edited.entities is not previous.entities:
+        # Removing only a hole changes what a fill means. Drop the whole group
+        # on missing members or layer separation; normal undo restores the group.
+        layers = {e.id: e.layer.casefold() for e in edited.entities}
+        surviving = tuple(p for p in edited.design_paints if all(k in layers for k in p.ids)
+                          and (p.fill_rgb is None or len({layers[k] for k in p.ids}) == 1))
+        if len(surviving) != len(edited.design_paints):
+            edited = replace(edited, design_paints=surviving)
     if previous.entities is not edited.entities and (inherited_groups or inherited_sources or inherited_roles):
         removed = {e.id for e in previous.entities}.difference(e.id for e in edited.entities)
         if removed:
@@ -396,6 +410,8 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
             or edited.rectangle_contour_plan is not previous.rectangle_contour_plan
             or edited.r12_source_index is not previous.r12_source_index
             or edited.r12_trace_plan is not previous.r12_trace_plan
+            or edited.design_paints is not previous.design_paints
+            or (edited.design_paints and edited.entities is not previous.entities)
             or (edited.r12_source_index is not None and edited.entities is not previous.entities)
             or ((edited.height_grids or edited.contour_roles) and edited.entities is not previous.entities)):
         validate_project_metadata(edited)

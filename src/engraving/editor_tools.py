@@ -55,6 +55,11 @@ class EditorTools:
             (edit, "接回外部沿线排字提案…", "external", "edit.path_text.review"),
         ):
             self.window._action(menu, label, tag_entry(key, lambda m=mode: path_text_panel.open_form(self, m)))
+        from . import design_paint_panel
+        self.window._action(edit, "绘制外观与填充…", tag_entry("edit.design_paint.style",
+                            lambda: design_paint_panel.open_form(self)))
+        self.window._action(edit, "接回外部外观提案…", tag_entry("edit.design_paint.review",
+                            lambda: design_paint_panel.open_form(self, external=True)))
         self.window._action(draw, "文字转轮廓", self.add_text)
         self.window._action(draw, "沿圆弧布字", self.add_arc_text)
         from . import node_panel, design_repair_panel, region_topology_panel
