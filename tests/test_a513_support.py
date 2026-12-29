@@ -1,7 +1,7 @@
 """Public support exercises and passive-help checks for local AGY.
 
 No private drawing or actual model account. These tests do not substitute
-for native setup, real external Codex, or the future A219 guide.
+for native setup, real external Codex, or independent new-user acceptance.
 """
 from hashlib import sha256
 from pathlib import Path
@@ -141,7 +141,7 @@ class GuideHelpTests(unittest.TestCase):
             details = dialog.findChild(QPlainTextEdit, "helpDetails")
             entries = dialog.findChild(QListWidget, "helpEntries")
             self.assertTrue(details.isReadOnly())
-            for key in ("quick_start", "practice_a", "practice_b", "support"):
+            for key in ("quick_start", "practice_a", "practice_b", "support", "builtin_practice"):
                 with self.subTest(topic=key):
                     self.assertTrue(set(TOPICS[key].entries) <= set(data["desktop"]))
                     topics.setCurrentRow(list(TOPICS).index(key))
@@ -160,20 +160,21 @@ class GuideHelpTests(unittest.TestCase):
     def test_scope_and_public_support_keep_confirmation_and_privacy_explicit(self):
         quick, a, b, support = (TOPICS[key].advice for key in
                                ("quick_start", "practice_a", "practice_b", "support"))
-        self.assertIn("完整内置助手尚未实现", quick)
+        self.assertIn("视图 → 内置助手", quick)
         self.assertIn("半径3、直径6", a)
         self.assertIn("圆心应为 (16,11)", a)
         self.assertIn("远程 true 不能代替本机确认", b)
-        self.assertIn("内置通用 AI 助手尚未实现", b)
+        self.assertIn("内置助手", b)
+        self.assertIn("外发许可不是改图确认", TOPICS["builtin_practice"].advice)
         self.assertIn("不自动恢复预览或外部请求", support)
         self.assertIn("模型 key", support)
         self.assertIn("Win10/7 不在当前包支持范围", support)
-        # Public documents tell readers the current guide is partial and do
-        # not assert that A219 or release/native acceptance has happened.
+        # Documentation describes the actual front door, not an acceptance result.
         guide = (ROOT / "docs/a513-user-guide.md").read_text(encoding="utf-8")
         report = (ROOT / "docs/a513-support.md").read_text(encoding="utf-8")
         for text in (guide, report):
             self.assertIn("A219", text.replace("A-219","A219"))
             self.assertIn("本地", text)
-        self.assertIn("A-513 整项尚未完成", guide)
+        self.assertIn("a513-assistant-practice.md", guide)
+        self.assertIn("新手独立演练与 A220 二维本地交付仍须真实回传", report)
         self.assertIn("release_authorized:false", report)
