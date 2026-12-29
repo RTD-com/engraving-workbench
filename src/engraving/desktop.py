@@ -428,6 +428,8 @@ class WorkbenchWindow(QMainWindow):
         open_project = self._action(file_menu, "打开工程", self.open_project, "Ctrl+O", icon="open", switch=False)
         save = self._action(file_menu, "保存", self.save, "Ctrl+S", icon="save", switch=False)
         self._action(file_menu, "另存为", self.save_as, "Ctrl+Shift+S", switch=False)
+        from . import artwork_library_panel
+        artwork_library_panel.setup_menus(self.editor, file_menu, edit_menu)
         self._action(file_menu, RECOVERY_TITLE, tag_entry("file.recovery_review", lambda: self.open_recovery_review()),
                      switch=False)
         file_menu.addSeparator()
