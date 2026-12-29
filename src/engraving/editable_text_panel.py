@@ -67,7 +67,7 @@ def open_text(editor, mode):
             window.status.setText("请在画布选中一个可编辑文字对象。")
             return
         current = commands.get_entity(document.id, ids[0])
-        if current["type"] != "EDITABLE_TEXT":
+        if current["type"] not in ("EDITABLE_TEXT", "PATH_TEXT"):
             window.status.setText("选中项不是可编辑文字；不能从字形轮廓反推原文。")
             return
     elif mode == "create":
@@ -88,7 +88,10 @@ def open_text(editor, mode):
             title.setText(("保留对象 ID、图层与原文：" + ids[0] if current else
                            "先在画布拾取首字格左上角，再输入文字。") +
                           "\n只保存排版与字体名称，不嵌入字体，也不产生加工轮廓。")
-            anchor = editor._point(dialog, form, guard, "首字格左上角",
+            anchor_title = ("解除关联后使用的源锚点" if current and current["type"] == "PATH_TEXT" else "首字格左上角")
+            if current and current["type"] == "PATH_TEXT":
+                title.setText(title.text() + "\n本项编辑保留沿线关联；排版位置由基线决定，源锚点仅在解除关联后使用。")
+            anchor = editor._point(dialog, form, guard, anchor_title,
                                    initial=current["anchor_mm"] if current else ("", ""))
             content = QPlainTextEdit()
             content.setObjectName("editableTextContent")

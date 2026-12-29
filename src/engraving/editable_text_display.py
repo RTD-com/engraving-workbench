@@ -167,6 +167,10 @@ def _shape(master, family, available_elements):
 
 
 def render_text(master: EditableText, *, available_elements=_MAX_PATH_ELEMENTS) -> Display:
+    from .path_text import PathText
+    if isinstance(master, PathText):
+        from .path_text_display import render_path_text
+        return render_path_text(master, available_elements=available_elements)
     report = dict(requested_family=master.font_family, fallback_family=master.fallback_family,
                   used_family=None, missing_codepoints=[], attempts=[], license_status="not_checked",
                   machining_geometry=False, layout="shaped_rows" if master.direction=="horizontal" else "upright_cells")

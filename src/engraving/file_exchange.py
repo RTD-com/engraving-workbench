@@ -52,6 +52,8 @@ def geometry_blocker(geometry):
     if isinstance(geometry, (DesignPoint, Line, Circle, Arc, Polyline)):
         return None
     if isinstance(geometry, EditableText):
+        if geometry_type(geometry) == "PATH_TEXT":
+            return "PATH_TEXT", "R12 不能保存沿线文字的母版和关联；只可导出显式生成的独立轮廓副本。"
         return "EDITABLE_TEXT", "R12 写出未实现原生排版；请保留工程，不会自动替换字体或导出字形。"
     if isinstance(geometry, Ellipse):
         return "NATIVE_ELLIPSE", "R12 不能原生保存椭圆；不会自动转成折线。"
