@@ -106,12 +106,15 @@ def r12_review(original: Drawing, exchange: Drawing, *, scoped: bool) -> dict:
     if scoped:
         loss("unselected_objects", len(original.entities) - len(exchange.entities), "范围外对象")
         loss("excluded_layers", len(original.layers) - len(exchange.layers), "未写出的图层表项")
-    selected_ids = {e.id for e in exchange.entities} if scoped and original.design_paints else set()
+    selected_ids = {e.id for e in exchange.entities} if scoped and (original.design_paints or original.dimensions) else set()
     loss("design_paints", sum(1 for paint in original.design_paints
                               if not scoped or not selected_ids.isdisjoint(paint.ids)),
          "所选范围的设计填充、轮廓覆盖色和不透明度（不是加工刀路）")
+    loss("dimensions", sum(1 for dim in original.dimensions
+                           if not scoped or not selected_ids.isdisjoint(dim.ids)),
+         "关联尺寸标注及样式（仅工程保留，不转成轮廓或加工路径）")
     for field in fields(original):
-        if field.name in {"layers", "entities", "design_paints"} or field.name == "height_grids" and not scoped:
+        if field.name in {"layers", "entities", "design_paints", "dimensions"} or field.name == "height_grids" and not scoped:
             continue
         value = getattr(original, field.name)
         if value is not None:

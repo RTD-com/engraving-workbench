@@ -25,7 +25,7 @@ from .geometry import (
 )
 from . import file_exchange, node_workflow, design_repair, editable_text_workflow
 from .editable_text import EditableText
-from . import path_text_workflow, design_paint_workflow
+from . import path_text_workflow, design_paint_workflow, dimension_workflow
 from . import bridge_diagnostics, geometry_review, handoff_context, operation_impact
 from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, rectangle_contour_toolpath, regions, relief_finishing, relief_job, relief_keepout, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from . import r12_source_index, r12_trace_plan, r12_trace_probe
@@ -84,7 +84,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
-    "review_design_region", "review_file_exchange", "preview_node_edit", "preview_design_repair", "preview_editable_text", "preview_path_text", "preview_design_paint",
+    "review_design_region", "review_design_measurement", "list_design_dimensions", "preview_design_dimension", "review_file_exchange", "preview_node_edit", "preview_design_repair", "preview_editable_text", "preview_path_text", "preview_design_paint",
     "inspect_project_jdp_sources",
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
     "inspect_r12_source_index", "get_document", "get_bridge_status", "get_selection", "get_entity", "list_entities", "measure_bounds", "check_part_measurements",
@@ -209,6 +209,7 @@ class Commands:
         self._model_suggestions = model_suggestion.Workflow(model_suggestion_transport)
         self._repair_proposal: design_repair.Repair | None = None
         self._node_ticket: node_workflow.Ticket | None = None
+        self._dimension_ticket: dimension_workflow.DimensionTicket | None = None
         self._paint_ticket: design_paint_workflow.PaintTicket | None = None
         self._path_text_ticket: path_text_workflow.PathTicket | None = None
         self._text_ticket: editable_text_workflow.TextTicket | None = None
@@ -230,6 +231,8 @@ class Commands:
         doc = self.document
         if self._repair_proposal is not None and not self._repair_proposal.current(doc):
             self._repair_proposal = None
+        if self._dimension_ticket is not None and not self._dimension_ticket.current(doc):
+            self._dimension_ticket = None
         if self._paint_ticket is not None and not self._paint_ticket.current(doc):
             self._paint_ticket = None
         if self._path_text_ticket is not None and not self._path_text_ticket.current(doc):
@@ -8596,6 +8599,70 @@ class Commands:
             raise WorkbenchError("STALE_SELECTION", "诊断期间工程、修订或选区已变化。")
         return {"document_id": doc.id, "revision": expected_revision, "selection_epoch": selection_epoch,
                 "read_only": True, **result}
+
+    def review_design_measurement(self, entity_ids: list[str], kind: str, anchors: list[str],
+                                  selection_epoch: int, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        base = doc.drawing
+        self._calculate(lambda: dimension_workflow.selection(base, doc, entity_ids, selection_epoch))
+        items = self._entities(doc, entity_ids)
+        if any(not self._find_layer(doc, e.layer).visible for e in items):
+            raise WorkbenchError("LAYER_NOT_EDITABLE", "测量引用必须可见；锁定图层仅可只读测量。")
+        if type(anchors) is not list:
+            raise WorkbenchError("INVALID_ARGUMENT", "锚点须为有序列表。")
+        report = self._calculate(lambda: dimension_workflow.dimension_measure.measure(items, kind, anchors))
+        self._write_guard(document_id, expected_revision)
+        self._calculate(lambda: dimension_workflow.selection(base, doc, entity_ids, selection_epoch))
+        return {"document_id": doc.id, "revision": expected_revision, "selection_epoch": selection_epoch,
+                "entity_ids": list(entity_ids), "measurement": report, "read_only": True, "changes_machining": False}
+
+    def list_design_dimensions(self, document_id: str, expected_revision: int, *, offset: int = 0,
+                               limit: int = 16) -> dict:
+        """List live or dangling annotations, including ones with no surviving selected geometry."""
+        doc = self._write_guard(document_id, expected_revision)
+        base = doc.drawing
+        result = self._calculate(lambda: dimension_workflow.review_page(base, offset, limit))
+        if self.document is not doc or doc.drawing is not base or doc.revision != expected_revision:
+            raise WorkbenchError("STALE_DOCUMENT", "工程已改变，请重新读取。")
+        return {"document_id": document_id, "revision": expected_revision, "read_only": True, **result}
+
+    def preview_design_dimension(self, entity_ids: list[str], action: str, specification: dict,
+                                 selection_epoch: int, *, document_id: str, expected_revision: int) -> dict:
+        doc = self._write_guard(document_id, expected_revision)
+        self._calculate(lambda: dimension_workflow.selection(doc.drawing, doc, entity_ids, selection_epoch,
+                                                             allow_empty=action == "remove"))
+        items = self._entities(doc, entity_ids)
+        self._require_editable(doc, items)
+        ticket = self._calculate(lambda: dimension_workflow.stage(doc, items, action, specification, selection_epoch))
+        if not ticket.current(self.document):
+            raise WorkbenchError("STALE_PREVIEW", "标注预览期间工程或选区已改变。")
+        self._dimension_ticket = ticket
+        return ticket.report()
+
+    def _pending_design_dimension(self, token=None):
+        ticket = self._dimension_ticket
+        if ticket is None or not ticket.current(self.document) or (token is not None and token != ticket.token):
+            raise WorkbenchError("STALE_PREVIEW", "请先针对当前工程和选区重新预览标注。")
+        return ticket
+
+    def review_design_dimension_preview(self):
+        return self._pending_design_dimension().report()
+
+    def review_design_dimension_drawing(self, token):
+        return self._pending_design_dimension(token).staged
+
+    def _drop_design_dimension(self, token):
+        if self._dimension_ticket is not None and self._dimension_ticket.token == token:
+            self._dimension_ticket = None
+
+    def _confirm_design_dimension(self, token):
+        if type(token) is not str or not token:
+            raise WorkbenchError("STALE_PREVIEW", "需要在本机确认已展示的标注提案。")
+        ticket = self._pending_design_dimension(token)
+        self._drop_design_dimension(token)
+        self.document.edit(ticket.staged)
+        self._changed()
+        return {**self.guard(), "entity_ids": list(ticket.ids), "dimension_id": ticket.dim_id}
 
     def preview_design_paint(self, entity_ids: list[str], action: str, specification: dict | None,
                              selection_epoch: int, *, document_id: str, expected_revision: int) -> dict:

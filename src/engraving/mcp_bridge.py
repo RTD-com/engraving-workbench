@@ -3947,6 +3947,36 @@ def _register_tools(server, workspace: Path) -> None:
                     document_id=document_id, expected_revision=expected_revision, operation=operation, subject_ids=subject_ids)
 
     @server.strict_tool
+    def review_design_measurement(entity_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=32)],
+                                  kind: Literal["coordinate", "distance", "horizontal", "vertical", "length",
+                                                "line_angle", "three_point_angle", "arc_sweep", "radius",
+                                                "diameter", "bounds", "curve_length_estimate"],
+                                  anchors: Annotated[list[StrictStr], Field(max_length=32)],
+                                  selection_epoch: NonNegativeInt, document_id: str,
+                                  expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """从当前有序选区及命名特征点进行临时只读测量，单位毫米或度，不保存标注。"""
+        return call("review_design_measurement", entity_ids=entity_ids, kind=kind, anchors=anchors,
+                    selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def list_design_dimensions(document_id: str, expected_revision: NonNegativeInt,
+                               offset: NonNegativeInt = 0,
+                               limit: Annotated[StrictInt, Field(ge=1, le=32)] = 16) -> dict[str, Any]:
+        """分页读取工程标注，包括失联原因。不会按最近位置寻找替代引用。"""
+        return call("list_design_dimensions", document_id=document_id, expected_revision=expected_revision,
+                    offset=offset, limit=limit)
+
+    @server.strict_tool
+    def preview_design_dimension(entity_ids: Annotated[list[StrictStr], Field(max_length=32)],
+                                 action: Literal["create", "update", "remove"], specification: dict[str, Any],
+                                 selection_epoch: NonNegativeInt, document_id: str,
+                                 expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只提议关联标注，须桌面人工确认。create 需要 kind、anchors、placement_mm、decimals、prefix；
+        update 用 dimension_id 与三个样式字段，remove 仅传 dimension_id。不可写入实际测量值。"""
+        return call("preview_design_dimension", entity_ids=entity_ids, action=action, specification=specification,
+                    selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def preview_design_paint(entity_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=32)],
                              action: Literal["apply", "clear", "front", "back"], selection_epoch: NonNegativeInt,
                              document_id: str, expected_revision: NonNegativeInt,

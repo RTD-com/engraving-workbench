@@ -101,6 +101,15 @@ class EditorTools:
         self.window._action(transform, "环形阵列", self.polar)
         self.window._action(transform, "水平等净距", tag_entry("transform.distribute.x", lambda: self.distribute("x")))
         self.window._action(transform, "垂直等净距", tag_entry("transform.distribute.y", lambda: self.distribute("y")))
+        from . import dimension_panel
+        for menu, title, mode, key in (
+            (view, "临时测量选中对象…", "measure", "measure.associative.read"),
+            (draw, "创建关联尺寸标注…", "create", "draw.dimension.create"),
+            (edit, "更新关联尺寸标注…", "update", "edit.dimension.update"),
+            (edit, "移除关联尺寸标注…", "remove", "edit.dimension.remove"),
+            (edit, "接回外部标注提案…", "external", "edit.dimension.review"),
+        ):
+            self.window._action(menu, title, tag_entry(key, lambda m=mode: dimension_panel.open_form(self, m)))
         self.window._action(view, "两点距离", self.distance)
         self.window._action(view, "测量轮廓", self.measure, switch=False)
         self.window._action(view, "设置并检查工件框", self.layout_frame)

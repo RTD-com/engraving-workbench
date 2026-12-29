@@ -26,7 +26,7 @@ from .document import (
 )
 from . import file_exchange
 from . import capsule_contour_plan, convex_line_contour_plan, engraving_recipe_pair_preset, mixed_recipe_pair_plan, rectangle_contour_plan, split_convex_recipe_pair_plan
-from . import design_paint, r12_source_index, r12_trace_plan
+from . import design_paint, dimension_records, r12_source_index, r12_trace_plan
 from .path_text import PathText
 from .height_grid import read_grid_rows
 from .machining_setup import check_geometry as check_setup_geometry, check_shared_identities, normalize as normalize_machining_setup
@@ -684,6 +684,18 @@ def read_project(path: Path) -> Drawing:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
+        dimension_format = type(version) is int and version == 31
+        dimensions = ()
+        if dimension_format:
+            version = data["schema_version"] = data.pop("dimension_base_schema_version")
+            rows = data.pop("dimensions")
+            if (type(version) is not int or not 2 <= version <= 30 or nonrepresentable
+                    or type(rows) is not list or not 1 <= len(rows) <= dimension_records.MAX_DIMENSIONS):
+                raise ValueError("v31 标注工程的基础版本、数值或标注数量无效。")
+            dimensions = tuple(dimension_records.Dimension.from_dict(row) for row in rows)
+            dimension_records.validate_dimensions(dimensions)
+        elif "dimension_base_schema_version" in data or "dimensions" in data:
+            raise ValueError("工程标注需要 v31 封装。")
         paint_format = type(version) is int and version == 30
         paints = ()
         if paint_format:
@@ -768,7 +780,7 @@ def read_project(path: Path) -> Drawing:
             raise ValueError("具名原序沿线声明须使用工程格式 v23。")
         if type(version) is not int or not 1 <= version <= 21 or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
-        if (point_format or curve_format or text_format or paint_format) and version in (2, 3):
+        if (point_format or curve_format or text_format or paint_format or dimension_format) and version in (2, 3):
             expected = {"schema_version", "units", "layers", "entities"}
             if version == 3:
                 expected.add("cam_operations")
@@ -825,7 +837,7 @@ def read_project(path: Path) -> Drawing:
             if any(type(value) is not bool for value in flags.values()):
                 raise ValueError("图层状态必须是布尔值。")
             layer = Layer(name, _display_color(row["color"], layer=True), **flags)
-            if version >= 4 or point_format or curve_format or text_format or paint_format:
+            if version >= 4 or point_format or curve_format or text_format or paint_format or dimension_format:
                 _require_fields(row, layer.as_dict().keys())
             layers.append(layer)
         if "0" not in names:
@@ -853,7 +865,7 @@ def read_project(path: Path) -> Drawing:
                 raise ValueError("原生 Bézier 路径需要工程格式 v5。")
             validate_extents(geometry)
             entity = Entity(entity_id, geometry, layer, _display_color(row["color"]))
-            if version >= 4 or point_format or curve_format or text_format or paint_format:
+            if version >= 4 or point_format or curve_format or text_format or paint_format or dimension_format:
                 _require_fields(row, entity.as_dict().keys())
             entities.append(entity)
             identifiers.add(entity_id)
@@ -1031,7 +1043,7 @@ def read_project(path: Path) -> Drawing:
                           recipe_pair_draft=draft, recipe_pair_plan=plan, capsule_contour_plan=capsule,
                           convex_line_contour_plan=convex, split_convex_recipe_pair_plan=split_pair,
                           rectangle_contour_plan=rectangle, r12_source_index=index, r12_trace_plan=trace,
-                          design_paints=paints)
+                          design_paints=paints, dimensions=dimensions)
         validate_project_metadata(drawing)
         return drawing
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError, RecursionError) as error:
@@ -1341,6 +1353,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
     if drawing.design_paints:
         data.update(schema_version=30, paint_base_schema_version=data["schema_version"],
                     design_paints=[paint.as_dict() for paint in drawing.design_paints])
+    if drawing.dimensions:
+        data.update(schema_version=31, dimension_base_schema_version=data["schema_version"],
+                    dimensions=[dim.as_dict() for dim in drawing.dimensions])
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)
