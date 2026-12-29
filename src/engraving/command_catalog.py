@@ -72,6 +72,11 @@ BASIC = {
                                 (("entity_ids", "one bound text"), ("action", "outlines"))),
     "edit.path_text.review": ("workflow", "none", ("review_path_text_preview",), (),
                               (("path_text_preview_id", "current desktop proposal"),)),
+    "edit.design_paint.style": ("workflow", "edit_selection", ("preview_design_paint",), ("preview_design_paint",),
+                                (("entity_ids", "1–32 ordered design objects"), ("action", "apply/clear/front/back"),
+                                 ("specification", "fill/stroke RGB, stroke visibility, opacity 0–100%"))),
+    "edit.design_paint.review": ("workflow", "none", ("review_design_paint_preview",), (),
+                                 (("design_paint_preview_id", "current local confirmation only"),)),
     "draw.line.form": ("document", "active_layer", ("create_line",), ("create_line",), LINE),
     "draw.line.mouse": ("document", "active_layer", ("create_line",), ("create_line",), LINE),
     "draw.circle.form": (
@@ -256,6 +261,10 @@ def _reason(key, rule, ctx):
         return "EMPTY_SELECTION_REQUIRED"
     if key == "edit.text.editable" and count == 1 and selected[0].kind not in {"EDITABLE_TEXT", "PATH_TEXT"}:
         return "INCOMPATIBLE_GEOMETRY"
+    if key == "edit.design_paint.style":
+        from .design_paint import MAX_MEMBERS
+        if count > MAX_MEMBERS:
+            return "COUNT_REQUIRED"
     if key == "draw.path_text.bind":
         if count not in (1, 2):
             return "COUNT_REQUIRED"

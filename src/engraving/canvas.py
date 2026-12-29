@@ -7,6 +7,7 @@ from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Signal, Qt, QSignalBl
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen, QTransform
 from PySide6.QtWidgets import QApplication, QGraphicsPathItem, QGraphicsScene, QGraphicsView, QRubberBand
 
+from .design_paint_display import project as project_design_paints
 from .document import Drawing
 from .editable_text import EditableText
 from .editable_text_display import Display, _frame, render_text
@@ -137,6 +138,9 @@ class ContourItem(QGraphicsPathItem):
             self.setPath(mark)
             self.setPos(_pt(item.geometry.location))
             self.setFlag(self.GraphicsItemFlag.ItemIgnoresTransformations)
+        self._design_face = None
+        self._appearance = None
+        self._design_hit = None
         self.entity_id = item.id
         self.color = color
         self.setFlag(self.GraphicsItemFlag.ItemIsSelectable)
@@ -144,14 +148,41 @@ class ContourItem(QGraphicsPathItem):
         pen.setCosmetic(True)
         self.setPen(pen)
 
+    def apply_design_paint(self, style, face, slot):
+        # Styling is a scene projection: never write into the source geometry.
+        # Leave the QGraphicsPathItem pen (and hence its bounds) unchanged.
+        self.prepareGeometryChange()
+        self._appearance = style
+        self._design_face = face
+        self.setZValue(slot)
+        if self.text_report is None:
+            stroker = QPainterPathStroker(self.pen())
+            edge_hit = stroker.createStroke(self.path())
+            # Keep true edges selectable for editing even when their ink is off.
+            self._design_hit = (edge_hit.united(face) if face is not None and style.opacity else edge_hit)
+        self.update()
+
+    def shape(self):
+        cached = getattr(self, "_design_hit", None)
+        return super().shape() if cached is None else cached
+
+    def contains(self, point):
+        hit = getattr(self, "_design_hit", None)
+        return super().contains(point) if hit is None else hit.contains(point)
+
     def boundingRect(self):
         rect = super().boundingRect()
         box = getattr(self, "_text_box", None)
         return rect if box is None else rect.united(box)
 
     def paint(self, painter, option, widget=None):
+        style = self._appearance
+        color = QColor(style.stroke_rgb) if style and style.stroke_rgb is not None else QColor(self.color)
+        if style:
+            color.setAlphaF(style.opacity / 100 if style.stroke_visible else 0.)
+        if self.isSelected():
+            color = SELECTED_COLOR
         if self.text_report is not None:
-            color = SELECTED_COLOR if self.isSelected() else self.color
             painter.save()
             if self.text_report["used_family"] is not None:
                 painter.setPen(Qt.PenStyle.NoPen)
@@ -170,13 +201,18 @@ class ContourItem(QGraphicsPathItem):
                 painter.drawRect(self._text_box)
             painter.restore()
             return
-        painter.setPen(QPen(SELECTED_COLOR, 2.0) if self.isSelected() else self.pen())
-        if self.isSelected():
-            pen = painter.pen()
+        painter.save()
+        if self._design_face is not None and style.opacity:
+            fill = QColor(style.fill_rgb)
+            fill.setAlphaF(style.opacity / 100)
+            painter.fillPath(self._design_face, fill)
+        if self.isSelected() or not style or (style.stroke_visible and style.opacity):
+            pen = QPen(color, 2.0 if self.isSelected() else self.pen().widthF())
             pen.setCosmetic(True)
             painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(self.path())
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(self.path())
+        painter.restore()
 
 
 class Canvas(QGraphicsView):
@@ -200,6 +236,7 @@ class Canvas(QGraphicsView):
         self.setResizeAnchor(self.ViewportAnchor.AnchorViewCenter)
         self.setMouseTracking(True)
         self.items_by_id: dict[str, ContourItem] = {}
+        self._design_topology = {}
         self._has_visible_design_points = False
         self._drawing = None
         self._pan_from = None
@@ -576,7 +613,7 @@ class Canvas(QGraphicsView):
                 self._has_visible_design_points = False
                 text_budget = 500_000  # bound native font geometry retained across the scene
                 text_count = 0
-                by_id = {e.id: e for e in drawing.entities} if any(isinstance(e.geometry, PathText) for e in drawing.entities) else {}
+                by_id = {e.id: e for e in drawing.entities} if drawing.design_paints or any(isinstance(e.geometry, PathText) for e in drawing.entities) else {}
                 for entity in drawing.entities:
                     layer = layers[entity.layer.casefold()]
                     if not layer.visible:
@@ -592,6 +629,8 @@ class Canvas(QGraphicsView):
                     self.items_by_id[entity.id] = item
                     if item.is_design_point:
                         self._has_visible_design_points = True
+                self._design_topology = project_design_paints(
+                    drawing.design_paints, by_id, self.items_by_id, self._design_topology)
                 for entity_id in selection:
                     if entity_id in self.items_by_id:
                         self.items_by_id[entity_id].setSelected(True)
