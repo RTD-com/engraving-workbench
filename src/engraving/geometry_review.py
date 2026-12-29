@@ -4,7 +4,7 @@ from collections import Counter
 from fractions import Fraction
 from math import isfinite, ulp
 
-from .geometry import Arc, BezierPath, Circle, DesignPoint, Ellipse, Geometry, Line, Polyline, arc_span, bulge_span, geometry_type
+from .geometry import Arc, BezierPath, CurveChain, Circle, DesignPoint, Ellipse, Geometry, Line, Polyline, arc_span, bulge_span, geometry_type
 from .segments import EPSILON, is_closed
 
 # Bound a diagnostic request, not the size of a drawing or a manufacturing limit.
@@ -51,13 +51,23 @@ def review_geometry(shape: Geometry, *, bounded: bool = True) -> dict:
         info["major_axis_mm"] = list(shape.major_axis)
         info["minor_major_ratio"] = shape.ratio
         info["center_spacing_mm"] = [ulp(v) for v in shape.center]
-    if isinstance(shape, (Polyline, BezierPath)):
+    if isinstance(shape, (Polyline, BezierPath, CurveChain)):
         size = len(shape.vertices if isinstance(shape, Polyline) else shape.points)
     else:
         size = 1
 
     if bounded and size > REVIEW_VERTEX_LIMIT:
         issue("review_limit")
+    elif isinstance(shape, CurveChain):
+        info["seam_anchor_mm"] = list(shape.start) if shape.closed else None
+        info["ends_coincident"] = shape.start == shape.steps[-1].end
+        counts = Counter()
+        for index, part in enumerate(shape.pieces()):
+            counts["cubic" if isinstance(part, BezierPath) else "line" if isinstance(part, Line)
+                   else "ccw" if part.vertices[0].bulge > 0 else "cw"] += 1
+            for row in review_geometry(part, bounded=False)["issues"]:
+                issue(row["code"], index)
+        info["source_segment_counts"] = dict(counts)
     elif isinstance(shape, Line):
         if shape.start == shape.end:
             issue("zero_length")
@@ -140,7 +150,7 @@ def check_similarity(before, after):
         pairs = zip((before.start, before.end), (after.start, after.end), strict=True)
     elif isinstance(before, Polyline):
         pairs = ((a.xy, b.xy) for a, b in zip(before.vertices, after.vertices, strict=True))
-    elif isinstance(before, BezierPath):
+    elif isinstance(before, (BezierPath, CurveChain)):
         pairs = zip(before.points, after.points, strict=True)
     else:
         pairs = ()
@@ -175,7 +185,7 @@ def display_review(info):
     if "sweep_deg" in info:
         lines.append(f"原始端角 {info['raw_angles_deg']}°，表示扫角 {info['sweep_deg']}°。")
     if counts := info.get("source_segment_counts"):
-        lines.append(f"按原始顺序：直段 {counts.get('line', 0)}，正凸度 {counts.get('ccw', 0)}，负凸度 {counts.get('cw', 0)}。")
+        lines.append(f"按原始顺序：直段 {counts.get('line', 0)}，正凸度 {counts.get('ccw', 0)}，负凸度 {counts.get('cw', 0)}，三次段 {counts.get('cubic', 0)}。")
     for row in info["issues"]:
         where = "" if row["first_segment"] is None else f" 首处索引 {row['first_segment']}。"
         lines.append(f"{REASONS[row['code']]}（{row['count']} 处）{where}")

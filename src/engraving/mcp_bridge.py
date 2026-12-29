@@ -351,7 +351,7 @@ class DrawingBatchCircleInput(BaseModel):
 
 class DrawingBatchBasicInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["basic"]
+    kind: Literal["basic", "curve"]
     layer: DrawingBatchLayer
     # The same mode-specific field whitelist, finite/degenerate checks and explicit
     # construction budgets used for canvas clicks are enforced by the solver.
@@ -1814,10 +1814,10 @@ def _register_tools(server, workspace: Path) -> None:
     @server.strict_tool
     def preview_drawing_batch(items: Annotated[list[DrawingBatchInput], Field(min_length=1, max_length=MAX_DRAWING_BATCH)],
                               document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """预览现有图层的 line、circle 或 basic，不写图。basic.spec.mode 可为 point、
+        """预览现有图层的 line、circle、basic 或 curve，不写图。basic.spec.mode 可为 point、
         circle_diameter、circle_diameter_ends、circle_three_points、ellipse_box、ellipse_axes、ellipse_directed、
         rectangle_corners、polygon_inscribed、polygon_circumscribed、polygon_edge、star_two_radii。尺寸/坐标为毫米。
-        椭圆默认保存为解析曲线；仅显式提供 tolerance_mm 才生成近似闭合折线。审阅后另用原确认入口；参数见 docs/a202-basic-drawing.md。"""
+        椭圆默认保存为解析曲线；仅显式提供 tolerance_mm 才生成近似闭合折线。curve.spec.mode 为 segments 或 fit，见 docs/a203-native-curves.md。审阅后另用原确认入口；参数见 docs/a202-basic-drawing.md。"""
         return call("preview_drawing_batch", items=[item.model_dump() for item in items],
                     document_id=document_id, expected_revision=expected_revision)
 

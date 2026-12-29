@@ -19,6 +19,12 @@ EDITING: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], tuple[tuple
     "draw.points.mouse": (
         "workflow", "active_layer", ("preview_drawing_batch", "confirm_drawing_batch"),
         ("preview_drawing_batch", "confirm_drawing_batch"), (("positions_mm", "picked mm[]"),)),
+    "draw.native_spline": (
+        "workflow", "active_layer", ("preview_drawing_batch", "confirm_drawing_batch"),
+        ("preview_drawing_batch", "confirm_drawing_batch"), (("items", "fit anchors:mm; optional tangent directions"),)),
+    "draw.native_chain": (
+        "workflow", "active_layer", ("preview_drawing_batch", "confirm_drawing_batch"),
+        ("preview_drawing_batch", "confirm_drawing_batch"), (("items", "ordered line/arc/cubic; anchors and handles:mm; explicit closure"),)),
     "draw.basic": (
         "workflow", "active_layer", ("preview_drawing_batch", "confirm_drawing_batch"),
         ("preview_drawing_batch", "confirm_drawing_batch"), (("items", "mode-specific:mm/count/side"),)),

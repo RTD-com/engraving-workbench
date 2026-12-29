@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, Q
 from PySide6.QtWidgets import QApplication, QGraphicsPathItem, QGraphicsScene, QGraphicsView, QRubberBand
 
 from .document import Drawing
-from .geometry import Arc, BezierPath, Circle, DesignPoint, Ellipse, Line, Polyline, arc_span, bulge_span, point
+from .geometry import Arc, BezierPath, CurveChain, Circle, DesignPoint, Ellipse, Line, Polyline, arc_span, bulge_span, point
 from .view_geometry import (
     ANCHOR_ERROR_PX, MAX_SCALE, MIN_SCALE, SCROLL_RADIUS_PX, ViewState, anchored_zoom, fit_state,
     scroll_bounds, valid_state,
@@ -68,6 +68,19 @@ def drawing_path(geometry) -> QPainterPath:
                     path.lineTo(_pt(second.xy))
                 else:
                     path.arcTo(_rect(span.center, span.radius), span.start, span.sweep)
+        case CurveChain():
+            path.moveTo(_pt(geometry.start))
+            for part in geometry.pieces():
+                if isinstance(part, Line):
+                    path.lineTo(_pt(part.end))
+                elif isinstance(part, Polyline):
+                    span = bulge_span(*part.vertices)
+                    path.arcTo(_rect(span.center, span.radius), span.start, span.sweep)
+                else:
+                    _, a, b, end = part.points
+                    path.cubicTo(_pt(a), _pt(b), _pt(end))
+            if geometry.closed:
+                path.closeSubpath()
         case BezierPath():
             path.moveTo(_pt(geometry.points[0]))
             for _, first, second, end in geometry.spans():

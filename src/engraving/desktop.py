@@ -759,7 +759,7 @@ class WorkbenchWindow(QMainWindow):
         if selection_refresh := self._cam_selection_refresh:
             selection_refresh()
         self.entity_label.setText(f"{state['entity_count']} 个对象")
-        names = {"ELLIPSE": "解析椭圆", "POINT": "设计点", "LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线", "BEZIERPATH": "Bézier 路径"}
+        names = {"ELLIPSE": "解析椭圆", "POINT": "设计点", "LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线", "BEZIERPATH": "Bézier 路径", "CURVECHAIN": "原生多义曲线"}
         summary = "  ·  ".join(f"{count} {names[kind]}" for kind, count in state["entity_counts"].items())
         self.type_label.setText(summary)
         properties = selection_properties(drawing, selection)

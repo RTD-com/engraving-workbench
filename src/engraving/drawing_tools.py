@@ -175,6 +175,18 @@ class DrawingTools:
             field.setChecked(default)
             form.addRow(field)
             return field.isChecked
+        if kind == "picked_points":
+            field = QPlainTextEdit(objectName=key)
+            field.setAccessibleName(label)
+            field.setMaximumHeight(85)
+            form.addRow(label, field)
+            pick = QPushButton("拾取后续通过点", objectName=key+"_pick")
+            pick.setAutoDefault(False)
+            form.addRow(pick)
+            pick.clicked.connect(lambda: self.window._start_form_pick(
+                dialog, guard, "拾取样条后续通过点 · Esc 取消",
+                lambda xy: field.appendPlainText(f"{xy[0]}, {xy[1]}")))
+            return lambda: [point_text(line) for line in field.toPlainText().splitlines() if line.strip()]
         if kind == "points":
             field = QPlainTextEdit(str(default), objectName=key)
             field.setAccessibleName(label)
@@ -274,40 +286,133 @@ class DrawingTools:
 
         self.editor._show(title, configure, preview=True, fit_preview=True)
 
+    def _batch_ticket(self, dialog, guard, kind, read):
+        ticket = None
+
+        def clear(*_):
+            nonlocal ticket
+            if ticket is not None:
+                self.commands.dismiss_local_drawing_preview(ticket["preview_id"], ticket["plan_hash"])
+                ticket = None
+
+        def apply(preview):
+            nonlocal ticket
+            if preview:
+                clear()
+                epoch = self.window._form_preview_epoch
+                spec = read()
+                if kind == "basic" and spec.get("tolerance_mm", False) is None:
+                    del spec["tolerance_mm"]
+                result = self.commands.preview_drawing_batch(
+                    [{"kind": kind, "spec": spec, "layer": self.window.active_layer()}], **guard)
+                if not self.window._form_is_current(dialog) or epoch != self.window._form_preview_epoch:
+                    self.commands.dismiss_local_drawing_preview(result["preview_id"], result["plan_hash"])
+                    return {"preview": []}
+                ticket = result
+                return {"preview": result["entities"], "notice": "只预览，确认后添加为一个对象。"}
+            if ticket is None:
+                raise WorkbenchError("PREVIEW_REQUIRED", "请先预览当前参数。")
+            return self.commands.confirm_drawing_batch(ticket["preview_id"], ticket["plan_hash"],
+                         **guard, expected_selection_epoch=ticket["selection_epoch"], confirmed=True)
+
+        apply.clear = clear
+        dialog.finished.connect(clear)
+        return apply
+
+    def native_spline(self):
+        def configure(dialog, form, guard):
+            read = self._point_chain(dialog, form, guard)
+            closed = QCheckBox("周期闭合（不重复首点）", objectName="curveClosed")
+            tangent = QCheckBox("指定开放端点切矢方向", objectName="curveTangents")
+            form.addRow(closed)
+            form.addRow(tangent)
+            fields = [QLineEdit("1, 0", objectName=key) for key in ("startDirection", "endDirection")]
+            for field, label in zip(fields, ("起点切矢 X, Y", "末点切矢 X, Y")):
+                form.addRow(label, field)
+                field.setEnabled(False)
+                tangent.toggled.connect(field.setEnabled)
+            closed.toggled.connect(lambda checked: tangent.setChecked(False) if checked else None)
+            closed.toggled.connect(tangent.setDisabled)
+            form.addRow(QLabel("输入通过点，保留原生三次控制柄；不折线化。"))
+
+            def spec():
+                row = {"mode": "fit", "points_mm": read(), "closed": closed.isChecked()}
+                if tangent.isChecked():
+                    row["directions"] = [point_text(field.text()) for field in fields]
+                return row
+
+            return self._batch_ticket(dialog, guard, "curve", spec)
+        self.editor._show("原生通过点样条", configure, preview=True, fit_preview=True, preview_required=True)
+
+    def native_chain(self):
+        from .native_curves import construct
+
+        def configure(dialog, form, guard):
+            origin = self._field(dialog, form, guard, "curveOrigin", "第一锚点 (mm)", "point", "")
+            end = ("end", "本段末锚点 (mm)", "point", "")
+            read = self._mode_pages(dialog, form, guard, (
+                ("line", "直线", (end,)),
+                ("arc", "有向圆弧", (end, ("bulge", "有向凸度（逆时针正）", "number", "1"))),
+                ("three_point", "三点真弧", (("through", "弧上通过点 (mm)", "point", ""), end)),
+                ("chord_sweep", "端点与有向扫角", (end, ("sweep_deg", "扫角 (°)", "number", "90"))),
+                ("fit", "通过点样条段", (("through", "后续通过点（不重复本段起点）", "picked_points", ""),)),
+                ("cubic", "三次 Bézier", (("out_control", "起点出控制柄 (mm)", "point", ""),
+                                          ("in_control", "末点入控制柄 (mm)", "point", ""), end)),
+            ), prefix=True)
+            closure = self._field(dialog, form, guard, "curveClosure", "结束方式", "choice",
+                                  (("保持开放", "open"), ("用已输入的精确接缝闭合", "joined"),
+                                   ("用直线返回首锚点并闭合", "line")))
+            draft = []
+            count = QLabel("未添加任何段。", objectName="curveStepCount")
+            add = QPushButton("添加本段", objectName="curveAdd")
+            remove = QPushButton("撤回上一段", objectName="curveUndoStep")
+            for btn in (add, remove):
+                btn.setAutoDefault(False)
+            form.addRow(add, remove)
+            form.addRow(count)
+
+            def spec(rows, seam):
+                return {"mode": "segments", "start_mm": origin(), "steps": list(rows), "closure": seam}
+
+            def update(append):
+                if not self.window._form_is_current(dialog):
+                    return
+                self.window._clear_form_preview(dialog)
+                error = dialog.findChild(QLabel, "error")
+                try:
+                    if append:
+                        row = read()
+                        row["kind"] = row.pop("mode")
+                        rows = [*draft, row]
+                    else:
+                        rows = draft[:-1]
+                    geom = construct(spec(rows, "open")) if rows else None
+                    if geom is not None:
+                        from .drawing_batch import _validate_geometry
+                        _validate_geometry(geom)  # same numeric/extent bounds as the final ticket
+                except (TypeError, ValueError, OverflowError) as exc:
+                    error.setText(str(exc))
+                    return
+                draft[:] = rows
+                error.clear()
+                count.setText(f"已添加 {len(rows)} 段；只有已添加的段才会写入。")
+                dialog.findChild(QLineEdit, "curveOrigin").setReadOnly(bool(rows))
+                dialog.findChild(QPushButton, "curveOrigin_pick").setDisabled(bool(rows))
+                remove.setEnabled(bool(rows))
+                if geom is not None:
+                    self.window._set_form_preview(dialog, [geom], fit=True)
+
+            remove.setEnabled(False)
+            add.clicked.connect(lambda: update(True))
+            remove.clicked.connect(lambda: update(False))
+            return self._batch_ticket(dialog, guard, "curve", lambda: spec(draft, closure()))
+
+        self.editor._show("原生混合多义线", configure, preview=True, fit_preview=True, preview_required=True)
+
     def basic(self):
         def configure(dialog, form, guard):
             read = self._mode_pages(dialog, form, guard, BASIC_FORMS, prefix=True)
-            ticket = None
-
-            def clear(*_):
-                nonlocal ticket
-                if ticket is not None:
-                    self.commands.dismiss_local_drawing_preview(ticket["preview_id"], ticket["plan_hash"])
-                    ticket = None
-
-            def apply(preview):
-                nonlocal ticket
-                if preview:
-                    clear()
-                    epoch = self.window._form_preview_epoch
-                    spec = read()
-                    if "tolerance_mm" in spec and spec["tolerance_mm"] is None:
-                        del spec["tolerance_mm"]
-                    result = self.commands.preview_drawing_batch(
-                        [{"kind": "basic", "spec": spec, "layer": self.window.active_layer()}], **guard)
-                    if not self.window._form_is_current(dialog) or epoch != self.window._form_preview_epoch:
-                        self.commands.dismiss_local_drawing_preview(result["preview_id"], result["plan_hash"])
-                        return {"preview": []}
-                    ticket = result
-                    return {"preview": result["entities"], "notice": "只预览；确认后添加到当前工程。"}
-                if ticket is None:
-                    raise WorkbenchError("PREVIEW_REQUIRED", "请先预览当前参数。")
-                return self.commands.confirm_drawing_batch(ticket["preview_id"], ticket["plan_hash"],
-                             **guard, expected_selection_epoch=ticket["selection_epoch"], confirmed=True)
-
-            apply.clear = clear
-            dialog.finished.connect(clear)
-            return apply
+            return self._batch_ticket(dialog, guard, "basic", read)
 
         self.editor._show("基础图形构造", configure, preview=True, fit_preview=True, preview_required=True)
 

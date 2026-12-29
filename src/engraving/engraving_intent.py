@@ -7,7 +7,7 @@ from typing import Literal
 
 from .cam import canonical_digest
 from .document import WorkbenchError
-from .geometry import Arc, BezierPath, Circle, DesignPoint, Ellipse, Line, Polyline, arc_span, geometry_dict, geometry_type, number
+from .geometry import Arc, BezierPath, CurveChain, Circle, DesignPoint, Ellipse, Line, Polyline, arc_span, geometry_dict, geometry_type, number
 from .segments import is_closed
 
 type IntentRole = Literal["frame", "ignore", "hold", "on_line", "pocket", "island"]
@@ -69,14 +69,14 @@ def _ends(shape):
     if isinstance(shape, Arc):
         span = arc_span(shape)
         return span.at(span.start), span.at(span.start + span.sweep)
-    if isinstance(shape, BezierPath):
+    if isinstance(shape, (CurveChain, BezierPath)):
         return shape.points[0], shape.points[-1]
     return None, None
 
 
 def _endpoints(shape, role, intent, maximum):
-    if isinstance(shape, (DesignPoint, Ellipse)) and (role not in ("ignore", "frame", "hold") or intent != "keep"):
-        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "设计点和解析椭圆只接受参考/保留/忽略，不推断可加工边界。")
+    if isinstance(shape, (DesignPoint, Ellipse, CurveChain)) and (role not in ("ignore", "frame", "hold") or intent != "keep"):
+        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "设计点、解析椭圆和原生混合曲线只接受参考/保留/忽略，不推断可加工边界。")
     if isinstance(shape, DesignPoint):
         return {"source_closed": False, "start_mm": None, "end_mm": None, "gap_mm": None,
                 "endpoint_state": "not_a_contour", "proposed_closure": None, "boundary_status": "not_applicable"}
@@ -153,7 +153,7 @@ def snapshot(doc, assignments, draft_hash=None):
         entity = by_id[entity_id]
         shape = entity.geometry
         points_used += (len(shape.vertices) if isinstance(shape, Polyline)
-                        else len(shape.points) if isinstance(shape, BezierPath) else 2)
+                        else len(shape.points) if isinstance(shape, (CurveChain, BezierPath)) else 2)
         if points_used > MAX_POINTS:
             raise WorkbenchError("TOO_COMPLEX", "标注内原图形点数过多，未返回任何部分结果。")
         layer = layers[entity.layer.casefold()]

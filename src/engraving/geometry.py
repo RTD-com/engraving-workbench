@@ -3,7 +3,7 @@
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from fractions import Fraction
-from math import atan, atan2, copysign, cos, degrees, hypot, isfinite, radians, sin, sqrt
+from math import atan, atan2, copysign, cos, degrees, hypot, isfinite, radians, sin, sqrt, ulp
 
 type Point = tuple[float, float]
 MAX_EDIT_VERTICES = 10_000
@@ -125,7 +125,77 @@ class BezierPath:
             yield self.points[start:start + 4]
 
 
-type Geometry = DesignPoint | Ellipse | Line | Circle | Arc | Polyline | BezierPath
+@dataclass(frozen=True, slots=True)
+class CurveStep:
+    """One directed span: straight, signed circular bulge, or two cubic handles."""
+    end: Point
+    bulge: float = 0.0
+    handles: tuple[Point, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CurveChain:
+    """One design entity. The first anchor fixes the seam; closed is never inferred."""
+    start: Point
+    steps: tuple[CurveStep, ...]
+    closed: bool
+
+    @property
+    def points(self):
+        return (self.start, *(p for s in self.steps for p in (*s.handles, s.end)))
+
+    def pieces(self):
+        a = self.start
+        for step in self.steps:
+            if step.handles:
+                yield BezierPath((a, *step.handles, step.end))
+            elif step.bulge:
+                yield Polyline((Vertex(*a, step.bulge), Vertex(*step.end)))
+            else:
+                yield Line(a, step.end)
+            a = step.end
+
+
+MAX_CURVE_STEPS = 256
+
+
+def make_curve_chain(start, steps, closed):
+    if type(closed) is not bool or not isinstance(steps, (tuple, list)) or not 1 <= len(steps) <= MAX_CURVE_STEPS:
+        raise ValueError(f"原生曲线须明确开闭，包含 1 到 {MAX_CURVE_STEPS} 段。")
+    a = start = point(start)
+    result = []
+    for row in steps:
+        if type(row) is not dict or not isinstance(row.get("kind"), str):
+            raise ValueError("每段须指明真实段型。")
+        kind = row["kind"]
+        fields = {"line": {"kind", "end"}, "arc": {"kind", "end", "bulge"},
+                  "cubic": {"kind", "end", "out_control", "in_control"}}
+        if kind not in fields or row.keys() != fields[kind]:
+            raise ValueError("原生段型和字段不一致。")
+        end = point(row["end"])
+        if end == a:
+            raise ValueError("相邻锚点重合，不能构造方向明确的段。")
+        b = number(row["bulge"]) if kind == "arc" else 0.0
+        if kind == "arc":
+            span = bulge_span(Vertex(*a, b), Vertex(*end))
+            if span is None or not all(isfinite(v) for v in (*span.center, span.radius, span.sweep)) or not 0 < abs(span.sweep) < 360 or span.radius <= 0:
+                raise ValueError("有向凸度不能可靠表示为真弧。")
+            chord = hypot(end[0]-a[0], end[1]-a[1])
+            # Work in endpoint scale, not the distant supporting circle's ULP:
+            # a huge circle must not turn the input chord into disconnected arcs.
+            tol = 16 * max(ulp(x) for x in (*a, *end, chord))
+            for actual, expected in ((span.at(span.start), a), (span.at(span.start+span.sweep), end)):
+                if not all(isfinite(v) for v in actual) or hypot(actual[0]-expected[0], actual[1]-expected[1]) > tol:
+                    raise ValueError("真弧的支撑圆不能在当前精度接回输入锚点。")
+        handles = (point(row["out_control"]), point(row["in_control"])) if kind == "cubic" else ()
+        result.append(CurveStep(end, b, handles))
+        a = end
+    if closed and a != start:
+        raise ValueError("闭合接缝必须精确返回第一个锚点；不会以近似距离补齐。")
+    return CurveChain(start, tuple(result), closed)
+
+
+type Geometry = CurveChain | DesignPoint | Ellipse | Line | Circle | Arc | Polyline | BezierPath
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +313,12 @@ def bounds_of(geometry: Geometry) -> Bounds:
                 span = bulge_span(first, second)
                 if span is not None:
                     points.extend(span.at(a) for a in (0, 90, 180, 270) if span.includes(a))
+        case CurveChain():
+            parts = iter(geometry.pieces())
+            bounds = bounds_of(next(parts))
+            for part in parts:
+                bounds = bounds.union(bounds_of(part))
+            return bounds
         case BezierPath():
             xs, ys = [], []
             for span in geometry.spans():
@@ -290,6 +366,12 @@ def _map_similarity(geometry: Geometry, map_point: Callable[[Point], Point], *,
         case Polyline(vertices, closed):
             sign = -1 if reflected else 1
             return Polyline(tuple(Vertex(*mapped(v.xy), sign * v.bulge) for v in vertices), closed)
+        case CurveChain(start, steps, closed):
+            rows = [{"kind": "cubic", "out_control": mapped(s.handles[0]), "in_control": mapped(s.handles[1]),
+                     "end": mapped(s.end)} if s.handles else
+                    {"kind": "arc", "end": mapped(s.end), "bulge": -s.bulge if reflected else s.bulge} if s.bulge
+                    else {"kind": "line", "end": mapped(s.end)} for s in steps]
+            return make_curve_chain(mapped(start), rows, closed)
         case BezierPath(points):
             return make_bezier_path(tuple(mapped(p) for p in points))
 
@@ -357,6 +439,12 @@ def geometry_dict(geometry: Geometry) -> dict:
             return {"center": list(center), "radius": radius, "start_angle": start, "end_angle": end}
         case Polyline(vertices, closed):
             return {"vertices": [[v.x, v.y, v.bulge] for v in vertices], "closed": closed}
+        case CurveChain(start, steps, closed):
+            return {"start": list(start), "closed": closed,
+                    "steps": [{"kind": "cubic", "end": list(s.end), "out_control": list(s.handles[0]),
+                               "in_control": list(s.handles[1])} if s.handles else
+                              {"kind": "arc", "end": list(s.end), "bulge": s.bulge} if s.bulge else
+                              {"kind": "line", "end": list(s.end)} for s in steps]}
         case BezierPath(points):
             return {"points": [list(p) for p in points], "closed": False}
 
@@ -399,6 +487,11 @@ def geometry_from_dict(kind: str, fields: dict) -> Geometry:
                        number(fields["start_angle"]), number(fields["end_angle"]))
         case "POLYLINE":
             return make_polyline(fields["vertices"], fields["closed"])
+        case "CURVECHAIN":
+            chain = make_curve_chain(fields["start"], fields["steps"], fields["closed"])
+            if not any(step.handles for step in chain.steps):
+                raise ValueError("无三次段的线弧链应使用原生 POLYLINE。")
+            return chain
         case "BEZIERPATH":
             if fields["closed"] is not False:
                 raise ValueError("本版本只支持开放 Bézier 路径。")
@@ -419,7 +512,7 @@ def replacement_geometry(original: Geometry, fields: dict) -> Geometry:
     if not isinstance(fields, dict):
         raise ValueError("需要完整的几何参数。")
     kind = geometry_type(original)
-    if isinstance(original, BezierPath):
+    if isinstance(original, (BezierPath, CurveChain)):
         raise ValueError("暂不支持 Bézier 节点的数值编辑。")
     keys = {"ELLIPSE": {"center", "major_axis", "ratio"}, "POINT": {"location"}, "LINE": {"start", "end"}, "CIRCLE": {"center", "radius"},
             "ARC": {"center", "radius", "start_angle", "end_angle"}, "POLYLINE": {"vertices", "closed"}}

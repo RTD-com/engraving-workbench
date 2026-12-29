@@ -13,7 +13,7 @@ from . import (
     pocket_slanted, pocket_slanted_islands, pocket_u_island,
 )
 from .geometry import (
-    Arc, ArcSpan, BezierPath, Circle, DesignPoint, Ellipse, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point,
+    Arc, ArcSpan, BezierPath, CurveChain, Circle, DesignPoint, Ellipse, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point,
     translate, validate_extents,
 )
 from .regions import (
@@ -379,7 +379,7 @@ def preview(entities: list[Entity], spec: dict) -> dict:
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "解析椭圆是设计图元，不能直接作为线弧刀路。")
     if any(isinstance(e.geometry, DesignPoint) for e in entities):
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "设计点不是钻孔或切削轮廓，不生成刀路。")
-    if any(isinstance(e.geometry, BezierPath) for e in entities):
+    if any(isinstance(e.geometry, (BezierPath, CurveChain)) for e in entities):
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "原生 Bézier 目前仅用于设计图，不生成刀路。")
     spec = parameters(spec)
     mode = spec["mode"]

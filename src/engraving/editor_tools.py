@@ -30,6 +30,8 @@ class EditorTools:
         self.window._action(draw, "约束直线", self.drawing_tools.line)
         self.window._action(draw, "逐段多义线", self.drawing_tools.polyline)
         self.window._action(draw, "约束圆弧", self.drawing_tools.arc)
+        self.window._action(draw, "原生通过点样条…", self.drawing_tools.native_spline)
+        self.window._action(draw, "原生混合多义线…", self.drawing_tools.native_chain)
         self.window._action(draw, "样条曲线", self.drawing_tools.spline)
         self.window._action(draw, "双线", self.drawing_tools.double_line)
         arc = self.window._action(draw, "三点圆弧", self.add_arc)
@@ -286,7 +288,7 @@ class EditorTools:
         entity_id, = selected
         entity = self.commands.get_entity(self.commands.document.id, entity_id)
         kind = entity["type"]
-        if kind == "BEZIERPATH":
+        if kind in {"CURVECHAIN", "BEZIERPATH"}:
             self.window.status.setText("暂不支持 Bézier 节点的数值编辑。")
             return
         if kind == "POLYLINE" and len(entity["vertices"]) > MAX_EDIT_VERTICES:
@@ -1093,14 +1095,14 @@ class EditorTools:
         for index, key in enumerate(selected, 1):
             entity = self.commands.get_entity(doc, key)
             label = {"ELLIPSE": "解析椭圆", "POINT": "设计点", "LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线",
-                     "BEZIERPATH": "Bézier 路径"}[entity["type"]]
+                     "BEZIERPATH": "Bézier 路径", "CURVECHAIN": "原生多义曲线"}[entity["type"]]
             yield f"{index} · {label} · {entity['layer']}", key
 
     def cut(self, extend):
         selected = self._selection(2)
         if not selected:
             return
-        if any(self.commands.get_entity(self.commands.document.id, key)["type"] in {"POINT", "ELLIPSE", "BEZIERPATH"} for key in selected):
+        if any(self.commands.get_entity(self.commands.document.id, key)["type"] in {"POINT", "ELLIPSE", "BEZIERPATH", "CURVECHAIN"} for key in selected):
             self.window.status.setText("暂不支持用 Bézier 路径修剪或延伸。")
             return
 
