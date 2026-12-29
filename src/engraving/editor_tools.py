@@ -73,6 +73,9 @@ class EditorTools:
         self.window._action(layers, "图层属性", self.edit_layer)
         self.window._action(layers, "删除空图层", self.remove_layer)
         self.window._action(layers, "选区图层与色号", self.set_style)
+        from . import design_transform_panel
+        self.window._action(transform, "精确变换与阵列…", tag_entry("transform.design.review",
+                            lambda: design_transform_panel.open_form(self)))
         self.window._action(transform, "环形阵列", self.polar)
         self.window._action(transform, "水平等净距", tag_entry("transform.distribute.x", lambda: self.distribute("x")))
         self.window._action(transform, "垂直等净距", tag_entry("transform.distribute.y", lambda: self.distribute("y")))
