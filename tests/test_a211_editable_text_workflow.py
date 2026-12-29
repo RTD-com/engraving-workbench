@@ -1,5 +1,8 @@
 """Read/write boundaries for native lettering. All fixtures and typeface names are synthetic."""
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from queue import Empty, Queue
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -17,8 +20,41 @@ def spec(**overrides):
 
 
 class TextWorkflowTests(TestCase):
-    tool = registration.SplitConvexLineToolpathTests.tool
     setUp = registration.SplitConvexLineToolpathTests.setUp
+
+    def tool(self, name, arguments):
+        # FastMCP runs sync tool handlers in an anyio worker thread; dispatch
+        # Commands.call_local on the test's main thread (matching real
+        # LocalCommandServer on Qt's GUI thread) so QGuiApplication font checks
+        # stay consistent across preview and confirm when discovered with Qt tests.
+        calls = Queue()
+
+        def forward(workspace, tool_name, tool_args):
+            reply = Queue(maxsize=1)
+            calls.put((workspace, tool_name, tool_args, reply))
+            return reply.get()
+
+        def run():
+            with patch("engraving.mcp_bridge.request_tool", side_effect=forward):
+                return asyncio.run(self.server.call_tool(name, arguments)).structured_content
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(run)
+            while not future.done():
+                try:
+                    workspace, tool_name, tool_args, reply = calls.get(timeout=0.01)
+                except Empty:
+                    continue
+                try:
+                    result = self.c.call_local(tool_name, tool_args, workspace)
+                    reply.put({"ok": True, "result": result})
+                except WorkbenchError as err:
+                    reply.put({"ok": False, "error": {"code": err.code, "message": str(err)}})
+                except Exception as exc:
+                    reply.put({"ok": False, "error": {"code": "INTERNAL_ERROR", "message": str(exc)}})
+            envelope = future.result()
+        self.assertTrue(envelope["ok"], envelope.get("error"))
+        return envelope["result"]
 
     def request(self, ids=(), fields=None, **extra):
         return self.tool("preview_editable_text", {"entity_ids": list(ids), "specification": spec() if fields is None else fields,

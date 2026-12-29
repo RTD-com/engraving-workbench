@@ -1,7 +1,8 @@
 """Synthetic real Qt menu, viewport, text editor and local confirmation interactions."""
-import asyncio
-from concurrent.futures import ThreadPoolExecutor
+import json
 import os
+import subprocess
+import sys
 from time import monotonic, sleep
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -84,27 +85,43 @@ class EditableTextMouseTests(unittest.TestCase):
                                   fallback_family=None, direction="horizontal", height_mm=5.,
                                   letter_spacing_mm=.25, line_spacing_mm=1.5),
         }
-        # The SDK client is not the desktop Qt thread. Drive the real named
-        # local connection so font evidence is gathered by the actual window,
-        # not accidentally by a mocked dispatcher in the client worker.
+        # The SDK client is a separate OS process in production; run it in a
+        # real child subprocess over the named pipe so Windows QLocalSocket
+        # overlapped I/O never deadlocks a same-process worker thread and font
+        # evidence is still gathered on the actual desktop Qt main thread.
         if not hasattr(self, "listener"):
             self.listener = LocalCommandServer(self.c, self.workspace, self.w)
             self.addCleanup(self.listener.close)
 
-        async def call():
-            response = await self.server.call_tool("preview_editable_text", args)
-            envelope = response.structured_content
-            self.assertTrue(envelope["ok"], envelope.get("error"))
-            return envelope["result"]
-
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(lambda: asyncio.run(call()))
-            deadline = monotonic() + 25
-            while not future.done() and monotonic() < deadline:
-                self.app.processEvents()
-                sleep(.002)
-            self.assertTrue(future.done(), "本机 MCP ↔ Qt 编辑窗口超时。")
-            return future.result()
+        src = str(Path(__file__).resolve().parents[1] / "src")
+        env = dict(os.environ)
+        env["PYTHONPATH"] = src if not env.get("PYTHONPATH") else f"{src}{os.pathsep}{env['PYTHONPATH']}"
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        child = (
+            "import asyncio, json, sys; from pathlib import Path; "
+            "from engraving.mcp_bridge import make_server; "
+            "s = make_server(Path(sys.argv[1])); "
+            "r = asyncio.run(s.call_tool('preview_editable_text', json.loads(sys.argv[2]))); "
+            "print(json.dumps(r.structured_content, ensure_ascii=True))"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", child, str(self.workspace), json.dumps(args, ensure_ascii=True)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env,
+        )
+        deadline = monotonic() + 25
+        while proc.poll() is None and monotonic() < deadline:
+            self.app.processEvents()
+            sleep(.002)
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+            self.fail("本机 MCP ↔ Qt 编辑窗口超时。")
+        out, err = proc.communicate(timeout=5)
+        self.assertEqual(proc.returncode, 0, err)
+        envelope = json.loads(out.strip().splitlines()[-1])
+        self.assertTrue(envelope["ok"], envelope.get("error"))
+        return envelope["result"]
 
     def test_canvas_place_edit_change_font_and_undo(self):
         dialog = self.menu("绘制", "新建可编辑文字…")
