@@ -3954,6 +3954,32 @@ def _register_tools(server, workspace: Path) -> None:
                     document_id=document_id, expected_revision=expected_revision, operation=operation, subject_ids=subject_ids)
 
     @server.strict_tool
+    def list_artwork_library(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读列出本工作台已由用户确认的会话模板；不搜索磁盘或读取其他工程。"""
+        return call("list_artwork_library", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def preview_artwork_library(entity_ids: Annotated[list[StrictStr], Field(max_length=64)],
+                                action: Literal["capture", "insert", "serial", "number_selection", "replace"],
+                                specification: dict[str, Any], selection_epoch: NonNegativeInt,
+                                document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """候选图样或文字，必须回桌面确认。capture: name/origin_mm；insert: name/position_mm；
+        serial 在 insert 上加 step_mm 或 grid(order/span/pitch_mm)，再给 rows 或 sequence；number_selection: template_text 与 rows 或
+        sequence；replace: find/replacement。sequence 含 variable/start/increment/count/width。
+        变量只做单次字面替换；不接收文件路径、脚本、字体许可确认或设备命令。"""
+        return call("preview_artwork_library", entity_ids=entity_ids, action=action, specification=specification,
+                    selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def review_paper_preview(entity_ids: Annotated[list[StrictStr], Field(max_length=1024)],
+                             specification: dict[str, Any], selection_epoch: NonNegativeInt,
+                             document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """只读核对设计纸面。明确 scope(selection 或 visible)、page_size_mm、margins_mm（左上右下）、
+        scale_denominator 与 fit。始终提供当前有序选区；不会打印、导出或证明实物尺寸。"""
+        return call("review_paper_preview", entity_ids=entity_ids, specification=specification,
+                    selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def review_design_measurement(entity_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=32)],
                                   kind: Literal["coordinate", "distance", "horizontal", "vertical", "length",
                                                 "line_angle", "three_point_angle", "arc_sweep", "radius",

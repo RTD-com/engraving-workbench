@@ -159,6 +159,8 @@ class LocalCommandServer(QObject):
             trace = getattr(self.commands, "trace_session", None)
             if trace is not None and type(result) is dict and type(result.get("trace_proposal_id")) is str:
                 trace.withdraw_external(result["trace_proposal_id"])
+            if type(result) is dict and type(result.get("artwork_preview_id")) is str:
+                self.commands._drop_artwork_library(result["artwork_preview_id"])
             if type(result) is dict and type(result.get("dimension_preview_id")) is str:
                 self.commands._drop_design_dimension(result["dimension_preview_id"])
             if type(result) is dict and type(result.get("design_paint_preview_id")) is str:
@@ -245,6 +247,7 @@ class LocalCommandServer(QObject):
         trace = getattr(self.commands, "trace_session", None)
         if trace is not None:
             trace.withdraw_external()
+        self.commands._artwork_ticket = None
         self.commands._dimension_ticket = None
         self.commands._paint_ticket = None
         self.commands._path_text_ticket = None

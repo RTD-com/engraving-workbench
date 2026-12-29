@@ -663,15 +663,19 @@ def _text_bindings(entities, text_ids):
     return has_bound_text
 
 
-def read_project(path: Path) -> Drawing:
+def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Drawing:
+    # A design-library import may impose a smaller limit. Check the opened
+    # handle and bound the actual read, not just a separately stat'ed filename.
+    if type(max_bytes) is not int or not 1 <= max_bytes <= _MAX_PROJECT_FILE_BYTES:
+        raise WorkbenchError("PROJECT_FILE_LIMIT", "无效的工程读取上限。")
     _input_file(path, ".cad.json")
     try:
         with path.open("rb") as source:
-            if os.fstat(source.fileno()).st_size > _MAX_PROJECT_FILE_BYTES:
-                raise WorkbenchError("PROJECT_FILE_LIMIT", "工作台工程文件超过 128 MiB。")
-            raw = source.read(_MAX_PROJECT_FILE_BYTES + 1)
-        if len(raw) > _MAX_PROJECT_FILE_BYTES:
-            raise WorkbenchError("PROJECT_FILE_LIMIT", "工作台工程文件超过 128 MiB。")
+            if os.fstat(source.fileno()).st_size > max_bytes:
+                raise WorkbenchError("PROJECT_FILE_LIMIT", f"工作台工程文件超过 {max_bytes // (1024*1024)} MiB。")
+            raw = source.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise WorkbenchError("PROJECT_FILE_LIMIT", f"工作台工程文件超过 {max_bytes // (1024*1024)} MiB。")
         nonrepresentable = False
 
         def project_float(spelling):
