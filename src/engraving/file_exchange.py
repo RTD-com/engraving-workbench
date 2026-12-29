@@ -95,7 +95,7 @@ def r12_review(original: Drawing, exchange: Drawing, *, scoped: bool) -> dict:
             block(*issue, entity=entity)
     if exchange.height_grids:
         blockers["HEIGHT_GRID"] = dict(code="HEIGHT_GRID", count=len(exchange.height_grids), examples=[],
-                                       reason="整图含高度网格，须保留工程或明确选二维图层。")
+                                       reason="R12 不保存高度网格：整图含高度网格，须保留工程或明确选二维图层。")
     for layer in exchange.layers:
         try:
             layer.name.encode("gbk")
