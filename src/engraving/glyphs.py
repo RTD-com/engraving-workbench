@@ -16,6 +16,17 @@ _MAX_VERTICES = 250_000
 _MAX_SPACING_PIXELS = 16_384
 
 
+def local_outline_font(family, spacing_pixels=0.0):
+    """One named local face; no implicit per-character family fallback."""
+    font = QFont(family)
+    font.setPixelSize(_FONT_PIXELS)
+    font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    font.setStyleStrategy(QFont.StyleStrategy.NoFontMerging | QFont.StyleStrategy.PreferOutline)
+    if spacing_pixels:
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, spacing_pixels)
+    return font
+
+
 def _path_contours(path: QPainterPath, scale: float, remaining: int) -> Iterator[list[Point]]:
     def at(index: int) -> Point:
         element = path.elementAt(index)
@@ -76,12 +87,7 @@ def text_contours(text: str, font_family: str, height_mm: float, baseline_mm: Po
     family = family_names.get(font_family.strip().casefold())
     if family is None:
         raise ValueError(f"本机没有字体「{font_family}」。")
-    font = QFont(family)
-    font.setPixelSize(_FONT_PIXELS)
-    font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
-    font.setStyleStrategy(QFont.StyleStrategy.NoFontMerging | QFont.StyleStrategy.PreferOutline)
-    if spacing:
-        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, spacing_pixels)
+    font = local_outline_font(family, spacing_pixels)
 
     layout = QTextLayout(text, font)
     options = QTextOption()

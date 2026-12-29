@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import atan, atan2, copysign, cos, degrees, hypot, isfinite, radians, sin, sqrt, ulp
 
+from .editable_text import EditableText, make_editable_text
+
 type Point = tuple[float, float]
 MAX_EDIT_VERTICES = 10_000
 MAX_BEZIER_POINTS = 4096
@@ -218,7 +220,7 @@ def make_curve_chain(start, steps, closed, *, joins=()):
     return CurveChain(start, tuple(result), closed, tuple(bound))
 
 
-type Geometry = CurveChain | DesignPoint | Ellipse | Line | Circle | Arc | Polyline | BezierPath
+type Geometry = EditableText | CurveChain | DesignPoint | Ellipse | Line | Circle | Arc | Polyline | BezierPath
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,6 +318,8 @@ def _cubic_axis_extrema(values: tuple[float, ...]):
 
 def bounds_of(geometry: Geometry) -> Bounds:
     match geometry:
+        case EditableText():
+            return Bounds(*geometry.layout_box_mm())
         case DesignPoint((x, y)):
             return Bounds(x, y, x, y)
         case Line(start, end):
@@ -366,6 +370,8 @@ def _map_similarity(geometry: Geometry, map_point: Callable[[Point], Point], *,
         return point(map_point(p))
 
     match geometry:
+        case EditableText():
+            raise ValueError("请在文字对象编辑中修改定位和大小；不将文字作为普通曲线变换。")
         case DesignPoint(location):
             return DesignPoint(mapped(location))
         case Line(start, end):
@@ -445,11 +451,15 @@ def scale_uniform(geometry: Geometry, pivot: Point, factor: float) -> Geometry:
 
 
 def geometry_type(geometry: Geometry) -> str:
+    if isinstance(geometry, EditableText):
+        return "EDITABLE_TEXT"
     return "POINT" if isinstance(geometry, DesignPoint) else type(geometry).__name__.upper()
 
 
 def geometry_dict(geometry: Geometry) -> dict:
     match geometry:
+        case EditableText():
+            return geometry.as_fields()
         case DesignPoint(location):
             return {"location": list(location)}
         case Line(start, end):
@@ -498,6 +508,10 @@ def make_bezier_path(points: object) -> BezierPath:
 
 def geometry_from_dict(kind: str, fields: dict) -> Geometry:
     match kind:
+        case "EDITABLE_TEXT":
+            # Some callers pass a whole Entity row, others only its shape.
+            return make_editable_text({k: v for k, v in fields.items()
+                                       if k not in {"id", "layer", "color", "type"}})
         case "POINT":
             return DesignPoint(point(fields["location"]))
         case "LINE":
@@ -536,6 +550,8 @@ def replacement_geometry(original: Geometry, fields: dict) -> Geometry:
     if not isinstance(fields, dict):
         raise ValueError("需要完整的几何参数。")
     kind = geometry_type(original)
+    if isinstance(original, EditableText):
+        raise ValueError("请使用文字对象编辑及确认，不能把文字当作普通曲线数值编辑。")
     if isinstance(original, (BezierPath, CurveChain)):
         raise ValueError("暂不支持 Bézier 节点的数值编辑。")
     keys = {"ELLIPSE": {"center", "major_axis", "ratio"}, "POINT": {"location"}, "LINE": {"start", "end"}, "CIRCLE": {"center", "radius"},
