@@ -3070,7 +3070,8 @@ class Commands:
     @staticmethod
     def _group_summary(group: DrawingGroup) -> dict:
         return {"id": group.id, "name": group.name, "parent_id": group.parent_id,
-                "member_count": len(group.entity_ids)}
+                "member_count": len(group.entity_ids),
+                **({"kind": group.kind} if group.kind != "group" else {})}
 
     def list_drawing_groups(self, document_id: str, expected_revision: int, *, offset=0, limit=50) -> dict:
         doc = self._write_guard(document_id, expected_revision)
@@ -8591,6 +8592,14 @@ class Commands:
         editable = items[-1:] if mode in ("trim", "extend") else items
         if mode == "transform" and specification.get("mode") == "along":
             editable = items[:-1]  # the visible guide is read-only, not copied/edited
+        if mode == "layout" and specification.get("mode") in ("align", "match_size"):
+            from . import design_layout
+            # A complete visible reference unit is read-only. Only selected target
+            # units can be moved; no hidden or unselected group member is added.
+            units = self._calculate(lambda: design_layout._units(doc.drawing, items))
+            ref = specification.get("reference_id")
+            excluded = {e.id for unit in units if any(i.id == ref for i in unit) for e in unit}
+            editable = [e for e in items if e.id not in excluded]
         self._require_editable(doc, editable)
         t = self._calculate(lambda: design_repair.stage(doc,items,specification,selection_epoch))
         self._verify_extent(e.geometry for e in t.staged.entities)
