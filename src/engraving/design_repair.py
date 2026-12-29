@@ -74,11 +74,14 @@ def _two_line_corner(a, b, spec):
 @dataclass(frozen=True)
 class Repair(Ticket):
     details: str
+    region_report_json: str | None = None
 
     def report(self):
         result = super().report()
         result["repair_preview_id"] = result.pop("node_preview_id")
         result["notice"] = self.details
+        if self.region_report_json is not None:
+            result["region_diagnostics"] = json.loads(self.region_report_json)
         return result
 
 
@@ -104,6 +107,7 @@ def stage(doc, items, spec, epoch):
     changes = {}
     extras = []
     details = ""
+    topology = None
     def change(e, *pieces):
         changes[e.id] = tuple(replace(e, id=e.id if i == 0 else uuid4().hex, geometry=g)
                               for i,g in enumerate(pieces))
@@ -173,6 +177,19 @@ def stage(doc, items, spec, epoch):
         change(items[0],out)
         for e in items[1:]: change(e)
         details=f"合成一条{'闭合' if out.closed else '开放'}线弧链，新增 {bridges} 条跨隙直线；仅保留首项 ID。"
+    elif op == "region_boolean":
+        from . import region_topology
+        _keys(spec, "mode", "subject_ids")
+        topology, out = region_topology.boolean_review(items, spec["subject_ids"], spec["mode"])
+        if not out:
+            raise WorkbenchError("REGION_NOT_APPLIED", region_topology.status_text(topology))
+        subject = next(e for e in items if e.id == spec["subject_ids"][0])
+        for g in out:
+            add(subject, g)
+        # Link ephemeral output names in the read-only review to the exact new
+        # entity IDs in the frozen proposal. No imported ordinals are fabricated.
+        topology["result_ids"] = {f"result:{i}": e.id for i, e in enumerate(extras, 1)}
+        details = region_topology.status_text(topology) + " 保留所有输入；仅在确认后新增结果轮廓。"
     elif op == "offset":
         side=spec.get("side")
         _keys(spec,"distance_mm","side","join", *(("pick_mm",) if side=="point" else ()))
@@ -218,4 +235,5 @@ def stage(doc, items, spec, epoch):
     staged=replace(base,entities=entities,groups=bind(base.groups),sources=bind(base.sources),contour_roles=new_roles)
     validate_project_metadata(staged)
     return Repair(doc,base,doc.revision,epoch,ids,doc.project_path,doc.source_path,uuid4().hex,monotonic()+300,
-                  staged,tuple(x.id for x in made),json.dumps(spec,ensure_ascii=False,allow_nan=False),details)
+                  staged,tuple(x.id for x in made),json.dumps(spec,ensure_ascii=False,allow_nan=False),details,
+                  json.dumps(topology, allow_nan=False) if topology is not None else None)
