@@ -40,6 +40,13 @@ class EditorTools:
         self.window._action(draw, "精确多段线", self.add_precise_polyline)
         self.window._action(draw, "连续闭合轮廓", tag_entry("draw.closed_polyline.mouse", lambda: self.draw_polyline(True)))
         self.window._action(draw, "正多边形", self.add_polygon)
+        from . import editable_text_panel
+        for menu, label, mode, key in (
+            (draw, "新建可编辑文字…", "create", "draw.text.editable"),
+            (edit, "编辑选中文字…", "edit", "edit.text.editable"),
+            (edit, "接回外部文字提案…", "external", "edit.text.review"),
+        ):
+            self.window._action(menu, label, tag_entry(key, lambda m=mode: editable_text_panel.open_text(self, m)))
         self.window._action(draw, "文字转轮廓", self.add_text)
         self.window._action(draw, "沿圆弧布字", self.add_arc_text)
         from . import node_panel, design_repair_panel, region_topology_panel
@@ -302,6 +309,9 @@ class EditorTools:
         entity_id, = selected
         entity = self.commands.get_entity(self.commands.document.id, entity_id)
         kind = entity["type"]
+        if kind == "EDITABLE_TEXT":
+            from . import editable_text_panel
+            return editable_text_panel.open_text(self, "edit")
         if kind in {"CURVECHAIN", "BEZIERPATH"}:
             self.window.status.setText("暂不支持 Bézier 节点的数值编辑。")
             return
@@ -1108,7 +1118,7 @@ class EditorTools:
         doc = self.commands.document.id
         for index, key in enumerate(selected, 1):
             entity = self.commands.get_entity(doc, key)
-            label = {"ELLIPSE": "解析椭圆", "POINT": "设计点", "LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线",
+            label = {"EDITABLE_TEXT": "可编辑文字", "ELLIPSE": "解析椭圆", "POINT": "设计点", "LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线",
                      "BEZIERPATH": "Bézier 路径", "CURVECHAIN": "原生多义曲线"}[entity["type"]]
             yield f"{index} · {label} · {entity['layer']}", key
 
@@ -1116,8 +1126,8 @@ class EditorTools:
         selected = self._selection(2)
         if not selected:
             return
-        if any(self.commands.get_entity(self.commands.document.id, key)["type"] in {"POINT", "ELLIPSE", "BEZIERPATH", "CURVECHAIN"} for key in selected):
-            self.window.status.setText("暂不支持用 Bézier 路径修剪或延伸。")
+        if any(self.commands.get_entity(self.commands.document.id, key)["type"] in {"POINT", "ELLIPSE", "BEZIERPATH", "CURVECHAIN", "EDITABLE_TEXT"} for key in selected):
+            self.window.status.setText("修剪或延伸只支持线弧轮廓；文字不自动转曲。")
             return
 
         def configure(dialog, form, guard):

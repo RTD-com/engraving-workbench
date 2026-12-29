@@ -316,6 +316,8 @@ def validate_project_metadata(drawing: Drawing) -> None:
     live = {entity.id for entity in drawing.entities}
     if len(live) != len(drawing.entities):
         raise ValueError("实体 ID 重复，不能绑定分组、来源或角色。")
+    from .editable_text import EditableText
+    native_text_ids = {e.id for e in drawing.entities if isinstance(e.geometry, EditableText)} if roles else set()
     assigned = set()
     for assignment in roles:
         if type(assignment) is not tuple or len(assignment) != 2:
@@ -323,6 +325,8 @@ def validate_project_metadata(drawing: Drawing) -> None:
         entity_id, role = assignment
         if type(entity_id) is not str or entity_id not in live or entity_id in assigned or role not in CONTOUR_ROLES:
             raise ValueError("轮廓角色的引用或取值无效，或实体被重复分配。")
+        if entity_id in native_text_ids and role != "ignore":
+            raise ValueError("可编辑文字不允许用作切削轮廓。")
         assigned.add(entity_id)
     parents, grouped = {}, set()
     for group in drawing.groups:

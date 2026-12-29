@@ -13,7 +13,7 @@ from . import (
     pocket_slanted, pocket_slanted_islands, pocket_u_island,
 )
 from .geometry import (
-    Arc, ArcSpan, BezierPath, CurveChain, Circle, DesignPoint, Ellipse, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point,
+    Arc, ArcSpan, BezierPath, CurveChain, Circle, DesignPoint, EditableText, Ellipse, Polyline, Vertex, arc_span, bounds_of, geometry_dict, geometry_type, number, point,
     translate, validate_extents,
 )
 from .regions import (
@@ -375,6 +375,8 @@ def inspect(entities: list[Entity], mode: str = "closed_profile", *, window_ids=
 
 
 def preview(entities: list[Entity], spec: dict) -> dict:
+    if any(isinstance(e.geometry, EditableText) for e in entities):
+        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "可编辑文字不提供切削轮廓，预览字形不是加工几何。")
     if any(isinstance(e.geometry, Ellipse) for e in entities):
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "解析椭圆是设计图元，不能直接作为线弧刀路。")
     if any(isinstance(e.geometry, DesignPoint) for e in entities):
