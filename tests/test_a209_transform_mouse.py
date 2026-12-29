@@ -1,6 +1,6 @@
 """Real menu, viewport picks and local confirmation, no synthetic confirm through MCP."""
 from unittest import TestCase
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QCheckBox, QDialogButtonBox, QPushButton
 import test_a206_node_mouse as ui
@@ -21,7 +21,9 @@ class TransformMouseTests(TestCase):
         QTest.mouseClick(top.menu(),Qt.MouseButton.LeftButton,pos=top.menu().actionGeometry(action).center())
         self.app.processEvents()
         f=self.w._operation_form
-        self.click(f.findChild(QCheckBox,"transformKeep"))
+        keep=f.findChild(QCheckBox,"transformKeep")
+        QTest.mouseClick(keep,Qt.MouseButton.LeftButton,pos=QPoint(8,keep.height()//2));self.app.processEvents()
+        self.assertFalse(keep.isChecked())
         for name,xy in (("拾取基点 / 中心",(0,0)),("拾取目标点 / 轴上第二点",(4,3))):
             self.click(next(b for b in f.findChildren(QPushButton) if b.accessibleName()==name))
             cv=self.w.canvas
