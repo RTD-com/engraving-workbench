@@ -8,6 +8,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, Q
 from PySide6.QtWidgets import QApplication, QGraphicsPathItem, QGraphicsScene, QGraphicsView, QRubberBand
 
 from .design_paint_display import project as project_design_paints
+from . import dimension_display
 from .document import Drawing
 from .editable_text import EditableText
 from .editable_text_display import Display, _frame, render_text
@@ -237,6 +238,7 @@ class Canvas(QGraphicsView):
         self.setMouseTracking(True)
         self.items_by_id: dict[str, ContourItem] = {}
         self._design_topology = {}
+        self._dimension_overlays = ()
         self._has_visible_design_points = False
         self._drawing = None
         self._pan_from = None
@@ -613,7 +615,7 @@ class Canvas(QGraphicsView):
                 self._has_visible_design_points = False
                 text_budget = 500_000  # bound native font geometry retained across the scene
                 text_count = 0
-                by_id = {e.id: e for e in drawing.entities} if drawing.design_paints or any(isinstance(e.geometry, PathText) for e in drawing.entities) else {}
+                by_id = {e.id: e for e in drawing.entities} if drawing.dimensions or drawing.design_paints or any(isinstance(e.geometry, PathText) for e in drawing.entities) else {}
                 for entity in drawing.entities:
                     layer = layers[entity.layer.casefold()]
                     if not layer.visible:
@@ -631,6 +633,7 @@ class Canvas(QGraphicsView):
                         self._has_visible_design_points = True
                 self._design_topology = project_design_paints(
                     drawing.design_paints, by_id, self.items_by_id, self._design_topology)
+                self._dimension_overlays = dimension_display.overlays(drawing, by_id, self.items_by_id)
                 for entity_id in selection:
                     if entity_id in self.items_by_id:
                         self.items_by_id[entity_id].setSelected(True)
@@ -893,6 +896,16 @@ class Canvas(QGraphicsView):
 
     def fit_all(self):
         return self._fit_scene(self._extents())
+
+    def fit_dimension_review(self, key, reference_ids):
+        """Private proof view: include the label only when representable. Main fit stays geometric."""
+        row = next((row for row in self._dimension_overlays if row.id == key), None)
+        items = [self.items_by_id[k] for k in reference_ids if k in self.items_by_id]
+        boxes = [self._item_extent(item) for item in items]
+        if row is not None:
+            position = _pt(row.placement)
+            boxes.append(QRectF(position, position))
+        return bool(boxes and self._fit_scene(self._union_extents(boxes), record=False))
 
     def fit_selection(self):
         items = [item for item in self.items_by_id.values() if item.isSelected()]
@@ -1254,6 +1267,7 @@ class Canvas(QGraphicsView):
 
     def drawForeground(self, painter, rect):
         super().drawForeground(painter, rect)
+        dimension_display.paint(painter, self._dimension_overlays)
         if self.node_guides:
             painter.save()
             pen = QPen(QColor("#234b86"), 1)
