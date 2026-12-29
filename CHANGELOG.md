@@ -6,6 +6,7 @@
 
 ### 新增功能
 
+- A-204 嵌套 JDP 设计记录检查与单层绑定导入：新增「文件 → 按层核对 JDP 原始对象…」（`file.inspect_jdp_design_layers`）与「文件 → JDP 5.21：只导入一个设计层…」（`file.import_jdp_design_layer`），并扩展既有只读 `inspect_jdp_sections(review_layers=true)` 与 `import_jdp_design_only(layer, source_sha256)` 支持按原图层/嵌套组序检查组合曲线与子段、以 `source_sha256` 绑定导入单个设计层并保留该层原组树/次序/层属性；保留原整图导入、分页阻塞列表（含 `object_offset`/`issue_offset` 结构化定位）及参考路径/浮雕隔离；桌面入口 `159 → 161`，MCP 工具维持 **334** 不变。
 - A-203 原生混合曲线与样条接缝保真：新增「绘制 → 原生混合多义线…」（`draw.native_chain`）与「绘制 → 原生通过点样条…」（`draw.native_spline`）并与既有 `preview_drawing_batch(kind="curve")` 共用有序 `CURVECHAIN`（直线、有向真弧与多跨度三次 Bézier 控制柄）及开放/周期通过点样条构造，显式区分 `open`/`joined`/`line` 接缝闭合策略，含三次段的对象以工程 `v25` 包装保存并保留纯线弧 `POLYLINE` 与旧格式兼容；桌面入口 `157 → 159`，MCP 工具维持 **334** 不变。
 - A-202 基础图形与约束：在「绘制 → 鼠标画点列」（`draw.points.mouse`）、「绘制 → 基础图形构造…」（`draw.basic`）与既有 `preview_drawing_batch` 共享 12 种基础构造（点、直径圆/两端圆/三点圆、角点/轴半径/定向倾斜椭圆、圆角矩形、内接/外切/边长正多边形、双半径星形），新增原生设计点（`POINT`）、解析椭圆（`ELLIPSE`，仅显式 `tolerance_mm` 才生成近似折线）及可选具名双线组，含新图元时以工程 `v24` 包装保存并保留旧工程原格式；桌面入口 `155 → 157`，MCP 工具维持 **334** 不变。
 - A-201 二维坐标与精度复核：新增选中对象的有界二维数值表示报告（`src/engraving/geometry_review.py`、`docs/a201-geometry-conventions.md`），桌面属性面板新增「查看二维几何精度」只读按钮并与现有 MCP `get_entity(review_precision=true, expected_revision=…)` 共用毫米单位、图纸方向、闭合状态、舍入及精度损失对象级定位；过期版本或读取中途变图拒绝返回（`STALE_DOCUMENT`），超出 10,000 点上限标为 `not_checked`，`physical_tolerance_mm` 恒为 `null`；桌面入口维持 **155**、MCP 工具维持 **334** 不变，不改工程格式或原件。
@@ -338,6 +339,7 @@
 
 ### 修复
 
+- 修复 A-204 JDP 嵌套组/记录边界越界、未知顶层记录、源文件被替换或大小写不符层名时可能静默跳过、退化为整图导入或破坏当前工程的问题：结构错误立即中止并标出容器路径与错误字节偏移，缺少或过期 `source_sha256` 严格拒绝且保持原工程与选区零污染。
 - 修复 A-203 含三次 Bézier 段的原生混合曲线可能被仅支持直线/圆弧的轮廓运算或 R12 导出路径误用或静默折线化的问题：显式校验接缝重合与控制柄退化，不支持 `CURVECHAIN` 的轮廓运算与 R12 导出整批拒绝且不修改原图，纯线弧路径仍保持原 `POLYLINE` 行为。
 - 修复 A-202 基础构造参数变更后可能确认旧预览、远坐标/退化参数落图，以及解析椭圆或设计点在不支持的轮廓运算/R12 导出路径中被静默近似或当作可加工轮廓的问题：改参自动失效旧预览，R12 导出遇解析椭圆整图拒写且不静默折线化，轮廓/加工入口对 `POINT`/`ELLIPSE` 显式报 `INCOMPATIBLE_GEOMETRY`。
 - 修复 A-201 普通二维新建、构造解、完整数值替换、平移/偏移复制及相似变换在极端远原点或数值退化下可能静默吞掉非零位移、令不同存储点重合或改变圆弧整周状态的问题：写入前调用 `geometry_review.require_new_shape` / `check_similarity` 与共享 `edit_transaction.verify_translation` 见证整批拦截（`UNREPRESENTABLE_EDIT` / `INVALID_ARGUMENT`），且不静默改写既有历史图形的重复直顶点或开闭状态；同步更新 `tests/test_s30_chinese_edit_dxf.py` 与 `tests/test_round_pocket.py`，先断言新建拒收再以 `Document.edit` 注入既有历史退化实体，确保新建拦截与历史图形 DXF/刀路拒收两条边界均成立。
