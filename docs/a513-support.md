@@ -1,6 +1,6 @@
-# A-513（现有功能部分）· 故障处理、工程恢复与用户支持
+# A-513 · 故障处理、工程恢复与用户支持
 
-当前仅有普通二维工作台及已有外部 Codex/MCP 的帮助交接；**云端没有运行测试、安装、签名或发布**。内置助手待 A219 实际实现，再加入独立指南和相应验收。本页是用户先检查什么、怎样安全保留工程的说明，不是认证或工艺许可。
+手工、无 Codex 的 A219 内置助手和外部 Codex/MCP 均有操作指南，见[按当前现象选择恢复步骤、两种 AI 路线与练习](a513-assistant-practice.md)。云端不以帮助交接代替本地安装、签名、用户演练或发布。本页是用户先检查什么、怎样安全保留工程的说明，不是认证或工艺许可。
 
 ## 一、先核对哪一步发生了问题
 
@@ -59,7 +59,7 @@ A509 已增加安装负责人使用的只读 installed-status，核登记、文�
 | Linux/macOS 或 ARM64 模拟 | 当前无本工作台安装支持承诺 | 不经说明使用兼容层不能代替原生验收 |
 | 手工无 Codex | 已有独立可用入口，待真实用户演练 | 练习 A 按手工路径核对；不需要模型账号 |
 | 同版外部 Codex/MCP | 已有本机接入/明确确认源码，真实客户端和原生 A118 待验 | 练习 B，用实际同工作区回应、绑定、用户自己审阅确认、撤销、重开及故障演练 |
-| 内置通用 AI 助手 | 当前不存在最终版入口，A219 待实现 | 后续按真实 UI/API/外发权限补指南、无 Codex 独立演练；不能以已有固定句式或可选模型建议代替 |
+| 内置助手不能处理本次任务 | 本机仅支持当前选区的平移或轮廓角色草稿；空选、只读、超过 12 项或已有不同草稿不会自动代改 | 重读选区和顺序，用相应专业工具完成排字/标注；认证失败或限额时返回本机路线，不重发、不改图，保留已知完整副本 |
 | 正式 ENG、机床及原版完整兼容 | 非本普通二维用户支持的已验范围 | A2–A5、真实原版与外部验收另行核对；不填未知工艺参数，不将离线图纸作为加工许可 |
 
 ## 五、怎样反馈而不泄露工程或账号
@@ -70,8 +70,8 @@ A509 已增加安装负责人使用的只读 installed-status，核登记、文�
 
     程序版本：实际程序内显示的版本（不带个人路径）
     系统：实际 Windows 版本/build、架构
-    使用入口：手工 / 同版外部 MCP
-    公开练习：A / B / 不涉及私有数据的其他自建例
+    使用入口：手工 / 无 Codex 的内置助手（离线或已授权的模型建议）/ 同版外部 MCP
+    公开练习：A / B / C / 不涉及私有数据的其他自建例
     初始状态：新工程 / 已保存的公开练习（不附原文件）
     复现操作：逐项写公开物体位置、实际单位和操作顺序
     预期：应该能看到什么
@@ -83,8 +83,8 @@ A509 已增加安装负责人使用的只读 installed-status，核登记、文�
 
 ## 六、尚待本地验收的具体项目
 
-本文件和 [两份练习](a513-user-guide.md) 只给普通用户的真实已有功能指南；没有代做实机测试。
+本文件、[两份入门练习](a513-user-guide.md)和[二维整图 C](a513-assistant-practice.md)都是普通用户的操作指南；没有代做实机测试。
 
-- 在同一冻结且 A118/A120 相关内容经本地验过的候选中，安排未参与开发者实际走 A 手工、B 外部 Codex 两次独立演练。比较图纸坐标、尺寸、层、闭合、确认/撤销、另存重开、错误改选拒绝、连接丢回应与隐私反馈。
-- 本地执行新增 test_a513_support.py 并复核原 test_a1_feedback.py、test_a1_catalog.py、test_a1_actions.py、test_a1_snap.py、test_a1_selection.py、test_a1_properties.py、test_a1_project.py、test_a1_handoff.py、test_a1_intent.py、test_a1_confirm.py、test_a1_impact.py、test_a1_privacy.py、test_a1_recovery.py、test_a1_workflow.py、test_a1_candidate.py、test_a509_distribution.py、test_a512_distribution.py，按实际合入前置运行全量；这里未执行。保持本地原主线修复，不把长期草稿整支覆盖。
-- 证据必须来自实际用户环境和同一真实候选，不以标题、静态手册、合成测试源码、离屏 GUI 或协议模拟回包冒充安装、真实客户端、许可或产品验收。A219 后补内置助手、模型失败/取消、本机确认、无 Codex 独立演练及真实指南；整项 A513 不能在这一部分交付时宣告完成。
+- 在同一冻结且 A118/A120 相关内容经本地验过的候选中，安排未参与开发者在无 Codex 及已配置同版 Codex 的两种环境独立演练；以 A/B 入门，并在 C 图的两份基准副本上比较内置助手、外部 Codex 与手工结果。比较图纸坐标、尺寸、层、闭合、确认/撤销、另存重开、错误改选拒绝、连接丢回应与隐私反馈。
+- 本地执行 test_a513_support.py、test_a513_assistant_practice.py、test_a219*.py 并复核原 test_a1_feedback.py、test_a1_catalog.py、test_a1_actions.py、test_a1_snap.py、test_a1_selection.py、test_a1_properties.py、test_a1_project.py、test_a1_handoff.py、test_a1_intent.py、test_a1_confirm.py、test_a1_impact.py、test_a1_privacy.py、test_a1_recovery.py、test_a1_workflow.py、test_a1_candidate.py、test_a509_distribution.py、test_a512_distribution.py，按实际合入前置运行全量；这里未执行。保持本地原主线修复，不把长期草稿整支覆盖。
+- 证据必须来自实际用户环境和同一真实候选，不以标题、静态手册、合成测试源码、离屏 GUI 或协议模拟回包冒充安装、真实客户端、许可或产品验收。A219 内置助手、模型失败/取消和两种入口的指南已补；A513 新手独立演练与 A220 二维本地交付仍须真实回传，手册不证明验收通过。

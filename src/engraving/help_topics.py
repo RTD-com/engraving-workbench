@@ -58,7 +58,7 @@ TOPICS = {
         "需由操作者选记录、预览，再另存为不同的全新普通工程文件；不覆盖原件，不自动打开。"
         "恢复记录可能落后于内存，未确认草稿不属于恢复内容。已写新副本而读回失败时核对新文件，不覆盖重试。",
         ("file.open", "file.save", "file.save_as", "file.recovery_review")),
-    # A513 only the existing-workbench part of the final support guide.
+    # A513 support stays passive; two independent AI entry points.
     # Fixed public steps, no runtime project data, network, or command dispatch.
     "quick_start": Topic("快速开始：安装与手工绘图",
         "本说明适用于已有的普通二维工作台。Windows 11 x64 是待本地验收目标；"
@@ -68,9 +68,17 @@ TOPICS = {
         "底栏坐标用毫米，数值圆的参数是直径；鼠标画圆须点圆心和圆周点。"
         "看对象属性、轮廓闭合及实际位置，先用另存为创建全新工程，之后正常保存。"
         "取消或切换工具不提交未完成草稿。命令清单只导航已有入口，不自动执行。"
-        "安装、真实客户端及正式发版验收未由本帮助完成；完整内置助手尚未实现。",
+        "需要助手可打开“视图 → 内置助手”，无 Codex 也能起草有限编辑。安装、真实客户端及发版仍须本地验收。",
         ("file.new", "layer.create", "view.workspace_layers", "draw.rectangle.mouse",
          "draw.circle.form", "view.workspace_properties", "file.save_as", "view.catalog")),
+    "builtin_practice": Topic("内置助手：离线练习与两次不同的许可",
+        "先另存练习副本。只选一条可编辑直线，打开“视图 → 内置助手”，点“读取当前选区（仅本机）”。"
+        "例如从 (5,5) 到 (8,9) 的线，平移 X=3、Y=-1 毫米；把选区平移带入中文编辑，"
+        "查找任务对象，预览后应为 (8,4) 到 (11,8)，长度仍为 5 mm。取消不写；明确确认后才产生编辑，可一次撤销。"
+        "手工改选后先重读，不重放。没有 Codex、没有网络或服务限额时也可走离线路线。"
+        "可选模型须先预览本次外发内容，再明确同意并发送一次；外发许可不是改图确认。"
+        "凭据按次输入，不放任务正文；服务可能留存或计费。模型答复不直接执行，已发送的字节不能撤回。",
+        ("view.builtin_assistant", "edit.chinese", "history.undo", "file.save_as")),
     "practice_a": Topic("公开练习 A：矩形木牌（手工）",
         "在新的独立练习工程用图层 panel 作外框、holes 作孔。设 panel 为绘制层，"
         "用矩形左下角 (0,0)，宽64、高38；或鼠标画矩形后依次输入两个对角点 0,0 和 64,38。"
@@ -92,7 +100,7 @@ TOPICS = {
         "核对明确位移 [2,0] mm 与真实对象，提交托管试算；操作者在 Codex 交接复核中接回真实报告，"
         "明确本机确认后才应用。结果第一圆 (5,11)，其余几何不变，可撤销。"
         "改选、过期或超时先重读现状，不自动重放；远程 true 不能代替本机确认。"
-        "没有配置 Codex 可手工移动，内置通用 AI 助手尚未实现。",
+        "没有配置 Codex 可手工移动，或在内置助手以同一目标起草，再由本机确认。",
         ("draw.closed_polyline.mouse", "draw.polyline.form", "draw.circle.form",
          "view.workspace_properties", "view.handoff_review", "edit.transaction", "history.undo", "file.save_as")),
     "support": Topic("故障、恢复与升级支持",
