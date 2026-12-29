@@ -91,6 +91,13 @@ class TraceDesktopTests(unittest.TestCase):
             job_id, **self.window.commands.guard(), expected_review_revision=review["review_revision"],
             role_overrides={note["id"]: "annotation"}, confirm_issues=True,
         )
+        prepared = self.await_state(job_id, "review")
+        self.assertTrue(prepared["awaiting_local_confirmation"])
+        self.assertEqual(self.window.commands.get_document()["entity_count"], 0)
+        self.window.trace.confirm_local_trace(
+            job_id, **self.window.commands.guard(), expected_review_revision=prepared["review_revision"],
+            confirm_issues=True,
+        )
         applied = self.await_state(job_id, "applied")
         export_path = self.root / "主体.dxf"
         self.window.commands.export_dxf(

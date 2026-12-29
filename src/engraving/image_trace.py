@@ -15,6 +15,10 @@ class TraceSettings:
     threshold: int | None = None
     invert: bool = False
     refine: bool = False
+    mode: str = "centerline"
+    flip_x: bool = False
+    flip_y: bool = False
+    image_view: str = "original"
 
 
 @dataclass(frozen=True, slots=True)
