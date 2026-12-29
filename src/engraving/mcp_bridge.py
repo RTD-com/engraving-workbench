@@ -97,6 +97,13 @@ class R12RoleProposalInput(BaseModel):
     role: Literal[*CONTOUR_ROLES] | None
 
 
+class SheetAnnotation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ordinal: Annotated[StrictInt, Field(ge=1, le=MAX_R12_SOURCE_ROWS)]
+    role: Literal["on_line", "region", "outline", "ignore", "hold", "keepout", "island",
+                  "pocket", "frame", "line"] | None
+
+
 class ReliefExplicitPointsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     points_work_mm: Annotated[list[ExactWorkXY], Field(min_length=1, max_length=MAX_RELIEF_EXPLICIT_POINTS)]
@@ -3949,6 +3956,40 @@ def _register_tools(server, workspace: Path) -> None:
         """只读区域边界、包含层级与冲突；给定 operation 和主体子集时还核对布尔结果，不建票据。"""
         return call("review_design_region", entity_ids=entity_ids, selection_epoch=selection_epoch,
                     document_id=document_id, expected_revision=expected_revision, operation=operation, subject_ids=subject_ids)
+
+    @server.strict_tool
+    def review_sheet_inventory(document_id: StrictStr, expected_revision: NonNegativeInt,
+                               source_id: ProjectRecipeDraftId | None = None, source_sha256: ProjectRecipeDigest | None = None,
+                               proposals: Annotated[list[SheetAnnotation], Field(max_length=MAX_R12_SOURCE_ROWS)] | None = None,
+                               category: Literal["all","missing","conflict","unclassified","modified","current_only","restricted",
+                                                 "unchanged","unknown","annotation"] = "all",
+                               offset: NonNegativeInt = 0, limit: GroupPageLimit = 50,
+                               lookup_id: DraftingId | None = None, lookup_ordinal: StrictInt | None = None) -> dict[str, Any]:
+        """整图盘点：按原序或稳定 ID 双向定位，核对缺件、冲突、未分类。无原序则未知；标注不改变角色或选区。"""
+        return call("review_sheet_inventory", document_id=document_id, expected_revision=expected_revision,
+                    source_id=source_id, source_sha256=source_sha256, category=category, offset=offset, limit=limit,
+                    lookup_id=lookup_id, lookup_ordinal=lookup_ordinal,
+                    proposals=None if proposals is None else [item.model_dump() for item in proposals])
+
+    @server.strict_tool
+    def preview_sheet_restore(document_id: StrictStr, expected_revision: NonNegativeInt, selection_epoch: NonNegativeInt,
+                              source_id: ProjectRecipeDraftId, source_sha256: ProjectRecipeDigest, source_path: StrictStr,
+                              ordinals: Annotated[list[StrictInt], Field(min_length=1, max_length=32)]) -> dict[str, Any]:
+        """从工作区指定的、与原序/摘要一致的毫米 R12 提议补回缺件；不能覆盖，不补角色。仅桌面能确认。"""
+        return call("preview_sheet_restore", document_id=document_id, expected_revision=expected_revision,
+                    selection_epoch=selection_epoch, source_id=source_id, source_sha256=source_sha256,
+                    source_path=source_path, ordinals=ordinals)
+
+    @server.strict_tool
+    def preview_sheet_role_resolution(document_id: StrictStr, expected_revision: NonNegativeInt, selection_epoch: NonNegativeInt,
+                                      expected_role: Literal[*CONTOUR_ROLES] | None, role: Literal[*CONTOUR_ROLES] | None,
+                                      ordinal: StrictInt | None = None, entity_id: DraftingId | None = None,
+                                      source_id: ProjectRecipeDraftId | None = None, source_sha256: ProjectRecipeDigest | None = None
+                                      ) -> dict[str, Any]:
+        """明确指出单选对象的原角色与目标角色，按核对过的原序或无原序对象的 ID 试算；桌面确认才能写入。"""
+        return call("preview_sheet_role_resolution", document_id=document_id, expected_revision=expected_revision,
+                    selection_epoch=selection_epoch, expected_role=expected_role, role=role, ordinal=ordinal,
+                    entity_id=entity_id, source_id=source_id, source_sha256=source_sha256)
 
     @server.strict_tool
     def list_industry_routes() -> dict[str, Any]:

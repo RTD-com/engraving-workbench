@@ -432,6 +432,8 @@ class WorkbenchWindow(QMainWindow):
         artwork_library_panel.setup_menus(self.editor, file_menu, edit_menu)
         from . import industry_ui
         industry_ui.setup_menus(self.editor, draw_menu, edit_menu, view_menu)
+        from . import sheet_inventory_panel
+        sheet_inventory_panel.setup_menus(self, view_menu, edit_menu)
         self._action(file_menu, RECOVERY_TITLE, tag_entry("file.recovery_review", lambda: self.open_recovery_review()),
                      switch=False)
         file_menu.addSeparator()

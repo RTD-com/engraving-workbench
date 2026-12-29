@@ -26,6 +26,7 @@ from .geometry import (
 from . import file_exchange, node_workflow, design_repair, editable_text_workflow
 from .artwork_workflow import ArtworkCommands
 from .industry_workflow import IndustryCommands
+from .sheet_workflow import SheetCommands
 from .editable_text import EditableText
 from . import path_text_workflow, design_paint_workflow, dimension_workflow
 from . import bridge_diagnostics, geometry_review, handoff_context, operation_impact
@@ -67,6 +68,7 @@ FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_re
                "inspect_jdp_reference_path", "inspect_eng_reference", "inspect_eng_block_motion", "import_jdp_height_grid", "import_gray_height_grid"}
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
+    "preview_sheet_restore",
     "inspect_jdp_relief_sources", "preview_jdp_height_grid_import", "confirm_jdp_height_grid_import",
     "compare_eng_reference", "read_eng_comparison_rows",
     "compare_eng_reference_to_project_r12_trace_plan", "read_project_r12_trace_eng_comparison_rows",
@@ -86,6 +88,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
+    "review_sheet_inventory", "preview_sheet_role_resolution",
     "list_industry_routes", "preview_industry_circles",
     "list_artwork_library", "preview_artwork_library", "review_paper_preview",
     "review_design_region", "review_design_measurement", "list_design_dimensions", "preview_design_dimension", "review_file_exchange", "preview_node_edit", "preview_design_repair", "preview_editable_text", "preview_path_text", "preview_design_paint",
@@ -191,7 +194,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
 } | TRACE_TOOLS
 
 
-class Commands(ArtworkCommands, IndustryCommands):
+class Commands(ArtworkCommands, IndustryCommands, SheetCommands):
     def __init__(self, on_change: Callable[[], None] | None = None, *, model_suggestion_transport=None):
         self.document = Document()
         self.on_change = on_change
@@ -215,6 +218,8 @@ class Commands(ArtworkCommands, IndustryCommands):
         self._node_ticket: node_workflow.Ticket | None = None
         self._artwork_shelf = {}  # deliberate per-workbench, not implicit global disk storage
         self._artwork_ticket = None
+        self._sheet_ticket = None
+        self._sheet_generation = 0
         self._industry_ticket = None
         self._dimension_ticket: dimension_workflow.DimensionTicket | None = None
         self._paint_ticket: design_paint_workflow.PaintTicket | None = None
@@ -238,6 +243,8 @@ class Commands(ArtworkCommands, IndustryCommands):
         doc = self.document
         if self._repair_proposal is not None and not self._repair_proposal.current(doc):
             self._repair_proposal = None
+        if self._sheet_ticket is not None and not self._sheet_ticket.current(doc):
+            self._drop_sheet_preview()
         if self._industry_ticket is not None and not self._industry_ticket.current(doc):
             self._industry_ticket = None
         if self._artwork_ticket is not None and not self._artwork_ticket.current(doc):
