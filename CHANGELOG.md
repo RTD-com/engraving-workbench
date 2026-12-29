@@ -6,6 +6,7 @@
 
 ### 新增功能
 
+- A-513（完整补全）双助手路线用户指南与阶梯标签综合二维练习：新增 [docs/a513-assistant-practice.md](docs/a513-assistant-practice.md) 与公开终态参照工程 [examples/a513-practice-c-finished.cad.json](examples/a513-practice-c-finished.cad.json)，补齐 A-219 离线内置助手与可选外发、外部 Codex 托管试算与桌面确认、手工修角/排字/关联标注及选层 R12 交换练习；桌面入口维持 **199**、MCP 工具维持 **352** 不变。
 - A-219 可收起内置二维助手与窗口级模型设置：新增「视图 → 内置助手」（`view.builtin_assistant`，默认收起；桌面入口 `198 → 199`，MCP 工具维持 **352** 不变），支持完全离线读取当前选区并起草平移/轮廓角色中文编辑任务接入既有 S28/S29/S30 试算、本机确认与一步撤销；可选接入既有 OpenAI 兼容 HTTPS Chat / Claude Messages 模型建议页并支持仅当前进程窗口记住协议、地址与模型（不落盘、不保存令牌、按次审阅外发且不新增任何远程执行或 MCP 工具）。
 - A-218 整图原序双向对账与人工复核补件/角色核定：新增「视图 → 整图原序与角色清单」、「编辑 → 接回整图修整提案」及只读/试算 MCP 工具 `review_sheet_inventory`、`preview_sheet_role_resolution`、`preview_sheet_restore`（无公开外部提交工具，需本机接回确认；桌面入口 `196 → 198`，MCP 工具 `349 → 352`），按原 R12 模型空间 1 起原序、源实例与 SHA-256 双向反查图元、定位漏件与角色冲突，支持单次确认补回缺失原件（保留原 ID/开闭/凸度/图层/色号）或显式核定角色并一步撤销，不猜配、不自动闭合、不输出加工文件。
 - A-217 行业设计路线归属与有界规则排圆预览：新增「视图 → 行业设计工具…」、「绘制 → 边界内规则排圆…」、「编辑 → 接回外部排圆提案…」及只读/试算 MCP 工具 `list_industry_routes`、`preview_industry_circles`（无公开外部提交工具，需本机接回确认；桌面入口 `193 → 196`，MCP 工具 `347 → 349`），明确拆分木牌排字、装饰圆阵、发饰图样与鞋形底稿的工作台复用命令与待核扩展范围，并在原生圆或轴对齐矩形边界内按绝对网格锚点、中心距与边界净距试排至多 256 个独立设计真圆，一步撤销且不调用行业插件或设备。
@@ -354,6 +355,7 @@
 
 ### 修复
 
+- 修复 A-513 旧版离线帮助与用户指南将 A-219 内置助手表述为尚不存在的问题，同步修正 `src/engraving/help_topics.py`、`docs/a513-user-guide.md` 与 `docs/a513-support.md` 并保持不新增编辑或远程权限。
 - 修复 A-219 内置助手侧栏与独立中文编辑向导并存、收起侧栏或改选区时可能误抢占独立向导草稿或沿用旧许可的问题：独立向导归原入口所有，收起侧栏自动撤回助手打开向导的待用许可，窗口级服务设置绝不落盘、不自动代填口令或静默发送。
 - 修复 A-218 整图原序核对与补件在无索引旧工程、原文件字节被替换、缺失图层/受保护层、重合替代物或过期选区/票据下可能误报零漏件、替换现存图形或静默闭合开线的问题：无原序维持未知状态，补件严格校验工作区内原文件 SHA-256 与原序且不替换现存对象，角色设区域/外框先经有界拓扑诊断；同步修复 `src/engraving/sheet_inventory_panel.py` 只读预览详情框 `sheetReviewDetail` 缺失 `refreshesPreview` 属性导致点击预览触发 `textChanged` 递归清空预览与 `RecursionError` 的问题，以及 `src/engraving/command_catalog.py` 将 `view.sheet.inventory` 纳入 `_PROJECT_FILE_READERS` 避免误报 `FORBIDDEN_MCP`。
 - 修复 A-217 边界内规则排圆在遇未闭合/斜框/带凸度矩形、同层完全重合圆、超 1,024 格点/256 圆上限或浮点精度破坏净距约束时可能截断生成、叠画或冒充任意多边形的问题：不支持边界与超限整批拒绝，不留半批图元，目录本身不选对象、不改图、不授予额外执行权限；同步修复 `src/engraving/command_catalog.py` 将只读行业路线入口 `view.industry.routes` 纳入 `_PROJECT_FILE_READERS` 避免误报 `FORBIDDEN_MCP`（其余 `view.*`/`device.*` 仍保持仅桌面）。
