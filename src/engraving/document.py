@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import re
 from uuid import uuid4
 
-from . import design_paint
+from . import design_paint, dimension_records
 from .geometry import Geometry, geometry_dict, geometry_type, number
 from .height_grid import HeightGrid, validate_grids
 
@@ -249,6 +249,7 @@ class Drawing:
     r12_source_index: "R12SourceIndex | None" = None
     r12_trace_plan: SavedR12TracePlan | None = None
     design_paints: tuple[design_paint.DesignPaint, ...] = ()
+    dimensions: tuple[dimension_records.Dimension, ...] = ()
 
     def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
                            to_project_mm: AffineXY = IDENTITY_XY) -> "Drawing":
@@ -313,6 +314,11 @@ def validate_project_metadata(drawing: Drawing) -> None:
     roles = drawing.contour_roles
     if type(roles) is not tuple or len(roles) > MAX_PROJECT_METADATA_ROWS:
         raise ValueError("轮廓角色列表无效或超限。")
+    dimension_records.validate_dimensions(drawing.dimensions)
+    # Missing targets are supported, ambiguous identities are not. Do not
+    # prune or silently rebind an orphan: it must survive undo and reopening.
+    if drawing.dimensions and len({e.id for e in drawing.entities}) != len(drawing.entities):
+        raise ValueError("实体 ID 重复，不能确定标注关联对象。")
     design_paint.validate_styles(drawing.design_paints)
     if drawing.design_paints:
         design_paint.validate_bindings(drawing.design_paints, drawing.entities)
@@ -410,6 +416,8 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
             or edited.rectangle_contour_plan is not previous.rectangle_contour_plan
             or edited.r12_source_index is not previous.r12_source_index
             or edited.r12_trace_plan is not previous.r12_trace_plan
+            or edited.dimensions is not previous.dimensions
+            or (edited.dimensions and edited.entities is not previous.entities)
             or edited.design_paints is not previous.design_paints
             or (edited.design_paints and edited.entities is not previous.entities)
             or (edited.r12_source_index is not None and edited.entities is not previous.entities)
