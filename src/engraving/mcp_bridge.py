@@ -787,9 +787,15 @@ def _register_tools(server, workspace: Path) -> None:
                     source_id=source_id, offset=offset, limit=limit)
 
     @server.strict_tool
-    def inspect_jdp_sections(path: StrictStr, offset: JdpIndex = 0, limit: JdpLimit = JDP_PAGE_DEFAULT) -> dict[str, Any]:
-        """只读盘点 JDP 图层、组、浮雕及已有路径，分页列出二维对象阻塞原因。"""
-        return call("inspect_jdp_sections", path=path, offset=offset, limit=limit)
+    def inspect_jdp_sections(path: StrictStr, offset: JdpIndex = 0, limit: JdpLimit = JDP_PAGE_DEFAULT,
+                             review_layers: StrictBool = False, layer: StrictStr | None = None,
+                             index_path: Annotated[list[JdpIndex], Field(max_length=33)] | None = None,
+                             source_sha256: StrictStr | None = None) -> dict[str, Any]:
+        """默认分页列二维阻塞。review_layers 首次列层；带来源摘要、确切层名及组内序号核对原记录。"""
+        if not review_layers and layer is None and index_path is None and source_sha256 is None:
+            return call("inspect_jdp_sections", path=path, offset=offset, limit=limit)
+        return call("inspect_jdp_sections", path=path, offset=offset, limit=limit, review_layers=review_layers,
+                    layer=layer, index_path=index_path, source_sha256=source_sha256)
 
     @server.strict_tool
     def inspect_eng_reference(
@@ -816,10 +822,12 @@ def _register_tools(server, workspace: Path) -> None:
                     limit=limit, snapshot_id=snapshot_id)
 
     @server.strict_tool
-    def import_jdp_design_only(path: StrictStr, document_id: StrictStr,
-                               expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """仅导入有依据的二维 JDP 图形和组，不加载浮雕或已有路径，不写工序。"""
-        return call("import_jdp_design_only", path=path, document_id=document_id, expected_revision=expected_revision)
+    def import_jdp_design_only(path: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+                               layer: StrictStr | None = None, source_sha256: StrictStr | None = None) -> dict[str, Any]:
+        """仅导入二维设计；默认整图，明确传目录层名与摘要则只取该层。参考数据永不导入。"""
+        options = {} if layer is None and source_sha256 is None else {"layer": layer, "source_sha256": source_sha256}
+        return call("import_jdp_design_only", path=path, document_id=document_id, expected_revision=expected_revision,
+                    **options)
 
     @server.strict_tool
     def inspect_jdp_relief_grid(path: StrictStr, index: JdpIndex, offset: JdpIndex = 0,

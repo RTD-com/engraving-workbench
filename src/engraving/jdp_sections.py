@@ -1,6 +1,7 @@
 """Bounded JDP 5.21 design import and separate, read-only recorded data."""
 
 from dataclasses import dataclass, field
+from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 from struct import Struct
@@ -40,7 +41,9 @@ JDP_PAGE_INDEX = 0xFFFFFFFF
 
 
 def _unknown(offset, message):
-    return WorkbenchError("UNSUPPORTED_JDP_RECORD", f"JDP 偏移 0x{offset:X}。{message}")
+    error = WorkbenchError("UNSUPPORTED_JDP_RECORD", f"JDP 偏移 0x{offset:X}。{message}")
+    error.offset = offset
+    return error
 
 
 def _text(data, offset, end):
@@ -118,42 +121,59 @@ def _path_header(data, record):
     return chain, tail_count, first
 
 
-def _records(data, cursor, limit, count, index, depth=0, *, exact=True):
+def _located(error, layer, path, start):
+    if hasattr(error, "index_path"):
+        return error
+    where = "/".join(map(str, path)) or "层首"
+    wrapped = WorkbenchError(error.code, f"图层 {layer} [{where}]，记录起点 0x{start:X}。{error}")
+    wrapped.source_layer, wrapped.index_path = layer, tuple(path)
+    wrapped.object_offset, wrapped.offset = start, getattr(error, "offset", None)
+    return wrapped
+
+
+def _records(data, cursor, limit, count, index, layer, parents=(), *, exact=True):
+    depth = len(parents)
     if depth > _MAX_GROUP_DEPTH:
         raise _unknown(cursor, "JDP 分组嵌套超出读取上限。")
     if count > min(_MAX_OBJECTS - index.objects, (limit - cursor) // _OBJECT.size):
         raise _invalid(cursor, "JDP 对象数量超出所在范围或读取上限。")
     rows = []
-    for _ in range(count):
-        fields = _object_header(data, cursor, limit)
-        kind, end = fields[:2]
-        index.objects += 1
-        if index.objects > _MAX_OBJECTS:
-            raise _invalid(cursor, "JDP 对象数量超出读取上限。")
-        children = ()
-        if kind == _GROUP:
-            _drawable_object_header(data, cursor, end)
-            index.groups += 1
-            if index.groups > _MAX_GROUPS or not fields[-1]:
-                raise _invalid(cursor + 32, "JDP 分组为空或超过分组上限。")
-            children, _ = _records(data, cursor + _OBJECT.size, end, fields[-1], index, depth + 1)
-        elif kind in (_COMPOSITE_KIND, _ROUND_KIND):
-            index.planar += 1
-            n = _composite_header(data, cursor + _OBJECT.size, end)[1] if kind == _COMPOSITE_KIND else 1
-            index.planar_segments += n
-            if index.planar_segments > _MAX_PLANAR_SEGMENTS:
-                raise _invalid(cursor, "JDP 二维子段数超过读取上限。")
-        elif kind not in (_RELIEF, _PATH) or depth:
-            raise _unknown(cursor, f"未覆盖的对象类型 {kind} 或所在层次。")
-        record = _Record(kind, cursor, end, children)
-        if kind == _RELIEF:
-            _relief_header(data, record)
-            index.relief.append(record)
-        elif kind == _PATH:
-            _path_header(data, record)
-            index.paths.append(record)
-        rows.append(record)
-        cursor = end
+    for ordinal in range(count):
+        path = (*parents, ordinal)
+        try:
+            fields = _object_header(data, cursor, limit)
+            kind, end = fields[:2]
+            index.objects += 1
+            if index.objects > _MAX_OBJECTS:
+                raise _invalid(cursor, "JDP 对象数量超出读取上限。")
+            children = ()
+            if kind == _GROUP:
+                _drawable_object_header(data, cursor, end)
+                index.groups += 1
+                if index.groups > _MAX_GROUPS or not fields[-1]:
+                    raise _invalid(cursor + 32, "JDP 分组为空或超过分组上限。")
+                children, _ = _records(data, cursor + _OBJECT.size, end, fields[-1], index, layer, path)
+            elif kind in (_COMPOSITE_KIND, _ROUND_KIND):
+                index.planar += 1
+                n = _composite_header(data, cursor + _OBJECT.size, end)[1] if kind == _COMPOSITE_KIND else 1
+                index.planar_segments += n
+                if index.planar_segments > _MAX_PLANAR_SEGMENTS:
+                    raise _invalid(cursor, "JDP 二维子段数超过读取上限。")
+            elif kind not in (_RELIEF, _PATH) or depth:
+                raise _unknown(cursor, f"未覆盖的对象类型 {kind} 或所在层次。")
+            record = _Record(kind, cursor, end, children)
+            if kind == _RELIEF:
+                _relief_header(data, record)
+                index.relief.append(record)
+            elif kind == _PATH:
+                _path_header(data, record)
+                index.paths.append(record)
+            rows.append(record)
+            cursor = end
+        except WorkbenchError as error:
+            if hasattr(error, "index_path"):
+                raise
+            raise _located(error, layer, path, cursor) from error
     if exact and cursor != limit:
         raise _invalid(cursor, "JDP 分组子对象没有精确读到父边界。")
     return tuple(rows), cursor
@@ -215,16 +235,29 @@ def _sections(data):
         names.add(key)
         layer = Layer(name, _aci(color, layer_offset + 22), off=not flags & _VISIBLE,
                       locked=bool(flags & _LOCKED))
-        records, cursor = _records(data, cursor, layer_end, n, index, exact=False)
+        try:
+            records, cursor = _records(data, cursor, layer_end, n, index, name, exact=False)
+        except WorkbenchError as error:
+            if hasattr(error, "index_path"):
+                raise
+            raise _located(error, name, (), layer_offset) from error
         index.layers.append((name, color, layer, records))
     if cursor != layer_end:
         raise _invalid(cursor, "JDP 图层没有精确读到声明的结束地址。")
     return index
 
 
-def inspect_jdp_sections(path: Path, *, offset=0, limit=JDP_PAGE_DEFAULT) -> dict:
+def inspect_jdp_sections(path: Path, *, offset=0, limit=JDP_PAGE_DEFAULT, review_layers=False,
+                         layer=None, index_path=None, source_sha256=None) -> dict:
     """Classify known frames without loading private payloads into a project."""
     _page(0, offset, limit)
+    if type(review_layers) is not bool:
+        raise WorkbenchError("INVALID_ARGUMENT", "review_layers 必须是布尔值。")
+    if review_layers:
+        from .jdp_design_layers import review
+        return review(path, layer, index_path, source_sha256, offset, limit)
+    if any(v is not None for v in (layer, index_path, source_sha256)):
+        raise WorkbenchError("INVALID_ARGUMENT", "只有明确选择分层核对时才接受来源或组路径。")
 
     def inspect(data):
         index = _sections(data)
@@ -246,7 +279,8 @@ def inspect_jdp_sections(path: Path, *, offset=0, limit=JDP_PAGE_DEFAULT) -> dic
                         count += 1
                         if count > offset and len(issues) < limit:
                             issues.append({"layer": name, "index_path": list(indices),
-                                           "object_offset": record.start, "code": error.code,
+                                           "object_offset": record.start, "end_exclusive": record.end,
+                                           "issue_offset": getattr(error, "offset", None), "code": error.code,
                                            "segment_type": getattr(error, "segment_type", None),
                                            "message": str(error)})
 
@@ -258,28 +292,65 @@ def inspect_jdp_sections(path: Path, *, offset=0, limit=JDP_PAGE_DEFAULT) -> dic
     return _load(path, None, inspect)
 
 
-def read_jdp_design_only(path: Path) -> tuple[Drawing, dict]:
+def _snapshot(data):
+    if len(data) > _MAX_FILE_BYTES:
+        raise WorkbenchError("JDP_FILE_LIMIT", "JDP 文件超过分层核对上限。")
+    # Bind indexing, hashing and decoding to the same immutable bytes.
+    return bytes(data)
+
+
+def _source_digest(data, expected=None):
+    digest = sha256(data).hexdigest()
+    if expected is not None and digest != expected:
+        raise WorkbenchError("JDP_SOURCE_CHANGED", "来源内容已变化。请重新核对图层和组内位置。")
+    return digest
+
+
+def _validate_layer_selection(name, digest):
+    if type(name) is not str or not 1 <= len(name) <= 32 or "\0" in name:
+        raise WorkbenchError("INVALID_ARGUMENT", "请选择目录中完整、区分大小写的图层名称。")
+    if type(digest) is not str or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        raise WorkbenchError("INVALID_ARGUMENT", "按层读取须带上目录返回的完整来源摘要。")
+
+
+def read_jdp_design_only(path: Path, *, layer_name=None, source_sha256=None) -> tuple[Drawing, dict]:
+    selected = layer_name is not None or source_sha256 is not None
+    if selected:
+        _validate_layer_selection(layer_name, source_sha256)
+
     def read(data):
+        if selected:
+            data = _snapshot(data)
+            _source_digest(data, source_sha256)
         index = _sections(data)
         entities: list[Entity] = []
         groups: list[tuple[str, str | None, list[str]]] = []
         layers = {}
 
-        def add(records, name, color, parent=None, members=None):
-            for record in records:
+        def add(records, name, color, parent=None, members=None, parents=()):
+            for ordinal, record in enumerate(records):
+                address = (*parents, ordinal)
                 if record.kind in (_RELIEF, _PATH):
                     continue
                 if record.kind == _GROUP:
                     key, direct = uuid4().hex, []
                     groups.append((key, parent, direct))
-                    add(record.children, name, color, key, direct)
+                    add(record.children, name, color, key, direct, address)
                 else:
-                    entity, _, _ = _object(data, record.start, record.end, name, color)
+                    try:
+                        entity, _, _ = _object(data, record.start, record.end, name, color)
+                    except WorkbenchError as error:
+                        raise _located(error, name, address, record.start) from error
                     entities.append(entity)
                     if members is not None:
                         members.append(entity.id)
 
-        for name, color, layer, records in index.layers:
+        frames = index.layers
+        if selected:
+            frames = [row for row in frames if row[0] == layer_name]
+            if not frames:
+                raise WorkbenchError("LAYER_NOT_FOUND", "未找到指定的目录图层。")
+        for name, color, layer, records in frames:
             start = len(entities)
             add(records, name, color)
             if len(entities) != start:
@@ -294,6 +365,10 @@ def read_jdp_design_only(path: Path) -> tuple[Drawing, dict]:
         summary = index.summary()
         summary.update(scope="design_only", omitted_relief_count=len(index.relief),
                        omitted_recorded_path_count=len(index.paths), imported_planar_count=len(entities))
+        if selected:
+            summary.update(scope="one_design_layer_only", selected_layer=layer_name, source_sha256=source_sha256,
+                           omitted_other_planar_count=index.planar - len(entities),
+                           other_layers_geometry_verified=False)
         return drawing, summary
 
     return _load(path, None, read)

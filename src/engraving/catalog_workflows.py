@@ -763,6 +763,15 @@ WORKFLOWS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], tuple[tup
             ("source_unit", "mm"),
         ),
     ),
+    "file.import_jdp_single_layer": (
+        "document", "none", ("inspect_jdp_sections", "import_jdp_design_only"), (),
+        (("path", "JDP file"), ("layer", "exact source name"), ("source_sha256", "sha256")),
+    ),
+    "file.inspect_jdp_design_layer": (
+        "read", "none", ("inspect_jdp_sections",), (),
+        (("path", "JDP file"), ("layer", "exact source name"), ("index_path", "source ordinals"),
+         ("source_sha256", "sha256")),
+    ),
     "file.import_jdp_design": (
         "document", "none", (
             "import_jdp_design_only",
