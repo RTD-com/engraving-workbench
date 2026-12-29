@@ -9,7 +9,7 @@ from pathlib import Path
 from .cam import canonical_digest
 from . import operation_impact
 from .document import CONTOUR_ROLES, CamOperation, Document, Drawing, WorkbenchError
-from .geometry import (Arc, BezierPath, Circle, Line, Polyline, arc_span, bounds_of, bulge_span,
+from .geometry import (Arc, BezierPath, Circle, DesignPoint, Ellipse, Line, Polyline, arc_span, bounds_of, bulge_span,
                        geometry_dict, geometry_type, number)
 from .selection_candidates import valid_id
 
@@ -158,8 +158,12 @@ def _bounded(value):
 def _geometry(geometry):
     """Physical location controls and exact native parameters that may not change."""
     match geometry:
+        case DesignPoint(location):
+            return (location,), ()
         case Line(start, end):
             return (start, end), ()
+        case Ellipse(center, axis, ratio):
+            return (center,), (*axis, ratio)
         case Circle(center, radius):
             return (center,), (radius,)
         case Arc(center, radius, start, end):

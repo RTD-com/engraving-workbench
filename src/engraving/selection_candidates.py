@@ -19,11 +19,11 @@ MAX_BOUND_POINTS = 120_000
 MAX_CHOICES = 100
 SOURCE_SCOPES = ("drawing", "selected")
 LAYER_STATES = ("visible", "selectable", "all")
-ENTITY_TYPES = ("LINE", "CIRCLE", "ARC", "POLYLINE", "BEZIERPATH")
+ENTITY_TYPES = ("ELLIPSE", "POINT", "LINE", "CIRCLE", "ARC", "POLYLINE", "BEZIERPATH")
 ROLES = (*CONTOUR_ROLES, "unassigned")
 type SourceScope = Literal["drawing", "selected"]
 type LayerState = Literal["visible", "selectable", "all"]
-type EntityType = Literal["LINE", "CIRCLE", "ARC", "POLYLINE", "BEZIERPATH"]
+type EntityType = Literal["ELLIPSE", "POINT", "LINE", "CIRCLE", "ARC", "POLYLINE", "BEZIERPATH"]
 type Role = Literal["on_line", "region", "outline", "ignore", "unassigned"]
 type Box = tuple[float, float, float, float]
 

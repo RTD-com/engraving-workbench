@@ -6,6 +6,7 @@
 
 ### 新增功能
 
+- A-202 基础图形与约束：在「绘制 → 鼠标画点列」（`draw.points.mouse`）、「绘制 → 基础图形构造…」（`draw.basic`）与既有 `preview_drawing_batch` 共享 12 种基础构造（点、直径圆/两端圆/三点圆、角点/轴半径/定向倾斜椭圆、圆角矩形、内接/外切/边长正多边形、双半径星形），新增原生设计点（`POINT`）、解析椭圆（`ELLIPSE`，仅显式 `tolerance_mm` 才生成近似折线）及可选具名双线组，含新图元时以工程 `v24` 包装保存并保留旧工程原格式；桌面入口 `155 → 157`，MCP 工具维持 **334** 不变。
 - A-201 二维坐标与精度复核：新增选中对象的有界二维数值表示报告（`src/engraving/geometry_review.py`、`docs/a201-geometry-conventions.md`），桌面属性面板新增「查看二维几何精度」只读按钮并与现有 MCP `get_entity(review_precision=true, expected_revision=…)` 共用毫米单位、图纸方向、闭合状态、舍入及精度损失对象级定位；过期版本或读取中途变图拒绝返回（`STALE_DOCUMENT`），超出 10,000 点上限标为 `not_checked`，`physical_tolerance_mm` 恒为 `null`；桌面入口维持 **155**、MCP 工具维持 **334** 不变，不改工程格式或原件。
 - 桌面标题显示产品名「森鑫墨琢 SenxinCraft」，保留当前工程名和安装版本号。原有启动路径和 MCP 配置不变。
 - A-513（现有功能部分 / partial）用户指南、公开练习 DXF 与离线帮助主题：新增中文无 Codex 手工绘图与现有外部 Codex/MCP 指南（`docs/a513-user-guide.md`、`docs/a513-support.md`）、两份公开 R12 练习图纸（`examples/a513-practice-a.dxf`、`examples/a513-practice-b.dxf`），并在 `src/engraving/help_topics.py` 只读帮助中新增 `quick_start`、`practice_a`、`practice_b`、`support` 四个主题；桌面入口维持 **155**、MCP 工具维持 **334** 不变。A-219 内置通用助手指南与实测仍待交付，本项不宣称 A-513 整项完成，不等于真实 Codex/安装/发布验收。
@@ -336,6 +337,7 @@
 
 ### 修复
 
+- 修复 A-202 基础构造参数变更后可能确认旧预览、远坐标/退化参数落图，以及解析椭圆或设计点在不支持的轮廓运算/R12 导出路径中被静默近似或当作可加工轮廓的问题：改参自动失效旧预览，R12 导出遇解析椭圆整图拒写且不静默折线化，轮廓/加工入口对 `POINT`/`ELLIPSE` 显式报 `INCOMPATIBLE_GEOMETRY`。
 - 修复 A-201 普通二维新建、构造解、完整数值替换、平移/偏移复制及相似变换在极端远原点或数值退化下可能静默吞掉非零位移、令不同存储点重合或改变圆弧整周状态的问题：写入前调用 `geometry_review.require_new_shape` / `check_similarity` 与共享 `edit_transaction.verify_translation` 见证整批拦截（`UNREPRESENTABLE_EDIT` / `INVALID_ARGUMENT`），且不静默改写既有历史图形的重复直顶点或开闭状态；同步更新 `tests/test_s30_chinese_edit_dxf.py` 与 `tests/test_round_pocket.py`，先断言新建拒收再以 `Document.edit` 注入既有历史退化实体，确保新建拦截与历史图形 DXF/刀路拒收两条边界均成立。
 - 修复 S17、S21 测试直接导入其他测试类导致五个用例被重复收集的问题。仍复用原测试辅助方法，保留全部独立用例与断言。
 - 修复 A-108 精确点输入时小数算式的舍入残差导致正交方向误报、非零位移下溢后静默落图的问题。等价的十进制算式与直接键入的轴向角度结果一致，无法表示的位移会被拒绝并保留上一点。
