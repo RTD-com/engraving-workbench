@@ -56,7 +56,9 @@ _PALETTE = tuple((aci, int2rgb(color)) for aci, color in enumerate(DXF_DEFAULT_C
 
 
 def _invalid(offset: int, message: str) -> WorkbenchError:
-    return WorkbenchError("INVALID_FILE", f"JDP 偏移 0x{offset:X}。{message}")
+    error = WorkbenchError("INVALID_FILE", f"JDP 偏移 0x{offset:X}。{message}")
+    error.offset = offset
+    return error
 
 
 class _JdpUnsupported(WorkbenchError):
@@ -404,7 +406,8 @@ def _drawable_object_header(data: mmap.mmap | bytes, offset: int, limit: int) ->
     return kind, end, color
 
 
-def _inspect_curve_object(data: mmap.mmap | bytes, offset: int, limit: int) -> tuple[dict, int]:
+def _inspect_curve_object(data: mmap.mmap | bytes, offset: int, limit: int, *,
+                          allow_linear_arcs: bool = False) -> tuple[dict, int]:
     kind, end, color = _drawable_object_header(data, offset, limit)
     if kind != _COMPOSITE_KIND:
         raise _unsupported(offset, "指定对象不是包含类型 3 子段的复合对象。")
@@ -432,12 +435,14 @@ def _inspect_curve_object(data: mmap.mmap | bytes, offset: int, limit: int) -> t
         else:
             row.update(start_mm=list(segment.start), end_mm=list(segment.end))
         rows.append(row)
-    if not curves:
+    if not curves and not allow_linear_arcs:
         raise _unsupported(offset, "指定复合对象不含类型 3 子段。")
     _aci(color, offset + 28)
-    return dict(parent_start=offset, parent_end_exclusive=end, closed=closed, segments=rows,
-                curve_semantics="cubic_bezier" if confirmed == curves else "unverified",
-                importable=count == confirmed == 1), end
+    result = dict(parent_start=offset, parent_end_exclusive=end, closed=closed, segments=rows,
+                  curve_semantics=("no_type3" if not curves else "cubic_bezier" if confirmed == curves else "unverified"))
+    if not allow_linear_arcs:
+        result["importable"] = count == confirmed == 1
+    return result, end
 
 
 def _object(

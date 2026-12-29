@@ -487,10 +487,12 @@ class Commands:
 
         return inspect_jdp_curve_record(Path(path), layer, object_index)
 
-    def inspect_jdp_sections(self, path: Path | str, *, offset=0, limit=JDP_PAGE_DEFAULT) -> dict:
+    def inspect_jdp_sections(self, path: Path | str, *, offset=0, limit=JDP_PAGE_DEFAULT, review_layers=False,
+                             layer=None, index_path=None, source_sha256=None) -> dict:
         from .jdp_sections import inspect_jdp_sections
 
-        return inspect_jdp_sections(Path(path), offset=offset, limit=limit)
+        return inspect_jdp_sections(Path(path), offset=offset, limit=limit, review_layers=review_layers,
+                                    layer=layer, index_path=index_path, source_sha256=source_sha256)
 
     def inspect_eng_reference(self, path: Path | str, *, offset=0, limit=ENG_PAGE,
                               require_motion: bool = False, snapshot_id: str | None = None) -> dict:
@@ -2369,12 +2371,16 @@ class Commands:
             raise WorkbenchError("STALE_DOCUMENT", "工程或版本已变化，请重新读取当前状态。")
         return {"document_id": document_id, "revision": expected_revision, **result}
 
-    def import_jdp_design_only(self, path: Path | str, *, document_id: str, expected_revision: int) -> dict:
+    def import_jdp_design_only(self, path: Path | str, *, document_id: str, expected_revision: int,
+                               layer: str | None = None, source_sha256: str | None = None) -> dict:
         from .jdp_sections import read_jdp_design_only
 
         self._replace_guard(document_id, expected_revision)
         source = Path(path).resolve()
-        drawing, imported = read_jdp_design_only(source)
+        if layer is None and source_sha256 is None:
+            drawing, imported = read_jdp_design_only(source)
+        else:
+            drawing, imported = read_jdp_design_only(source, layer_name=layer, source_sha256=source_sha256)
         self._replace_guard(document_id, expected_revision)
         self.document = Document(drawing, source_path=source)
         self._changed()
