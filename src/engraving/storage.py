@@ -24,6 +24,7 @@ from .document import (
     Entity, KeepoutReliefOperation, LReliefOperation, Layer, ReliefOperation, SavedMixedRecipePairPlan,
     RoughBallReliefOperation, TwoToolReliefOperation, WorkbenchError, validate_project_metadata,
 )
+from . import file_exchange
 from . import capsule_contour_plan, convex_line_contour_plan, engraving_recipe_pair_preset, mixed_recipe_pair_plan, rectangle_contour_plan, split_convex_recipe_pair_plan
 from . import r12_source_index, r12_trace_plan
 from .height_grid import read_grid_rows
@@ -565,6 +566,12 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
         paperspace_count = _r12_paperspace_count(source)
         result = {
             "dxf_version": source.dxfversion,
+            "exchange_units": {"explicit_choice": source_unit.lower()
+                               if isinstance(source_unit, str) and source_unit.lower() in UNIT_CODES else None,
+                               "target_unit": "mm",
+                               "header_and_choice_agree": (unit_error is None)
+                               if header and source_unit is not None else None,
+                               "guessed": False},
             "ready_to_import": unit_error is None and rejected == 0 and not paperspace_count,
             "preserve_layer_state": preserve_layer_state,
             "units": {"header_code": header if type(header) is int else None,
@@ -581,6 +588,13 @@ def preflight_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_
                        for key, n in occupied.items()],
             "unlisted_type_entities": unlisted_kinds, "unlisted_layer_entities": unlisted_layers,
             "issues": issues, "unlisted_issue_count": rejected - len(issues),
+        }
+        result["exchange_effects"] = {
+            "scope": "2d_modelspace", "project_roundtrip": False,
+            "accepted_approximations": {kind: info["count"] for kind, info in approximations.items()},
+            "expanded_block_references": blocks["count"],
+            "paperspace_checked": source.dxfversion == "AC1009",
+            "whole_dxf_fidelity_verified": False,
         }
         result.update({f"{kind.lower()}_approximation": data for kind, data in approximations.items()})
         if source.dxfversion == "AC1009":
@@ -1250,10 +1264,6 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
 def _r12_target(drawing: Drawing):
     if drawing.height_grids:
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 不保存高度网格。请另存工作台工程，或明确只导出指定二维图层。")
-    if any(isinstance(item.geometry, Ellipse) for item in drawing.entities):
-        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 不能原生保存 ELLIPSE；请显式选择有容差的折线构造，不静默近似。")
-    if any(isinstance(item.geometry, (BezierPath, CurveChain)) for item in drawing.entities):
-        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 导出暂不支持原生 Bézier，不会静默转换或丢弃。")
     target = ezdxf.new("R12")
     target.encoding = "gbk"
     target.header["$DWGCODEPAGE"] = "ANSI_936"
@@ -1268,6 +1278,9 @@ def _r12_target(drawing: Drawing):
             record.lock()
     space = target.modelspace()
     for item in drawing.entities:
+        issue = file_exchange.geometry_blocker(item.geometry)
+        if issue:
+            raise WorkbenchError("UNSUPPORTED_GEOMETRY", issue[1])
         attrs = {"layer": item.layer, "color": item.color}
         match item.geometry:
             case DesignPoint(location):
@@ -1295,13 +1308,17 @@ def _r12_bytes(drawing: Drawing) -> bytes:
         raise WorkbenchError("IO_ERROR", f"无法编码 R12 DXF。{error}") from error
 
 
-def export_dxf(drawing: Drawing, path: Path) -> int:
+def export_dxf(drawing: Drawing, path: Path, *, before_publish=None) -> int:
     if path.suffix.lower() != ".dxf":
         raise WorkbenchError("INVALID_FILE", "导出文件名应以 .dxf 结尾。")
     try:
         target = _r12_target(drawing)
-        return _atomic_write(path, target.write, encoding=target.encoding, newline="\r\n",
-                             verify=lambda temporary: _verify_dxf(drawing, temporary))
+        def verify(temporary):
+            _verify_dxf(drawing, temporary)
+            if before_publish is not None:
+                before_publish()
+
+        return _atomic_write(path, target.write, encoding=target.encoding, newline="\r\n", verify=verify)
     except (DXFError, UnicodeError, ValueError) as error:
         raise WorkbenchError("IO_ERROR", f"无法写出 R12 DXF。{error}") from error
 
