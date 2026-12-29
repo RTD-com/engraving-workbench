@@ -2810,8 +2810,12 @@ class Commands:
         return response
 
     def preview_drawing_batch(self, items: list[dict], document_id: str, expected_revision: int) -> dict:
-        """Review new native LINE/CIRCLE geometry together without changing the drawing."""
+        """Review new drawing geometry without changing the document or its selection."""
         return self._drawing_batch.preview(self, items, document_id, expected_revision)
+
+    def dismiss_local_drawing_preview(self, preview_id, plan_hash):
+        """Local form teardown: revoke only its own matching batch ticket."""
+        self._drawing_batch.dismiss(preview_id, plan_hash)
 
     def confirm_drawing_batch(self, preview_id: str, plan_hash: str, document_id: str, expected_revision: int,
                               expected_selection_epoch: int, confirmed: bool) -> dict:
@@ -4347,10 +4351,30 @@ class Commands:
                             document_id, expected_revision, layer, preview=preview)
 
     def create_double_line(self, points_mm, width_mm, *, document_id: str, expected_revision: int,
-                           layer: str = "0", preview: bool = False) -> dict:
+                           layer: str = "0", preview: bool = False, group_name: str | None = None) -> dict:
         doc = self._write_guard(document_id, expected_revision)
         target = self._target_layer(doc, layer)
         shapes = self._calculate(lambda: drawing_curves.double_line_shapes(points_mm, width_mm))
+        for shape in shapes:
+            self._calculate(lambda: geometry_review.require_new_shape(shape))
+        if group_name is not None:
+            if (type(group_name) is not str or not 1 <= len(group_name) <= 160 or not group_name.strip()
+                    or not group_name.isprintable() or type(preview) is not bool):
+                raise WorkbenchError("INVALID_ARGUMENT", "双线组名或预览选项无效。")
+            # Stage geometry and grouping together; never leave one rail/group committed on failure.
+            members = tuple(Entity(uuid4().hex, shape, target.name) for shape in shapes)
+            group = DrawingGroup(uuid4().hex, group_name, tuple(e.id for e in members))
+            draft = replace(doc.drawing, entities=doc.drawing.entities + members, groups=doc.drawing.groups + (group,))
+            from .document import validate_project_metadata
+            self._calculate(lambda: validate_project_metadata(draft))
+            self._verify_extent(e.geometry for e in draft.entities)
+            if preview:
+                return {**self.get_document(), "group_name": group_name,
+                        "preview": [{"type": "POLYLINE", **geometry_dict(shape)} for shape in shapes]}
+            doc.edit(draft)
+            doc.selection = group.entity_ids
+            self._changed()
+            return {**self.get_document(), "entity_ids": list(group.entity_ids), "group": self._group_summary(group)}
         template = Entity("", shapes[0], target.name)
         return self._edit_paths(doc, [(template, shapes)], preview=preview, keep_original=True)
 

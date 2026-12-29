@@ -117,5 +117,11 @@ def double_line_shapes(values: object, width_mm: object) -> tuple[Polyline, Poly
             rail = Polyline((Vertex(*rail.start), Vertex(*rail.end)))
         if not isinstance(rail, Polyline):
             raise ValueError("双线边界未生成多段线。")
+        # An offset swallowed at a distant origin is not a pair of distinct rails.
+        if (rail.vertices[0].xy == path.vertices[0].xy
+                or rail.vertices[-1].xy == path.vertices[-1].xy):
+            raise ValueError("双线宽度在当前坐标下无法区分。")
         rails.append(rail)
+    if rails[0] == rails[1]:
+        raise ValueError("双线边界在当前坐标下重合。")
     return rails[0], rails[1]

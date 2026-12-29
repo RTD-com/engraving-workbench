@@ -16,6 +16,12 @@ _TEXT = (("text", "text"), ("font_family", "name"), ("height_mm", "mm"),
 
 # entry ID -> (effect, requirement, existing Commands methods, optional MCP peers, parameters)
 EDITING: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], tuple[tuple[str, str], ...]]] = {
+    "draw.points.mouse": (
+        "workflow", "active_layer", ("preview_drawing_batch", "confirm_drawing_batch"),
+        ("preview_drawing_batch", "confirm_drawing_batch"), (("positions_mm", "picked mm[]"),)),
+    "draw.basic": (
+        "workflow", "active_layer", ("preview_drawing_batch", "confirm_drawing_batch"),
+        ("preview_drawing_batch", "confirm_drawing_batch"), (("items", "mode-specific:mm/count/side"),)),
     "draw.constrained_line": (
         "document", "active_layer", ("construct_line",), ("construct_line",),
         (("spec", "mode-specific:mm/deg/id"), ("solution", "index"), ("layer", "name"))),
@@ -32,7 +38,7 @@ EDITING: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], tuple[tuple
          ("end_tangent_mm", "mm"), ("layer", "name"))),
     "draw.double_line": (
         "document", "active_layer", ("create_double_line",), ("create_double_line",),
-        (("points_mm", "mm"), ("width_mm", "mm"), ("layer", "name"))),
+        (("points_mm", "mm"), ("width_mm", "mm"), ("layer", "name"), ("group_name", "optional name"))),
     "draw.arc.form": ("document", "active_layer", ("create_arc",), ("create_arc",), _ARC),
     "draw.arc.mouse": ("document", "active_layer", ("create_arc",), ("create_arc",), _ARC),
     "draw.polyline.mouse": ("document", "active_layer", ("create_polyline",), ("create_polyline",), _POLYLINE),

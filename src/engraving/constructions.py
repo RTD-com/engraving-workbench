@@ -172,12 +172,14 @@ def reference_part(geometry: Geometry, index: object = None) -> ReferenceGeometr
         return Segment(first.xy, second.xy, bulge_span(first, second)).as_geometry()
     if index is not None:
         raise ValueError("段序号只用于多段线参照。")
+    if not isinstance(geometry, (Line, Circle, Arc)):
+        raise ValueError("参照必须为直线、圆或圆弧。")
     return geometry
 
 
 def reference_segment_at(geometry: Geometry, picked: Point, kind: str, tolerance: float) -> int | None:
     def compatible(part: ReferenceGeometry) -> bool:
-        return kind == "any" or (kind == "line" and isinstance(part, Line)) or (
+        return (kind == "any" and isinstance(part, (Line, Circle, Arc))) or (kind == "line" and isinstance(part, Line)) or (
             kind == "curve" and isinstance(part, (Circle, Arc))
         )
 

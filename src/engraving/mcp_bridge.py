@@ -349,7 +349,18 @@ class DrawingBatchCircleInput(BaseModel):
     radius_mm: DrawingBatchRadius
 
 
-type DrawingBatchInput = Annotated[DrawingBatchLineInput | DrawingBatchCircleInput, Field(discriminator="kind")]
+class DrawingBatchBasicInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["basic"]
+    layer: DrawingBatchLayer
+    # The same mode-specific field whitelist, finite/degenerate checks and explicit
+    # construction budgets used for canvas clicks are enforced by the solver.
+    spec: dict[str, Any]
+
+
+type DrawingBatchInput = Annotated[
+    DrawingBatchLineInput | DrawingBatchCircleInput | DrawingBatchBasicInput, Field(discriminator="kind")
+]
 
 
 type ChineseDrawingText = Annotated[StrictStr, Field(min_length=1, max_length=MAX_CHINESE_DRAWING_CHARS)]
@@ -1803,7 +1814,10 @@ def _register_tools(server, workspace: Path) -> None:
     @server.strict_tool
     def preview_drawing_batch(items: Annotated[list[DrawingBatchInput], Field(min_length=1, max_length=MAX_DRAWING_BATCH)],
                               document_id: StrictStr, expected_revision: NonNegativeInt) -> dict[str, Any]:
-        """只读展示即将加入现有图层的原生直线或圆；不写图、不存盘。"""
+        """预览现有图层的 line、circle 或 basic，不写图。basic.spec.mode 可为 point、
+        circle_diameter、circle_diameter_ends、circle_three_points、ellipse_box、ellipse_axes、ellipse_directed、
+        rectangle_corners、polygon_inscribed、polygon_circumscribed、polygon_edge、star_two_radii。尺寸/坐标为毫米。
+        椭圆默认保存为解析曲线；仅显式提供 tolerance_mm 才生成近似闭合折线。审阅后另用原确认入口；参数见 docs/a202-basic-drawing.md。"""
         return call("preview_drawing_batch", items=[item.model_dump() for item in items],
                     document_id=document_id, expected_revision=expected_revision)
 
@@ -2529,10 +2543,11 @@ def _register_tools(server, workspace: Path) -> None:
 
     @server.strict_tool
     def create_double_line(points_mm: list[Position], width_mm: StrictFloat, document_id: str,
-                           expected_revision: StrictInt, layer: str = "0", preview: StrictBool = False) -> dict[str, Any]:
-        """沿所给路径绘制两条边线，宽度以毫米计。"""
+                           expected_revision: StrictInt, layer: str = "0", preview: StrictBool = False,
+                           group_name: GroupName | None = None) -> dict[str, Any]:
+        """沿所给路径绘制两条边线，宽度以毫米计。指定组名时一次建立两条成员及其分组，保留旧的无组调用。"""
         return call("create_double_line", points_mm=points_mm, width_mm=width_mm, document_id=document_id,
-                    expected_revision=expected_revision, layer=layer, preview=preview)
+                    expected_revision=expected_revision, layer=layer, preview=preview, group_name=group_name)
 
     @server.strict_tool
     def create_arc(start_mm: Position, through_mm: Position, end_mm: Position,

@@ -269,11 +269,11 @@ def _reason(key, rule, ctx):
         if not ctx.editable:
             return "LAYER_NOT_EDITABLE"
         if key == "contour.boolean":
-            candidates = [x for x in selected if x.closed and x.kind != "BEZIERPATH"]
+            candidates = [x for x in selected if x.closed and x.kind not in {"ELLIPSE", "BEZIERPATH"}]
             if len(candidates) < 2 or not any(x.editable for x in candidates):
                 return "INCOMPATIBLE_GEOMETRY"
         else:
-            if any(x.kind == "BEZIERPATH" for x in selected):
+            if any(x.kind in {"BEZIERPATH", "POINT", "ELLIPSE"} for x in selected):
                 return "INCOMPATIBLE_GEOMETRY"
             if key == "contour.extend" and not any(x.editable and not x.closed for x in selected):
                 return "INCOMPATIBLE_GEOMETRY"
@@ -287,10 +287,10 @@ def _reason(key, rule, ctx):
         return "LAYER_NOT_EDITABLE"
     if (key == "edit.geometry" and (selected[0].kind == "BEZIERPATH" or selected[0].vertices > MAX_EDIT_VERTICES)
             or key in {"contour.edit_node", "contour.explode"} and any(x.kind != "POLYLINE" for x in selected)
-            or key == "contour.join.form" and any(x.closed or x.kind == "BEZIERPATH" for x in selected)
-            or key in {"contour.break", "contour.close.form"} and selected[0].kind == "BEZIERPATH"
+            or key == "contour.join.form" and any(x.closed or x.kind in {"BEZIERPATH", "POINT", "ELLIPSE"} for x in selected)
+            or key in {"contour.break", "contour.close.form"} and selected[0].kind in {"POINT", "BEZIERPATH", "ELLIPSE"}
             or key == "contour.offset" and (len({x.closed for x in selected}) > 1
-                                            or any(x.kind == "BEZIERPATH" for x in selected))
+                                            or any(x.kind in {"BEZIERPATH", "POINT", "ELLIPSE"} for x in selected))
             or key in {"contour.fillet", "contour.chamfer"} and not (
                 count == 1 and selected[0].kind == "POLYLINE" or count == 2 and all(x.kind == "LINE" for x in selected))):
         return "INCOMPATIBLE_GEOMETRY"
@@ -305,6 +305,8 @@ _BOUND_ENTRIES = {
     "Canvas.fit_all": "view.fit",
     "Canvas.select_all": "selection.all",
     "DrawingTools.arc": "draw.constrained_arc",
+    "EditorTools.draw_points_on_canvas": "draw.points.mouse",
+    "DrawingTools.basic": "draw.basic",
     "DrawingTools.double_line": "draw.double_line",
     "DrawingTools.line": "draw.constrained_line",
     "DrawingTools.polyline": "draw.segmented_polyline",

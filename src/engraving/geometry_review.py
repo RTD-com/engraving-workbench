@@ -4,7 +4,7 @@ from collections import Counter
 from fractions import Fraction
 from math import isfinite, ulp
 
-from .geometry import Arc, BezierPath, Circle, Geometry, Line, Polyline, arc_span, bulge_span, geometry_type
+from .geometry import Arc, BezierPath, Circle, DesignPoint, Ellipse, Geometry, Line, Polyline, arc_span, bulge_span, geometry_type
 from .segments import EPSILON, is_closed
 
 # Bound a diagnostic request, not the size of a drawing or a manufacturing limit.
@@ -45,6 +45,12 @@ def review_geometry(shape: Geometry, *, bounded: bool = True) -> dict:
             "angle_positive": "ccw", "type": geometry_type(shape), "closed": is_closed(shape),
             "direction": "source_order", "physical_tolerance_mm": None,
             "segment_predicate_epsilon_mm": EPSILON}
+    if isinstance(shape, (DesignPoint, Ellipse)):
+        info["direction"] = "not_applicable"
+    if isinstance(shape, Ellipse):
+        info["major_axis_mm"] = list(shape.major_axis)
+        info["minor_major_ratio"] = shape.ratio
+        info["center_spacing_mm"] = [ulp(v) for v in shape.center]
     if isinstance(shape, (Polyline, BezierPath)):
         size = len(shape.vertices if isinstance(shape, Polyline) else shape.points)
     else:
@@ -158,10 +164,14 @@ def display_review(info):
     statuses = {"loss": "存在退化或表示损失", "notice": "有说明", "not_checked": "未检查",
                 "no_issue_detected": "未发现所检查的表示问题"}
     lines = [f"模型：毫米，X 向右、Y 向上，角度逆时针为正。{statuses[info['status']]}。",
+             "设计点：无轮廓、无方向。" if info["type"] == "POINT" else
              f"轮廓：{'闭合' if info['closed'] else '开放'}。"]
     if "max_axis_radius_error_mm" in info:
         error = info["max_axis_radius_error_mm"]
         lines.append("支撑圆轴极值最大半径误差：" + ("未知" if error is None else f"{error:.8g} mm") + "。")
+    if "major_axis_mm" in info:
+        u, v = info["major_axis_mm"]
+        lines.append(f"解析椭圆：长半轴向量 ({u:.8g}, {v:.8g}) mm，短长轴比 {info['minor_major_ratio']:.8g}。")
     if "sweep_deg" in info:
         lines.append(f"原始端角 {info['raw_angles_deg']}°，表示扫角 {info['sweep_deg']}°。")
     if counts := info.get("source_segment_counts"):

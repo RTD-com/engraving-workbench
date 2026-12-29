@@ -10,7 +10,7 @@ import re
 from typing import Literal
 
 from .document import Drawing
-from .geometry import Arc, BezierPath, Bounds, Circle, Geometry, Line, Point, Polyline, arc_span, bounds_of, bulge_span, number, point
+from .geometry import Arc, BezierPath, Bounds, Circle, DesignPoint, Ellipse, Geometry, Line, Point, Polyline, arc_span, bounds_of, bulge_span, number, point
 from .segments import Segment, intersections, same_support, segments_of
 
 
@@ -172,11 +172,13 @@ def _midpoint(left: Point, right: Point) -> Point:
 
 def _feature_points(geometry: Geometry) -> Iterator[tuple[SnapKind, Point]]:
     match geometry:
+        case DesignPoint(location):
+            yield "endpoint", location
         case Line(start, end):
             yield "endpoint", start
             yield "endpoint", end
             yield "midpoint", _midpoint(start, end)
-        case Circle(center, _):
+        case Ellipse(center, _, _) | Circle(center, _):
             yield "center", center
         case Arc():
             span = arc_span(geometry)
@@ -230,7 +232,7 @@ def intersection_segments(drawing: Drawing) -> tuple[tuple[str, Bounds, Segment]
     hidden = {layer.name.casefold() for layer in drawing.layers if not layer.visible}
     return tuple((entity.id, bounds_of(segment.as_geometry()), segment)
                  for entity in drawing.entities if entity.layer.casefold() not in hidden
-                 and not isinstance(entity.geometry, BezierPath)
+                 and not isinstance(entity.geometry, (BezierPath, Ellipse))
                  for segment in segments_of(entity.geometry))
 
 

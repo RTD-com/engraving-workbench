@@ -54,7 +54,12 @@ def _ceil_sqrt(value: Fraction) -> int:
 def ellipse_polyline(entity, scale: float, tolerance: float, remaining: int) -> Polyline:
     if ellipse_parameters(entity) != (0, tau):
         raise ValueError("仅支持参数从 0 到 2π 的完整椭圆，不补椭圆弧。")
-    cx, cy, ux, uy, vx, vy = _axes(entity, scale)
+    return bounded_full_ellipse(_axes(entity, scale), tolerance, remaining)
+
+
+def bounded_full_ellipse(axes, tolerance: float, remaining: int = MAX_ELLIPSE_VERTICES) -> Polyline:
+    """Exact centre and two perpendicular, positively ordered axes, major first."""
+    cx, cy, ux, uy, vx, vy = axes
 
     # Rational points on each unit-circle quadrant use t = i / m with
     # angle 2 atan(t), so adjacent angles differ by at most 2/m.

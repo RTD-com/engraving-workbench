@@ -37,12 +37,12 @@ from .dxf_ellipse import (
 )
 from .dxf_spline import MAX_FILE_SPLINE_VERTICES, checked_tolerance, cubic_polyline
 from .geometry import (
-    Arc, BezierPath, Circle, Geometry, Line, Polyline, Vertex, arc_span, bulge_span, geometry_from_dict, number,
+    Arc, BezierPath, Circle, DesignPoint, Ellipse, Geometry, Line, Polyline, Vertex, arc_span, bulge_span, geometry_from_dict, number,
     positive_radius, validate_extents,
 )
 
 UNIT_CODES = {"mm": 4, "cm": 5, "m": 6, "in": 1, "ft": 2}
-PLANAR_TYPES = {"LINE", "CIRCLE", "ARC", "POLYLINE", "LWPOLYLINE"}
+PLANAR_TYPES = {"POINT", "LINE", "CIRCLE", "ARC", "POLYLINE", "LWPOLYLINE"}
 _R12_PLANAR_POLYLINE_FLAGS = POLYLINE_CLOSED | POLYLINE_GENERATE_LINETYPE_PATTERN
 
 
@@ -108,7 +108,7 @@ def _check_block_geometry(geometry: Geometry, *, scaled: bool) -> None:
                         or span.at(span.start) == span.at(span.start + span.sweep)):
                     collapsed = True
                     break
-    else:
+    elif isinstance(geometry, (Arc, Circle)):
         collapsed = radius_collapsed(geometry.center, geometry.radius)
         if isinstance(geometry, Arc):
             span = arc_span(geometry)
@@ -117,6 +117,8 @@ def _check_block_geometry(geometry: Geometry, *, scaled: bool) -> None:
             # A previously nonzero arc may never collapse during placement.
             collapsed = (collapsed or (scaled and sweep == 0)
                          or (0 < sweep < 360 and span.at(span.start) == span.at(span.start + sweep)))
+    else:
+        raise ValueError("该类型不能作为已验证的图块几何展开。")
     if collapsed:
         raise ValueError("图块展开后的线段、凸度圆弧、圆或圆弧无法按当前坐标精度表示，几何退化。")
 
@@ -166,6 +168,10 @@ def _geometry(entity, scale: float, tolerance: float | None, remaining: int, *, 
         raise ValueError("实体具有三维厚度。")
 
     match kind:
+        case "POINT":
+            if entity.dxf.get("angle", 0):
+                raise ValueError("设计点不保留 DXF 点符号的单独旋转角。")
+            geometry = DesignPoint(_xy(entity.dxf.location, scale, placement, exact_plane=True))
         case "LINE":
             geometry = Line(_xy(entity.dxf.start, scale, placement, exact_plane=exact_r12),
                             _xy(entity.dxf.end, scale, placement, exact_plane=exact_r12))
@@ -650,6 +656,14 @@ def read_project(path: Path) -> Drawing:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
+        # v24 adds design points/native ellipses; retain every older base-envelope restriction.
+        point_format = type(version) is int and version == 24
+        if point_format:
+            version = data["schema_version"] = data.pop("base_schema_version")
+            if type(version) is not int or not 2 <= version <= 23 or nonrepresentable:
+                raise ValueError("v24 基础图元文件的基础版本或数值无效。")
+        elif "base_schema_version" in data:
+            raise ValueError("基础图元扩展需要工程格式 v24。")
         index = trace = None
         # Both envelopes retain the old strict design format; only v23 adds a declaration.
         if type(version) is int and version in (22, 23):
@@ -671,6 +685,13 @@ def read_project(path: Path) -> Drawing:
             raise ValueError("具名原序沿线声明须使用工程格式 v23。")
         if type(version) is not int or not 1 <= version <= 21 or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
+        if point_format and version in (2, 3):
+            expected = {"schema_version", "units", "layers", "entities"}
+            if version == 3:
+                expected.add("cam_operations")
+            _require_fields(data, expected)
+            if type(data["layers"]) is not list or type(data["entities"]) is not list:
+                raise ValueError("工程图层和实体必须是列表。")
         if version < 3 and "cam_operations" in data:
             raise ValueError("保存的加工工序需要工程格式 v3。")
         if version < 6 and "height_grids" in data:
@@ -721,7 +742,7 @@ def read_project(path: Path) -> Drawing:
             if any(type(value) is not bool for value in flags.values()):
                 raise ValueError("图层状态必须是布尔值。")
             layer = Layer(name, _display_color(row["color"], layer=True), **flags)
-            if version >= 4:
+            if version >= 4 or point_format:
                 _require_fields(row, layer.as_dict().keys())
             layers.append(layer)
         if "0" not in names:
@@ -735,14 +756,18 @@ def read_project(path: Path) -> Drawing:
             if not isinstance(layer, str) or layer.casefold() not in names:
                 raise ValueError("对象引用了缺失图层。")
             geometry = geometry_from_dict(row["type"], row)
+            if isinstance(geometry, (DesignPoint, Ellipse)) and not point_format:
+                raise ValueError("设计点或解析椭圆需要工程格式 v24。")
             if isinstance(geometry, BezierPath) and version < 5:
                 raise ValueError("原生 Bézier 路径需要工程格式 v5。")
             validate_extents(geometry)
             entity = Entity(entity_id, geometry, layer, _display_color(row["color"]))
-            if version >= 4:
+            if version >= 4 or point_format:
                 _require_fields(row, entity.as_dict().keys())
             entities.append(entity)
             identifiers.add(entity_id)
+        if point_format and not any(isinstance(e.geometry, (DesignPoint, Ellipse)) for e in entities):
+            raise ValueError("v24 工程缺少其声明的扩展图元。")
         operations = []
         if version >= 3:
             from .cam import geometry_fingerprint, parameters
@@ -1183,6 +1208,8 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
         data.update(schema_version=22, design_schema_version=version, r12_source_index=drawing.r12_source_index.wire())
         if trace is not None:
             data.update(schema_version=23, r12_trace_plan=trace)
+    if any(isinstance(item.geometry, (DesignPoint, Ellipse)) for item in drawing.entities):
+        data.update(schema_version=24, base_schema_version=data["schema_version"])
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)
@@ -1210,6 +1237,8 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
 def _r12_target(drawing: Drawing):
     if drawing.height_grids:
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 不保存高度网格。请另存工作台工程，或明确只导出指定二维图层。")
+    if any(isinstance(item.geometry, Ellipse) for item in drawing.entities):
+        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 不能原生保存 ELLIPSE；请显式选择有容差的折线构造，不静默近似。")
     if any(isinstance(item.geometry, BezierPath) for item in drawing.entities):
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 导出暂不支持原生 Bézier，不会静默转换或丢弃。")
     target = ezdxf.new("R12")
@@ -1228,6 +1257,8 @@ def _r12_target(drawing: Drawing):
     for item in drawing.entities:
         attrs = {"layer": item.layer, "color": item.color}
         match item.geometry:
+            case DesignPoint(location):
+                space.add_point(location, dxfattribs=attrs)
             case Line(start, end):
                 space.add_line(start, end, dxfattribs=attrs)
             case Circle(center, radius):

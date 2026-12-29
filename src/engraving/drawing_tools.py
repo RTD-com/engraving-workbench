@@ -11,6 +11,34 @@ from .document import WorkbenchError
 from .geometry import geometry_from_dict, point
 
 
+def _pick(key, title):
+    return (key + "_mm", title + " (mm)", "point", "")
+
+
+_CENTER = _pick("center", "中心")
+_A, _B = _pick("first", "第一点"), _pick("second", "第二点")
+_TOL = ("tolerance_mm", "留空保存解析椭圆；填写容差 (mm) 则生成折线", "optional_number", "")
+_SIDES = ("sides", "边数", "count", "")
+BASIC_FORMS = (
+    ("point", "设计点（非钻孔）", (_pick("position", "点位置"),)),
+    ("circle_diameter", "圆 · 中心与直径", (_CENTER, ("diameter_mm", "直径 (mm)", "number", ""))),
+    ("circle_diameter_ends", "圆 · 直径两端", (_A, _B)),
+    ("circle_three_points", "圆 · 圆周三点", (_A, _B, _pick("third", "第三点"))),
+    ("ellipse_box", "椭圆 · 对角点", (_A, _B, _TOL)),
+    ("ellipse_axes", "椭圆 · 中心与轴半径",
+     (_CENTER, ("x_radius_mm", "X 半径 (mm)", "number", ""), ("y_radius_mm", "Y 半径 (mm)", "number", ""), _TOL)),
+    ("ellipse_directed", "椭圆 · 拾取倾斜轴", (_CENTER, _pick("axis_point", "第一半轴端点"),
+     _pick("width_point", "宽度点（到第一轴的垂距）"), _TOL)),
+    ("rectangle_corners", "矩形 · 对角点与圆角", (_A, _B, ("corner_radius_mm", "圆角半径 (0 即直角)", "number", 0))),
+    ("polygon_inscribed", "正多边形 · 内接", (_CENTER, _pick("radial", "首顶点"), _SIDES)),
+    ("polygon_circumscribed", "正多边形 · 外切", (_CENTER, _pick("radial", "第一条边的切点"), _SIDES)),
+    ("star_two_radii", "直边星形 · 双半径", (_CENTER, _pick("tip", "第一尖端"),
+     ("inner_radius_mm", "凹顶点半径 (mm)", "number", ""), ("sides", "尖数", "count", ""))),
+    ("polygon_edge", "正多边形 · 指定一边", (_A, _B, _SIDES,
+     ("side", "从第一点看向第二点，多边形在", "choice", (("左侧", "left"), ("右侧", "right"))))),
+)
+
+
 LINE_FORMS = (
     ("angle", "角度直线", (("start_mm", "起点 (mm)", "point", "0, 0"),
                           ("angle_deg", "相对 +X 的角度 (°)", "number", 30),
@@ -172,7 +200,11 @@ class DrawingTools:
             ))
             return lambda: None if kind == "optional_point" and not field.text().strip() else point_text(field.text())
         form.addRow(label, field)
-        return lambda: float(field.text())
+        if kind == "text":
+            return field.text
+        if kind == "optional_number":
+            return lambda: float(field.text()) if field.text().strip() else None
+        return (lambda: int(field.text())) if kind == "count" else (lambda: float(field.text()))
 
     def _mode_pages(self, dialog, form, guard, definitions, *, prefix=False):
         modes = QComboBox(objectName="constructionMode")
@@ -241,6 +273,43 @@ class DrawingTools:
             return apply
 
         self.editor._show(title, configure, preview=True, fit_preview=True)
+
+    def basic(self):
+        def configure(dialog, form, guard):
+            read = self._mode_pages(dialog, form, guard, BASIC_FORMS, prefix=True)
+            ticket = None
+
+            def clear(*_):
+                nonlocal ticket
+                if ticket is not None:
+                    self.commands.dismiss_local_drawing_preview(ticket["preview_id"], ticket["plan_hash"])
+                    ticket = None
+
+            def apply(preview):
+                nonlocal ticket
+                if preview:
+                    clear()
+                    epoch = self.window._form_preview_epoch
+                    spec = read()
+                    if "tolerance_mm" in spec and spec["tolerance_mm"] is None:
+                        del spec["tolerance_mm"]
+                    result = self.commands.preview_drawing_batch(
+                        [{"kind": "basic", "spec": spec, "layer": self.window.active_layer()}], **guard)
+                    if not self.window._form_is_current(dialog) or epoch != self.window._form_preview_epoch:
+                        self.commands.dismiss_local_drawing_preview(result["preview_id"], result["plan_hash"])
+                        return {"preview": []}
+                    ticket = result
+                    return {"preview": result["entities"], "notice": "只预览；确认后添加到当前工程。"}
+                if ticket is None:
+                    raise WorkbenchError("PREVIEW_REQUIRED", "请先预览当前参数。")
+                return self.commands.confirm_drawing_batch(ticket["preview_id"], ticket["plan_hash"],
+                             **guard, expected_selection_epoch=ticket["selection_epoch"], confirmed=True)
+
+            apply.clear = clear
+            dialog.finished.connect(clear)
+            return apply
+
+        self.editor._show("基础图形构造", configure, preview=True, fit_preview=True, preview_required=True)
 
     def line(self):
         self._constructor("约束直线", LINE_FORMS, self.commands.construct_line)
@@ -390,8 +459,9 @@ class DrawingTools:
 
     def double_line(self):
         def configure(dialog, form, guard):
+            name = self._field(dialog, form, guard, "group_name", "组名（留空保留两条独立线）", "text", "双线")
             read_width = self._field(dialog, form, guard, "width_mm", "两边线间距 (mm)", "number", 2)
             read = self._point_chain(dialog, form, guard)
             return lambda preview: self.commands.create_double_line(
-                read(), read_width(), preview=preview, layer=self.window.active_layer(), **guard)
+                read(), read_width(), group_name=name() or None, preview=preview, layer=self.window.active_layer(), **guard)
         self.editor._show("双线", configure, preview=True, fit_preview=True)

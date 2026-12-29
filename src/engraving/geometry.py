@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from fractions import Fraction
 from math import atan, atan2, copysign, cos, degrees, hypot, isfinite, radians, sin, sqrt
 
 type Point = tuple[float, float]
@@ -33,9 +34,48 @@ def positive_radius(value: object) -> float:
 
 
 @dataclass(frozen=True, slots=True)
+class DesignPoint:
+    """Zero-dimensional design marker, not a drill instruction or a short path."""
+
+    location: Point
+
+
+@dataclass(frozen=True, slots=True)
 class Line:
     start: Point
     end: Point
+
+
+@dataclass(frozen=True, slots=True)
+class Ellipse:
+    """Analytic planar conic: centre + u*cos(t) + v*sin(t), with v=ratio*rot90(u)."""
+
+    center: Point
+    major_axis: Point
+    ratio: float
+
+    @property
+    def minor_axis(self) -> Point:
+        ux, uy = self.major_axis
+        return -uy * self.ratio, ux * self.ratio
+
+
+def make_ellipse(center, major_axis, ratio):
+    result = Ellipse(point(center), point(major_axis), number(ratio))
+    if not 0 < result.ratio <= 1:
+        raise ValueError("椭圆短长半径比必须大于零且不超过 1。")
+    cx, cy = result.center
+    # The stored axes may individually be nonzero although their translated endpoints
+    # collapse onto one line. Inspect both signs in the coordinates clients will draw.
+    for sign in (1, -1):
+        deltas = []
+        for x, y in (result.major_axis, result.minor_axis):
+            xx, yy = point((cx + sign*x, cy + sign*y))
+            deltas.append((Fraction(xx)-Fraction(cx), Fraction(yy)-Fraction(cy)))
+        (ax, ay), (bx, by) = deltas
+        if ax*by - ay*bx <= 0:
+            raise ValueError("椭圆半轴在当前坐标精度下退化。")
+    return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +125,7 @@ class BezierPath:
             yield self.points[start:start + 4]
 
 
-type Geometry = Line | Circle | Arc | Polyline | BezierPath
+type Geometry = DesignPoint | Ellipse | Line | Circle | Arc | Polyline | BezierPath
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,8 +223,14 @@ def _cubic_axis_extrema(values: tuple[float, ...]):
 
 def bounds_of(geometry: Geometry) -> Bounds:
     match geometry:
+        case DesignPoint((x, y)):
+            return Bounds(x, y, x, y)
         case Line(start, end):
             points = [start, end]
+        case Ellipse((x, y), (ux, uy), _):
+            vx, vy = geometry.minor_axis
+            dx, dy = hypot(ux, vx), hypot(uy, vy)
+            return Bounds(x - dx, y - dy, x + dx, y + dy)
         case Circle((x, y), r):
             return Bounds(x - r, y - r, x + r, y + r)
         case Arc():
@@ -221,8 +267,15 @@ def _map_similarity(geometry: Geometry, map_point: Callable[[Point], Point], *,
         return point(map_point(p))
 
     match geometry:
+        case DesignPoint(location):
+            return DesignPoint(mapped(location))
         case Line(start, end):
             return Line(mapped(start), mapped(end))
+        case Ellipse(center, (ux, uy), ratio):
+            if reflected:
+                uy = -uy
+            cosine, sine = _CARDINAL_DIRECTIONS.get(angle % 360, (cos(radians(angle)), sin(radians(angle))))
+            return make_ellipse(mapped(center), ((ux*cosine - uy*sine)*factor, (ux*sine + uy*cosine)*factor), ratio)
         case Circle(center, radius):
             return Circle(mapped(center), positive_radius(radius * factor))
         case Arc(center, radius, start, end):
@@ -287,13 +340,17 @@ def scale_uniform(geometry: Geometry, pivot: Point, factor: float) -> Geometry:
 
 
 def geometry_type(geometry: Geometry) -> str:
-    return type(geometry).__name__.upper()
+    return "POINT" if isinstance(geometry, DesignPoint) else type(geometry).__name__.upper()
 
 
 def geometry_dict(geometry: Geometry) -> dict:
     match geometry:
+        case DesignPoint(location):
+            return {"location": list(location)}
         case Line(start, end):
             return {"start": list(start), "end": list(end)}
+        case Ellipse(center, axis, ratio):
+            return {"center": list(center), "major_axis": list(axis), "ratio": ratio}
         case Circle(center, radius):
             return {"center": list(center), "radius": radius}
         case Arc(center, radius, start, end):
@@ -329,8 +386,12 @@ def make_bezier_path(points: object) -> BezierPath:
 
 def geometry_from_dict(kind: str, fields: dict) -> Geometry:
     match kind:
+        case "POINT":
+            return DesignPoint(point(fields["location"]))
         case "LINE":
             return Line(point(fields["start"]), point(fields["end"]))
+        case "ELLIPSE":
+            return make_ellipse(fields["center"], fields["major_axis"], fields["ratio"])
         case "CIRCLE":
             return Circle(point(fields["center"]), positive_radius(fields["radius"]))
         case "ARC":
@@ -360,7 +421,7 @@ def replacement_geometry(original: Geometry, fields: dict) -> Geometry:
     kind = geometry_type(original)
     if isinstance(original, BezierPath):
         raise ValueError("暂不支持 Bézier 节点的数值编辑。")
-    keys = {"LINE": {"start", "end"}, "CIRCLE": {"center", "radius"},
+    keys = {"ELLIPSE": {"center", "major_axis", "ratio"}, "POINT": {"location"}, "LINE": {"start", "end"}, "CIRCLE": {"center", "radius"},
             "ARC": {"center", "radius", "start_angle", "end_angle"}, "POLYLINE": {"vertices", "closed"}}
     if set(fields) != {"type", *keys[kind]} or fields.get("type") != kind:
         raise ValueError("参数必须完整，并且不能改变对象类型。")

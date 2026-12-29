@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from math import atan2, degrees, dist, fsum, hypot, radians, sqrt, tan
 
 from .document import WorkbenchError
-from .geometry import Arc, ArcSpan, BezierPath, Circle, Geometry, Line, Point, Polyline, Vertex, arc_span, bulge_span, number
+from .geometry import Arc, ArcSpan, BezierPath, Circle, DesignPoint, Ellipse, Geometry, Line, Point, Polyline, Vertex, arc_span, bulge_span, number
 
 EPSILON = 1e-8
 
@@ -100,6 +100,8 @@ def circular_segment(span: ArcSpan) -> Segment:
 
 def segments_of(geometry: Geometry) -> tuple[Segment, ...]:
     match geometry:
+        case DesignPoint():
+            return ()  # A design marker has no traversable edge.
         case Line(start, end):
             return (Segment(start, end),) if start != end else ()
         case Circle(center, radius):
@@ -114,12 +116,14 @@ def segments_of(geometry: Geometry) -> tuple[Segment, ...]:
         case Polyline():
             return tuple(Segment(first.xy, second.xy, bulge_span(first, second))
                          for first, second in geometry.segments() if first.xy != second.xy)
+        case Ellipse():
+            raise WorkbenchError("UNSUPPORTED_GEOMETRY", "解析椭圆不是线弧链，不静默离散。")
         case BezierPath():
             raise WorkbenchError("UNSUPPORTED_GEOMETRY", "该操作只支持直线和圆弧，不会将 Bézier 路径视作折线。")
 
 
 def is_closed(geometry: Geometry) -> bool:
-    return isinstance(geometry, Circle) or (isinstance(geometry, Polyline) and geometry.closed) or (
+    return isinstance(geometry, (Circle, Ellipse)) or (isinstance(geometry, Polyline) and geometry.closed) or (
         isinstance(geometry, Arc) and arc_span(geometry).sweep == 360
     )
 
