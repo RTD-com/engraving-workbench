@@ -23,7 +23,7 @@ from .geometry import (
     geometry_type, make_polyline, mirror, number, point, positive_radius, replacement_geometry, rotate, scale_uniform, translate,
     validate_extents,
 )
-from . import bridge_diagnostics, handoff_context, operation_impact
+from . import bridge_diagnostics, geometry_review, handoff_context, operation_impact
 from . import arc_constructions, cam, cam_audit, capsule_contour_plan, capsule_contour_probe, capsule_contour_toolpath, chinese_edit_dxf, chinese_edit_task, constructions, contour_diagnostics, contours, drawing_curves, edit_transaction, eng_reference_compare, eng_write_preflight, engraving_intent, engraving_recipe, engraving_recipe_pair_preset, engraving_region, machining_setup, mixed_recipe_pair_plan, mixed_recipe_pair_probe, model_suggestion, ordered_job_review, part_measurements, planar_cell_union, planar_playback, pocket_convex_island, pocket_l_island, pocket_l_perimeter, pocket_mixed_islands, pocket_nested, pocket_rectangular_island, pocket_u_island, rectangle_contour_toolpath, regions, relief_finishing, relief_job, relief_keepout, relief_playback, relief_process, selection_candidates, storage, toolpath_model, toolpath_preview
 from . import r12_source_index, r12_trace_plan, r12_trace_probe
 from .jdp import JDP_BLOCKER_DEFAULT_PAGE
@@ -3015,9 +3015,22 @@ class Commands:
                 "entities": [{"id": entity.id, "type": geometry_type(entity.geometry), "layer": entity.layer}
                              for entity in page[:limit]]}
 
-    def get_entity(self, document_id: str, entity_id: str) -> dict:
-        doc = self._check(document_id)
-        return self._entities(doc, [entity_id])[0].as_dict()
+    def get_entity(self, document_id: str, entity_id: str, *, review_precision: bool = False,
+                   expected_revision: int | None = None) -> dict:
+        if type(review_precision) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "精度复核选项必须为布尔值。")
+        doc = (self._write_guard(document_id, expected_revision) if review_precision or expected_revision is not None
+               else self._check(document_id))
+        drawing = doc.drawing
+        item, = self._entities(doc, [entity_id])
+        if not review_precision:
+            return item.as_dict()
+        # Return a bounded projection rather than the entire raw coordinate array.
+        report = geometry_review.review_geometry(item.geometry)
+        if self.document is not doc or doc.drawing is not drawing or doc.revision != expected_revision:
+            raise WorkbenchError("STALE_DOCUMENT", "工程或版本已变化，请重新读取当前状态。")
+        return {"document_id": doc.id, "revision": expected_revision, "entity_id": item.id,
+                "geometry_review": report}
 
     @staticmethod
     def _drawing_group(doc: Document, group_id: str) -> DrawingGroup:
@@ -3475,6 +3488,7 @@ class Commands:
         try:
             geometry = make_geometry()
             validate_extents(geometry)
+            geometry_review.require_new_shape(geometry)
         except (TypeError, ValueError, OverflowError) as error:
             raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
         if preview:
@@ -3510,6 +3524,7 @@ class Commands:
             options = solve(spec, lambda ref: self._construction_reference(doc, ref))
             for option in options:
                 validate_extents(option)
+                geometry_review.require_new_shape(option)
         except KeyError as error:
             raise WorkbenchError("INVALID_ARGUMENT", f"缺少绘制参数 {error.args[0]}。") from error
         except (TypeError, ValueError, OverflowError, ZeroDivisionError) as error:
@@ -4309,6 +4324,7 @@ class Commands:
             start_mm, segments, closed, smooth=smooth, connect=connect if auto_connect else None
         ))
         self._calculate(lambda: validate_extents(shape))
+        self._calculate(lambda: geometry_review.require_new_shape(shape))
         existing = tuple(item for item in doc.drawing.entities if item.id not in consumed)
         if preview:
             self._verify_extent((*[item.geometry for item in existing], shape))
@@ -8484,7 +8500,11 @@ class Commands:
     def edit_entity_geometry(self, entity_id: str, geometry: dict, *, document_id: str, expected_revision: int,
                              preview: bool = True) -> dict:
         """Edit only numeric geometry, preserving ID, style, sources and group membership."""
-        return self._edit_one_path(entity_id, lambda old: (replacement_geometry(old, geometry),),
+        def edited(old):
+            shape = replacement_geometry(old, geometry)
+            geometry_review.require_new_shape(shape)
+            return (shape,)
+        return self._edit_one_path(entity_id, edited,
                                    document_id=document_id, expected_revision=expected_revision, preview=preview)
 
     def edit_node(self, entity_id: str, operation: str, index: int, point_mm=None, *, document_id: str,
@@ -8752,6 +8772,17 @@ class Commands:
         return self._edit_paths(doc, [(Entity("", shapes[0], destination.name), shapes)],
                                 preview=preview, keep_original=True)
 
+    @staticmethod
+    def _checked_translation(shape, delta):
+        moved = translate(shape, delta)
+        validate_extents(moved)
+        if any(delta):
+            try:
+                edit_transaction.verify_translation(shape, moved, delta, allow_existing_straight_repeats=True)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise WorkbenchError("UNREPRESENTABLE_EDIT", str(exc)) from exc
+        return moved
+
     def move_entities(self, entity_ids: list[str], delta_mm, *, document_id: str, expected_revision: int) -> dict:
         doc = self._write_guard(document_id, expected_revision)
         selected = self._entities(doc, entity_ids)
@@ -8762,8 +8793,7 @@ class Commands:
             delta = point(delta_mm)
             moved = {}
             for item in selected:
-                geometry = translate(item.geometry, delta)
-                validate_extents(geometry)
+                geometry = self._checked_translation(item.geometry, delta)
                 moved[item.id] = replace(item, geometry=geometry)
         except (TypeError, ValueError, OverflowError) as error:
             raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
@@ -8785,6 +8815,7 @@ class Commands:
             for entity in selected:
                 geometry = transform(entity.geometry)
                 validate_extents(geometry)
+                geometry_review.check_similarity(entity.geometry, geometry)
                 if keep_original or geometry != entity.geometry:
                     results.append(replace(entity, id=uuid4().hex if keep_original else entity.id, geometry=geometry))
         except (TypeError, ValueError, OverflowError) as error:
@@ -8803,7 +8834,7 @@ class Commands:
         return self._publish(doc, entities, [entity.id for entity in results], selection=selection)
 
     def copy_entities(self, entity_ids: list[str], delta_mm, *, document_id: str, expected_revision: int) -> dict:
-        return self._transform_entities(entity_ids, lambda geometry: translate(geometry, point(delta_mm)),
+        return self._transform_entities(entity_ids, lambda geometry: self._checked_translation(geometry, point(delta_mm)),
                                         keep_original=True, document_id=document_id, expected_revision=expected_revision)
 
     def rotate_entities(self, entity_ids: list[str], pivot_mm, angle_deg, *, document_id: str,

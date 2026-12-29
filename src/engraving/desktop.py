@@ -558,6 +558,14 @@ class WorkbenchWindow(QMainWindow):
         self.selection_details.setWordWrap(True)
         self.selection_details.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         panel.addWidget(self.selection_details)
+        self.geometry_review_button = QPushButton("查看二维几何精度", objectName="workspaceGeometryReview")
+        self.geometry_review_button.clicked.connect(self._show_geometry_review)
+        panel.addWidget(self.geometry_review_button)
+        self.geometry_review_text = label("", "caption")
+        self.geometry_review_text.setTextFormat(Qt.TextFormat.PlainText)
+        self.geometry_review_text.setWordWrap(True)
+        self.geometry_review_text.setVisible(False)
+        panel.addWidget(self.geometry_review_text)
         self.workspace_style = QPushButton("编辑选区图层与色号…", objectName="workspaceSelectionStyle")
         self.workspace_style.clicked.connect(self._workspace_edit_style)
         panel.addWidget(self.workspace_style)
@@ -756,6 +764,10 @@ class WorkbenchWindow(QMainWindow):
         self.type_label.setText(summary)
         properties = selection_properties(drawing, selection)
         self._properties_snapshot = properties
+        if getattr(self, "_properties_context", None) != context:
+            self.geometry_review_text.clear()
+            self.geometry_review_text.hide()
+        self.geometry_review_button.setEnabled(properties.count == 1 and not properties.missing)
         self._properties_context = context
         self.selection_label.setText(f"{len(selection)} 个对象")
         self.selection_details.setVisible(bool(selection))
@@ -870,6 +882,21 @@ class WorkbenchWindow(QMainWindow):
         index = self.active_layer_box.findText(row.name)
         if index >= 0:
             self.active_layer_box.setCurrentIndex(index)
+
+    def _show_geometry_review(self):
+        from .geometry_review import display_review
+        current = self._context_stamp()
+        ids = self._properties_snapshot.ids
+        if self._properties_context != current or len(ids) != 1:
+            return
+        try:
+            result = self.commands.get_entity(current[0], ids[0], review_precision=True, expected_revision=current[1])
+        except WorkbenchError as error:
+            self.status.setText(str(error))
+            return
+        if self._context_stamp() == current:
+            self.geometry_review_text.setText(display_review(result["geometry_review"]))
+            self.geometry_review_text.show()
 
     def _workspace_edit_style(self):
         if self._properties_context == self._context_stamp() and self.workspace_style.isEnabled():
