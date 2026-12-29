@@ -27,10 +27,10 @@ from .document import (
 from . import capsule_contour_plan, convex_line_contour_plan, engraving_recipe_pair_preset, mixed_recipe_pair_plan, rectangle_contour_plan, split_convex_recipe_pair_plan
 from . import r12_source_index, r12_trace_plan
 from .height_grid import read_grid_rows
-from .machining_setup import check_shared_identities, normalize as normalize_machining_setup
+from .machining_setup import check_geometry as check_setup_geometry, check_shared_identities, normalize as normalize_machining_setup
 from .dxf_blocks import (
     BLOCK_TYPES, MAX_BLOCK_ENTITIES, MAX_BLOCK_POLYLINE_VERTICES, MAX_EXPANDED_ENTITIES,
-    MAX_EXPANDED_VERTICES, MAX_MODELSPACE_ENTITIES, BlockPlacement, block_definition,
+    MAX_EXPANDED_VERTICES, MAX_MODELSPACE_ENTITIES, BlockPlacement, block_definition, millimetre_factor,
 )
 from .dxf_ellipse import (
     MAX_FILE_ELLIPSE_VERTICES, checked_ellipse_tolerance, ellipse_arc_polyline, ellipse_parameters, ellipse_polyline,
@@ -70,7 +70,7 @@ def _scale(document, source_unit: str | None) -> float:
     if file_unit and explicit is not None and file_unit != explicit:
         raise WorkbenchError("UNIT_MISMATCH", "所选单位与 DXF 文件标注的单位不同。")
     try:
-        return units.conversion_factor(file_unit or explicit, units.MM)
+        return millimetre_factor(file_unit or explicit)
     except (TypeError, ValueError, KeyError, IndexError, ZeroDivisionError) as error:
         raise WorkbenchError("UNIT_REQUIRED", "无法换算 DXF 标注的单位。") from error
 
@@ -677,7 +677,7 @@ def read_project(path: Path) -> Drawing:
             raise ValueError("原生高度网格需要工程格式 v6。")
         if version < 7 and "contour_roles" in data:
             raise ValueError("轮廓角色需要工程格式 v7。")
-        if version >= 11 and nonrepresentable:
+        if version >= 8 and nonrepresentable:
             raise ValueError(f"工程格式 v{version} 只接受有限且可表示的数值，非零数不能舍成零。")
         if version < 11 and "recipe_pair_draft" in data:
             raise ValueError("离线配方草稿需要工程格式 v11。")
@@ -745,8 +745,9 @@ def read_project(path: Path) -> Drawing:
             identifiers.add(entity_id)
         operations = []
         if version >= 3:
-            from .cam import parameters
+            from .cam import geometry_fingerprint, parameters
             from . import relief_job
+            by_id = {item.id: item for item in entities} if version >= 8 else {}
             rows = data["cam_operations"]
             if not isinstance(rows, list) or len(rows) > 100:
                 raise ValueError("工序列表不可读或数量超限。")
@@ -836,6 +837,14 @@ def read_project(path: Path) -> Drawing:
                 setup_json = None
                 if version >= 8 and row["machining_setup"] is not None:
                     setup = normalize_machining_setup(row["machining_setup"], settings)
+                    # A stale operation retains its historical setup. Only the
+                    # corresponding original geometry can validate that setup.
+                    selected = [by_id[key] for key in refs if key in by_id]
+                    if len(selected) == len(refs) and geometry_fingerprint(selected) == row["source_hash"]:
+                        try:
+                            check_setup_geometry(setup, selected)
+                        except WorkbenchError as error:
+                            raise ValueError(str(error)) from error
                     setup_json = json.dumps(setup, sort_keys=True, allow_nan=False)
                 operations.append(CamOperation(oid, request, row["plan_hash"], row["source_hash"],
                                                tuple(refs), json.dumps(settings, sort_keys=True),

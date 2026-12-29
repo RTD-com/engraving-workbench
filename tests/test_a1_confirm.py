@@ -12,6 +12,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from mcp.server.mcpserver.exceptions import ToolError
+from PySide6.QtCore import QEvent
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QTabWidget
@@ -300,6 +301,8 @@ class ManagedDesktopTests(unittest.TestCase):
     def dispose(self):
         self.w.hide()
         self.w.deleteLater()
+        self.app.processEvents()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
 
     def request(self, tool, arguments):

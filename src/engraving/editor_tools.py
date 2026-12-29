@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QPushButton, QSpinBox, QWidget,
 )
 
+from .contour_diagnostics import ISSUE_LIMIT
 from .document import CONTOUR_ROLES, WorkbenchError
 from .help_topics import FieldProblem
 from .drawing_tools import DrawingTools
@@ -39,7 +40,8 @@ class EditorTools:
         contours = edit.addMenu("轮廓")
         for title, callback in (
             ("拼接", self.join), ("鼠标拼接…", self.mouse_join), ("闭合", self.close),
-            ("鼠标闭合…", self.mouse_close), ("断口检查", self.inspect), ("设置加工角色…", self.set_roles),
+            ("鼠标闭合…", self.mouse_close), ("断口检查", self.inspect), ("定位未分类轮廓…", self.locate_unassigned),
+            ("设置加工角色…", self.set_roles),
             ("编辑节点", self.edit_node),
             ("打断", self.break_path), ("分解", self.explode), ("修剪", tag_entry("contour.trim.form", lambda: self.cut(False))),
             ("鼠标修剪…", self.mouse_trim), ("延伸", tag_entry("contour.extend", lambda: self.cut(True))), ("圆角", tag_entry("contour.fillet", lambda: self.corner(True))),
@@ -90,7 +92,7 @@ class EditorTools:
             dialog._repair_reset = action.clear
         self.window._command_buttons(dialog, layout, lambda: action(False),
                                      preview=(lambda: action(True)) if preview else None, fit_preview=fit_preview,
-                                     preview_required=preview_required)
+                                     preview_required=preview_required, preserve_detail=preview_required)
         dialog.open()
 
     @staticmethod
@@ -577,6 +579,8 @@ class EditorTools:
 
         def clear():
             nonlocal token
+            if token is not None:
+                self.commands.cancel_pending_preview(token)
             token = None
 
         def invoke(preview):
@@ -837,57 +841,165 @@ class EditorTools:
         dialog.preview_hidden.connect(lambda: window._clear_form_preview(dialog))
         labels = {"gap": "断口", "duplicate": "重复", "overlap": "重叠", "intersection": "相交或接触",
                   "coincident_endpoint": "重合端点", "degenerate": "退化段"}
-        issues = result["issues"]
         totals = "、".join(f"{labels[key]} {count}" for key, count in result["issue_counts"].items())
-        form.addRow(QLabel(totals or "指定线弧范围内未发现所检查的问题。"))
-        if result["unlisted_issue_count"]:
-            form.addRow(QLabel(f"另有 {result['unlisted_issue_count']} 处未逐条列出，请缩小选区。"))
+        form.addRow(QLabel(f"开放轮廓 {len(result['open_entity_ids'])}    {totals}"))
+        category = QComboBox(objectName="diagnosticCategory")
+        groups = (("线弧提示", "issues", sum(result["issue_counts"].values())),
+                  ("未配对端点", "unpaired_endpoints", result["unpaired_endpoint_count"]),
+                  ("分叉端点", "branches", result["branch_count"]))
+        for title, key, count in groups:
+            category.addItem(f"{title} {count}", (key, count))
+        category.setCurrentIndex(next((i for i, (_, _, n) in enumerate(groups) if n), 0))
+        form.addRow("查看", category)
+        rows = QListWidget(objectName="contourIssues")
         help_text = QLabel("点选问题，以橙色点线核对涉及的原图对象；不改变选区。")
         help_text.setWordWrap(True)
         form.addRow(help_text)
         error = QLabel("", objectName="error")
         error.setWordWrap(True)
         form.addRow(error)
-        rows = QListWidget()
-        rows.setObjectName("contourIssues")
-        source_ids = {key for issue in issues for key in issue["entity_ids"]}
-        sources = {item.id: item.geometry for item in doc.drawing.entities if item.id in source_ids}
-        for row in issues:
-            where = " / ".join(f"{entity_id} 第 {index} 段"
-                               for entity_id, index in zip(row["entity_ids"], row["segments"]))
-            points = " → ".join(f"({x:.6g}, {y:.6g})" for x, y in row["points_mm"])
-            item = QListWidgetItem(f"{labels[row['kind']]} · {points} mm · {where}")
-            item.setToolTip(where)
-            rows.addItem(item)
+        sources = {e.id: e.geometry for e in doc.drawing.entities}
+        row_ids = []
         layout.addWidget(rows)
+        controls = QHBoxLayout()
+        previous = QPushButton("上一页", objectName="contourIssuesPrevious")
+        following = QPushButton("下一页", objectName="contourIssuesNext")
+        page_label = QLabel()
+        controls.addWidget(previous)
+        controls.addWidget(page_label)
+        controls.addWidget(following)
+        layout.addLayout(controls)
+        offset = 0
+        points = []
 
         def mark():
             if not window._form_is_current(dialog) or dialog.isHidden():
                 return
             indexes = rows.selectedIndexes()
             if indexes:
-                issue = issues[indexes[0].row()]
-                points = issue["points_mm"]
-                references = tuple(sources[key] for key in dict.fromkeys(issue["entity_ids"])
+                index = indexes[0].row()
+                visible = points[index]
+                references = tuple(sources[key] for key in dict.fromkeys(row_ids[index])
                                    if key in sources and key in window.canvas.items_by_id)
             else:
-                points = [point for issue in issues for point in issue["points_mm"]]
+                visible = [point for group in points for point in group]
                 references = ()
             window._set_form_preview(dialog, (), references=references)
-            window.canvas.mark_positions(points)
+            window.canvas.mark_positions(visible)
 
+        def show_page(start):
+            nonlocal offset
+            if not self.window._form_is_current(dialog):
+                return
+            key, count = category.currentData()
+            page = result if not start else self.commands.inspect_contours(
+                result["document_id"], selected, issue_offset=start, expected_revision=result["revision"])
+            offset = start
+            rows.clear()
+            points.clear()
+            row_ids.clear()
+            for row in page[key]:
+                if key == "issues":
+                    where = " / ".join(f"{eid} 第 {i} 段" for eid, i in zip(row["entity_ids"], row["segments"]))
+                    kind = labels[row["kind"]]
+                    coords = row["points_mm"]
+                else:
+                    where = row["entity_id"]
+                    kind = "未配对" if key == "unpaired_endpoints" else "分叉"
+                    coords = [row["point_mm"]]
+                row_ids.append(row["entity_ids"] if key == "issues" else [row["entity_id"]])
+                points.append(coords)
+                position = " → ".join(f"({x:.9g}, {y:.9g})" for x, y in coords)
+                item = QListWidgetItem(f"{kind} · {position} mm · {where}", rows)
+                item.setToolTip(where)
+            end = offset + rows.count()
+            page_label.setText(f"{offset+1}–{end} / {count}" if count else "此类没有记录")
+            previous.setEnabled(offset > 0)
+            following.setEnabled(end < count)
+            overview.setEnabled(bool(points))
+            mark()
+
+        category.currentIndexChanged.connect(lambda: show_page(0))
+        previous.clicked.connect(lambda: show_page(offset - ISSUE_LIMIT))
+        following.clicked.connect(lambda: show_page(offset + ISSUE_LIMIT))
         rows.itemSelectionChanged.connect(mark)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(dialog.reject)
         overview = buttons.addButton("全部问题点", QDialogButtonBox.ButtonRole.ActionRole)
         overview.setObjectName("contourIssueOverview")
         overview.setAutoDefault(False)
-        overview.setEnabled(bool(issues))
         overview.clicked.connect(rows.clearSelection)
         layout.addWidget(buttons)
         buttons.button(QDialogButtonBox.StandardButton.Close).setFocus()
+        show_page(0)
         dialog.open()
         mark()
+
+    def locate_unassigned(self):
+        widgets = self.window._command_form("定位未分类轮廓")
+        if widgets is None:
+            return
+        dialog, layout, form = widgets
+        dialog.resize(560, 420)
+        dialog._close_on_context_change = True
+        guard = self.commands.guard()
+        drawing = self.commands.document.drawing
+        objects = {e.id: e for e in drawing.entities}
+        layers = {layer.name.casefold(): layer for layer in drawing.layers}
+        summary = QLabel()
+        form.addRow(summary)
+        rows = QListWidget(objectName="unassignedContours")
+        layout.addWidget(rows)
+        controls = QHBoxLayout()
+        previous = QPushButton("上一页")
+        following = QPushButton("下一页", objectName="unassignedNext")
+        close = QPushButton("关闭")
+        for button in (previous, following, close):
+            button.setAutoDefault(False)
+            controls.addWidget(button)
+        layout.addLayout(controls)
+        offset, limit = 0, 50
+
+        def show_page(start):
+            nonlocal offset
+            if not self.window._form_is_current(dialog):
+                return
+            result = self.commands.list_contour_roles(**guard, unassigned_only=True, offset=start, limit=limit)
+            offset = start
+            rows.clear()
+            count = result["count"]
+            end = offset + len(result["roles"])
+            summary.setText(f"未分类 {count} 项，显示 {offset + 1}–{end}。点击一行定位并选中。"
+                            if count else "没有未分类轮廓。")
+            for number, row in enumerate(result["roles"], start=offset + 1):
+                entity = objects[row["entity_id"]]
+                layer = layers[entity.layer.casefold()]
+                status = "（隐藏）" if not layer.visible else "（锁定）" if layer.locked else ""
+                item = QListWidgetItem(f"{number}. {entity.layer}{status}  ·  {entity.id}", rows)
+                item.setData(Qt.ItemDataRole.UserRole, entity.id)
+                if not layer.visible:
+                    item.setFlags(Qt.ItemFlag.NoItemFlags)
+            previous.setEnabled(offset > 0)
+            following.setEnabled(result["next_offset"] is not None)
+
+        def locate(item):
+            if not self.window._form_is_current(dialog):
+                return
+            key = item.data(Qt.ItemDataRole.UserRole)
+            canvas = self.window.canvas
+            if key in canvas.items_by_id:
+                dialog.accept()
+                self.commands.select_entities([key])
+                canvas.fitInView(canvas._fit_bounds(canvas.items_by_id[key].sceneBoundingRect()),
+                                 Qt.AspectRatioMode.KeepAspectRatio)
+
+        previous.clicked.connect(lambda: show_page(offset - limit))
+        following.clicked.connect(lambda: show_page(offset + limit))
+        close.clicked.connect(dialog.reject)
+        rows.itemClicked.connect(locate)
+        rows.itemActivated.connect(locate)
+        show_page(0)
+        dialog.open()
 
     def set_roles(self):
         selected = self._selection()

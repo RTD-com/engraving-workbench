@@ -15,7 +15,7 @@ from zipfile import ZipFile, ZIP_STORED
 import test_a1_candidate as a119
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "a509_distribution.py"
-spec = importlib.util.spec_from_file_location("test_a509_distribution", SCRIPT)
+spec = importlib.util.spec_from_file_location("_a509_distribution_under_test", SCRIPT)
 reviewer = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = reviewer
 spec.loader.exec_module(reviewer)

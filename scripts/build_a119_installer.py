@@ -128,7 +128,7 @@ def prepare(source, commit, runtime, runtime_manifest, runtime_sha, inputs, inpu
     need(git(src.path, ["rev-parse", "HEAD"]) == commit
          and not git(src.path, ["status", "--porcelain", "--untracked-files=normal"]),
          "BUILD_SOURCE", "构建输入期间源码已改变。")
-    hosts = [_row(path, path.name) for path in sorted(bootstrap.iterdir())]
+    hosts = [_row(path, path.name) for path in sorted(bootstrap.iterdir(), key=lambda p: p.name)]
     need(all(payload.host_name(row["path"]) for row in hosts)
          and (payload.REQUIRED_HOST - payload.LAUNCHERS) <= {r["path"] for r in hosts},
          "BOOTSTRAP_LAYOUT", "管理环境缺失文件。")
@@ -190,7 +190,7 @@ def seal(output, prepare_sha, launcher, launcher_sha):
     for name in sorted(payload.LAUNCHERS):
         row = {"path": name, "bytes": size, "sha256": digest}
         owned.copy(compiled, host.path / name, row)
-    data["host"] = [_row(path, path.name) for path in sorted(host.path.iterdir())]
+    data["host"] = [_row(path, path.name) for path in sorted(host.path.iterdir(), key=lambda p: p.name)]
     manifest = core._json(data)
     expected = core.digest(manifest)
     _write(out.path / payload.MANIFEST, manifest)

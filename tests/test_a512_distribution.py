@@ -15,7 +15,7 @@ import test_a509_distribution as prior
 import test_s33_offline_runtime as offline
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "a512_distribution.py"
-spec = importlib.util.spec_from_file_location("test_a512_distribution", SCRIPT)
+spec = importlib.util.spec_from_file_location("_a512_distribution_under_test", SCRIPT)
 auditor = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = auditor
 spec.loader.exec_module(auditor)

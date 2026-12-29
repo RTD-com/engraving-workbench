@@ -8,7 +8,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -52,8 +52,13 @@ class A1ViewTests(unittest.TestCase):
         self.app.processEvents()
         self.canvas = self.window.canvas
         self.commands = self.window.commands
-        self.addCleanup(self.window.deleteLater)
-        self.addCleanup(self.window.hide)
+        self.addCleanup(self._dispose_window)
+
+    def _dispose_window(self):
+        self.window.hide()
+        self.window.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
 
     def action(self, key):
         return next(a for a in self.window.actions() if a.property("catalogEntryId") == key)

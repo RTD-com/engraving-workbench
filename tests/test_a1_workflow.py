@@ -370,7 +370,8 @@ async def linked_window(test, app, workspace):
         test.assertFalse(window.snap_enabled.isChecked())
         params = StdioServerParameters(command=sys.executable, cwd=str(ROOT),
                                        args=["-B", "-X", "utf8", "-m", "engraving.mcp_bridge",
-                                             "--workspace", str(workspace)])
+                                             "--workspace", str(workspace)],
+                                       env={"PYTHONPATH": str(ROOT / "src")})
         async with Client(params, mode="legacy", read_timeout_seconds=30) as client:
             peer = Peer(test, app, window, client)
             tools = await client.list_tools()
@@ -387,6 +388,7 @@ async def linked_window(test, app, workspace):
         # teardown, not through an actual user-facing close/save action.
         window.hide()
         window.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         app.processEvents()
 
 

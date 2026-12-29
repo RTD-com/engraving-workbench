@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from time import monotonic
+
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QInputMethodEvent, QKeySequence, QShortcutEvent
 from PySide6.QtTest import QSignalSpy, QTest
@@ -17,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from engraving.desktop import WorkbenchWindow
-from engraving.desktop_actions import entry_location
+from engraving.desktop_actions import _APP_FILTER_NAME, _AppShortcutFilter, entry_location, locate_entry
 
 
 class ActionsTests(unittest.TestCase):
@@ -259,3 +261,43 @@ class ActionsTests(unittest.TestCase):
         undo = self.action("history.undo")
         QApplication.sendEvent(undo, QShortcutEvent(undo.shortcut(), 0))
         self.assertEqual(self.state(), before)
+
+    def test_other_window_modal_dialog_does_not_block_active_window_escape(self):
+        other = WorkbenchWindow(self.root)
+        self.addCleanup(self.dispose, other)
+        other.show()
+        dialog = QDialog(other)
+        self.addCleanup(dialog.close)
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.open()
+        self.app.processEvents()
+        self.assertIs(QApplication.activeModalWidget(), dialog)
+        self.focus(self.window.canvas)
+        self.action("draw.line.mouse").trigger()
+        self.assertTrue(self.window.canvas.picking)
+        QTest.keyClick(self.window.canvas, Qt.Key.Key_Escape)
+        self.assertFalse(self.window.canvas.picking)
+        self.assertTrue(locate_entry(self.window, "draw.circle.mouse", "menu"))
+        self.app.processEvents()
+        if (popup := self.app.activePopupWidget()) is not None:
+            popup.close()
+            self.app.processEvents()
+        dialog.reject()
+        self.app.processEvents()
+
+    def test_many_windows_share_single_app_shortcut_filter(self):
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+        for _ in range(60):
+            extra = WorkbenchWindow(self.root)
+            extra.hide()
+            extra.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+        filters = self.app.findChildren(_AppShortcutFilter, _APP_FILTER_NAME)
+        self.assertEqual(len(filters), 1)
+        self.assertNotIn(None, filters[0]._guards)
+        self.assertEqual(list(filters[0]._guards.keys()), [self.window])
+        start = monotonic()
+        QTest.qWait(100)
+        self.assertLess(monotonic() - start, 1.0)

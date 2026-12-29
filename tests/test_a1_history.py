@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QTabWidget
 
 from engraving.cam import canonical_digest
@@ -234,6 +235,8 @@ class HistoryDesktopTests(unittest.TestCase):
     def dispose(self):
         self.window.hide()
         self.window.deleteLater()
+        self.app.processEvents()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
 
     def action(self,key):

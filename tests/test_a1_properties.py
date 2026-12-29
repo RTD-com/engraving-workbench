@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialogButtonBox, QLineEdit, QSpinBox
 
@@ -77,8 +77,15 @@ class WorkspacePropertiesTests(unittest.TestCase):
         self.window.show()
         self.app.processEvents()
         self.c = self.window.commands
-        self.addCleanup(self.window.deleteLater)
-        self.addCleanup(self.window.hide)
+        self.addCleanup(self._dispose_window)
+
+    def _dispose_window(self):
+        if self.window._operation_form is not None:
+            self.window._operation_form.reject()
+        self.window.hide()
+        self.window.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
 
     def action(self, key):
         return next(a for a in self.window.actions() if a.property("catalogEntryId") == key)
@@ -193,7 +200,7 @@ class WorkspacePropertiesTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), snap)
         self.c.redo(**self.c.guard())
         self.assertEqual(self.c.document.drawing, after)
-        path = self.root / "example.engraving.json"
+        path = self.root / "example.cad.json"
         self.c.save_project_as(path, **self.c.guard())
         self.c.open_project(path, **self.c.guard())
         self.assertEqual(self.c.document.drawing.groups, after.groups)

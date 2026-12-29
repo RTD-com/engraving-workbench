@@ -661,6 +661,15 @@ class Canvas(QGraphicsView):
             self.setSceneRect(QRectF(QPointF(*rect[:2]), QPointF(*rect[2:])))
             self.setTransform(QTransform(scale, 0, 0, scale, -x * scale, -y * scale))
             self.centerOn(QPointF(x, y))
+            # Compensate for Qt's integer scrollbar truncation (0.5 px drift on odd viewport sizes).
+            vp_center = self._viewport_center()
+            mapped = self.viewportTransform().map(QPointF(x, y))
+            rx, ry = vp_center.x() - mapped.x(), vp_center.y() - mapped.y()
+            if abs(rx) <= 1.0 and abs(ry) <= 1.0 and (rx or ry):
+                scroll = hbar.value(), vbar.value()
+                self.setTransform(QTransform(scale, 0, 0, scale, -x * scale + rx, -y * scale + ry))
+                hbar.setValue(scroll[0])
+                vbar.setValue(scroll[1])
             actual = self._current_view()
             anchor_report = None
             anchor_ok = True

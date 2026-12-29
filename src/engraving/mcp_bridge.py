@@ -2543,10 +2543,11 @@ def _register_tools(server, workspace: Path) -> None:
                     document_id=document_id, expected_revision=expected_revision, layer=layer)
 
     @server.strict_tool
-    def inspect_contours(entity_ids: list[str], document_id: str,
-                         tolerance_mm: StrictFloat = 0.01) -> dict[str, Any]:
-        """只读定位断口、分叉和不相连的端点，以及有限线弧的交叉、重复、重叠和重合端点。"""
-        return call("inspect_contours", entity_ids=entity_ids, document_id=document_id, tolerance_mm=tolerance_mm)
+    def inspect_contours(entity_ids: list[str], document_id: str, tolerance_mm: StrictFloat = 0.01,
+                         issue_offset: NonNegativeInt = 0, expected_revision: NonNegativeInt | None = None) -> dict[str, Any]:
+        """诊断线弧及端点。翻页保持对象次序与容差，传首轮 revision 为 expected_revision 和对应分类的下一起点。"""
+        return call("inspect_contours", entity_ids=entity_ids, document_id=document_id, tolerance_mm=tolerance_mm,
+                    issue_offset=issue_offset, expected_revision=expected_revision)
 
     @server.strict_tool
     def preview_engraving_intent(
@@ -2975,10 +2976,10 @@ def _register_tools(server, workspace: Path) -> None:
 
     @server.strict_tool
     def list_contour_roles(document_id: str, expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
-                           limit: StrictInt = 50) -> dict[str, Any]:
-        """分页查看明确已分配的轮廓角色，不从图层名称或位置推断。"""
+                           limit: StrictInt = 50, unassigned_only: StrictBool = False) -> dict[str, Any]:
+        """默认列已分配角色。unassigned_only=true 按工程顺序分页列未分类对象（含隐藏层），不改变选区。"""
         return call("list_contour_roles", document_id=document_id, expected_revision=expected_revision,
-                    offset=offset, limit=limit)
+                    offset=offset, limit=limit, unassigned_only=unassigned_only)
 
     @server.strict_tool
     def review_r12_contour_roles(

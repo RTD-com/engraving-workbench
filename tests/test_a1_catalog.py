@@ -204,6 +204,17 @@ class A1CommandCatalogTests(unittest.TestCase):
         self.commands.redo(**self.commands.guard())
         self.state(self.catalogue(), "history.redo", "blocked")
 
+    def test_locate_unassigned_stays_ready_with_hidden_only_or_empty_drawing(self):
+        self.state(self.catalogue(), "contour.locate_unassigned", "ready")
+        self.commands.create_layer("hidden-only", **self.commands.guard())
+        hidden_line = self.commands.create_line((0, 0), (10, 0), layer="hidden-only",
+                                                **self.commands.guard())["entity_id"]
+        self.commands.update_layer("hidden-only", off=True, **self.commands.guard())
+        data = self.catalogue()
+        self.state(data, "contour.locate_unassigned", "ready")
+        roles = self.commands.list_contour_roles(**self.commands.guard(), unassigned_only=True)
+        self.assertEqual([row["entity_id"] for row in roles["roles"]], [hidden_line])
+
     def test_saved_operation_dependency_is_not_a_machine_permission(self):
         before = self.row_for_title(self.catalogue(), "删除保存的工序…")
         self.assertEqual(before["availability"]["state"], "blocked")

@@ -66,7 +66,7 @@ class S13MachiningSetupTests(unittest.TestCase):
         self.assertEqual((c.guard(), c.document.drawing, c.document.selection, c.get_document()), old)
         return caught.exception
 
-    def test_legacy_unknown_and_per_operation_values_transform_provenance_and_reopen(self):
+    def test_legacy_unknown_and_v8_per_operation_values_transform_provenance_and_reopen(self):
         c = self.c
         ids, one, params = self.sample()
         v3 = self.root / "legacy.cad.json"
@@ -190,6 +190,67 @@ class S13MachiningSetupTests(unittest.TestCase):
         self.assertFalse(c.commit_machining_setup(op, spec, again, **guard)["changed"])
         self.assertEqual(c.guard(), guard)
 
+    def test_newest_preview_wins_across_setup_and_geometry_in_both_directions(self):
+        c = self.c
+        ids, op, params = self.sample()
+        spec = declare(params)
+        guard = c.guard()
+        def preview():
+            return c.preview_machining_setup(op, spec, **guard)["confirmation_token"]
+
+        def reject(key):
+            self.assert_atomic_reject("PREVIEW_MISMATCH", lambda: c.commit_machining_setup(op, spec, key, **guard))
+
+        first = preview()
+        second = preview()
+        reject(first)
+        repair = dict(operation="offset", entity_ids=ids, side="right", distance_mm=0.25)
+        other = c.preview_contour_repair(repair, **guard)["confirmation_token"]
+        reject(second)
+        live = preview()
+        self.assert_atomic_reject("PREVIEW_MISMATCH", lambda: c.confirm_contour_repair(repair, other, **guard))
+        c.commit_machining_setup(op, spec, live, **guard)
+        current = c.guard()
+        same = c.preview_machining_setup(op, spec, **current)["confirmation_token"]
+        self.assertFalse(c.commit_machining_setup(op, spec, same, **current)["changed"])
+        self.assert_atomic_reject("PREVIEW_MISMATCH", lambda: c.commit_machining_setup(op, spec, same, **current))
+
+    def test_v22_tracks_setup_roles_and_unchanged_tool_after_scaling(self):
+        import ezdxf
+        c = self.c
+        path = self.root / "stock.dxf"
+        src = ezdxf.new("R12")
+        src.modelspace().add_line((-6, 9), (8, 13))
+        src.saveas(path)
+        c.import_dxf(path, source_unit="mm", preserve_layer_state=True,
+                     track_r12_source_ordinals=True, **c.guard())
+        key = c.document.drawing.entities[0].id
+        c.set_contour_roles([dict(entity_id=key, role="on_line")], **c.guard())
+        op = attach_existing(c, [key])
+        setup = declare(c.get_machining_setup(op, **c.guard())["parameters"], kind="v_bit")
+        ticket = c.preview_machining_setup(op, setup, **c.guard())["confirmation_token"]
+        c.commit_machining_setup(op, setup, ticket, **c.guard())
+        file = self.root / "setup.cad.json"
+        c.save_project_as(file, **c.guard())
+        data = json.loads(file.read_bytes())
+        self.assertEqual((data["schema_version"], data["design_schema_version"]), (22, 9))
+        path.unlink()
+        c.open_project(file, **c.guard())
+        index = c.inspect_r12_source_index(**c.guard())
+        def source_state():
+            return c.inspect_r12_source_index(**c.guard(), source_id=index["source_id"],
+                source_sha256=index["source_sha256"], ordinals=[1])["rows"][0]["status"]
+        self.assertEqual(source_state(), "unchanged")
+        self.assertEqual(c.document.drawing.contour_roles, ((key, "on_line"),))
+        self.assertEqual(c.get_machining_setup(op, **c.guard())["setup"], setup)
+        c.scale_entities([key], [-6, 9], 1.25, **c.guard())
+        state = c.get_machining_setup(op, **c.guard())
+        self.assertEqual((source_state(), state["status"], state["setup"]["tool"]),
+                         ("modified", "stale", setup["tool"]))
+        c.undo(**c.guard())
+        self.assertEqual(c.get_machining_setup(op, **c.guard())["status"], "declared")
+        self.assertEqual(source_state(), "unchanged")
+
     def test_far_frame_loses_independent_island_despite_representable_outer_and_corners(self):
         c = self.c
         border = c.create_circle((30, 20), 14, **c.guard())["entity_id"]
@@ -264,6 +325,41 @@ class S13MachiningSetupTests(unittest.TestCase):
         bad.write_text(json.dumps(raw))
         self.assert_atomic_reject("INVALID_FILE", lambda: c.open_project(bad, **c.guard()))
 
+    def test_reopen_checks_current_geometry_but_keeps_stale_setup_for_review(self):
+        c = self.c
+        ids, op, params = self.sample()
+        spec = declare(params, kind="v_bit")
+        preview = c.preview_machining_setup(op, spec, **c.guard())
+        c.commit_machining_setup(op, spec, preview["confirmation_token"], **c.guard())
+        good = self.root / "in-stock.cad.json"
+        c.save_project_as(good, **c.guard())
+        data = json.loads(good.read_bytes())
+        row = data["cam_operations"][0]
+        row["parameters"]["stock_bounds_mm"] = [0, 0, 1, 1]
+        row["machining_setup"]["stock"]["bounds_work_mm"] = [0, 0, 1, 1]
+        bad = self.root / "shrunk.cad.json"
+        bad.write_text(json.dumps(data))
+        self.assert_atomic_reject("INVALID_FILE", lambda: c.open_project(bad, **c.guard()))
+        c.move_entities(ids, (80, 1), **c.guard())
+        stale = self.root / "stale.cad.json"
+        c.save_project_as(stale, **c.guard())
+        c.open_project(stale, **c.guard())
+        self.assertEqual(c.get_machining_setup(op, **c.guard())["status"], "stale")
+
+    def test_v8_refuses_nonrepresentable_tip_diameter(self):
+        c = self.c
+        _, op, params = self.sample()
+        spec = declare(params, kind="v_bit")
+        preview = c.preview_machining_setup(op, spec, **c.guard())
+        c.commit_machining_setup(op, spec, preview["confirmation_token"], **c.guard())
+        good = self.root / "v-bit.cad.json"
+        c.save_project_as(good, **c.guard())
+        original = good.read_text(encoding="utf8")
+        self.assertIn('"tip_diameter_mm": 0.2', original)
+        bad = self.root / "underflow.cad.json"
+        bad.write_text(original.replace('"tip_diameter_mm": 0.2', '"tip_diameter_mm": -1e-900'), encoding="utf8")
+        self.assert_atomic_reject("INVALID_FILE", lambda: c.open_project(bad, **c.guard()))
+
     def test_strict_mcp_uses_same_setup_confirmation(self):
         from engraving.mcp_bridge import make_server
         c = self.c
@@ -292,7 +388,8 @@ class S13MachiningSetupTests(unittest.TestCase):
         w.show()
         try:
             c = w.commands
-            _, op, _ = self.sample(c)
+            key = add_line(c, ((-6, 9), (8, 13)))
+            op = attach_existing(c, [key], SPEC | {"tool_diameter_mm": 1.23456789, "depth_mm": 3.28})
             next(a for a in w.actions() if a.text() == MENU_TITLE).trigger()
             dlg = w._operation_form
             dlg.findChild(QComboBox, "machiningOperation").setCurrentIndex(1)
@@ -308,6 +405,13 @@ class S13MachiningSetupTests(unittest.TestCase):
             self.assertFalse(ok.isEnabled())
             preview.click()
             self.assertTrue(ok.isEnabled())
+            from PySide6.QtWidgets import QPlainTextEdit
+            report = dlg.findChild(QPlainTextEdit, "machiningSetupReview").toPlainText()
+            for value in ("1.23456789 mm", "3.28 mm", "层深上限", "虚拟安全高度"):
+                self.assertIn(value, report)
+            self.assertIn("1 个对象", w.status.text())
+            source = dlg.findChild(QComboBox, "setupSource_depth_mm")
+            self.assertIn("3.28 mm", source.parentWidget().layout().labelForField(source).text())
             self.assertEqual(c.guard(), guard)
             dlg.hide()
             self.assertFalse(ok.isEnabled())

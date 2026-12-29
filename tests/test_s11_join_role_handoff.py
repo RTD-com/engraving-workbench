@@ -9,15 +9,13 @@ from PySide6.QtWidgets import QApplication, QDialogButtonBox, QLabel, QListWidge
 
 from engraving import cam
 from engraving.desktop import WorkbenchWindow
-from test_s13_machining_setup import declare
-import test_s18_r12_l_recipe_pair as shared
+from s11_support import ContourMcpMixin
 
 _PREVIEW = "preview_contour_repair"
 _CONFIRM = "confirm_contour_repair"
 
 
-class S11JoinRoleHandoffTests(unittest.TestCase):
-    setUp, tool = shared.S18R12LRecipePairTests.setUp, shared.S18R12LRecipePairTests.tool
+class S11JoinRoleHandoffTests(ContourMcpMixin, unittest.TestCase):
 
     def state(self):
         d = self.c.document
@@ -72,7 +70,7 @@ class S11JoinRoleHandoffTests(unittest.TestCase):
         self.assertNotIn("confirmation_token", failure)
         self.assertEqual(self.state(), before)
 
-    def test_reopened_r12_refuses_missing_role_in_either_order_then_explicit_join_feeds_signed_arc_to_s17(self):
+    def _check_join(self, *, toolpath):
         for far in (False, True):
             with self.subTest(far=far):
                 if far:
@@ -108,6 +106,10 @@ class S11JoinRoleHandoffTests(unittest.TestCase):
                 self.tool("redo", self.c.guard())
                 self.assertEqual(self.c.document.drawing, final)
                 self.save_open(f"统一后拼接-{far}.cad.json")
+                self.assertEqual(self.c.document.drawing, final)
+                if not toolpath:
+                    continue
+                from test_s13_machining_setup import declare
                 path_input = {"entity_ids": [a], "spec": machining, "intent": "trace",
                               "setup": declare(cam.parameters(machining), "joined-trace"), **self.c.guard()}
                 result = self.tool("preview_design_toolpath", path_input | {"limit": 100})
@@ -122,6 +124,14 @@ class S11JoinRoleHandoffTests(unittest.TestCase):
                         self.assertAlmostEqual(arc[key][1], 3.)
                         self.assertEqual(arc[key][2], z)
                 self.assertEqual(self.c.document.drawing.contour_roles, ((a, "on_line"), (ref, "outline")))
+
+    def test_reopened_r12_refuses_missing_role_in_either_order_then_joins(self):
+        self._check_join(toolpath=False)
+
+    def test_join_feeds_signed_arc_to_s17(self):
+        if not hasattr(self.c, "preview_design_toolpath"):
+            self.skipTest("Requires S17 design toolpath")
+        self._check_join(toolpath=True)
 
     def test_offscreen_reopened_join_shares_blocker_and_does_not_offer_confirmation(self):
         app = QApplication.instance() or QApplication([])

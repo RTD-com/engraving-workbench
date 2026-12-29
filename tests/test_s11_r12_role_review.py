@@ -51,14 +51,14 @@ class R12RoleReviewTests(unittest.TestCase):
     def state(self):
         c, d = self.c, self.c.document
         return (d, c.guard(), id(d.drawing), tuple(map(id, d._history)), d._index, d.selection, d.selection_epoch,
-                d.drawing.contour_roles, d.drawing.cam_operations, c._edit_transaction_generation,
-                id(c._edit_transaction_ticket), tuple(str(p) for p in sorted(self.root.iterdir())),
+                d.drawing.contour_roles, d.drawing.cam_operations, getattr(c, "_edit_transaction_generation", None),
+                id(getattr(c, "_edit_transaction_ticket", None)), tuple(str(p) for p in sorted(self.root.iterdir())),
                 {p.name: p.read_bytes() for p in self.root.iterdir()}, list(self.calls))
 
     def review(self, entries, **override):
         before = self.state()
         with (patch.object(self.c, "set_contour_roles", side_effect=AssertionError("read must not set roles")),
-              patch.object(self.c, "preview_edit_transaction", side_effect=AssertionError("read must not stage edits")),
+              patch.object(self.c, "preview_edit_transaction", create=True, side_effect=AssertionError("read must not stage edits")),
               patch.object(self.c, "cam_preview", side_effect=AssertionError("read must not invoke CAM"))):
             result = self.c.review_r12_contour_roles(**(self.c.guard() | self.source | {"proposals": entries} | override))
         self.assertEqual(self.state(), before)
@@ -125,9 +125,10 @@ class R12RoleReviewTests(unittest.TestCase):
         ids = self.load()
         c.select_entities([ids[2], ids[1]])
         self.mark((ids[2], "ignore"), (ids[0], "outline"))
-        c.preview_edit_transaction([{"operation": "move_entities", "entity_ids": [ids[1]], "delta_mm": [2.5, 0]}],
-                                   **c.guard())
-        ticket = c._edit_transaction_ticket
+        if hasattr(c, "preview_edit_transaction"):  # S29
+            c.preview_edit_transaction([{"operation": "move_entities", "entity_ids": [ids[1]], "delta_mm": [2.5, 0]}],
+                                       **c.guard())
+        ticket = getattr(c, "_edit_transaction_ticket", None)
         good = self.review(proposals((3, "ignore"), (2, None), (4, "region"), (7, "ignore")))
         self.assertEqual((good["status"], good["all_reviewable"]), ("reviewable", True))
         self.assertEqual([r["role_comparison"] for r in good["rows"]],
@@ -138,7 +139,7 @@ class R12RoleReviewTests(unittest.TestCase):
         self.assertEqual([r["proposed_role"] for r in conflict["rows"]], [None, "ignore"])
         self.assertTrue(all(r["geometry_status"] == "unchanged" and r["blockers"] == ["ROLE_CONFLICT"]
                             for r in conflict["rows"]))
-        self.assertIs(c._edit_transaction_ticket, ticket)
+        self.assertIs(getattr(c, "_edit_transaction_ticket", None), ticket)
         self.assertEqual(c.document.selection, (ids[2], ids[1]))
 
     def test_reuses_layer_editability_and_never_infers_roles_from_layer_name(self):

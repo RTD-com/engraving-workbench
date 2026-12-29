@@ -17,6 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from mcp import Client, StdioServerParameters
 from mcp.server.mcpserver.exceptions import ToolError
+from PySide6.QtCore import QEvent
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -244,6 +245,8 @@ class HandoffDesktopTests(unittest.TestCase):
         self.w.hide()
         self.w.deleteLater()
         self.app.processEvents()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
 
     def open_review(self):
         action = next(a for a in self.w.actions() if a.property("catalogEntryId") == "view.handoff_review")
@@ -388,10 +391,12 @@ class HandoffTransportTests(unittest.TestCase):
             process.communicate(timeout=10)
 
     def client(self, workspace):
+        source = str(Path(__file__).resolve().parents[1] / "src")
         return Client(StdioServerParameters(command=sys.executable,
                                             args=["-B", "-X", "utf8", "-m", "engraving.mcp_bridge",
                                                   "--workspace", str(workspace)],
-                                            cwd=str(workspace)), mode="legacy", read_timeout_seconds=30)
+                                            cwd=str(workspace),
+                                            env={"PYTHONPATH": source}), mode="legacy", read_timeout_seconds=30)
 
     def test_two_real_workspaces_and_same_workspace_restart(self):
         root = Path(self.enterContext(TemporaryDirectory()))

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from engraving import cam
@@ -315,6 +316,8 @@ class ImpactDesktopTests(unittest.TestCase):
             self.w._operation_impact_review.close()
         self.w.hide()
         self.w.deleteLater()
+        self.app.processEvents()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
 
     def opened(self):

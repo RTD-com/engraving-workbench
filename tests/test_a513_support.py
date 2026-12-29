@@ -126,6 +126,7 @@ class GuideHelpTests(unittest.TestCase):
         self.assertEqual(data["desktop"]["view.help"]["effect"], "read")
         self.assertFalse(data["desktop"]["view.help"]["mcp"])
         self.action("draw.line.mouse").trigger()
+        self.app.processEvents()
         self.assertTrue(self.w.canvas.picking)
         before = self.state()
         viewport = self.w.canvas.viewport().size()

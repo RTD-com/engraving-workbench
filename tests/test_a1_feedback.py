@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QInputDialog, QLabel,
                                QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QTabWidget)
 
@@ -93,6 +94,8 @@ class FeedbackDesktopTests(unittest.TestCase):
         self.w.hide()
         self.w.deleteLater()
         self.app.processEvents()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
 
     def action(self, entry):
         hits = [a for a in self.w.actions() if a.property("catalogEntryId") == entry]
@@ -117,6 +120,7 @@ class FeedbackDesktopTests(unittest.TestCase):
         self.assertEqual(data["desktop"]["view.help"]["effect"], "read")
         self.assertFalse(data["desktop"]["view.help"]["mcp"])
         self.action("draw.line.mouse").trigger()
+        self.app.processEvents()
         self.assertTrue(self.w.canvas.picking)
         before = self.state()
         viewport = self.w.canvas.viewport().size()

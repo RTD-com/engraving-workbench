@@ -17,6 +17,7 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "uuid.lib")
+#pragma comment(lib, "user32.lib")
 
 static std::wstring quote(const std::wstring& v) {
     std::wstring out = L"\"";

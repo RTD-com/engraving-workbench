@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QInputDialog, QPushButton
 
@@ -75,6 +75,7 @@ class SnapWindowTests(unittest.TestCase):
     def dispose(self):
         self.w.hide()
         self.w.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
 
     def set_view(self):
@@ -272,6 +273,7 @@ class SnapWindowTests(unittest.TestCase):
         self.assertEqual(self.c.guard(), before)
         with patch.object(QInputDialog, "getText", side_effect=AssertionError("retired button must not reopen")):
             old.clicked.emit()
+        self.app.processEvents()
         self.enter("2,3")
         self.enter("~5,0")
         self.assertEqual(self.c.document.drawing.entities[-1].geometry.center, (2, 3))

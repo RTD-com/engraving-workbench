@@ -244,8 +244,8 @@ def _reason(key, rule, ctx):
     if rule in {"select_all", "geometry", "pick_geometry"}:
         if rule == "select_all" and ctx.picking:
             return "PICK_IN_PROGRESS"
-        if key in {"measure.contours", "contour.inspect"} and not ctx.visible:
-            return ""  # the existing read operation can legitimately report zero objects
+        if key in {"measure.contours", "contour.inspect", "contour.locate_unassigned"} and not ctx.visible:
+            return ""  # the existing read/list operation can legitimately report hidden or zero objects
         if not ctx.visible:
             return "NO_VISIBLE_GEOMETRY"
         if rule == "pick_geometry":

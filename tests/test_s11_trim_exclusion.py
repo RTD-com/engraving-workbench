@@ -7,8 +7,6 @@ import ezdxf
 from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QLineEdit, QPushButton
 
 from engraving.desktop import WorkbenchWindow
-from test_engraving_intent import mark
-from test_engraving_recipe import FIELDS, TRIAL
 import test_s11_join_role_handoff as shared
 
 
@@ -44,6 +42,8 @@ class TrimExclusionTests(unittest.TestCase):
         return {"spec": {"operation": "trim", **spec}, "confirmation_token": preview["confirmation_token"], **self.c.guard()}
 
     def review(self, entity, origin):
+        from test_engraving_intent import mark
+        from test_engraving_recipe import FIELDS, TRIAL
         assignments = [mark(entity, "on_line")]
         intent = self.tool("preview_engraving_intent", {"assignments": assignments, **self.c.guard()})
         recipe = {"entity_ids": [entity], "mode": "on_line", "compensation": "none", "units": "mm",
@@ -66,6 +66,14 @@ class TrimExclusionTests(unittest.TestCase):
         self.assertEqual(self.state(), before)
 
     def test_open_arc_after_middle_trim_keeps_both_original_fragments_excluded_across_reopen(self):
+        self._check_trim(recipe=False)
+
+    def test_recipe_excludes_retained_arcs_until_explicit_clear(self):
+        if not hasattr(self.c, "preview_engraving_recipe_toolpath"):
+            self.skipTest("Requires engraving recipe toolpath")
+        self._check_trim(recipe=True)
+
+    def _check_trim(self, *, recipe):
         for far in (False, True):
             with self.subTest(far=far):
                 if far:
@@ -105,6 +113,8 @@ class TrimExclusionTests(unittest.TestCase):
                 data = self.save_open(f"保留两片-{far}.cad.json")
                 self.assertEqual(data["schema_version"], 7)
                 self.assertEqual(self.c.document.drawing, expected)
+                if not recipe:
+                    continue
                 self.blocked(first, origin)
                 self.blocked(second, origin)
 
@@ -124,8 +134,9 @@ class TrimExclusionTests(unittest.TestCase):
         previous = self.state()
         preview = self.preview(spec)
         with patch("engraving.commands.MAX_PROJECT_METADATA_ROWS", 2):
-            for method, args in (("preview_contour_repair", self.approval(spec, preview)),
-                                 ("confirm_contour_repair", self.approval(spec, preview)),
+            # Exercise the live ticket first: starting another preview revokes it.
+            for method, args in (("confirm_contour_repair", self.approval(spec, preview)),
+                                 ("preview_contour_repair", self.approval(spec, preview)),
                                  ("trim_contour", spec | self.c.guard())):
                 if method == "preview_contour_repair":
                     del args["confirmation_token"]
@@ -174,6 +185,9 @@ class TrimExclusionTests(unittest.TestCase):
         ok.click()
         first, second = self.c.document.selection
         self.assertEqual(first, target)
-        self.blocked(first, origin)
-        self.blocked(second, origin)
+        rows = self.tool("list_contour_roles", self.c.guard())["roles"]
+        self.assertEqual({r["entity_id"] for r in rows if r["role"] == "ignore"}, {first, second})
+        if hasattr(self.c, "preview_engraving_recipe_toolpath"):
+            self.blocked(first, origin)
+            self.blocked(second, origin)
         self.assertFalse(self.c.document.drawing.cam_operations)

@@ -203,8 +203,20 @@ class Commands:
         self._chinese_edit_exports = chinese_edit_dxf.Workflow()
         self._chinese_drawing_exports = chinese_edit_dxf.Workflow(drawing_result=True)
         self._model_suggestions = model_suggestion.Workflow(model_suggestion_transport)
+        self._preview_ticket: tuple[str, str] | None = None
+
+    def _issue_preview(self, result: dict, fingerprint: str) -> dict:
+        # A new preview supersedes any previous setup or repair, even if identical.
+        ticket = uuid4().hex + uuid4().hex
+        self._preview_ticket = ticket, fingerprint
+        return {**result, "confirmation_token": ticket}
+
+    def cancel_pending_preview(self, token: str | None = None) -> None:
+        if token is None or (self._preview_ticket and self._preview_ticket[0] == token):
+            self._preview_ticket = None
 
     def _changed(self) -> None:
+        self.cancel_pending_preview()
         ticket = self._edit_transaction_ticket
         doc = self.document
         if ticket is not None and (ticket.document is not doc or ticket.drawing is not doc.drawing
@@ -4423,11 +4435,16 @@ class Commands:
             result["removed_entity_ids"] = removed
         return result
 
-    def inspect_contours(self, document_id: str, entity_ids: list[str], tolerance_mm=0.01) -> dict:
-        doc = self._check(document_id)
+    def inspect_contours(self, document_id: str, entity_ids: list[str], tolerance_mm=0.01, *,
+                         issue_offset: int = 0, expected_revision: int | None = None) -> dict:
+        if type(issue_offset) is not int or issue_offset < 0 or (issue_offset and expected_revision is None):
+            raise WorkbenchError("INVALID_ARGUMENT", "诊断起点须为非负整数，翻页时请提供当前工程版本。")
+        doc = self._check(document_id) if expected_revision is None else self._write_guard(document_id, expected_revision)
+        revision = doc.revision
         items = self._entities(doc, entity_ids)
-        result = self._calculate(lambda: contour_diagnostics.inspect(items, number(tolerance_mm)))
-        return {"document_id": doc.id, "revision": doc.revision, **result}
+        result = self._calculate(lambda: contour_diagnostics.inspect(items, number(tolerance_mm), issue_offset))
+        self._check(document_id, revision)
+        return {"document_id": doc.id, "revision": revision, **result}
 
     def preview_engraving_intent(self, assignments: list[dict], document_id: str, expected_revision: int,
                                  *, offset=0, limit=50, draft_hash: str | None = None) -> dict:
@@ -4479,14 +4496,27 @@ class Commands:
         self._write_guard(document_id, expected_revision)
         return result
 
-    def list_contour_roles(self, document_id: str, expected_revision: int, *, offset=0, limit=50) -> dict:
+    def list_contour_roles(self, document_id: str, expected_revision: int, *, offset=0, limit=50,
+                           unassigned_only: bool = False) -> dict:
         doc = self._write_guard(document_id, expected_revision)
+        if type(unassigned_only) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "未分类筛选需要布尔值。")
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= ENTITY_PAGE_LIMIT:
             raise WorkbenchError("INVALID_ARGUMENT", "角色列表页码或条数无效。")
-        rows = doc.drawing.contour_roles
-        return {"document_id": doc.id, "revision": doc.revision, "count": len(rows),
-                "roles": [{"entity_id": entity_id, "role": role} for entity_id, role in rows[offset:offset + limit]],
-                "next_offset": offset + limit if offset + limit < len(rows) else None}
+        drawing = doc.drawing
+        rows = drawing.contour_roles
+        count = len(rows)
+        if unassigned_only:
+            assigned = {key for key, _ in rows}
+            count = len(drawing.entities) - len(assigned)
+            start = min(offset, count)
+            missing = ((item.id, None) for item in drawing.entities if item.id not in assigned)
+            page = islice(missing, start, start + limit)
+        else:
+            page = rows[offset:offset + limit]
+        return {"document_id": document_id, "revision": expected_revision, "count": count,
+                "roles": [{"entity_id": entity_id, "role": role} for entity_id, role in page],
+                "next_offset": offset + limit if offset + limit < count else None}
 
     def review_r12_contour_roles(self, document_id: str, expected_revision: int, *, source_id: str,
                                  source_sha256: str, proposals: list[dict]) -> dict:
@@ -4627,26 +4657,36 @@ class Commands:
             raise WorkbenchError("INVALID_ARGUMENT", str(error)) from error
 
     def preview_contour_repair(self, spec: dict, *, document_id: str, expected_revision: int) -> dict:
+        self.cancel_pending_preview()
+        return self._issue_preview(*self._evaluate_repair(spec, document_id, expected_revision))
+
+    def _evaluate_repair(self, spec: dict, document_id: str, expected_revision: int) -> tuple[dict, str]:
         doc = self._write_guard(document_id, expected_revision)
         kind, options = self._contour_repair_spec(spec)
         ids = [options["entity_id"], *options["boundary_ids"]] if kind == "trim" else options["entity_ids"]
         items = self._entities(doc, ids)
         self._calculate(lambda: contour_diagnostics.require_repairable(items))
+        if kind == "join":
+            selected = set(ids)
+            assigned = {role for entity_id, role in doc.drawing.contour_roles if entity_id in selected}
+            if len(assigned) > 1:
+                raise WorkbenchError("ROLE_CONFLICT", "拼接选区含不同的已分配角色，请先明确改为一致或清除。")
         command = {"join": self.join_contours, "trim": self.trim_contour, "offset": self.offset_contours}[kind]
         result = command(**options, document_id=doc.id, expected_revision=doc.revision, preview=True)
         token = cam.canonical_digest({"domain": "contour_repair_v1", "document_id": doc.id,
                                       "revision": doc.revision, "selection_epoch": doc.selection_epoch,
                                       "operation": kind, "parameters": options, "preview": result["preview"]})
-        return {**result, "confirmation_token": token}
+        return result, token
 
     def confirm_contour_repair(self, spec: dict, confirmation_token: str, *,
                                document_id: str, expected_revision: int) -> dict:
         guard = {"document_id": document_id, "expected_revision": expected_revision}
         self._write_guard(**guard)
-        if (type(confirmation_token) is not str or len(confirmation_token) != 64
-                or any(c not in "0123456789abcdef" for c in confirmation_token)
-                or self.preview_contour_repair(spec, **guard)["confirmation_token"] != confirmation_token):
+        ticket = self._preview_ticket
+        if (ticket is None or type(confirmation_token) is not str or confirmation_token != ticket[0]
+                or self._evaluate_repair(spec, **guard)[1] != ticket[1] or self._preview_ticket is not ticket):
             raise WorkbenchError("PREVIEW_MISMATCH", "轮廓修整预览已变化，请重新预览并确认。")
+        self.cancel_pending_preview()
         kind, options = self._contour_repair_spec(spec)
         command = {"join": self.join_contours, "trim": self.trim_contour, "offset": self.offset_contours}[kind]
         return command(**options, **guard)
@@ -4872,6 +4912,11 @@ class Commands:
 
     def preview_machining_setup(self, operation_id: str, spec: dict, *,
                                 document_id: str, expected_revision: int) -> dict:
+        self.cancel_pending_preview()
+        return self._issue_preview(*self._evaluate_setup(operation_id, spec, document_id, expected_revision))
+
+    def _evaluate_setup(self, operation_id: str, spec: dict, document_id: str,
+                        expected_revision: int) -> tuple[dict, str]:
         doc, entry, info, entities = self._machining_setup_operation(operation_id, document_id, expected_revision)
         if any(reason != "OPERATION_DEPENDENCIES_CHANGED" for reason in info["stale_reasons"]):
             raise WorkbenchError("STALE_OPERATION", "原工序的几何或必需角色已变化；请先检查或重算。")
@@ -4894,18 +4939,19 @@ class Commands:
             "parameters": info["parameters"], "setup": setup,
         })
         return {"document_id": doc.id, "revision": doc.revision, "operation_id": entry.id, **view,
-                "checked_entity_count": len(entities), "confirmation_token": token}
+                "checked_entity_count": len(entities)}, token
 
     def commit_machining_setup(self, operation_id: str, spec: dict, confirmation_token: str, *,
                                document_id: str, expected_revision: int) -> dict:
         guard = {"document_id": document_id, "expected_revision": expected_revision}
         doc = self._write_guard(**guard)
-        if (type(confirmation_token) is not str or len(confirmation_token) != 64
-                or any(x not in "0123456789abcdef" for x in confirmation_token)):
-            raise WorkbenchError("PREVIEW_MISMATCH", "请先预览并提供相同的工序设置令牌。")
-        p = self.preview_machining_setup(operation_id, spec, **guard)
-        if p["confirmation_token"] != confirmation_token:
+        ticket = self._preview_ticket
+        if ticket is None or type(confirmation_token) is not str or ticket[0] != confirmation_token:
+            raise WorkbenchError("PREVIEW_MISMATCH", "请先预览并提供当前工序设置令牌。")
+        p, fingerprint = self._evaluate_setup(operation_id, spec, **guard)
+        if ticket[1] != fingerprint or self._preview_ticket is not ticket:
             raise WorkbenchError("PREVIEW_MISMATCH", "已选工序、版本、选区或设置变化，请重新预览确认。")
+        self.cancel_pending_preview()
         text = json.dumps(p["draft_setup"], sort_keys=True, allow_nan=False)
         current = next(entry for entry in doc.drawing.cam_operations if entry.id == operation_id)
         changed = current.machining_setup_json != text

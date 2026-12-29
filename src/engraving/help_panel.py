@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHBoxLay
 from shiboken6 import isValid
 
 from .desktop_actions import entry_location, locate_entry
+from .document import WorkbenchError
 from .help_topics import TOPICS, FieldProblem, feedback
 
 
@@ -61,7 +62,7 @@ class FeedbackLabel(QLabel):
         self.setText("")
 
     def present(self, error, stage, current, *, target=None, field=None, locator=None,
-                readback_unknown=False):
+                readback_unknown=False, show_detail=False):
         self._reset()
         self.report = feedback(error, stage, field=field, readback_unknown=readback_unknown)
         self._current = current
@@ -71,7 +72,8 @@ class FeedbackLabel(QLabel):
             self._locate = lambda: focus_field(target)
         elif isinstance(error, FieldProblem):
             self._locate = lambda widget=error.widget: focus_field(widget)
-        super().setText(self.report.text())
+        detail = str(error).strip() if show_detail is True and type(error) is WorkbenchError else ""
+        super().setText(f"{self.report.text()}\n明细：{detail}" if detail else self.report.text())
         self.copy.show()
         self.copy.setEnabled(True)
         self.correct.setVisible(self._locate is not None)

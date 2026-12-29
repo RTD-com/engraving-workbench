@@ -35,6 +35,63 @@ class S11ContourRepairTests(unittest.TestCase):
         self.assertEqual((c.get_document(), c.document.drawing, c.document.selection, c.document.selection_epoch),
                          before)
 
+    def test_only_latest_repair_can_be_confirmed_even_after_repeating_identical_preview(self):
+        c = self.c
+        a, b = line(c, (0, 0), (1, 0)), line(c, (1, 0), (2, 0))
+        join = dict(operation="join", entity_ids=[a, b])
+        offset = dict(operation="offset", entity_ids=[a], distance_mm=1, side="right")
+        guard = c.guard()
+        first = c.preview_contour_repair(join, **guard)["confirmation_token"]
+        c.preview_contour_repair(offset, **guard)
+        self.assert_rejected_without_change("PREVIEW_MISMATCH", lambda: c.confirm_contour_repair(join, first, **guard))
+        latest = c.preview_contour_repair(join, **guard)["confirmation_token"]
+        self.assertNotEqual(latest, first)
+        self.assert_rejected_without_change("PREVIEW_MISMATCH", lambda: c.confirm_contour_repair(join, first, **guard))
+        self.assertEqual(c.confirm_contour_repair(join, latest, **guard)["entity_ids"], [a])
+
+    def test_open_two_arc_path_retains_coincident_ends_without_marking_closed_seam(self):
+        for closed in (False, True):
+            p = self.root / f"arc-{closed}.dxf"
+            d = ezdxf.new("R12")
+            points = [(-3, 0, 1), (3, 0, 1)]
+            d.modelspace().add_polyline2d(points if closed else points + [(-3, 0, 0)], format="xyb", close=closed)
+            d.saveas(p)
+            c = Commands()
+            c.import_dxf(p, source_unit="mm", **c.guard())
+            report = c.inspect_contours(c.document.id, [c.document.drawing.entities[0].id])
+            self.assertEqual(report["issue_counts"], {} if closed else {"coincident_endpoint": 1})
+            if not closed:
+                self.assertAlmostEqual(report["issues"][0]["points_mm"][0][0], -3.)
+
+    def test_all_unpaired_endpoints_can_be_located_across_pages(self):
+        c = self.c
+        ids = [line(c, (0, y), (1, y)) for y in range(130)]
+        r = c.inspect_contours(c.document.id, ids)
+        self.assertEqual(r["unpaired_endpoint_count"], 260)
+        self.assertEqual(r["branch_count"], 0)
+        more = c.inspect_contours(entity_ids=ids, **c.guard(), issue_offset=256)
+        self.assertEqual(len(more["unpaired_endpoints"]), 4)
+        self.assertEqual({e["entity_id"] for e in more["unpaired_endpoints"]}, set(ids[-2:]))
+
+    def test_circle_split_is_neither_a_second_intersection_nor_an_extra_duplicate(self):
+        c = self.c
+        first, second = [c.create_circle((0, 0), 3, **c.guard())["entity_id"] for _ in range(2)]
+        tangent = line(c, (3, -2), (3, 2))
+        across = line(c, (-4, 0), (4, 0))
+        for other, expected in ((tangent, {"intersection": 1}), (across, {"intersection": 2}),
+                                (second, {"duplicate": 1})):
+            for pair in ([first, other], [other, first]):
+                with self.subTest(pair=pair):
+                    self.assertEqual(c.inspect_contours(c.document.id, pair)["issue_counts"], expected)
+
+    def test_ambiguous_join_fails_before_building_every_endpoint_pair(self):
+        from math import dist
+        from engraving.contours import join_paths
+        with patch("engraving.contours.dist", wraps=dist) as measurements:
+            with self.assertRaises(ValueError):
+                join_paths([Line((0, 0), (1, 0))] * 50, 1.)
+            self.assertLess(measurements.call_count, 20)
+
     def test_diagnostics_distinguish_finite_arc_crossing_overlap_duplicate_gap_and_endpoint(self):
         p = self.root / "two-panels.dxf"
         d = ezdxf.new("R12")

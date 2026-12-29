@@ -41,7 +41,7 @@ from .commands import Commands
 from .bridge_diagnostics import safe_activity, safe_session, session_text
 from .handoff_context import workspace_key
 from .command_catalog import bind_action, snapshot, tag_entry
-from .desktop_actions import ShortcutGuard
+from .desktop_actions import ShortcutGuard, modal_blocks
 from .help_panel import FeedbackLabel, current_form, show_help, show_error as show_feedback_error
 from .help_topics import FieldProblem
 from .chinese_drawing_panel import MENU_TITLE as CHINESE_DRAWING_TITLE, open_chinese_drawing_task
@@ -211,7 +211,7 @@ class CommandTab(QToolButton):
     def _open_on_hover(self):
         if (self.isVisible() and self.isEnabled() and self.underMouse()
                 and QApplication.activePopupWidget() is None
-                and QApplication.activeModalWidget() is None):
+                and not modal_blocks(self.window())):
             self.menu().popup(self.mapToGlobal(QPoint(0, self.height())))
 
 
@@ -903,6 +903,7 @@ class WorkbenchWindow(QMainWindow):
         if self._switching_command:
             return False
         self._switching_command = True
+        self.commands.cancel_pending_preview()
         self._command_serial += 1
         try:
             if self._handoff_review is not None:
@@ -2315,7 +2316,7 @@ class WorkbenchWindow(QMainWindow):
             self.canvas.set_preview(geometries, fit=fit, references=references)
 
     def _command_buttons(self, dialog, layout, operation, *, preview=None, fit_preview=False, guard=None,
-                         preview_required=False):
+                         preview_required=False, preserve_detail=False):
         error_label = FeedbackLabel(layout)
         feedback_generation = 0
 
@@ -2328,7 +2329,8 @@ class WorkbenchWindow(QMainWindow):
             context, epoch, generation = self._operation_context, self._form_preview_epoch, feedback_generation
             error_label.present(error, "form", lambda: current_form(self, dialog)
                                 and self._operation_context == context and self._form_preview_epoch == epoch
-                                and feedback_generation == generation)
+                                and feedback_generation == generation,
+                                show_detail=preserve_detail)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         confirm = buttons.button(QDialogButtonBox.StandardButton.Ok)
@@ -2389,7 +2391,7 @@ class WorkbenchWindow(QMainWindow):
                     if preview_required:
                         confirm.setEnabled(True)
                     error_label.setText(result.get("notice", ""))
-                    self.status.setText(f"预览 · {len(geometries)} 个轮廓")
+                    self.status.setText(result.get("preview_status", f"预览 · {len(geometries)} 个轮廓"))
 
             preview_button = buttons.addButton("预览", QDialogButtonBox.ButtonRole.ActionRole)
             preview_button.setObjectName("commandPreview")
@@ -2408,6 +2410,9 @@ class WorkbenchWindow(QMainWindow):
             return
         generation = self.canvas.pick_generation
         self._operation_context = None  # An ABA selection change cannot reactivate a stale form.
+        if getattr(dialog, "_close_on_context_change", False):
+            dialog.reject()
+            return
         self._clear_form_preview(dialog)
         if self._operation_form is not dialog:
             return

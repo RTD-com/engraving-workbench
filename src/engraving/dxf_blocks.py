@@ -16,6 +16,11 @@ MAX_EXPANDED_VERTICES = 65536
 MAX_MODELSPACE_ENTITIES = 100_000
 
 
+def millimetre_factor(unit: int) -> float:
+    # The drawing and its block definitions must use the same inch factor.
+    return 25.4 if unit == units.IN else units.conversion_factor(unit, units.MM)
+
+
 def _planar(values):
     x, y, z = map(number, values)
     if z != 0:
@@ -103,7 +108,7 @@ def block_definition(source, reference, scale: float, *, allow_quarter_turn_bloc
     declared = block.block_record.dxf.get("units", 0)
     if declared:
         try:
-            matches = units.conversion_factor(declared, units.MM) == scale
+            matches = millimetre_factor(declared) == scale
         except (ValueError, TypeError, KeyError, IndexError, ZeroDivisionError):
             matches = False
         if not matches:
