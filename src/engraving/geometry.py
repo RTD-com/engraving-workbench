@@ -139,6 +139,7 @@ class CurveChain:
     start: Point
     steps: tuple[CurveStep, ...]
     closed: bool
+    joins: tuple[tuple[int, str], ...] = ()  # explicit bilateral cubic handle constraints
 
     @property
     def points(self):
@@ -159,7 +160,7 @@ class CurveChain:
 MAX_CURVE_STEPS = 256
 
 
-def make_curve_chain(start, steps, closed):
+def make_curve_chain(start, steps, closed, *, joins=()):
     if type(closed) is not bool or not isinstance(steps, (tuple, list)) or not 1 <= len(steps) <= MAX_CURVE_STEPS:
         raise ValueError(f"原生曲线须明确开闭，包含 1 到 {MAX_CURVE_STEPS} 段。")
     a = start = point(start)
@@ -192,7 +193,29 @@ def make_curve_chain(start, steps, closed):
         a = end
     if closed and a != start:
         raise ValueError("闭合接缝必须精确返回第一个锚点；不会以近似距离补齐。")
-    return CurveChain(start, tuple(result), closed)
+    if not isinstance(joins, (tuple, list)) or len(joins) > len(result):
+        raise ValueError("节点连接约束超出范围。")
+    bound = []
+    for row in joins:
+        if not isinstance(row, (tuple, list)) or len(row) != 2:
+            raise ValueError("需要节点编号和连接方式。")
+        i, mode = row
+        if (type(i) is not int or not (0 if closed else 1) <= i < len(result)
+                or (bound and i <= bound[-1][0]) or mode not in ("smooth", "symmetric")
+                or not result[i-1].handles or not result[i].handles):
+            raise ValueError("约束只能标记有序且唯一的双三次连接点。")
+        a = result[i-1].end
+        left = tuple(Fraction(x)-Fraction(y) for x,y in zip(a, result[i-1].handles[1]))
+        right = tuple(Fraction(x)-Fraction(y) for x,y in zip(result[i].handles[0], a))
+        dot = left[0]*right[0]+left[1]*right[1]
+        # Relative angular arithmetic witness, not a positional snap/merge tolerance.
+        if dot <= 0 or abs(left[0]*right[1]-left[1]*right[0]) > dot*Fraction(1,10**12):
+            raise ValueError("当前数值不能保留双三次手柄的非零公切向。")
+        if mode == "symmetric" and any(abs(x-y) > max(abs(x),abs(y))*Fraction(1,10**12)
+                                      for x,y in zip(left,right)):
+            raise ValueError("当前数值不能保留对称手柄。")
+        bound.append((i,mode))
+    return CurveChain(start, tuple(result), closed, tuple(bound))
 
 
 type Geometry = CurveChain | DesignPoint | Ellipse | Line | Circle | Arc | Polyline | BezierPath
@@ -371,7 +394,7 @@ def _map_similarity(geometry: Geometry, map_point: Callable[[Point], Point], *,
                      "end": mapped(s.end)} if s.handles else
                     {"kind": "arc", "end": mapped(s.end), "bulge": -s.bulge if reflected else s.bulge} if s.bulge
                     else {"kind": "line", "end": mapped(s.end)} for s in steps]
-            return make_curve_chain(mapped(start), rows, closed)
+            return make_curve_chain(mapped(start), rows, closed, joins=geometry.joins)
         case BezierPath(points):
             return make_bezier_path(tuple(mapped(p) for p in points))
 
@@ -441,6 +464,7 @@ def geometry_dict(geometry: Geometry) -> dict:
             return {"vertices": [[v.x, v.y, v.bulge] for v in vertices], "closed": closed}
         case CurveChain(start, steps, closed):
             return {"start": list(start), "closed": closed,
+                    **({"joins": [list(x) for x in geometry.joins]} if geometry.joins else {}),
                     "steps": [{"kind": "cubic", "end": list(s.end), "out_control": list(s.handles[0]),
                                "in_control": list(s.handles[1])} if s.handles else
                               {"kind": "arc", "end": list(s.end), "bulge": s.bulge} if s.bulge else
@@ -488,7 +512,7 @@ def geometry_from_dict(kind: str, fields: dict) -> Geometry:
         case "POLYLINE":
             return make_polyline(fields["vertices"], fields["closed"])
         case "CURVECHAIN":
-            chain = make_curve_chain(fields["start"], fields["steps"], fields["closed"])
+            chain = make_curve_chain(fields["start"], fields["steps"], fields["closed"], joins=fields.get("joins", ()))
             if not any(step.handles for step in chain.steps):
                 raise ValueError("无三次段的线弧链应使用原生 POLYLINE。")
             return chain

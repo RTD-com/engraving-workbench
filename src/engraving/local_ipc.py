@@ -155,6 +155,9 @@ class LocalCommandServer(QObject):
         identity = _trial_identity(response, self._workspace_key)
 
         def withdraw_trial():
+            result = response.get("result") if type(response) is dict else None
+            if type(result) is dict and type(result.get("node_preview_id")) is str:
+                self.commands._drop_node_edit(result["node_preview_id"])
             if identity is not None:
                 self.commands._cancel_managed_edit_handoff(
                     self.workspace, preview_id=identity[0], plan_hash=identity[1])
@@ -226,6 +229,7 @@ class LocalCommandServer(QObject):
     def close(self) -> None:
         self.server.close()
         # Actual listener shutdown, not each request socket's normal disconnect.
+        self.commands._node_ticket = None  # node proposals never survive closing the local listener
         self.commands._cancel_managed_edit_handoff(self.workspace)
         self.listening_changed.emit(False)
         self.activity_changed.emit("")

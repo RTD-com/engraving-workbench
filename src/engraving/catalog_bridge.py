@@ -19,7 +19,7 @@ from pathlib import Path
 # permission checks remain in the original bridge/dispatcher.
 _EFFECT_GROUPS = {
     'preview': frozenset({
-        'preview_jdp_height_grid_import', 'preview_height_grid_design_datum', 'preview_relief_finishing',
+        'preview_node_edit', 'preview_jdp_height_grid_import', 'preview_height_grid_design_datum', 'preview_relief_finishing',
         'preview_relief_finishing_ball_end', 'preview_relief_finishing_l_boundary',
         'preview_relief_finishing_rectangular_keepout', 'preview_relief_process',
         'preview_relief_process_two_tools', 'preview_relief_process_rough_ball_finish',
