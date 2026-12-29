@@ -83,7 +83,7 @@ _REGION_RECIPES = {
 _L_PERIMETER_MODES = (ORTHOGONAL_L_PERIMETER, ORTHOGONAL_L_PERIMETER_PAIR)
 _BOUND_RECIPE_MODES = (*_L_PERIMETER_MODES, ORTHOGONAL_U_ISLAND, MIXED_ISLANDS)
 _MIXED_ROLE_NAMES = {"rectangle": "矩形保留岛", "orthogonal_l": "正交 L 保留岛"}
-_TYPES = {"ELLIPSE": "解析椭圆", "POINT": "设计点", "CIRCLE": "圆", "POLYLINE": "多段线", "LINE": "直线", "ARC": "圆弧", "BEZIERPATH": "贝塞尔线"}
+_TYPES = {"ELLIPSE": "解析椭圆", "POINT": "设计点", "CIRCLE": "圆", "POLYLINE": "多段线", "LINE": "直线", "ARC": "圆弧", "BEZIERPATH": "贝塞尔线", "CURVECHAIN": "原生多义曲线"}
 
 
 def _picker(name, entries, *, prefix=_PREFIX):

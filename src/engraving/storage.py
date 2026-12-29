@@ -37,7 +37,7 @@ from .dxf_ellipse import (
 )
 from .dxf_spline import MAX_FILE_SPLINE_VERTICES, checked_tolerance, cubic_polyline
 from .geometry import (
-    Arc, BezierPath, Circle, DesignPoint, Ellipse, Geometry, Line, Polyline, Vertex, arc_span, bulge_span, geometry_from_dict, number,
+    Arc, BezierPath, CurveChain, Circle, DesignPoint, Ellipse, Geometry, Line, Polyline, Vertex, arc_span, bulge_span, geometry_from_dict, number,
     positive_radius, validate_extents,
 )
 
@@ -656,6 +656,13 @@ def read_project(path: Path) -> Drawing:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
+        curve_format = type(version) is int and version == 25
+        if curve_format:
+            version = data["schema_version"] = data.pop("curve_base_schema_version")
+            if type(version) is not int or not 2 <= version <= 24 or nonrepresentable:
+                raise ValueError("v25 原生混合曲线的基础版本或数值无效。")
+        elif "curve_base_schema_version" in data:
+            raise ValueError("原生混合曲线扩展需要工程格式 v25。")
         # v24 adds design points/native ellipses; retain every older base-envelope restriction.
         point_format = type(version) is int and version == 24
         if point_format:
@@ -685,7 +692,7 @@ def read_project(path: Path) -> Drawing:
             raise ValueError("具名原序沿线声明须使用工程格式 v23。")
         if type(version) is not int or not 1 <= version <= 21 or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
-        if point_format and version in (2, 3):
+        if (point_format or curve_format) and version in (2, 3):
             expected = {"schema_version", "units", "layers", "entities"}
             if version == 3:
                 expected.add("cam_operations")
@@ -742,7 +749,7 @@ def read_project(path: Path) -> Drawing:
             if any(type(value) is not bool for value in flags.values()):
                 raise ValueError("图层状态必须是布尔值。")
             layer = Layer(name, _display_color(row["color"], layer=True), **flags)
-            if version >= 4 or point_format:
+            if version >= 4 or point_format or curve_format:
                 _require_fields(row, layer.as_dict().keys())
             layers.append(layer)
         if "0" not in names:
@@ -758,14 +765,18 @@ def read_project(path: Path) -> Drawing:
             geometry = geometry_from_dict(row["type"], row)
             if isinstance(geometry, (DesignPoint, Ellipse)) and not point_format:
                 raise ValueError("设计点或解析椭圆需要工程格式 v24。")
+            if isinstance(geometry, CurveChain) and not curve_format:
+                raise ValueError("原生混合曲线需要工程格式 v25。")
             if isinstance(geometry, BezierPath) and version < 5:
                 raise ValueError("原生 Bézier 路径需要工程格式 v5。")
             validate_extents(geometry)
             entity = Entity(entity_id, geometry, layer, _display_color(row["color"]))
-            if version >= 4 or point_format:
+            if version >= 4 or point_format or curve_format:
                 _require_fields(row, entity.as_dict().keys())
             entities.append(entity)
             identifiers.add(entity_id)
+        if curve_format and not any(isinstance(e.geometry, CurveChain) for e in entities):
+            raise ValueError("v25 工程缺少其声明的原生混合曲线。")
         if point_format and not any(isinstance(e.geometry, (DesignPoint, Ellipse)) for e in entities):
             raise ValueError("v24 工程缺少其声明的扩展图元。")
         operations = []
@@ -1210,6 +1221,8 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
             data.update(schema_version=23, r12_trace_plan=trace)
     if any(isinstance(item.geometry, (DesignPoint, Ellipse)) for item in drawing.entities):
         data.update(schema_version=24, base_schema_version=data["schema_version"])
+    if any(isinstance(item.geometry, CurveChain) for item in drawing.entities):
+        data.update(schema_version=25, curve_base_schema_version=data["schema_version"])
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)
@@ -1239,7 +1252,7 @@ def _r12_target(drawing: Drawing):
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 不保存高度网格。请另存工作台工程，或明确只导出指定二维图层。")
     if any(isinstance(item.geometry, Ellipse) for item in drawing.entities):
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 不能原生保存 ELLIPSE；请显式选择有容差的折线构造，不静默近似。")
-    if any(isinstance(item.geometry, BezierPath) for item in drawing.entities):
+    if any(isinstance(item.geometry, (BezierPath, CurveChain)) for item in drawing.entities):
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 导出暂不支持原生 Bézier，不会静默转换或丢弃。")
     target = ezdxf.new("R12")
     target.encoding = "gbk"
