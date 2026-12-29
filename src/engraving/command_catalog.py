@@ -74,6 +74,13 @@ BASIC = {
                               (("path_text_preview_id", "current desktop proposal"),)),
     "measure.associative.read": ("read", "selection", ("review_design_measurement",), ("review_design_measurement",),
                                  (("entity_ids", "ordered selection"), ("kind/anchors", "entity feature; display in mm or deg"))),
+    "view.industry.routes": ("read", "none", ("list_industry_routes",), ("list_industry_routes",), ()),
+    "draw.industry.circle_fill": ("workflow", "edit_selection", ("preview_industry_circles",),
+                                  ("preview_industry_circles",), (("entity_ids", "boundary ID"),
+                                  ("radius_mm", "mm"), ("pitch_mm", "mm XY"), ("anchor_mm", "mm XY"),
+                                  ("edge_gap_mm", "mm"))),
+    "edit.industry.review": ("workflow", "none", ("review_industry_circle_preview",), (),
+                             (("industry_preview_id", "desktop only"),)),
     "file.artwork.capture": ("workflow", "edit_selection", ("preview_artwork_library",), ("preview_artwork_library",),
                              (("specification", "name; anchor mm"),)),
     "file.artwork.insert": ("workflow", "none", ("preview_artwork_library",), ("preview_artwork_library",),
@@ -170,16 +177,18 @@ _PROJECT_FILE_READERS = frozenset((
     "file.artwork.insert",
     "file.artwork.serial",
     "file.paper.preview",
+    "view.industry.routes",
 ))
 _DESKTOP_INTERNAL = frozenset(("new_project", "new_blank_project", "discard_unsaved", "save_current_project",
                                "select_entities", "call_local", "write_eng", "machine_start"))
 
 
 def _local_only(entry_id):
-    # A desktop file chooser has broader path privileges than the workspace-scoped MCP.
-    return (entry_id.startswith("file.") and entry_id not in _PROJECT_FILE_READERS
-            or entry_id in {"selection.all", "selection.cancel_or_clear"}
-            or entry_id.startswith(("device.", "view.")))
+    # A desktop file chooser or pure viewport action has no workspace-scoped MCP peer unless listed.
+    if entry_id in _PROJECT_FILE_READERS:
+        return False
+    return (entry_id.startswith(("file.", "device.", "view."))
+            or entry_id in {"selection.all", "selection.cancel_or_clear"})
 
 
 def definition_issues(definitions, business_names, registered_names, allowed_names):

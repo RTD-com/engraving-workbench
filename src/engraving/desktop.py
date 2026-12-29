@@ -430,6 +430,8 @@ class WorkbenchWindow(QMainWindow):
         self._action(file_menu, "另存为", self.save_as, "Ctrl+Shift+S", switch=False)
         from . import artwork_library_panel
         artwork_library_panel.setup_menus(self.editor, file_menu, edit_menu)
+        from . import industry_ui
+        industry_ui.setup_menus(self.editor, draw_menu, edit_menu, view_menu)
         self._action(file_menu, RECOVERY_TITLE, tag_entry("file.recovery_review", lambda: self.open_recovery_review()),
                      switch=False)
         file_menu.addSeparator()
