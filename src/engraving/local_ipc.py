@@ -158,6 +158,8 @@ class LocalCommandServer(QObject):
             result = response.get("result") if type(response) is dict else None
             if type(result) is dict and type(result.get("node_preview_id")) is str:
                 self.commands._drop_node_edit(result["node_preview_id"])
+            if type(result) is dict and type(result.get("path_text_preview_id")) is str:
+                self.commands._drop_path_text(result["path_text_preview_id"])
             if type(result) is dict and type(result.get("text_preview_id")) is str:
                 self.commands._drop_editable_text(result["text_preview_id"])
             if type(result) is dict and type(result.get("repair_preview_id")) is str:
@@ -233,6 +235,7 @@ class LocalCommandServer(QObject):
     def close(self) -> None:
         self.server.close()
         # Actual listener shutdown, not each request socket's normal disconnect.
+        self.commands._path_text_ticket = None
         self.commands._text_ticket = None
         self.commands._repair_proposal = None
         self.commands._node_ticket = None  # node proposals never survive closing the local listener

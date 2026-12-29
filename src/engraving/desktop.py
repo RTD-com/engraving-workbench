@@ -774,7 +774,7 @@ class WorkbenchWindow(QMainWindow):
         if selection_refresh := self._cam_selection_refresh:
             selection_refresh()
         self.entity_label.setText(f"{state['entity_count']} 个对象")
-        names = {"EDITABLE_TEXT": "可编辑文字", "ELLIPSE": "解析椭圆", "POINT": "设计点", "LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线", "BEZIERPATH": "Bézier 路径", "CURVECHAIN": "原生多义曲线"}
+        names = {"PATH_TEXT": "沿线文字", "EDITABLE_TEXT": "可编辑文字", "ELLIPSE": "解析椭圆", "POINT": "设计点", "LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线", "BEZIERPATH": "Bézier 路径", "CURVECHAIN": "原生多义曲线"}
         summary = "  ·  ".join(f"{count} {names[kind]}" for kind, count in state["entity_counts"].items())
         self.type_label.setText(summary)
         properties = selection_properties(drawing, selection)
@@ -788,7 +788,7 @@ class WorkbenchWindow(QMainWindow):
         self.selection_details.setVisible(bool(selection))
         if selection:
             type_text = mixed_text(properties.types, lambda kind: names.get(kind, kind))
-            size_note = "（文字为排版字格，不是实测字形）" if "EDITABLE_TEXT" in properties.types.values else ""
+            size_note = "（文字为排版字格，不是实测字形）" if {"EDITABLE_TEXT", "PATH_TEXT"}.intersection(properties.types.values) else ""
             group_text = mixed_text(properties.groups, lambda key: group_title(drawing, key))
             self.selection_details.setText(
                 f"类型：{type_text}\n图层：{mixed_text(properties.layers)}" +
@@ -819,7 +819,7 @@ class WorkbenchWindow(QMainWindow):
         self.workspace_group.setEnabled(bool(drawing.groups))
         title = "选区整体外框" if selection else "全图外框"
         measured_types = properties.types.values if selection else state["entity_counts"]
-        self.measure_title.setText(title + ("（文字按字格）" if "EDITABLE_TEXT" in measured_types else ""))
+        self.measure_title.setText(title + ("（文字按字格）" if {"EDITABLE_TEXT", "PATH_TEXT"}.intersection(measured_types) else ""))
         if selection:
             dimensions = properties.overall_size
         else:

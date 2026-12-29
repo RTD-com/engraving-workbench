@@ -35,6 +35,14 @@ def stage(doc, target, specification, epoch, layer):
     if target is not None and not isinstance(target.geometry, EditableText):
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "选中项不是原生可编辑文字，不能从既有轮廓猜测文字或字体。")
     text = make_editable_text(specification)
+    if target is not None:
+        from .path_text import PathText, bind_text
+        from .path_text_workflow import _require_current
+        if isinstance(target.geometry, PathText):
+            old = target.geometry
+            _require_current(old, {e.id:e for e in base.entities})
+            # A content/font edit must never silently detach a living association.
+            text = bind_text(text, old.baseline_id, old.baseline_geometry, old.layout_spec())
     if target is not None and target.geometry == text:
         raise ValueError("文字和排版参数未改变，不产生空历史。")
     entity = Entity(uuid4().hex, text, layer.name) if target is None else replace(target, geometry=text)
@@ -45,5 +53,5 @@ def stage(doc, target, specification, epoch, layer):
     evidence = font_report(text)
     return TextTicket(doc, base, revision, epoch, ids, doc.project_path, doc.source_path,
                       uuid4().hex, monotonic()+300, staged, (entity.id,),
-                      json.dumps(text.as_fields(), ensure_ascii=False, allow_nan=False),
+                      json.dumps(EditableText.as_fields(text), ensure_ascii=False, allow_nan=False),
                       json.dumps(evidence, ensure_ascii=False, allow_nan=False))

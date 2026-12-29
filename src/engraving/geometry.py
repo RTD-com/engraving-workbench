@@ -452,7 +452,9 @@ def scale_uniform(geometry: Geometry, pivot: Point, factor: float) -> Geometry:
 
 def geometry_type(geometry: Geometry) -> str:
     if isinstance(geometry, EditableText):
-        return "EDITABLE_TEXT"
+        # The binding model itself uses the planar primitives above.
+        from .path_text import PathText
+        return "PATH_TEXT" if isinstance(geometry, PathText) else "EDITABLE_TEXT"
     return "POINT" if isinstance(geometry, DesignPoint) else type(geometry).__name__.upper()
 
 
@@ -508,6 +510,10 @@ def make_bezier_path(points: object) -> BezierPath:
 
 def geometry_from_dict(kind: str, fields: dict) -> Geometry:
     match kind:
+        case "PATH_TEXT":
+            from .path_text import make_path_text
+            return make_path_text({k: v for k, v in fields.items()
+                                   if k not in {"id", "layer", "color", "type"}})
         case "EDITABLE_TEXT":
             # Some callers pass a whole Entity row, others only its shape.
             return make_editable_text({k: v for k, v in fields.items()

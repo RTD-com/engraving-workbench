@@ -9,7 +9,9 @@ from PySide6.QtWidgets import QApplication, QGraphicsPathItem, QGraphicsScene, Q
 
 from .document import Drawing
 from .editable_text import EditableText
-from .editable_text_display import render_text
+from .editable_text_display import Display, _frame, render_text
+from .path_text import PathText
+from .path_text_workflow import baseline_state
 from .geometry import Arc, BezierPath, CurveChain, Circle, DesignPoint, Ellipse, Line, Polyline, arc_span, bulge_span, point
 from .view_geometry import (
     ANCHOR_ERROR_PX, MAX_SCALE, MIN_SCALE, SCROLL_RADIUS_PX, ViewState, anchored_zoom, fit_state,
@@ -105,9 +107,16 @@ def line_color(color: int) -> QColor:
 
 
 class ContourItem(QGraphicsPathItem):
-    def __init__(self, item, color: QColor, *, available_text_elements=120_000):
-        display = (render_text(item.geometry, available_elements=available_text_elements)
-                   if isinstance(item.geometry, EditableText) else None)
+    def __init__(self, item, color: QColor, *, available_text_elements=120_000, text_link_state="current"):
+        if isinstance(item.geometry, PathText) and text_link_state != "current":
+            display = Display(_frame(item.geometry), {
+                "used_family": None, "missing_codepoints": [], "status": "stale_baseline",
+                "baseline_state": text_link_state,
+                "message": "沿线文字的基线已删除或改变；此框仅标出上次排版范围，请重绑或解除。",
+            })
+        else:
+            display = (render_text(item.geometry, available_elements=available_text_elements)
+                       if isinstance(item.geometry, EditableText) else None)
         super().__init__(display.path if display is not None else drawing_path(item.geometry))
         self.text_report = None if display is None else display.report
         self._text_box = None
@@ -567,13 +576,15 @@ class Canvas(QGraphicsView):
                 self._has_visible_design_points = False
                 text_budget = 500_000  # bound native font geometry retained across the scene
                 text_count = 0
+                by_id = {e.id: e for e in drawing.entities} if any(isinstance(e.geometry, PathText) for e in drawing.entities) else {}
                 for entity in drawing.entities:
                     layer = layers[entity.layer.casefold()]
                     if not layer.visible:
                         continue
                     aci = entity.color if 1 <= entity.color <= 255 else layer.color
                     item = ContourItem(entity, line_color(aci),
-                                       available_text_elements=text_budget if text_count < 256 else 0)
+                                       available_text_elements=text_budget if text_count < 256 else 0,
+                                       text_link_state=baseline_state(entity.geometry, by_id) if isinstance(entity.geometry, PathText) else "current")
                     if item.text_report is not None:
                         text_count += 1
                         text_budget -= item.path().elementCount()

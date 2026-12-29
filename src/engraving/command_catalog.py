@@ -64,6 +64,14 @@ BASIC = {
                            (("entity_ids", "one editable text"), ("specification", "text, font and layout mm"))),
     "edit.text.review": ("workflow", "none", ("review_editable_text_preview",), (),
                          (("text_preview_id", "current desktop proposal"),)),
+    "draw.path_text.bind": ("workflow", "single_or_pair_edit", ("preview_path_text",), ("preview_path_text",),
+                            (("entity_ids", "text then reference"), ("layout", "distance/offset in mm, alignment, direction"))),
+    "edit.path_text.detach": ("workflow", "single_edit", ("preview_path_text",), ("preview_path_text",),
+                              (("entity_ids", "one bound text"), ("action", "detach"))),
+    "edit.path_text.outlines": ("workflow", "single_edit", ("preview_path_text",), ("preview_path_text",),
+                                (("entity_ids", "one bound text"), ("action", "outlines"))),
+    "edit.path_text.review": ("workflow", "none", ("review_path_text_preview",), (),
+                              (("path_text_preview_id", "current desktop proposal"),)),
     "draw.line.form": ("document", "active_layer", ("create_line",), ("create_line",), LINE),
     "draw.line.mouse": ("document", "active_layer", ("create_line",), ("create_line",), LINE),
     "draw.circle.form": (
@@ -246,7 +254,18 @@ def _reason(key, rule, ctx):
         return "NO_SELECTION" if not count else "" if selected[0].kind == "ARC" else "INCOMPATIBLE_GEOMETRY"
     if key == "draw.text.editable" and count:
         return "EMPTY_SELECTION_REQUIRED"
-    if key == "edit.text.editable" and count == 1 and selected[0].kind != "EDITABLE_TEXT":
+    if key == "edit.text.editable" and count == 1 and selected[0].kind not in {"EDITABLE_TEXT", "PATH_TEXT"}:
+        return "INCOMPATIBLE_GEOMETRY"
+    if key == "draw.path_text.bind":
+        if count not in (1, 2):
+            return "COUNT_REQUIRED"
+        if selected[0].kind not in {"EDITABLE_TEXT", "PATH_TEXT"}:
+            return "INCOMPATIBLE_GEOMETRY"
+        if count == 2 and selected[1].kind not in {"LINE", "ARC", "CIRCLE", "POLYLINE", "CURVECHAIN"}:
+            return "INCOMPATIBLE_GEOMETRY"
+        # The second object is a reference, not a geometry change.
+        return "" if selected[0].editable else "LAYER_NOT_EDITABLE"
+    if key in {"edit.path_text.detach", "edit.path_text.outlines"} and count == 1 and selected[0].kind != "PATH_TEXT":
         return "INCOMPATIBLE_GEOMETRY"
     if rule in {"none", "active_layer"}:
         return ""
@@ -285,11 +304,11 @@ def _reason(key, rule, ctx):
             if ctx.editable != count:
                 return "LAYER_NOT_EDITABLE"
         elif key == "contour.boolean":
-            candidates = [x for x in selected if x.closed and x.kind not in {"ELLIPSE", "BEZIERPATH", "CURVECHAIN", "EDITABLE_TEXT"}]
+            candidates = [x for x in selected if x.closed and x.kind not in {"ELLIPSE", "BEZIERPATH", "CURVECHAIN", "EDITABLE_TEXT", "PATH_TEXT"}]
             if len(candidates) < 2 or not any(x.editable for x in candidates):
                 return "INCOMPATIBLE_GEOMETRY"
         else:
-            if any(x.kind in {"BEZIERPATH", "CURVECHAIN", "POINT", "ELLIPSE", "EDITABLE_TEXT"} for x in selected):
+            if any(x.kind in {"BEZIERPATH", "CURVECHAIN", "POINT", "ELLIPSE", "EDITABLE_TEXT", "PATH_TEXT"} for x in selected):
                 return "INCOMPATIBLE_GEOMETRY"
             if key == "contour.extend" and not any(x.editable and not x.closed for x in selected):
                 return "INCOMPATIBLE_GEOMETRY"
@@ -305,10 +324,10 @@ def _reason(key, rule, ctx):
             or key.startswith("node.native.") and count==2 and any(x.kind in {"POINT","CIRCLE","ELLIPSE"} for x in selected)
             or key.startswith("node.native.") and any(x.kind not in {"POINT","CIRCLE","ELLIPSE","ARC","LINE","POLYLINE","BEZIERPATH","CURVECHAIN"} for x in selected)
             or key in {"contour.edit_node", "contour.explode"} and any(x.kind != "POLYLINE" for x in selected)
-            or key == "contour.join.form" and any(x.closed or x.kind in {"BEZIERPATH", "CURVECHAIN", "POINT", "ELLIPSE", "EDITABLE_TEXT"} for x in selected)
-            or key in {"contour.break", "contour.close.form"} and selected[0].kind in {"POINT", "BEZIERPATH", "CURVECHAIN", "ELLIPSE", "EDITABLE_TEXT"}
+            or key == "contour.join.form" and any(x.closed or x.kind in {"BEZIERPATH", "CURVECHAIN", "POINT", "ELLIPSE", "EDITABLE_TEXT", "PATH_TEXT"} for x in selected)
+            or key in {"contour.break", "contour.close.form"} and selected[0].kind in {"POINT", "BEZIERPATH", "CURVECHAIN", "ELLIPSE", "EDITABLE_TEXT", "PATH_TEXT"}
             or key == "contour.offset" and (len({x.closed for x in selected}) > 1
-                                            or any(x.kind in {"BEZIERPATH", "CURVECHAIN", "POINT", "ELLIPSE", "EDITABLE_TEXT"} for x in selected))
+                                            or any(x.kind in {"BEZIERPATH", "CURVECHAIN", "POINT", "ELLIPSE", "EDITABLE_TEXT", "PATH_TEXT"} for x in selected))
             or key in {"contour.fillet", "contour.chamfer"} and not (
                 count == 1 and selected[0].kind == "POLYLINE" or count == 2 and all(x.kind == "LINE" for x in selected))):
         return "INCOMPATIBLE_GEOMETRY"

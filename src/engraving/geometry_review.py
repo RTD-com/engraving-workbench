@@ -174,7 +174,7 @@ def display_review(info):
     statuses = {"loss": "存在退化或表示损失", "notice": "有说明", "not_checked": "未检查",
                 "no_issue_detected": "未发现所检查的表示问题"}
     lines = [f"模型：毫米，X 向右、Y 向上，角度逆时针为正。{statuses[info['status']]}。",
-             "可编辑文字：毫米逻辑字格，不是墨迹边界或切削轮廓。" if info["type"] == "EDITABLE_TEXT" else
+             "可编辑文字：毫米逻辑字格，不是墨迹边界或切削轮廓。" if info["type"] in ("EDITABLE_TEXT", "PATH_TEXT") else
              "设计点：无轮廓、无方向。" if info["type"] == "POINT" else
              f"轮廓：{'闭合' if info['closed'] else '开放'}。"]
     if "max_axis_radius_error_mm" in info:
