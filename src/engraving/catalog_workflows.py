@@ -864,6 +864,9 @@ WORKFLOWS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], tuple[tup
             ("block_index", "index"),
         ),
     ),
+    "file.exchange_review": (
+        "read", "none", ("review_file_exchange",), (), (),
+    ),
     "file.export_dxf": (
         "file", "geometry", (
             "export_dxf",

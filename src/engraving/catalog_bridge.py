@@ -93,7 +93,7 @@ _EFFECT_GROUPS = {
         'confirm_selection_candidates', 'select_drawing_group',
     }),
     'read': frozenset({
-        'get_document', 'get_bridge_status', 'preflight_dxf', 'inspect_r12_source_index', 'preflight_jdp',
+        'get_document', 'get_bridge_status', 'review_file_exchange', 'preflight_dxf', 'inspect_r12_source_index', 'preflight_jdp',
         'inspect_jdp_layer_blockers', 'inspect_jdp_curve_record', 'inspect_project_jdp_sources',
         'inspect_jdp_sections', 'inspect_eng_reference', 'inspect_eng_block_motion',
         'inspect_jdp_relief_grid', 'inspect_jdp_reference_path', 'inspect_jdp_relief_sources',
