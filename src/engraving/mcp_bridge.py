@@ -3954,6 +3954,20 @@ def _register_tools(server, workspace: Path) -> None:
                     document_id=document_id, expected_revision=expected_revision, operation=operation, subject_ids=subject_ids)
 
     @server.strict_tool
+    def list_industry_routes() -> dict[str, Any]:
+        """只读列出木作与装饰二维设计命令入口、适用边界及待核实扩展；不运行插件或修改当前工程。"""
+        return call("list_industry_routes")
+
+    @server.strict_tool
+    def preview_industry_circles(entity_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=1)],
+                                 specification: dict[str, Any], selection_epoch: NonNegativeInt,
+                                 document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """在一个真圆或轴对齐矩形设计边界内试排独立圆。明确 radius_mm、pitch_mm[XY]、anchor_mm[XY]
+        和 edge_gap_mm。不避让其他对象，不代表钻孔。只有本机用户在桌面复核后可改图。"""
+        return call("preview_industry_circles", entity_ids=entity_ids, specification=specification,
+                    selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def list_artwork_library(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """只读列出本工作台已由用户确认的会话模板；不搜索磁盘或读取其他工程。"""
         return call("list_artwork_library", document_id=document_id, expected_revision=expected_revision)
