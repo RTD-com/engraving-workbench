@@ -1,6 +1,7 @@
 """S30 distinct CAD-file approval, no-replace publication and true R12 readback."""
 
 import asyncio
+from dataclasses import replace
 from hashlib import sha256
 from io import StringIO
 import json
@@ -19,7 +20,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from engraving import chinese_edit_dxf as dxf, storage
 from engraving.commands import Commands
-from engraving.document import WorkbenchError
+from engraving.document import Entity, WorkbenchError
+from engraving.geometry import make_polyline
 from engraving.local_ipc import LocalCommandServer
 from engraving.mcp_bridge import make_server
 from test_s30_chinese_edit_task import confirmed, moving, role
@@ -427,7 +429,17 @@ class ChineseDxfHandoffTests(unittest.TestCase):
         )
         for vertices, expected in cases:
             with self.subTest(reason=expected):
-                target = c.create_polyline(vertices, False, **c.guard())["entity_id"]
+                if expected == "无法表示":
+                    with self.assertRaises(WorkbenchError) as rejected:
+                        c.create_polyline(vertices, False, **c.guard())
+                    self.assertEqual(rejected.exception.code, "INVALID_ARGUMENT")
+                    target = f"legacy_bulge_{len(c.document.drawing.entities)}"
+                    c.document.edit(replace(
+                        c.document.drawing,
+                        entities=(*c.document.drawing.entities, Entity(target, make_polyline(vertices, False))),
+                    ))
+                else:
+                    target = c.create_polyline(vertices, False, **c.guard())["entity_id"]
                 result = self.task(role(target, "沿线")+"；"+role(line, "沿线"))
                 with patch.object(storage, "_r12_bytes", side_effect=AssertionError("rejected scope must not serialize")):
                     message = self.refuse("UNSUPPORTED_DXF_GEOMETRY", self.preview, result, "拒绝混合整组.dxf", [line, target])
