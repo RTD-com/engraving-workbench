@@ -19,7 +19,7 @@ from pathlib import Path
 # permission checks remain in the original bridge/dispatcher.
 _EFFECT_GROUPS = {
     'preview': frozenset({
-        'apply_image_trace', 'preview_industry_circles', 'preview_artwork_library', 'preview_design_dimension', 'preview_design_paint', 'preview_path_text', 'preview_editable_text', 'preview_design_repair', 'preview_node_edit', 'preview_jdp_height_grid_import', 'preview_height_grid_design_datum', 'preview_relief_finishing',
+        'apply_image_trace', 'preview_sheet_restore', 'preview_sheet_role_resolution', 'preview_industry_circles', 'preview_artwork_library', 'preview_design_dimension', 'preview_design_paint', 'preview_path_text', 'preview_editable_text', 'preview_design_repair', 'preview_node_edit', 'preview_jdp_height_grid_import', 'preview_height_grid_design_datum', 'preview_relief_finishing',
         'preview_relief_finishing_ball_end', 'preview_relief_finishing_l_boundary',
         'preview_relief_finishing_rectangular_keepout', 'preview_relief_process',
         'preview_relief_process_two_tools', 'preview_relief_process_rough_ball_finish',
@@ -123,7 +123,7 @@ _EFFECT_GROUPS = {
         'verify_capsule_plate_offline_audit', 'inspect_saved_paired_plaque_setup',
         'verify_saved_paired_plaque_check', 'render_paired_plaque_setup_review',
         'render_capsule_plate_layer_review', 'verify_capsule_plate_layer_handoff',
-        'verify_capsule_semicircle_handoff', 'inspect_contours', 'list_industry_routes', 'list_artwork_library', 'review_paper_preview', 'review_design_measurement', 'list_design_dimensions', 'review_design_region', 'inspect_engraving_region',
+        'verify_capsule_semicircle_handoff', 'inspect_contours', 'review_sheet_inventory', 'list_industry_routes', 'list_artwork_library', 'review_paper_preview', 'review_design_measurement', 'list_design_dimensions', 'review_design_region', 'inspect_engraving_region',
         'inspect_engraving_orthogonal_channels', 'inspect_engraving_linear_island_clearance',
         'inspect_engraving_round_island_clearance', 'inspect_engraving_region_recipe',
         'inspect_engraving_region_preview_points', 'inspect_engraving_region_preview_cells',

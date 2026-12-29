@@ -433,6 +433,24 @@ def read_dxf(path: Path, source_unit: str | None = None, *, preserve_layer_state
             raise WorkbenchError("INVALID_FILE", "无法读取原 R12 字节。") from error
         if len(snapshot) > r12_source_index.MAX_BYTES:
             raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "原序核对的文本 DXF 超过 32 MiB。")
+    return _read_dxf_body(path, snapshot, source_unit, preserve_layer_state, tolerances,
+                          flatten_translated_blocks, allow_quarter_turn_blocks, allow_uniform_scale_blocks)
+
+
+def _read_native_r12_snapshot(snapshot: bytes) -> Drawing:
+    """Reparse bounded immutable bytes using exactly the ordinal-tracking import path.
+
+    No filename supplied by an API client is opened here. Display layers are
+    preserved so release of a formerly protected design object is never inferred.
+    """
+    if type(snapshot) is not bytes or not 1 <= len(snapshot) <= r12_source_index.MAX_BYTES:
+        raise WorkbenchError("R12_SOURCE_INDEX_UNAVAILABLE", "原序核对需要受限、非空的 R12 文本快照。")
+    return _read_dxf_body(Path("source.dxf"), snapshot, "mm", True,
+                          {"SPLINE": None, "ELLIPSE": None, "ELLIPSE_ARC": None}, False, False, False)
+
+
+def _read_dxf_body(path, snapshot, source_unit, preserve_layer_state, tolerances, flatten_translated_blocks,
+                   allow_quarter_turn_blocks, allow_uniform_scale_blocks):
     with _dxf_input(path, snapshot=snapshot) as source:
         inventory = None
         if snapshot is not None:
