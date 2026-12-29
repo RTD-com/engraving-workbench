@@ -5,7 +5,7 @@ from math import dist
 
 from . import contours
 from .document import WorkbenchError
-from .geometry import BezierPath, Line, Polyline, bounds_of, bulge_span, number
+from .geometry import BezierPath, DesignPoint, Ellipse, Line, Polyline, bounds_of, bulge_span, number
 from .segments import EPSILON, Segment, intersections, is_closed, point_on_segment, same_support, segments_of
 
 
@@ -102,6 +102,10 @@ def inspect(items, tolerance, offset=0):
     piece_count = 0
     for item in items:
         shape = item.geometry
+        if isinstance(shape, DesignPoint):
+            raise WorkbenchError("UNSUPPORTED_GEOMETRY", f"对象 {item.id} 是独立设计点，不是开口轮廓。")
+        if isinstance(shape, Ellipse):
+            raise WorkbenchError("UNSUPPORTED_GEOMETRY", f"对象 {item.id} 是解析椭圆，不将它离散为线弧链。")
         if isinstance(shape, BezierPath):
             raise WorkbenchError("UNSUPPORTED_GEOMETRY", f"轮廓对象 {item.id} 是 Bézier；不折线化或忽略。")
         closed = is_closed(shape)

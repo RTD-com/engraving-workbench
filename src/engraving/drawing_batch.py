@@ -6,10 +6,10 @@ from re import fullmatch
 from time import monotonic
 from uuid import uuid4
 
-from . import edit_transaction, selection_candidates
+from . import basic_constructions, edit_transaction, geometry_review, selection_candidates
 from .cam import canonical_digest
 from .document import Document, Drawing, Entity, WorkbenchError
-from .geometry import Circle, Line, bounds_of, point, positive_radius, validate_extents
+from .geometry import Circle, DesignPoint, Ellipse, Line, Polyline, bounds_of, point, positive_radius, validate_extents
 from .segments import EPSILON
 
 MAX_ITEMS = 12
@@ -89,17 +89,22 @@ def _xy(raw):
 
 def _geometry(row):
     if type(row) is not dict or type(row.get("kind")) is not str:
-        raise ValueError("仅接受明确声明的 line 或 circle。")
+        raise ValueError("须明确声明 line、circle 或 basic 的绘制方式。")
     kind = row["kind"]
     if kind == "line" and row.keys() == {"kind", "layer", "start_mm", "end_mm"}:
         return Line(_xy(row["start_mm"]), _xy(row["end_mm"]))
     if kind == "circle" and row.keys() == {"kind", "layer", "center_mm", "radius_mm"}:
         return Circle(_xy(row["center_mm"]), positive_radius(row["radius_mm"]))
-    raise ValueError("只接受 line 的起终点或 circle 的圆心半径，以及明确图层；不接受额外字段。")
+    if kind == "basic" and row.keys() == {"kind", "layer", "spec"}:
+        return basic_constructions.construct(row["spec"])
+    raise ValueError("须明确图元、对应参数和现有图层；不接受额外字段。")
 
 
 def _validate_geometry(geometry):
     validate_extents(geometry)
+    # Keep established line/circle rejection rules and their first diagnostic.
+    if isinstance(geometry, (Polyline, Ellipse, DesignPoint)):
+        geometry_review.require_new_shape(geometry)
     limit = edit_transaction.MAX_XY_MM
     if any(abs(value) > limit for value in bounds_of(geometry).as_dict().values()):
         raise ValueError("实际外框超出批绘制的图纸毫米范围。")
@@ -108,6 +113,11 @@ def _validate_geometry(geometry):
         differences = tuple(Fraction(b) - Fraction(a) for a, b in zip(geometry.start, geometry.end, strict=True))
         if sum(value**2 for value in differences) <= min_feature**2:
             raise ValueError("直线重合或短于可用最小长度。")
+    elif isinstance(geometry, Polyline):
+        if not geometry.closed or any(a.xy == b.xy for a, b in geometry.segments()):
+            raise ValueError("基础绘图的闭合多段线含退化边。")
+    elif isinstance(geometry, (DesignPoint, Ellipse)):
+        return  # no implied drill or circular primitive; already checked analytic bounds
     else:
         radius = Fraction(geometry.radius)
         if radius <= min_feature:
@@ -137,10 +147,14 @@ def _stage(commands, context, items):
     _validate_selection(context)
     used = {entity.id for entity in context.drawing.entities}
     staged = []
+    vertices = 0
     for index, item in enumerate(items):
         try:
             geometry = _geometry(item)
             _validate_geometry(geometry)
+            vertices += len(geometry.vertices) if isinstance(geometry, Polyline) else 1
+            if vertices > 8192:
+                raise ValueError("同批几何超过 8192 个控制点，请拆分成多次明确的绘制。")
             name = item["layer"]
             if type(name) is not str or not 1 <= len(name) <= selection_candidates.MAX_LAYER_CHARS or not name.strip():
                 raise ValueError("须明确给出现有的图层名称。")

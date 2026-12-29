@@ -11,8 +11,9 @@ from PySide6.QtWidgets import (
 from .contour_diagnostics import ISSUE_LIMIT
 from .document import CONTOUR_ROLES, WorkbenchError
 from .help_topics import FieldProblem
+from .drawing_batch import MAX_ITEMS as MAX_DRAWING_POINTS
 from .drawing_tools import DrawingTools
-from .geometry import MAX_EDIT_VERTICES, Polyline, Vertex, geometry_from_dict, geometry_type
+from .geometry import MAX_EDIT_VERTICES, DesignPoint, Polyline, Vertex, geometry_from_dict, geometry_type
 from .segments import is_closed, segments_of
 from .command_catalog import tag_entry
 
@@ -24,6 +25,8 @@ class EditorTools:
         self.drawing_tools = DrawingTools(self)
 
     def setup_menus(self, edit, transform, draw, view):
+        self.window._action(draw, "鼠标画点列", self.draw_points_on_canvas)
+        self.window._action(draw, "基础图形构造…", self.drawing_tools.basic)
         self.window._action(draw, "约束直线", self.drawing_tools.line)
         self.window._action(draw, "逐段多义线", self.drawing_tools.polyline)
         self.window._action(draw, "约束圆弧", self.drawing_tools.arc)
@@ -295,6 +298,14 @@ class EditorTools:
                 dialog.setMinimumWidth(430)
                 read = self._polyline_fields(form, entity["vertices"], entity["closed"])
                 read_payload = lambda: read(MAX_EDIT_VERTICES)
+            elif kind == "ELLIPSE":
+                fields = {"center": self._point(dialog, form, guard, "中心", entity["center"])}
+                axis = self._line(form, "长半轴向量 X,Y (mm)", ", ".join(map(str, entity["major_axis"])))
+                ratio = self._line(form, "短长半径比", entity["ratio"])
+                from .drawing_tools import point_text
+                fields.update(major_axis=lambda: point_text(axis.text()), ratio=lambda: float(ratio.text()))
+            elif kind == "POINT":
+                fields = {"location": self._point(dialog, form, guard, "位置", entity["location"])}
             elif kind == "LINE":
                 fields = {key: self._point(dialog, form, guard, caption, entity[key])
                           for key, caption in (("start", "起点"), ("end", "终点"))}
@@ -511,7 +522,10 @@ class EditorTools:
 
         arm()
 
-    def draw_polyline(self, closed):
+    def draw_points_on_canvas(self):
+        return self.draw_polyline(False, points_only=True)
+
+    def draw_polyline(self, closed, *, points_only=False):
         window = self.window
         if not window._switch_command():
             return
@@ -520,8 +534,8 @@ class EditorTools:
         window._pick_guard = guard
         points = []
         buttons, finish_button = window._show_drawing_buttons(
-            "闭合轮廓" if closed else "完成绘制", coordinate_anchor=lambda: points[-1] if points else None)
-        minimum = 3 if closed else 2
+            "确认点列" if points_only else "闭合轮廓" if closed else "完成绘制", coordinate_anchor=lambda: points[-1] if points else None)
+        minimum = 1 if points_only else 3 if closed else 2
 
         def current():
             return (window._drawing_buttons is buttons and self.commands.guard() == guard
@@ -549,9 +563,15 @@ class EditorTools:
             if value is None or not current():
                 cancel()
                 return
+            if points_only and len(points) >= MAX_DRAWING_POINTS:
+                pick_again()
+                window.status.setText(f"每次最多 {MAX_DRAWING_POINTS} 个设计点；请先确认或取消。")
+                return
             if not points or value != points[-1]:
                 points.append(value)
-                if len(points) >= 2:
+                if points_only:
+                    window.canvas.set_preview(tuple(DesignPoint(p) for p in points))
+                elif len(points) >= 2:
                     window.canvas.set_preview((Polyline(tuple(Vertex(*position) for position in points)),))
             pick_again()
 
@@ -567,8 +587,16 @@ class EditorTools:
             if not retire():
                 return
             try:
-                self.commands.create_polyline(vertices, closed, layer=layer, **guard)
-                window.status.setText("已绘制闭合轮廓" if closed else "已绘制多段线")
+                if points_only:
+                    packet = self.commands.preview_drawing_batch(
+                        [{"kind": "basic", "layer": layer, "spec": {"mode": "point", "position_mm": p}}
+                         for p in points], **guard)
+                    self.commands.confirm_drawing_batch(packet["preview_id"], packet["plan_hash"], **guard,
+                                                       expected_selection_epoch=packet["selection_epoch"], confirmed=True)
+                    window.status.setText(f"已绘制 {len(points)} 个独立设计点")
+                else:
+                    self.commands.create_polyline(vertices, closed, layer=layer, **guard)
+                    window.status.setText("已绘制闭合轮廓" if closed else "已绘制多段线")
             except WorkbenchError as error:
                 window.show_error(error)
 
@@ -1064,7 +1092,7 @@ class EditorTools:
         doc = self.commands.document.id
         for index, key in enumerate(selected, 1):
             entity = self.commands.get_entity(doc, key)
-            label = {"LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线",
+            label = {"ELLIPSE": "解析椭圆", "POINT": "设计点", "LINE": "直线", "ARC": "圆弧", "CIRCLE": "圆", "POLYLINE": "多段线",
                      "BEZIERPATH": "Bézier 路径"}[entity["type"]]
             yield f"{index} · {label} · {entity['layer']}", key
 
@@ -1072,7 +1100,7 @@ class EditorTools:
         selected = self._selection(2)
         if not selected:
             return
-        if any(self.commands.get_entity(self.commands.document.id, key)["type"] == "BEZIERPATH" for key in selected):
+        if any(self.commands.get_entity(self.commands.document.id, key)["type"] in {"POINT", "ELLIPSE", "BEZIERPATH"} for key in selected):
             self.window.status.setText("暂不支持用 Bézier 路径修剪或延伸。")
             return
 

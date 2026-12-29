@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, Q
 from PySide6.QtWidgets import QApplication, QGraphicsPathItem, QGraphicsScene, QGraphicsView, QRubberBand
 
 from .document import Drawing
-from .geometry import Arc, BezierPath, Circle, Line, Polyline, arc_span, bulge_span, point
+from .geometry import Arc, BezierPath, Circle, DesignPoint, Ellipse, Line, Polyline, arc_span, bulge_span, point
 from .view_geometry import (
     ANCHOR_ERROR_PX, MAX_SCALE, MIN_SCALE, SCROLL_RADIUS_PX, ViewState, anchored_zoom, fit_state,
     scroll_bounds, valid_state,
@@ -37,6 +37,8 @@ def _rect(center, radius) -> QRectF:
 def drawing_path(geometry) -> QPainterPath:
     path = QPainterPath()
     match geometry:
+        case DesignPoint(location):
+            path.moveTo(_pt(location))  # position only; pixel glyphs are never model geometry
         case Line(start, end):
             first, last = _pt(start), _pt(end)
             path.moveTo(first)
@@ -47,6 +49,10 @@ def drawing_path(geometry) -> QPainterPath:
                 path.lineTo(QPointF(1, 0))
                 path.setElementPositionAt(0, first.x(), first.y())
                 path.setElementPositionAt(1, last.x(), last.y())
+        case Ellipse((cx, cy), (ux, uy), _):
+            vx, vy = geometry.minor_axis
+            path.addEllipse(QRectF(-1, -1, 2, 2))
+            path = QTransform(ux, -uy, vx, -vy, cx, -cy).map(path)
         case Circle(center, radius):
             path.addEllipse(_rect(center, radius))
         case Arc():
@@ -83,6 +89,17 @@ def line_color(color: int) -> QColor:
 class ContourItem(QGraphicsPathItem):
     def __init__(self, item, color: QColor):
         super().__init__(drawing_path(item.geometry))
+        self.is_design_point = isinstance(item.geometry, DesignPoint)
+        if self.is_design_point:
+            mark = QPainterPath()
+            mark.addEllipse(QPointF(), 3, 3)
+            mark.moveTo(-4, 0)
+            mark.lineTo(4, 0)
+            mark.moveTo(0, -4)
+            mark.lineTo(0, 4)
+            self.setPath(mark)
+            self.setPos(_pt(item.geometry.location))
+            self.setFlag(self.GraphicsItemFlag.ItemIgnoresTransformations)
         self.entity_id = item.id
         self.color = color
         self.setFlag(self.GraphicsItemFlag.ItemIsSelectable)
@@ -121,6 +138,7 @@ class Canvas(QGraphicsView):
         self.setResizeAnchor(self.ViewportAnchor.AnchorViewCenter)
         self.setMouseTracking(True)
         self.items_by_id: dict[str, ContourItem] = {}
+        self._has_visible_design_points = False
         self._drawing = None
         self._pan_from = None
         self._pan_initial_view = None
@@ -164,6 +182,7 @@ class Canvas(QGraphicsView):
         self._capture_timer.timeout.connect(self.capture_feedback_changed.emit)
         self._accept_pick = None
         self._hover_pick = None
+        self._preview_points = ()
         self._preview = ()
         self._preview_references = ()
         self._cam_paths = ()
@@ -280,12 +299,14 @@ class Canvas(QGraphicsView):
             self.viewport().unsetCursor()
 
     def set_preview(self, geometries=(), *, fit=False, references=()):
-        self._preview = tuple(drawing_path(geometry) for geometry in geometries)
+        geometries = tuple(geometries)
+        self._preview_points = tuple(_pt(g.location) for g in geometries if isinstance(g, DesignPoint))
+        self._preview = tuple(drawing_path(g) for g in geometries if not isinstance(g, DesignPoint))
         self._preview_references = tuple(drawing_path(geometry) for geometry in references)
-        if fit and self._preview:
-            bounds = self._preview[0].boundingRect()
-            for path in self._preview[1:]:
-                bounds = bounds.united(path.boundingRect())
+        if fit and (self._preview or self._preview_points):
+            boxes = [path.boundingRect() for path in self._preview] + [
+                QRectF(p, p) for p in self._preview_points]
+            bounds = self._union_extents(boxes)
             visible = self._visible_scene()
             if visible is None or not visible.contains(bounds):
                 self._fit_scene(bounds, record=False)
@@ -295,6 +316,7 @@ class Canvas(QGraphicsView):
         """Clear transient CAD overlays, not the frame, trace or selected items."""
         self.cancel_window_observation()
         self._end_directional_box()
+        self._preview_points = ()
         self._preview = ()
         self._preview_references = ()
         self._marked = ()
@@ -326,7 +348,8 @@ class Canvas(QGraphicsView):
             return False
         # Reuse the displayed geometry; no new pickable scene item.
         self._handoff_owner = owner
-        self.handoff_mark = (entity_id, selection_index, item.path())
+        path = QPainterPath(item.pos()) if item.is_design_point else item.path()
+        self.handoff_mark = (entity_id, selection_index, path)
         self.viewport().update()
         return True
 
@@ -432,7 +455,8 @@ class Canvas(QGraphicsView):
         for item in self.items(search):
             if not isinstance(item, ContourItem) or item.entity_id not in (reference_ids or ()):
                 continue
-            path = self.mapFromScene(item.mapToScene(item.path()))
+            path = (item.deviceTransform(self.viewportTransform()).map(item.path()) if item.is_design_point
+                    else self.mapFromScene(item.mapToScene(item.path())))
             if stroker.createStroke(path).contains(viewport_position):
                 hits.append(item.entity_id)
         return tuple(hits)
@@ -478,6 +502,7 @@ class Canvas(QGraphicsView):
                 self.scene().clear()
                 layers = {layer.name.casefold(): layer for layer in drawing.layers}
                 self.items_by_id.clear()
+                self._has_visible_design_points = False
                 for entity in drawing.entities:
                     layer = layers[entity.layer.casefold()]
                     if not layer.visible:
@@ -486,6 +511,8 @@ class Canvas(QGraphicsView):
                     item = ContourItem(entity, line_color(aci))
                     self.scene().addItem(item)
                     self.items_by_id[entity.id] = item
+                    if item.is_design_point:
+                        self._has_visible_design_points = True
                 for entity_id in selection:
                     if entity_id in self.items_by_id:
                         self.items_by_id[entity_id].setSelected(True)
@@ -524,12 +551,21 @@ class Canvas(QGraphicsView):
                 item.setSelected(True)
         self._selection_changed()
 
+    @staticmethod
+    def _union_extents(boxes):
+        # QRectF.united skips null rectangles; point-only views must keep their locations.
+        return QRectF(QPointF(min(b.left() for b in boxes), min(b.top() for b in boxes)),
+                      QPointF(max(b.right() for b in boxes), max(b.bottom() for b in boxes)))
+
+    @staticmethod
+    def _item_extent(item):
+        return QRectF(item.pos(), item.pos()) if item.is_design_point else item.sceneBoundingRect()
+
     def _extents(self) -> QRectF:
-        bounds = self.scene().itemsBoundingRect() if self.items_by_id else None
-        for extra in (self._frame, self._trace_image_bounds):
-            if extra is not None:
-                bounds = extra if bounds is None else bounds.united(extra)
-        return bounds if bounds is not None else QRectF(-100, -80, 200, 160)
+        boxes = ([self._item_extent(item) for item in self.items_by_id.values()] if self._has_visible_design_points
+                 else [self.scene().itemsBoundingRect()] if self.items_by_id else [])
+        boxes.extend(b for b in (self._frame, self._trace_image_bounds) if b is not None)
+        return self._union_extents(boxes) if boxes else QRectF(-100, -80, 200, 160)
 
     def _viewport_size(self):
         return self.viewport().width(), self.viewport().height()
@@ -745,10 +781,7 @@ class Canvas(QGraphicsView):
         if not items:
             self.view_message.emit("选择观察需要至少一个可见选中对象。")
             return False
-        bounds = items[0].sceneBoundingRect()
-        for item in items[1:]:
-            bounds = bounds.united(item.sceneBoundingRect())
-        return self._fit_scene(bounds)
+        return self._fit_scene(self._union_extents([self._item_extent(item) for item in items]))
 
     def previous_view(self):
         if not self._view_history:
@@ -1125,7 +1158,7 @@ class Canvas(QGraphicsView):
                 for path in paths:
                     painter.drawPath(path)
             painter.restore()
-        if self._preview or self._preview_references or self._frame or self._marked:
+        if self._preview or self._preview_points or self._preview_references or self._frame or self._marked:
             painter.save()
             painter.setBrush(Qt.BrushStyle.NoBrush)
             if self._preview_references:
@@ -1139,6 +1172,9 @@ class Canvas(QGraphicsView):
             painter.setPen(pen)
             for path in self._preview:
                 painter.drawPath(path)
+            for location in self._preview_points:
+                radius = 4 / self.transform().m11()
+                painter.drawEllipse(location, radius, radius)
             if self._frame:
                 painter.drawRect(self._frame)
             pen = QPen(QColor("#a33b31"), 1.6)
@@ -1212,8 +1248,10 @@ class Canvas(QGraphicsView):
         painter.restore()
 
     def _draw_handoff_mark(self, painter):
-        _, index, path = self.handoff_mark
-        anchor = painter.worldTransform().map(path.boundingRect().topLeft())
+        key, index, path = self.handoff_mark
+        item = self.items_by_id.get(key)
+        is_point = item is not None and item.is_design_point
+        anchor = painter.worldTransform().map(item.pos() if is_point else path.boundingRect().topLeft())
         painter.save()
         pen = QPen(QColor("#8744bc"), 3.0, Qt.PenStyle.DashLine)
         pen.setCosmetic(True)
@@ -1221,6 +1259,8 @@ class Canvas(QGraphicsView):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
         painter.resetTransform()
+        if is_point:
+            painter.drawEllipse(anchor, 6, 6)
         painter.setPen(QColor("#62318e"))
         painter.drawText(anchor + QPointF(5, -16), f"复核 {index + 1}")
         painter.restore()
