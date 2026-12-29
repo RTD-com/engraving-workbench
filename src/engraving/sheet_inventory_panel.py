@@ -83,6 +83,7 @@ def open_review(w, expected_token=None):
         form.addRow(_label("sheetReviewIntro", "预览不会写入。核对原序、对象及图上叠加后，选择“确定”才写入；取消保留原图。"))
         detail = QPlainTextEdit(objectName="sheetReviewDetail")
         detail.setReadOnly(True)
+        detail.setProperty("refreshesPreview", True)
         form.addRow(detail)
         shown = False
 

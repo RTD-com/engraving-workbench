@@ -185,6 +185,7 @@ _PROJECT_FILE_READERS = frozenset((
     "file.artwork.serial",
     "file.paper.preview",
     "view.industry.routes",
+    "view.sheet.inventory",
 ))
 _DESKTOP_INTERNAL = frozenset(("new_project", "new_blank_project", "discard_unsaved", "save_current_project",
                                "select_entities", "call_local", "write_eng", "machine_start"))
