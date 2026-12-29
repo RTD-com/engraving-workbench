@@ -115,6 +115,30 @@ class S07JdpSectionsTests(unittest.TestCase):
         self.source.write_bytes(data)
         return data, starts
 
+    def test_design_blockers_report_nested_paths_without_partial_import(self):
+        bad = pack("<II", 1, 1) + cubic_payload()
+        raw, starts = framed([("Design", [
+            ("g", 17, [("curve", 1, bad), ("valid", *edge(4))]),
+            ("other", 1, bad),
+        ])])
+        self.source.write_bytes(raw)
+        report = inspect_jdp_sections(self.source)
+        self.assertEqual(report["design_blocker_count"], 2)
+        page = inspect_jdp_sections(self.source, offset=0, limit=1)
+        self.assertEqual(page["next_offset"], 1)
+        last = inspect_jdp_sections(self.source, offset=1, limit=1)
+        self.assertIsNone(last["next_offset"])
+        self.assertEqual(page["design_blockers"] + last["design_blockers"], report["design_blockers"])
+        with self.assertRaises(WorkbenchError):
+            inspect_jdp_sections(self.source, offset=-1)
+        issues = report["design_blockers"]
+        self.assertEqual([r["index_path"] for r in issues], [[0, 0], [1]])
+        self.assertEqual([r["object_offset"] for r in issues], [starts["curve"], starts["other"]])
+        self.assertTrue(all(r["segment_type"] == 3 for r in issues))
+        with self.assertRaises(WorkbenchError):
+            read_jdp_design_only(self.source)
+        self.assertEqual(self.source.read_bytes(), raw)
+
     def test_design_only_recursive_group_order_source_and_native_roundtrip(self):
         raw, _ = self.save_input()
         index = inspect_jdp_sections(self.source)

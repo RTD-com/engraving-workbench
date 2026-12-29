@@ -487,10 +487,10 @@ class Commands:
 
         return inspect_jdp_curve_record(Path(path), layer, object_index)
 
-    def inspect_jdp_sections(self, path: Path | str) -> dict:
+    def inspect_jdp_sections(self, path: Path | str, *, offset=0, limit=JDP_PAGE_DEFAULT) -> dict:
         from .jdp_sections import inspect_jdp_sections
 
-        return inspect_jdp_sections(Path(path))
+        return inspect_jdp_sections(Path(path), offset=offset, limit=limit)
 
     def inspect_eng_reference(self, path: Path | str, *, offset=0, limit=ENG_PAGE,
                               require_motion: bool = False, snapshot_id: str | None = None) -> dict:

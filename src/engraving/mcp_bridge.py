@@ -787,9 +787,9 @@ def _register_tools(server, workspace: Path) -> None:
                     source_id=source_id, offset=offset, limit=limit)
 
     @server.strict_tool
-    def inspect_jdp_sections(path: StrictStr) -> dict[str, Any]:
-        """只读盘点 JDP 图层、组、浮雕及已有路径。不替代导入几何验证。"""
-        return call("inspect_jdp_sections", path=path)
+    def inspect_jdp_sections(path: StrictStr, offset: JdpIndex = 0, limit: JdpLimit = JDP_PAGE_DEFAULT) -> dict[str, Any]:
+        """只读盘点 JDP 图层、组、浮雕及已有路径，分页列出二维对象阻塞原因。"""
+        return call("inspect_jdp_sections", path=path, offset=offset, limit=limit)
 
     @server.strict_tool
     def inspect_eng_reference(

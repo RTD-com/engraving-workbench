@@ -222,9 +222,40 @@ def _sections(data):
     return index
 
 
-def inspect_jdp_sections(path: Path) -> dict:
+def inspect_jdp_sections(path: Path, *, offset=0, limit=JDP_PAGE_DEFAULT) -> dict:
     """Classify known frames without loading private payloads into a project."""
-    return _load(path, None, lambda data: _sections(data).summary())
+    _page(0, offset, limit)
+
+    def inspect(data):
+        index = _sections(data)
+        issues = []
+        count = 0
+
+        def visit(records, name, color, parents=()):
+            nonlocal count
+            for ordinal, record in enumerate(records):
+                indices = (*parents, ordinal)
+                if record.kind == _GROUP:
+                    visit(record.children, name, color, indices)
+                elif record.kind in (_COMPOSITE_KIND, _ROUND_KIND):
+                    try:
+                        _object(data, record.start, record.end, name, color)
+                    except WorkbenchError as error:
+                        # The section pass validated the next object boundary.
+                        # Never continue through an unframed or truncated parent.
+                        count += 1
+                        if count > offset and len(issues) < limit:
+                            issues.append({"layer": name, "index_path": list(indices),
+                                           "object_offset": record.start, "code": error.code,
+                                           "segment_type": getattr(error, "segment_type", None),
+                                           "message": str(error)})
+
+        for name, color, _, records in index.layers:
+            visit(records, name, color)
+        return {**index.summary(), "design_blocker_count": count, "design_blockers": issues,
+                "offset": offset, "next_offset": offset + limit if offset + limit < count else None}
+
+    return _load(path, None, inspect)
 
 
 def read_jdp_design_only(path: Path) -> tuple[Drawing, dict]:

@@ -1452,11 +1452,15 @@ class WorkbenchWindow(QMainWindow):
             return
         source = Path(filename)
         try:
-            report = self.commands.inspect_jdp_sections(source)
+            report = self.commands.inspect_jdp_sections(source, limit=512)
             rows = [f"二维对象 {report['planar_count']} · 分组 {report['group_count']}",
                     f"浮雕 {report['relief_count']} · 已有路径 {report['reference_path_count']}",
-                    "仅检查区段边界。不引入已有路径，不表示整份图纸可导入。", ""]
+                    "检查区段边界和二维对象，不引入已有路径，不表示整份图纸可导入。", ""]
             rows.extend(f"{row['name']}：{row['top_level_objects']} 个顶层记录" for row in report["layers"])
+            rows.append(f"二维阻塞对象 {report['design_blocker_count']} 个（最多显示前 512 个，序号从 0 开始）")
+            for item in report["design_blockers"]:
+                location = "/".join(map(str, item["index_path"]))
+                rows.append(f"{item['layer']} [{location}] 0x{item['object_offset']:X} {item['message']}")
             text = "\n".join(rows)
         except WorkbenchError as error:
             text = f"检查未完成，未导入。\n{error.code}：{error}"
