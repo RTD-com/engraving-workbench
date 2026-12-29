@@ -286,6 +286,8 @@ def _reason(key, rule, ctx):
     if ctx.editable < count:
         return "LAYER_NOT_EDITABLE"
     if (key == "edit.geometry" and (selected[0].kind in {"BEZIERPATH", "CURVECHAIN"} or selected[0].vertices > MAX_EDIT_VERTICES)
+            or key.startswith("node.native.") and count==2 and any(x.kind in {"POINT","CIRCLE","ELLIPSE"} for x in selected)
+            or key.startswith("node.native.") and any(x.kind not in {"POINT","CIRCLE","ELLIPSE","ARC","LINE","POLYLINE","BEZIERPATH","CURVECHAIN"} for x in selected)
             or key in {"contour.edit_node", "contour.explode"} and any(x.kind != "POLYLINE" for x in selected)
             or key == "contour.join.form" and any(x.closed or x.kind in {"BEZIERPATH", "CURVECHAIN", "POINT", "ELLIPSE"} for x in selected)
             or key in {"contour.break", "contour.close.form"} and selected[0].kind in {"POINT", "BEZIERPATH", "CURVECHAIN", "ELLIPSE"}

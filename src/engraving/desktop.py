@@ -2513,7 +2513,7 @@ class WorkbenchWindow(QMainWindow):
             self.canvas.cancel_pick()
 
     def _start_form_pick(self, dialog, guard, prompt, apply, *, reference_ids=None, reference_points=False,
-                         reference_filter=None, reference_ambiguous=None, reference_hits=False, mouse_cancel=False):
+                         reference_filter=None, reference_ambiguous=None, reference_hits=False, mouse_cancel=False, raw_point=False, raw_drag=False):
         if not self._form_is_current(dialog) or self.canvas.picking or self._form_pick_owner is not None:
             return
         if self.commands.guard() != guard:
@@ -2530,6 +2530,9 @@ class WorkbenchWindow(QMainWindow):
             return self._operation_form is dialog and self._command_serial == serial
 
         def finished(value):
+            if self._form_pick_owner is owner and raw_point:
+                self.canvas.node_guides = ()
+                self.canvas.viewport().update()
             if controls is not None:
                 self._retire_drawing_buttons(controls)
             if self._form_pick_owner is not owner:
@@ -2567,10 +2570,10 @@ class WorkbenchWindow(QMainWindow):
         if mouse_cancel:
             controls, _ = self._show_drawing_buttons(cancel_caption="取消拾取", cancel_name="cancelFormPick")
         self.canvas.begin_pick(finished, snap_query=(lambda point, tolerance: self.snap(guard, point, tolerance))
-                               if reference_ids is None else None,
+                               if reference_ids is None and not raw_point else None,
                                reference_ids=reference_ids, reference_points=reference_points,
                                reference_filter=reference_filter, reference_ambiguous=reference_ambiguous,
-                               reference_hits=reference_hits)
+                               reference_hits=reference_hits, drag_pair=raw_drag)
 
     def parameters(self, title, fields, operation, *, allow_copy=False, pick_pairs=None, preview=False):
         widgets = self._command_form(title)

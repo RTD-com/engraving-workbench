@@ -171,7 +171,7 @@ def _geometry(geometry):
         case Polyline(vertices, closed):
             return tuple(v.xy for v in vertices), (closed, *(v.bulge for v in vertices))
         case CurveChain(_, steps, closed):
-            return geometry.points, (closed, *((len(s.handles), s.bulge) for s in steps))
+            return geometry.points, (closed, geometry.joins, *((len(s.handles), s.bulge) for s in steps))
         case BezierPath(points):
             return points, ()
         case _:

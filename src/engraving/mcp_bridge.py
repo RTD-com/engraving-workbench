@@ -3938,6 +3938,18 @@ def _register_tools(server, workspace: Path) -> None:
                     expected_revision=expected_revision, preview=preview)
 
     @server.strict_tool
+    def preview_node_edit(entity_ids: Annotated[list[StrictStr], Field(min_length=1, max_length=2)],
+                          specification: dict[str, Any], selection_epoch: StrictInt,
+                          document_id: str, expected_revision: StrictInt) -> dict[str, Any]:
+        """在有序选区内提议二维节点编辑，返回桌面接回的预览；不会提交。锚点从 0 编号。
+        specification 指明 operation、index。insert 给 t，separate/delete/delete_chord/to_line/align_tangent 无附加字段，
+        move 给 point_mm；fuse 给 other_index、可选 point_mm；to_arc 给 sweep_deg；
+        to_cubic 给 out_mm 和 in_mm；handle 给 side (in/out)、point_mm；join 给 side、mode (corner/smooth/symmetric)。
+        """
+        return call("preview_node_edit", entity_ids=entity_ids, specification=specification,
+                    selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
     def edit_node(entity_id: str, operation: Literal["move", "insert", "delete"], index: StrictInt,
                   document_id: str, expected_revision: StrictInt, point_mm: Position | None = None,
                   preview: StrictBool = False) -> dict[str, Any]:
