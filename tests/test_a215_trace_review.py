@@ -132,9 +132,12 @@ class TraceReviewTests(unittest.TestCase):
             self.assertEqual(other.document.drawing.entities, self.commands.document.drawing.entities)
     def test_far_origin_collapse_rejects_ring(self):
         ring = TracePath("outer:1", ((.5, .5), (1.5, .5), (1.5, 1.5), (.5, 1.5)), True)
-        c = build_calibration((0, 0), (1, 0), 1, origin_mm=(1e18,1e18))
+        with self.assertRaises(WorkbenchError) as ctx:
+            build_calibration((0, 0), (1, 0), 1, origin_mm=(1e18, 1e18))
+        self.assertEqual(ctx.exception.code, "INVALID_CALIBRATION")
+        c = build_calibration((0, 0), (1000, 0), 1000, origin_mm=(1e18, 1e18))
         with self.assertRaises(WorkbenchError):
-            _edge_geometry([ring], {ring.id:"body"}, c, lambda: False)
+            _edge_geometry([ring], {ring.id: "body"}, c, lambda: False)
     def test_bad_options_cannot_replace_existing_review(self):
         for extra in ({"flip_x": 1}, {"mode": "pocket"}, {"image_view":"auto"},
                       {"roi":[True,0,1,2]}, {"checks":[{}] * 65}):
