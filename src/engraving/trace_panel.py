@@ -1,29 +1,32 @@
 """Image trace controls and a nonselectable drawing overlay."""
 
-from math import ceil, dist, floor
+from math import dist, floor
 
 from PySide6.QtCore import QPointF, QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QImage, QPainterPath, QTransform
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget,
     QListWidgetItem, QProgressBar, QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
 
+from .canvas import drawing_path
 from .document import WorkbenchError
 
 
 ROLE_NAMES = {"body": "主体", "annotation": "标注", "ignored": "排除"}
 ROLE_COLORS = {"body": "#088071", "annotation": "#864bb5", "ignored": "#8b8990"}
 STATUS_TEXT = {
-    "processing": "正在读取图片并提取中心线",
+    "processing": "正在准备图片和描线预览",
     "loaded": "底图已加载，可限定范围或调整阈值",
-    "review": "复核中心线和图层",
+    "review": "复核设计线稿与图层",
     "applying": "正在拟合几何",
     "applied": "线稿已应用，可按图层导出",
     "failed": "描线失败",
     "cancelled": "作业已取消",
     "stale": "工程已变更，请重新生成描线",
 }
+MODES = {"centerline": "笔画中心线", "outer": "仅外轮廓", "inner": "仅内轮廓", "both": "内外轮廓"}
+VIEWS = {"original": "彩色", "grayscale": "灰度", "binary": "二值前景"}
 
 
 def image_transform(job):
@@ -56,6 +59,7 @@ class TracePanel(QWidget):
         self._list_key = None
         self._frame_key = None
         self._source = self._image = None
+        self._loading_controls = False
         layout = QVBoxLayout(self)
         layout.setSpacing(8)
 
@@ -73,7 +77,7 @@ class TracePanel(QWidget):
         self.opacity = QSlider(Qt.Orientation.Horizontal)
         self.opacity.setRange(0, 100)
         self.opacity.setValue(55)
-        self.opacity.setAccessibleName("原图透明度")
+        self.opacity.setAccessibleName("底图透明度")
         self.opacity.valueChanged.connect(self._overlay)
         transparency = QLabel("底图透明度")
         transparency.setBuddy(self.opacity)
@@ -83,24 +87,36 @@ class TracePanel(QWidget):
         self.calibrate_button = self._button("两点标定", self.pick_calibration)
         self.check_button = self._button("复核尺寸", self.pick_check)
         self._row(layout, self.calibrate_button, self.check_button)
-        self.roi_button = self._button("限定范围", self.pick_roi)
+        self.roi_button = self._button("两角裁剪范围", self.pick_roi)
         self.full_button = self._button("恢复全图", lambda: self._restart(roi=None))
         self._row(layout, self.roi_button, self.full_button)
 
         self.threshold = QSpinBox()
-        self.threshold.setRange(0, 255)
+        self.threshold.setRange(-1, 255)
         self.threshold.setSpecialValueText("自动")
+        self.threshold.setValue(-1)
         self.threshold.setAccessibleName("二值阈值")
         threshold_label = QLabel("阈值")
         threshold_label.setBuddy(self.threshold)
-        self.invert = QCheckBox("反色")
+        self.invert = QCheckBox("取亮部")
+        self.invert.setToolTip("未选：灰度 ≤ 阈值；选中：灰度 > 阈值。二值图用黑色表示所选前景。")
         self._row(layout, threshold_label, self.threshold, self.invert)
-        self.restart_button = self._button("重算中心线", self._restart)
+        self.mode = self._combo(layout, "提取类型", MODES)
+        self.image_view = self._combo(layout, "预览底图", VIEWS)
+        self.flip_x = QCheckBox("左右翻转")
+        self.flip_y = QCheckBox("上下翻转")
+        self._row(layout, self.flip_x, self.flip_y)
+        self.compare_original = QCheckBox("仅查看未处理原图（不叠加候选）")
+        layout.addWidget(self.compare_original)
+        self.input_hint = QLabel()
+        self.input_hint.setWordWrap(True)
+        layout.addWidget(self.input_hint)
+        self.restart_button = self._button("重算预览", self._restart)
         self.cancel_button = self._button("取消作业", session.cancel)
         self._row(layout, self.restart_button, self.cancel_button)
 
         self.paths = QListWidget()
-        self.paths.setAccessibleName("中心线候选路径")
+        self.paths.setAccessibleName("设计线稿候选")
         self.paths.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.paths.setMinimumHeight(116)
         self.paths.itemSelectionChanged.connect(self._overlay)
@@ -130,15 +146,36 @@ class TracePanel(QWidget):
         self.confirm_issues = QCheckBox("已对照原图复核提示")
         self.confirm_issues.toggled.connect(self._apply_enabled)
         layout.addWidget(self.confirm_issues)
-        self.apply_button = self._button("应用线稿", self.apply)
+        self.edit_pixels = QCheckBox("返回像素候选编辑（暂不确认最终几何）")
+        self.edit_pixels.toggled.connect(self._compare_changed)
+        layout.addWidget(self.edit_pixels)
+        self.prepare_button = self._button("预览最终毫米几何", self.prepare)
+        layout.addWidget(self.prepare_button)
+        self.apply_button = self._button("确认并写入设计线稿", self.apply)
         self.apply_button.setObjectName("primary")
         self.export_button = self._button("导出图层", self._export)
         self._row(layout, self.apply_button, self.export_button)
         self.review_controls = (
             self.paths, self.pick_button, self.note_area, self.split_button, self.connect_button, *role_buttons,
         )
+        self.inputs = (self.threshold, self.invert, self.mode, self.image_view, self.flip_x, self.flip_y)
+        for signal in (self.threshold.valueChanged, self.invert.toggled, self.mode.currentIndexChanged,
+                       self.image_view.currentIndexChanged, self.flip_x.toggled, self.flip_y.toggled):
+            signal.connect(self._parameters_edited)
+        self.compare_original.toggled.connect(self._compare_changed)
         session.changed.connect(self.refresh)
         self.refresh()
+
+    @staticmethod
+    def _combo(layout, label, choices):
+        combo = QComboBox()
+        for key, name in choices.items():
+            combo.addItem(name, key)
+        title = QLabel(label)
+        title.setBuddy(combo)
+        combo.setAccessibleName(label)
+        TracePanel._row(layout, title, combo)
+        return combo
 
     @staticmethod
     def _row(layout, *widgets):
@@ -165,33 +202,61 @@ class TracePanel(QWidget):
             return job
         return None
 
+    def _input_options(self):
+        threshold = self.threshold.value()
+        return {"threshold": None if threshold < 0 else threshold, "invert": self.invert.isChecked(),
+                "mode": self.mode.currentData(), "image_view": self.image_view.currentData(),
+                "flip_x": self.flip_x.isChecked(), "flip_y": self.flip_y.isChecked()}
+
+    @staticmethod
+    def _job_options(job):
+        options = job.options if job else {}
+        return {"threshold": options.get("threshold"), "invert": options.get("invert", False),
+                "mode": options.get("mode", "centerline"), "image_view": options.get("image_view", "original"),
+                "flip_x": options.get("flip_x", False), "flip_y": options.get("flip_y", False)}
+
+    def _load_controls(self, job):
+        saved = self._job_options(job)
+        self._loading_controls = True
+        try:
+            self.threshold.setValue(-1 if saved["threshold"] is None else saved["threshold"])
+            self.invert.setChecked(saved["invert"])
+            self.mode.setCurrentIndex(self.mode.findData(saved["mode"]))
+            self.image_view.setCurrentIndex(self.image_view.findData(saved["image_view"]))
+            self.flip_x.setChecked(saved["flip_x"])
+            self.flip_y.setChecked(saved["flip_y"])
+            self.compare_original.setChecked(False)
+            self.edit_pixels.setChecked(False)
+        finally:
+            self._loading_controls = False
+
+    def _parameters_edited(self, *_):
+        if not self._loading_controls:
+            self.confirm_issues.setChecked(False)
+            self.refresh()
+
+    def _compare_changed(self, *_):
+        if not self._loading_controls:
+            self.refresh()
+
+    def _ready_context(self, job):
+        return bool(job and job.guard == self.window.commands.guard()
+                    and self._input_options() == self._job_options(job)
+                    and not self.compare_original.isChecked())
+
+    def _can_edit_pixels(self, job):
+        return (self._ready_context(job) and job.status == "review"
+                and (job.prepared_items is None or self.edit_pixels.isChecked()))
+
     def refresh(self):
         job = self._available_job()
-        reviewing = bool(job and job.status == "review")
-        can_pick_source = bool(job and job.status in {"loaded", "review"} and job.source)
-        running = bool(job and job.status in ("processing", "applying"))
-        for control in self.review_controls:
-            control.setEnabled(reviewing)
-        self.calibrate_button.setEnabled(can_pick_source)
-        self.roi_button.setEnabled(can_pick_source)
-        self.full_button.setEnabled(can_pick_source and job.settings.roi is not None)
-        self.check_button.setEnabled(can_pick_source and job.calibration is not None)
-        self.restart_button.setEnabled(job is not None and not running)
-        self.cancel_button.setEnabled(can_pick_source or running)
-        self.progress.setVisible(running)
-        self.confirm_issues.setVisible(bool(reviewing and job.issues))
-        self.export_button.setEnabled(bool(job and job.applied))
-        self.source_label.setText(job.path.name if job else "用「文件 → 导入图片描线」选择线稿。")
-        self.source_label.setToolTip(str(job.path) if job else "")
-
         key = (job.id, job.review_revision, bool(job.paths)) if job else None
         if key != self._list_key:
             previous = self._list_key
             selection = self._selected_ids() if job and previous and previous[0] == job.id else set()
+            self.confirm_issues.setChecked(False)
             if not previous or not job or previous[0] != job.id:
-                self.confirm_issues.setChecked(False)
-                self.threshold.setValue((job.settings.threshold or 0) if job else 0)
-                self.invert.setChecked(job.settings.invert if job else False)
+                self._load_controls(job)
                 with QSignalBlocker(self.issue_number):
                     self.issue_number.setValue(1)
             self._list_key = key
@@ -201,16 +266,60 @@ class TracePanel(QWidget):
                     for index, path in enumerate(job.paths.values(), 1):
                         role = job.roles[path.id]
                         state = "闭合" if path.closed else "开放"
-                        item = QListWidgetItem(f"{index} · {ROLE_NAMES[role]} · {state}", self.paths)
+                        kind = ("外轮廓" if path.id.startswith("outer:") else
+                                "内轮廓" if path.id.startswith("inner:") else "线")
+                        item = QListWidgetItem(f"{index} · {kind} · {ROLE_NAMES[role]} · {state}", self.paths)
                         item.setData(Qt.ItemDataRole.UserRole, path.id)
                         item.setForeground(QColor(ROLE_COLORS[role]))
                         item.setSelected(path.id in selection)
 
+        current = bool(job and job.guard == self.window.commands.guard())
+        reviewing = bool(current and job.status == "review")
+        prepared = reviewing and job.prepared_items is not None
+        if not prepared:
+            with QSignalBlocker(self.edit_pixels):
+                self.edit_pixels.setChecked(False)
+        self.edit_pixels.setVisible(bool(prepared))
+        editable = self._can_edit_pixels(job)
+        can_pick_source = bool(current and job.status in {"loaded", "review"} and job.source)
+        running = bool(job and job.status in {"processing", "applying"})
+        for control in self.inputs:
+            control.setEnabled(can_pick_source)
+        for control in self.review_controls:
+            control.setEnabled(editable)
+        self.calibrate_button.setEnabled(can_pick_source)
+        self.roi_button.setEnabled(can_pick_source)
+        self.full_button.setEnabled(can_pick_source and job.settings.roi is not None)
+        self.check_button.setEnabled(can_pick_source and job.calibration is not None)
+        self.restart_button.setEnabled(can_pick_source)
+        self.cancel_button.setEnabled(can_pick_source or running)
+        self.compare_original.setEnabled(can_pick_source)
+        self.progress.setVisible(running)
+        self.confirm_issues.setVisible(bool(reviewing and self._ready_context(job) and job.issues))
+        self.export_button.setEnabled(bool(job and job.applied))
+        self.source_label.setText(job.path.name if job else "用「文件 → 导入图片描线」选择线稿。")
+        self.source_label.setToolTip(str(job.path) if job else "")
+        dirty = can_pick_source and self._input_options() != self._job_options(job)
+        hint = ("参数已改变；请先重算预览。"
+                if dirty else "当前仅看原图，取消勾选可返回候选。"
+                if can_pick_source and self.compare_original.isChecked() else "")
+        self.input_hint.setText(hint)
+        self.input_hint.setVisible(bool(hint))
         lines = []
         if job:
             lines.append(STATUS_TEXT[job.status])
             if job.source:
                 lines.append(f"{job.source.width} × {job.source.height} px · {len(job.paths)} 条路径")
+            if reviewing:
+                opt = self._job_options(job)
+                region = job.settings.roi
+                frame = (f"裁剪 [{region[0]}, {region[2]}) × [{region[1]}, {region[3]}) px"
+                         if region else "全图")
+                lines.append(f"{MODES[opt['mode']]} · {frame} · 实际阈值 {job.threshold}")
+                if job.review_required:
+                    lines.append("外部提案：请在本机检查候选与图层后确认；仅生成设计图元。")
+                if prepared and self._ready_context(job) and not self.edit_pixels.isChecked():
+                    lines.append(f"将写入 {len(job.prepared_items)} 个毫米图元；画布显示的是这次确认的最终几何。")
             if job.calibration:
                 unit = f"{job.calibration.mm_per_px:.8g} mm/px"
                 lines.append(unit if job.checks else f"{unit} · 已标定，待复核")
@@ -229,10 +338,12 @@ class TracePanel(QWidget):
 
     def _apply_enabled(self):
         job = self._available_job()
-        enabled = (job is not None and job.status == "review" and job.calibration is not None
+        enabled = (self._ready_context(job) and job.status == "review" and job.calibration is not None
                    and any(role != "ignored" for role in job.roles.values())
                    and (not job.issues or self.confirm_issues.isChecked()))
-        self.apply_button.setEnabled(enabled)
+        self.prepare_button.setEnabled(bool(enabled and job.prepared_items is None))
+        self.apply_button.setEnabled(bool(enabled and job.prepared_items is not None
+                                         and not self.edit_pixels.isChecked()))
 
     def _selected_ids(self):
         return {item.data(Qt.ItemDataRole.UserRole) for item in self.paths.selectedItems()}
@@ -260,24 +371,32 @@ class TracePanel(QWidget):
 
     def _overlay(self):
         job = self._available_job()
-        if not self.active or not job or not job.source:
+        if (not self.active or not job or not job.source or
+                job.status in {"cancelled", "stale", "failed"}):
             if self._frame_key is not None:
                 self.canvas.set_trace_image()
                 self.canvas.set_trace_paths()
                 self._frame_key = None
             self._source = self._image = None
             return
-        if job.source is not self._source:
-            self._source = job.source
-            self._image = QImage(job.source.rgba, job.source.width, job.source.height,
-                                 job.source.width * 4, QImage.Format.Format_RGBA8888)
+        compare = self.compare_original.isChecked()
+        source = job.source if compare or job.display_source is None else job.display_source
+        if source is not self._source:
+            self._source = source
+            self._image = QImage(source.rgba, source.width, source.height,
+                                 source.width * 4, QImage.Format.Format_RGBA8888)
         frame = (job.id, job.calibration)
         self.canvas.set_trace_image(self._image, image_transform(job),
                                     opacity=self.opacity.value() / 100, fit=frame != self._frame_key)
         self._frame_key = frame
         drawn = {}
         selected = self._selected_ids()
-        if job.status in {"review", "applying"}:
+        show_paths = not compare and self._input_options() == self._job_options(job)
+        if show_paths and job.status == "review" and job.prepared_items is not None and not self.edit_pixels.isChecked():
+            for role, geometry in job.prepared_items:
+                style = (ROLE_COLORS[role], 1.65)
+                drawn.setdefault(style, QPainterPath()).addPath(drawing_path(geometry))
+        elif show_paths and job.status in {"review", "applying"}:
             for path in job.paths.values():
                 role = job.roles[path.id]
                 is_selected = path.id in selected
@@ -295,10 +414,11 @@ class TracePanel(QWidget):
         markers = QPainterPath()
         radius = 4.0 / self.canvas.transform().m11()
         issue = self.located_issue()
-        if issue is not None and issue.location_px is not None:
+        if show_paths and issue is not None and issue.location_px is not None:
             x, y = job.world(issue.location_px)
             markers.addEllipse(QPointF(x, -y), radius, radius)
-        drawn[("#bf8423", 1.2)] = markers
+        if not markers.isEmpty():
+            drawn[("#bf8423", 1.2)] = markers
         self.canvas.set_trace_paths((path, QColor(color), width) for (color, width), path in drawn.items())
 
     def _attempt(self, action):
@@ -311,13 +431,17 @@ class TracePanel(QWidget):
     def _pick(self, count, label, action, *, allow_loaded=False):
         job = self._available_job()
         accepted_states = {"review", "loaded"} if allow_loaded else {"review"}
-        if not job or job.status not in accepted_states:
+        if (not job or job.status not in accepted_states or job.guard != self.window.commands.guard()
+                or (not allow_loaded and not self._can_edit_pixels(job))):
             return
         self.canvas.cancel_pick()
+        version = job.review_revision
         points = []
 
         def picked(value):
-            if value is None or job is not self._available_job() or job.status not in accepted_states:
+            if (value is None or job is not self._available_job() or job.status not in accepted_states
+                    or job.review_revision != version or job.guard != self.window.commands.guard()
+                    or (not allow_loaded and not self._can_edit_pixels(job))):
                 self._picking = False
                 self.window.status.setText("已退出描线拾点")
                 return
@@ -342,8 +466,9 @@ class TracePanel(QWidget):
 
     def pick_calibration(self):
         def calibrate(job, points):
+            stamp = job.review_revision
             length, ok = QInputDialog.getDouble(self, "尺寸标定", "两点的实际长度（mm）", 0, 0, 1e9, 6)
-            if ok:
+            if ok and self._dialog_current(job, stamp):
                 angle = 0.0 if self.align_axis.isChecked() else None
                 self.session.calibrate(*points, length, target_angle_deg=angle)
 
@@ -351,11 +476,18 @@ class TracePanel(QWidget):
 
     def pick_check(self):
         def check(job, points):
+            stamp = job.review_revision
             length, ok = QInputDialog.getDouble(self, "独立尺寸复核", "两点的参考长度（mm）", 0, 0, 1e9, 6)
-            if ok:
+            if ok and self._dialog_current(job, stamp):
                 self.session.add_check(*points, length)
 
         self._pick(2, "独立尺寸复核", check, allow_loaded=True)
+
+    def _dialog_current(self, job, stamp):
+        # A native number dialog spins a nested event loop. The active document
+        # or external review may have changed before it returns.
+        return (job is self._available_job() and job.review_revision == stamp
+                and job.status in {"loaded", "review"} and job.guard == self.window.commands.guard())
 
     @staticmethod
     def _box(points):
@@ -365,8 +497,10 @@ class TracePanel(QWidget):
     def pick_roi(self):
         def set_roi(job, points):
             x0, y0, x1, y1 = self._box(points)
-            self._restart(roi=(max(0, floor(x0)), max(0, floor(y0)),
-                               min(job.source.width, ceil(x1) + 1), min(job.source.height, ceil(y1) + 1)))
+            def cell(v, size):
+                return max(0, min(size - 1, floor(v + 0.5)))
+            self._restart(roi=(cell(x0, job.source.width), cell(y0, job.source.height),
+                               cell(x1, job.source.width) + 1, cell(y1, job.source.height) + 1))
 
         self._pick(2, "描线范围的两个对角", set_roi, allow_loaded=True)
 
@@ -420,7 +554,7 @@ class TracePanel(QWidget):
                     self.paths.scrollToItem(item)
                     break
 
-        self._pick(1, "在画布选中心线", select)
+        self._pick(1, "在画布选择候选线", select)
 
     def pick_split(self):
         self._pick(1, "取分段位置", lambda job, points: self.session.split(
@@ -434,24 +568,35 @@ class TracePanel(QWidget):
         ))
 
     def _set_role(self, role):
+        if not self._can_edit_pixels(self._available_job()):
+            return
         ids = self._selected_ids()
         if ids:
             self._attempt(lambda: self.session.change_roles(dict.fromkeys(ids, role)))
         else:
-            self.window.status.setText("请选择中心线路径")
+            self.window.status.setText("请选择设计线稿候选")
 
     def _restart(self, **changes):
         job = self._available_job()
-        if job:
-            options = {**job.options, "threshold": self.threshold.value() or None,
-                       "invert": self.invert.isChecked(), **changes}
-            self._attempt(lambda: self.window.load_trace_image(job.path, settings=options))
+        if (job and job.status in {"loaded", "review"} and job.source
+                and job.guard == self.window.commands.guard()):
+            options = {**job.options, **self._input_options(), **changes}
+            self._attempt(lambda: self.session.restart_preview(
+                job.id, **job.guard, expected_review_revision=job.review_revision, settings=options))
 
     def apply(self):
         job = self._available_job()
-        if job:
-            self._attempt(lambda: self.session.apply_image_trace(
-                job.id, **self.window.commands.guard(), expected_review_revision=job.review_revision,
+        if self.apply_button.isEnabled() and self._ready_context(job):
+            self._attempt(lambda: self.session.confirm_local_trace(
+                job.id, **job.guard, expected_review_revision=job.review_revision,
+                confirm_issues=self.confirm_issues.isChecked(),
+            ))
+
+    def prepare(self):
+        job = self._available_job()
+        if self.prepare_button.isEnabled() and self._ready_context(job):
+            self._attempt(lambda: self.session.prepare_local_trace(
+                job.id, **job.guard, expected_review_revision=job.review_revision,
                 confirm_issues=self.confirm_issues.isChecked(),
             ))
 

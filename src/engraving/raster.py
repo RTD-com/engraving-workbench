@@ -26,6 +26,9 @@ class RasterLimits:
     # A4 at 600 dpi is about 35 million pixels. The two retained buffers use 5 bytes per pixel.
     max_pixels: int = 40_000_000
     max_dimension: int = 12_000
+    # Check the opened device before handing potentially huge streams (e.g.
+    # excessive metadata attached to a tiny image) to a native decoder.
+    max_encoded_bytes: int = 160 * 1024 * 1024
 
 
 def _check_dimensions(width: int, height: int, limits: RasterLimits) -> None:
@@ -59,6 +62,8 @@ def _decode_raster(path: Path, limits: RasterLimits) -> QImage:
     if not path.is_file() or not device.open(QIODevice.OpenModeFlag.ReadOnly):
         raise WorkbenchError("RASTER_IO", f"无法打开图片文件：{path}")
     try:
+        if device.size() > limits.max_encoded_bytes:
+            raise WorkbenchError("RASTER_LIMIT", "图像文件超过允许的编码大小。")
         reader = QImageReader(device, _image_format(device))
         reader.setAutoDetectImageFormat(False)
         reader.setAutoTransform(True)
