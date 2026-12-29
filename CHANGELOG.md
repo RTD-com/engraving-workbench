@@ -6,6 +6,7 @@
 
 ### 新增功能
 
+- A-216 用户图库复用、批量流水号与毫米纸面打印预览：新增用户图库（从选区建模板、插入独立副本、按变量/行列流水号批量插入、另存与导入 `.motif.cad.json`）、选中可编辑文字批量编号与字面替换、纸面打印预览（「文件 → 纸面打印预览」按选区/全图核对纸宽高、边距与固定/适配比例）及只读/试算 MCP 工具 `list_artwork_library`、`preview_artwork_library`、`review_paper_preview`（无公开外部提交、任意文件导入或打印输出工具，需本机接回确认并一步撤销；桌面入口 `184 → 193`，MCP 工具 `344 → 347`；不嵌入字体或改动加工角色）。
 - A-215 裁剪位图中心线与精确内外轮廓复核：扩展既有「文件 → 导入图片描线」及 `start_image_trace` / `get_image_trace` / `apply_image_trace`（不新增桌面入口、MCP 工具或工程版本；桌面入口维持 **184**、MCP 工具维持 **344**），支持原图坐标半开矩形裁框、框内非破坏性水平/垂直翻转、彩色/灰度/二值视图对照、精确四连通像素边界外/内/内外轮廓提取及与中心线拟合区分，准备好的实际毫米几何需在本机确认后单步撤销写入且不保存原位图或加工角色。
 - A-214 实时设计测量与工程关联标注分离：新增「视图 → 临时测量选中对象…」、「绘制 → 创建关联尺寸标注…」、「编辑 → 更新关联尺寸标注…」、「编辑 → 移除关联尺寸标注…」、「编辑 → 接回外部尺寸标注提案…」与只读/试算 MCP 工具 `review_design_measurement`、`list_design_dimensions`、`preview_design_dimension`（无公开外部提交工具，需本机接回确认；桌面入口 `179 → 184`，MCP 工具 `341 → 344`），分离无副作用实时测量与保存图元/特征引用的关联标注（仅含标注时按需以工程 `v31` 包装保存），源几何变化自动重算或显式报告失联，R12 交换报告标注丢失且不写入刀路或设备文件。
 - A-213 可逆二维设计填充与轮廓外观：新增「编辑 → 绘制外观与填充…」、「编辑 → 接回外部外观提案…」与只读试算 MCP 工具 `preview_design_paint`（无公开外部提交工具，需本机接回确认；桌面入口 `177 → 179`，MCP 工具 `340 → 341`），复用 A-208 区域拓扑实现闭合外环/孔/岛填充色、轮廓色、显式轮廓开关、0–100 不透明度与叠放顺序（置顶/置底/清除），仅含设计外观时按需以工程 `v30` 包装保存，R12 交换报告外观损失且不改变几何、图层 ACI、工序依赖或加工角色。
@@ -350,6 +351,7 @@
 
 ### 修复
 
+- 修复 A-216 图库建库/插入、流水号替换与纸面预览在同名层冲突、包含无法无损保留的关系（分组/来源/外观/工序/关联标注/沿线文字）、变量缺失/重复/溢出或固定比例超边距时可能静默丢失关系、覆盖原项或自动缩放的问题：冲突项整批拒绝且不覆盖同名模板/文件，超边距固定比例显式裁切不自动缩放，纸面预览不调用打印机或写设备文件；同步修复 `src/engraving/paper_preview.py` 在 Windows Qt 离屏与小比例缩放变换下 `QPainter.drawText` 丢失标注标签文字的问题（改为 `QPainterPath.addText` + `fillPath` 绘制）、`src/engraving/command_catalog.py` 将不触及本机文件对话框的会话图库与只读纸面预览入口纳入 `_PROJECT_FILE_READERS` 避免误报 `FORBIDDEN_MCP`（`file.artwork.import`/`export` 仍保持无 MCP 同伴），以及 `tests/test_a216_artwork_panel.py` 在 Windows 同进程线程使用 `QLocalSocket` 发生命名管道超时与在英文 Windows `cp1252` 代码页下子进程输出中文 JSON 触发 `UnicodeEncodeError` 的问题（改为显式 `PYTHONPATH` / UTF-8 / ASCII 转义 JSON 独立子进程走真实 `LocalCommandServer` 管道）。
 - 修复 A-215 原 MCP `apply_image_trace` 可能绕过本机最后复核直接落图、以及参数重算重读同名替换文件沿用旧标定的问题：外部 `apply_image_trace` 仅提交拟合与候选准备（`awaiting_local_confirmation=true`），须由桌面用户明确确认后入图，参数重算严格复用本次已解码像素，取消/过期/断连自动撤回提案不留残图；同步修正 `tests/test_a215_trace_review.py` 中 `test_far_origin_collapse_rejects_ring` 远原点用例，先断言短标定段在 `build_calibration` 阶段报 `INVALID_CALIBRATION`，再以大跨度合法标定验证小轮廓环在 `_edge_geometry` 塌陷时被拒绝。
 - 修复 A-214 关联尺寸标注在源对象删除、圆非等比缩放转为椭圆、隐藏/冻结/锁定源层或纯三次曲线估算长度时可能沿用旧读数、误按坐标重绑或冒充精确标注的问题：失联保留原标注 ID 并显式说明原因，三次曲线仅允许只读估算区间且不得保存为精确关联标注，隐藏/冻结层不泄露依赖标注读数。
 - 修复 A-213 二维外观在开放线/相切环/跨层嵌套环填色、孔内误选、成员几何改动或跨层分散后可能误显示实心旧填充或暴露隐藏/冻结层对象的问题：几何变动自动标为已变化并回退普通显示，跨层/删成员整组失效并可随撤销恢复，隐藏/冻结层不受外观重新显现；同步修复 `tests/test_a213_paint_desktop.py` 在 Windows 同进程线程使用 `QLocalSocket` 发生命名管道超时与在英文 Windows `cp1252` 代码页下子进程输出中文 JSON 触发 `UnicodeEncodeError` 的问题（改为显式 `PYTHONPATH` / UTF-8 / ASCII 转义 JSON 独立子进程走真实 `LocalCommandServer` 管道）。

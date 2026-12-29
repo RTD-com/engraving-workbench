@@ -24,6 +24,7 @@ from .geometry import (
     validate_extents,
 )
 from . import file_exchange, node_workflow, design_repair, editable_text_workflow
+from .artwork_workflow import ArtworkCommands
 from .editable_text import EditableText
 from . import path_text_workflow, design_paint_workflow, dimension_workflow
 from . import bridge_diagnostics, geometry_review, handoff_context, operation_impact
@@ -84,6 +85,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
+    "list_artwork_library", "preview_artwork_library", "review_paper_preview",
     "review_design_region", "review_design_measurement", "list_design_dimensions", "preview_design_dimension", "review_file_exchange", "preview_node_edit", "preview_design_repair", "preview_editable_text", "preview_path_text", "preview_design_paint",
     "inspect_project_jdp_sources",
     "inspect_rounded_reference_evidence", "verify_rounded_reference_toolpath", "verify_open_chain_source_audit",
@@ -187,7 +189,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
 } | TRACE_TOOLS
 
 
-class Commands:
+class Commands(ArtworkCommands):
     def __init__(self, on_change: Callable[[], None] | None = None, *, model_suggestion_transport=None):
         self.document = Document()
         self.on_change = on_change
@@ -209,6 +211,8 @@ class Commands:
         self._model_suggestions = model_suggestion.Workflow(model_suggestion_transport)
         self._repair_proposal: design_repair.Repair | None = None
         self._node_ticket: node_workflow.Ticket | None = None
+        self._artwork_shelf = {}  # deliberate per-workbench, not implicit global disk storage
+        self._artwork_ticket = None
         self._dimension_ticket: dimension_workflow.DimensionTicket | None = None
         self._paint_ticket: design_paint_workflow.PaintTicket | None = None
         self._path_text_ticket: path_text_workflow.PathTicket | None = None
@@ -231,6 +235,8 @@ class Commands:
         doc = self.document
         if self._repair_proposal is not None and not self._repair_proposal.current(doc):
             self._repair_proposal = None
+        if self._artwork_ticket is not None and not self._artwork_ticket.current(doc):
+            self._artwork_ticket = None
         if self._dimension_ticket is not None and not self._dimension_ticket.current(doc):
             self._dimension_ticket = None
         if self._paint_ticket is not None and not self._paint_ticket.current(doc):

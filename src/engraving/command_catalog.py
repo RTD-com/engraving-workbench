@@ -74,6 +74,21 @@ BASIC = {
                               (("path_text_preview_id", "current desktop proposal"),)),
     "measure.associative.read": ("read", "selection", ("review_design_measurement",), ("review_design_measurement",),
                                  (("entity_ids", "ordered selection"), ("kind/anchors", "entity feature; display in mm or deg"))),
+    "file.artwork.capture": ("workflow", "edit_selection", ("preview_artwork_library",), ("preview_artwork_library",),
+                             (("specification", "name; anchor mm"),)),
+    "file.artwork.insert": ("workflow", "none", ("preview_artwork_library",), ("preview_artwork_library",),
+                            (("specification", "saved name; anchor mm"),)),
+    "file.artwork.serial": ("workflow", "none", ("preview_artwork_library",), ("preview_artwork_library",),
+                            (("specification", "anchor/pitch mm; variable rows"),)),
+    "edit.artwork.number_selection": ("workflow", "edit_selection", ("preview_artwork_library",), ("preview_artwork_library",),
+                                      (("specification", "ordered editable text; variable rows"),)),
+    "edit.artwork.replace": ("workflow", "edit_selection", ("preview_artwork_library",), ("preview_artwork_library",),
+                             (("specification", "literal find/replacement"),)),
+    "file.artwork.import": ("workflow", "none", ("_preview_artwork_file",), (), (("path", "local chooser"),)),
+    "file.artwork.export": ("file", "none", ("_save_artwork_file",), (), (("path", "local new file"),)),
+    "edit.artwork.review": ("workflow", "none", ("review_artwork_library_preview",), (), (("artwork_preview_id", "desktop only"),)),
+    "file.paper.preview": ("read", "geometry", ("review_paper_preview",), ("review_paper_preview",),
+                           (("page_size_mm/margins_mm", "paper mm"), ("scale_denominator", "model:paper"))),
     "draw.dimension.create": ("workflow", "edit_selection", ("preview_design_dimension",), ("preview_design_dimension",),
                               (("entity_ids", "ordered selection"), ("placement_mm", "label position, mm"))),
     "edit.dimension.update": ("workflow", "edit_selection", ("preview_design_dimension",), ("preview_design_dimension",),
@@ -147,7 +162,15 @@ def _problem(code, detail):
     return {"code": code, "detail": detail}
 
 
-_PROJECT_FILE_READERS = frozenset(("file.r12_source_lookup", "file.jdp_project_sources", "file.grid_inspect"))
+_PROJECT_FILE_READERS = frozenset((
+    "file.r12_source_lookup",
+    "file.jdp_project_sources",
+    "file.grid_inspect",
+    "file.artwork.capture",
+    "file.artwork.insert",
+    "file.artwork.serial",
+    "file.paper.preview",
+))
 _DESKTOP_INTERNAL = frozenset(("new_project", "new_blank_project", "discard_unsaved", "save_current_project",
                                "select_entities", "call_local", "write_eng", "machine_start"))
 
@@ -267,6 +290,13 @@ def _reason(key, rule, ctx):
         return "NO_ACTIVE_LAYER"
     if rule == "selected_arc_active_layer":
         return "NO_SELECTION" if not count else "" if selected[0].kind == "ARC" else "INCOMPATIBLE_GEOMETRY"
+    if key in {"file.artwork.insert", "file.artwork.serial"} and count:
+        return "EMPTY_SELECTION_REQUIRED"
+    if key in {"file.artwork.capture", "edit.artwork.number_selection", "edit.artwork.replace"} and count > 64:
+        return "COUNT_REQUIRED"
+    if (key in {"edit.artwork.number_selection", "edit.artwork.replace"}
+            and any(e.kind != "EDITABLE_TEXT" for e in selected)):
+        return "INCOMPATIBLE_GEOMETRY"
     if key == "draw.text.editable" and count:
         return "EMPTY_SELECTION_REQUIRED"
     if key == "edit.text.editable" and count == 1 and selected[0].kind not in {"EDITABLE_TEXT", "PATH_TEXT"}:
