@@ -23,6 +23,42 @@ sys.modules[spec.name] = candidate
 spec.loader.exec_module(candidate)
 
 
+class WorkbenchPackageTests(unittest.TestCase):
+    def test_file_count_boundary_includes_project_metadata(self):
+        with TemporaryDirectory() as folder:
+            parent = Path(folder).resolve()
+            checkout = SCRIPT.parents[1]
+            root = parent / "source"
+            modules = root / "src/engraving"
+            modules.mkdir(parents=True)
+            for name in candidate.REQUIRED:
+                shutil.copyfile(checkout / name, root / name)
+            for i in range(candidate.MAX_FILES - len(candidate.REQUIRED)):
+                (modules / f"helper_{i}.py").write_bytes(b"")
+            package = parent / "limit.zip"
+            candidate.build_package(root, package)
+            with ZipFile(package) as archive:
+                self.assertEqual(len(archive.namelist()), candidate.MAX_FILES + 1)
+            (modules / "extra.py").write_bytes(b"")
+            refused = parent / "extra.zip"
+            with self.assertRaises(candidate.CandidateError) as error:
+                candidate.build_package(root, refused)
+            self.assertEqual(error.exception.code, "PACKAGE_LIMIT")
+            self.assertFalse(refused.exists())
+
+    def test_current_workbench_fits_and_roundtrips_every_runtime_module(self):
+        checkout = SCRIPT.parents[1]
+        expected = candidate.FILES | {p.relative_to(checkout).as_posix()
+                                      for p in (checkout / "src/engraving").glob("*.py")}
+        with TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "workbench.zip"
+            candidate.build_package(checkout, path)
+            package = candidate.verify_package(path, sha256(path.read_bytes()).hexdigest())
+            self.assertEqual(set(package.payload), expected)
+            for name in expected:
+                self.assertEqual(package.payload[name], (checkout / name).read_bytes(), name)
+
+
 class InstallCandidateTests(unittest.TestCase):
     def setUp(self):
         # Keep Windows fixture roots under a real per-user location, never system folders.

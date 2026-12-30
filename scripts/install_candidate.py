@@ -28,7 +28,7 @@ MODULE = re.compile(r"src/engraving/[a-z_][a-z_0-9]*\.py")
 VER = re.compile(r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}")
 HEX = re.compile(r"[a-f0-9]{64}")
 PIN = re.compile(r"([a-zA-Z0-9][a-zA-Z0-9._-]*)==([a-zA-Z0-9][a-zA-Z0-9.+!-]*)")
-MAX_FILES, MAX_FILE, MAX_TOTAL, MAX_ARCHIVE = 256, 2 * 1024**2, 16 * 1024**2, 17 * 1024**2
+MAX_FILES, MAX_FILE, MAX_TOTAL, MAX_ARCHIVE = 512, 2 * 1024**2, 16 * 1024**2, 17 * 1024**2
 MAX_META, MAX_VERSIONS = 128 * 1024, 32
 REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 WINDOWS = os.name == "nt"
@@ -336,8 +336,10 @@ def build_package(source, output):
     source_modules = directory.path / "src" / "engraving"
     _directory(source_modules)
     modules = {p.relative_to(directory.path).as_posix() for p in source_modules.iterdir() if p.suffix == ".py"}
-    need(all(_plain_path(name) for name in modules) and REQUIRED <= FILES | modules and len(modules)+len(FILES) <= MAX_FILES,
-         "INVALID_PROJECT", "源码运行时文件缺失、超限或名称不在白名单。")
+    count = len(modules) + len(FILES)
+    need(count <= MAX_FILES, "PACKAGE_LIMIT", f"候选包含 {count} 个文件，超过 {MAX_FILES} 个文件的上限。")
+    need(all(_plain_path(name) for name in modules) and REQUIRED <= FILES | modules,
+         "INVALID_PROJECT", "源码运行时文件缺失或名称不在白名单。")
     paths = sorted(FILES | modules)
     remaining = MAX_TOTAL
     captured = {}
