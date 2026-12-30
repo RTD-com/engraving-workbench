@@ -1,10 +1,21 @@
 import math
 import unittest
 
-from engraving.geometry import Arc, Circle, Line, Polyline, Vertex, bounds_of, rotate, scale_uniform, translate
+from engraving.geometry import Arc, Circle, Line, Polyline, Vertex, arc_span, bounds_of, mirror, rotate, scale_uniform, translate
 
 
 class GeometryTests(unittest.TestCase):
+    def test_whole_arc_transforms_preserve_seam_and_exact_turn(self):
+        arc = Arc((0, 0), 3, 90, 450)
+        reflected = mirror(arc, (0, 0), (1, 0))
+        self.assertEqual((reflected.start_angle, reflected.end_angle), (270, 630))
+        for angle in (0.1, -45.5, 240.125, -90):
+            result = rotate(arc, (0, 0), angle)
+            self.assertAlmostEqual(result.start_angle, (90 + angle) % 360)
+            self.assertEqual(arc_span(result).sweep, 360)
+        with self.assertRaises(ValueError):
+            rotate(Arc((0, 0), 3, 0, 360), (0, 0), 1e-16)
+
     def test_positive_and_negative_bulges_have_correct_extrema(self):
         for bulge, lower, upper in [(1, -5, 0), (-1, 0, 5)]:
             with self.subTest(bulge=bulge):

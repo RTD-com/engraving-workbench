@@ -2,8 +2,8 @@
 from unittest import TestCase
 
 from engraving.document import DrawingGroup, DrawingSource, WorkbenchError
-from engraving.geometry import (Arc, BezierPath, Circle, DesignPoint, Ellipse, Line, Polyline, Vertex,
-                                make_curve_chain)
+from engraving.geometry import (Arc, BezierPath, Circle, DesignPoint, EditableText, Ellipse, Line, Polyline, Vertex,
+                                arc_span, make_curve_chain)
 from engraving.segments import segments_of
 import test_a207_design_repair as base
 
@@ -90,6 +90,40 @@ class TransformTests(TestCase):
                            count=4,sweep_deg=-360).entities
         self.assertEqual([e.geometry.start for e in rows],[(2,1),(1,0),(0,1),(1,2)])
         self.assertTrue(all(e.geometry.end[0]-e.geometry.start[0]==1 for e in rows))
+
+    def test_rotated_whole_arc_keeps_station_zero_for_next_array(self):
+        self.design(Arc((10, 0), 4, 90, 450))
+        guide = self.run_mode("rotate", base_mm=[0, 0], reference_mm=[1, 0],
+                              angle_deg=90).entities[0].geometry
+        self.design(DesignPoint((0, 0)), guide)
+        result = self.run_mode("along", True, anchor_mm=[0, 0], count=1, start_mm=0,
+                               spacing_mm=0, reverse=False, rotate_items=False)
+        self.assertEqual(result.entities[-1].geometry, DesignPoint((-4, 10)))
+        self.assertEqual(arc_span(guide).sweep, 360)
+
+    def test_polar_budget_excludes_original_but_along_counts_every_copy(self):
+        d = self.design(DesignPoint((1, 0)))
+        args = dict(base_mm=[0, 0], rotate_items=True, sweep_deg=360)
+        self.bad("polar", True, count=130, **args)
+        result = self.run_mode("polar", True, count=129, **args)
+        self.assertEqual(len(set(e.geometry for e in result.entities)), 129)
+        self.c.undo(**self.c.guard())
+        self.assertEqual(len(d.drawing.entities), 1)
+        self.design(DesignPoint((1, 0)), DesignPoint((2, 0)))
+        self.bad("polar", True, count=66, **args)
+        self.design(DesignPoint((0, 0)), Line((1, 0), (150, 0)))
+        self.bad("along", True, anchor_mm=[0, 0], count=129, start_mm=0,
+                 spacing_mm=1, reverse=False, rotate_items=False)
+
+    def test_identity_transform_with_text_is_a_controlled_rejection(self):
+        self.design(Line((1, 0), (2, 0)), EditableText((1, 2), "A", "Arial", None, "horizontal", 4, 0, 0))
+        self.bad("rotate", base_mm=[0, 0], reference_mm=[1, 0], angle_deg=360)
+        self.bad("scale", base_mm=[0, 0], factors=[1, 1])
+
+    def test_one_cell_array_does_not_issue_an_empty_ticket(self):
+        self.design(DesignPoint((1, 2)))
+        self.bad("rectangular", True, rows=1, columns=1, step_mm=[5, 7])
+        self.assertIsNone(self.c._repair_proposal)
 
     def test_asymmetric_object_along_reverse_arc_with_known_tangent_and_guide_untouched(self):
         d=self.design(Line((0,0),(0,1)),Arc((10,10),4,0,90))
