@@ -36,6 +36,10 @@ def open_form(editor):
         rev=QCheckBox("反向使用导线");layout.addRow(spin);layout.addRow(rev);rows.update(spin=spin,reverse=rev)
         def vis(*_):
             op=mode.currentData()
+            if op=="polar":
+                n.setRange(2, 1 + MAX_RESULTS // len(ids))
+            elif op=="along":
+                n.setRange(1, MAX_RESULTS // max(1, len(ids) - 1))
             on={"move":{"base","target"},"mirror":{"base","target"},"scale":{"base","x","y"},
                 "rectangular":{"nr","nc","x","y"},"along":{"anchor","start","spacing","count","reverse","spin"},
                 "polar":{"base","count","angle","spin"}|({"anchor"} if not spin.isChecked() else set())}.get(op)

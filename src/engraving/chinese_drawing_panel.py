@@ -159,7 +159,9 @@ class ChineseDrawingPanel(QWidget):
         self.confirm_button.setEnabled(draw and self.preview is not None)
         self.read_button.setEnabled(draw and self.result is not None)
         if (self.preview is not None or self.result is not None) and live:
-            self.timer.start()
+            # Restarting an active QTimer postpones the cross-caller check.
+            if not self.timer.isActive():
+                self.timer.start()
         else:
             self.timer.stop()
         self.dxf.sync(self.result)
