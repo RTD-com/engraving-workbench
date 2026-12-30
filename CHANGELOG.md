@@ -27,7 +27,7 @@
 - A-202 基础图形与约束：在「绘制 → 鼠标画点列」（`draw.points.mouse`）、「绘制 → 基础图形构造…」（`draw.basic`）与既有 `preview_drawing_batch` 共享 12 种基础构造（点、直径圆/两端圆/三点圆、角点/轴半径/定向倾斜椭圆、圆角矩形、内接/外切/边长正多边形、双半径星形），新增原生设计点（`POINT`）、解析椭圆（`ELLIPSE`，仅显式 `tolerance_mm` 才生成近似折线）及可选具名双线组，含新图元时以工程 `v24` 包装保存并保留旧工程原格式；桌面入口 `155 → 157`，MCP 工具维持 **334** 不变。
 - A-201 二维坐标与精度复核：新增选中对象的有界二维数值表示报告（`src/engraving/geometry_review.py`、`docs/a201-geometry-conventions.md`），桌面属性面板新增「查看二维几何精度」只读按钮并与现有 MCP `get_entity(review_precision=true, expected_revision=…)` 共用毫米单位、图纸方向、闭合状态、舍入及精度损失对象级定位；过期版本或读取中途变图拒绝返回（`STALE_DOCUMENT`），超出 10,000 点上限标为 `not_checked`，`physical_tolerance_mm` 恒为 `null`；桌面入口维持 **155**、MCP 工具维持 **334** 不变，不改工程格式或原件。
 - 桌面标题显示产品名「森鑫墨琢 SenxinCraft」，保留当前工程名和安装版本号。原有启动路径和 MCP 配置不变。
-- A-513（现有功能部分 / partial）用户指南、公开练习 DXF 与离线帮助主题：新增中文无 Codex 手工绘图与现有外部 Codex/MCP 指南（`docs/a513-user-guide.md`、`docs/a513-support.md`）、两份公开 R12 练习图纸（`examples/a513-practice-a.dxf`、`examples/a513-practice-b.dxf`），并在 `src/engraving/help_topics.py` 只读帮助中新增 `quick_start`、`practice_a`、`practice_b`、`support` 四个主题；桌面入口维持 **155**、MCP 工具维持 **334** 不变。A-219 内置通用助手指南与实测仍待交付，本项不宣称 A-513 整项完成，不等于真实 Codex/安装/发布验收。
+- A-513 入门指南与离线帮助新增手工绘图、外部 Codex/MCP 操作和故障支持（`docs/a513-user-guide.md`、`docs/a513-support.md`），提供两份公开 R12 练习图纸（`examples/a513-practice-a.dxf`、`examples/a513-practice-b.dxf`）及 `quick_start`、`practice_a`、`practice_b`、`support` 四个只读主题。双助手综合练习见上文，真实客户端、安装和发布仍需独立验收。
 - A-512 依赖许可与数据来源复核：新增只读逐组件许可/通知证据目录与分发复核工具（`scripts/a512_distribution.py`、`docs/a512-distribution.md`），复用已固定原档案映射核对实际运行成员及本地审核记录，缺项拒分发并输出固定脱敏诊断；零 `src/engraving/` 修改，桌面入口维持 **155**、MCP 工具维持 **334** 不变；真实许可、签名、安装、验收与发布仍待本地完成。
 - A-509 Windows 安装器分发加固：新增冻结 Git 文件树/原始 blob、S33 锁与输入档案、A-119 管理资源和运行环境逐成员及独立下载 Setup 字节的只读复核工具（`scripts/a509_distribution.py`、`scripts/a509_source.py`、`docs/a509-distribution.md`），绑定系统兼容表、签名/来源/封装/A-118/原生记录与固定脱敏诊断。Windows 10/7 当前不支持；桌面入口维持 **155**、MCP 工具维持 **334** 不变；真实构建、签名、安装与发布仍待本地完成。
 - A-119 Windows 11 x64 独立安装程序源：新增中文安装向导（`installer/setup.iss`）、原生 C++ 启动器源（`installer/native_launcher.cpp`）及本地构建/校验工具（`scripts/a119_candidate.py`、`a119_lease.py`、`a119_payload.py`、`build_a119_installer.py`），支持普通用户指定独立固定 NTFS 盘路径、单活动版本绑定与桌面/MCP 稳定双入口。桌面入口维持 **155**、MCP 工具维持 **334** 不变；仅合入源码与合成回归，真实 Inno Setup 编译、签名及干净机安装卸载验收待本地工具链完成。
@@ -355,6 +355,10 @@
 
 ### 修复
 
+- 修复整周圆弧旋转或镜像后起点被重置到 0° 的问题。起点现在随图形变换，后续沿线阵列从变换后的起点量距。
+- 修复 A-209 圆形阵列把原位计入新增上限的问题。选一个对象可设 129 个位置并新增 128 个副本，桌面按选区和阵列方式显示位置数范围。
+- 修复 A-209 混选可编辑文字时，旋转整圈或按 1 倍缩放触发内部异常的问题。现在提示使用文字编辑，并保留原图和选区。
+- 修正 A-513 综合练习合入后未发布说明仍将内置助手指南列为待交付的问题。
 - 修复 A-513 旧版离线帮助与用户指南将 A-219 内置助手表述为尚不存在的问题，同步修正 `src/engraving/help_topics.py`、`docs/a513-user-guide.md` 与 `docs/a513-support.md` 并保持不新增编辑或远程权限。
 - 修复 A-219 内置助手侧栏与独立中文编辑向导并存、收起侧栏或改选区时可能误抢占独立向导草稿或沿用旧许可的问题：独立向导归原入口所有，收起侧栏自动撤回助手打开向导的待用许可，窗口级服务设置绝不落盘、不自动代填口令或静默发送。
 - 修复 A-218 整图原序核对与补件在无索引旧工程、原文件字节被替换、缺失图层/受保护层、重合替代物或过期选区/票据下可能误报零漏件、替换现存图形或静默闭合开线的问题：无原序维持未知状态，补件严格校验工作区内原文件 SHA-256 与原序且不替换现存对象，角色设区域/外框先经有界拓扑诊断；同步修复 `src/engraving/sheet_inventory_panel.py` 只读预览详情框 `sheetReviewDetail` 缺失 `refreshesPreview` 属性导致点击预览触发 `textChanged` 递归清空预览与 `RecursionError` 的问题，以及 `src/engraving/command_catalog.py` 将 `view.sheet.inventory` 纳入 `_PROJECT_FILE_READERS` 避免误报 `FORBIDDEN_MCP`。

@@ -387,10 +387,18 @@ def _map_similarity(geometry: Geometry, map_point: Callable[[Point], Point], *,
             if angle or reflected:
                 span = arc_span(geometry)
                 # Reflection reverses traversal. A DXF ARC still uses counterclockwise traversal.
-                start = (angle - span.start - span.sweep if reflected else span.start + angle) % 360
                 if span.sweep == 360:
-                    start = 0.0
-                end = start + span.sweep
+                    # Station zero is used by path text and along-curve arrays.
+                    # Derive both angles from the same rounded endpoint so the
+                    # stored difference stays exactly one turn, even at 0.1°.
+                    seam = (angle - span.start if reflected else span.start + angle) % 360
+                    end = seam + 360
+                    start = end - 360
+                    if 0 < seam < 360 and start in (0, 360):
+                        raise ValueError("整周圆弧的起点角度在当前精度下丢失。")
+                else:
+                    start = (angle - span.start - span.sweep if reflected else span.start + angle) % 360
+                    end = start + span.sweep
             return Arc(mapped(center), positive_radius(radius * factor), start, end)
         case Polyline(vertices, closed):
             sign = -1 if reflected else 1

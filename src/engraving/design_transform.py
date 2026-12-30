@@ -8,7 +8,7 @@ import json
 
 from . import edit_transaction
 from .document import MAX_PROJECT_METADATA_ROWS, validate_project_metadata
-from .geometry import (Arc, BezierPath, Circle, CurveChain, DesignPoint, Ellipse, Line, Polyline,
+from .geometry import (Arc, BezierPath, Circle, CurveChain, DesignPoint, EditableText, Ellipse, Line, Polyline,
                        Vertex, _map_similarity, arc_span, make_ellipse, mirror, number,
                        point, rotate, scale_uniform, translate, validate_extents)
 from .geometry_review import check_similarity, require_new_shape
@@ -186,8 +186,6 @@ def _placements(spec, items):
         if rows==cols==1:raise ValueError("没有新增阵列位置。")
         return [lambda g,v=v:checked_translate(g,v) for v in offsets]
     count=spec.get("count")
-    if type(count) is not int or not 1<=count<=MAX_RESULTS:
-        raise ValueError("阵列数量无效或超出预算。")
     if mode=="polar":
         orient=flag(spec.get("rotate_items"))
         keys(spec,"base_mm","count","sweep_deg","rotate_items",*([] if orient else ["anchor_mm"]))
@@ -197,6 +195,9 @@ def _placements(spec, items):
         anchor=point(spec["anchor_mm"])
         return [lambda g,v=vector(anchor,rotation(DesignPoint(anchor),center,t).location):checked_translate(g,v)
                 for t in angles]
+    # Unlike a polar array, every along-curve station creates a new copy.
+    if type(count) is not int or not 1<=count<=MAX_RESULTS:
+        raise ValueError("阵列数量无效或超出预算。")
     keys(spec,"anchor_mm","start_mm","spacing_mm","count","reverse","rotate_items")
     anchor=point(spec["anchor_mm"]);start=number(spec["start_mm"]);spacing=number(spec["spacing_mm"])
     rev=flag(spec["reverse"]);orient=flag(spec["rotate_items"])
@@ -280,6 +281,8 @@ def stage(doc,items,spec,epoch):
     copy=flag(spec.get("keep_original"))
     moving=items[:-1] if mode=="along" else items
     if not moving:raise ValueError("需要图形与末项导线。")
+    if any(isinstance(e.geometry, EditableText) for e in moving):
+        raise ValueError("请在文字对象编辑中修改定位和大小；不将文字作为普通曲线变换。")
     transforms=_placements(spec,items)
     if len(transforms)*sum(cost(e.geometry) for e in moving)>MAX_CONTROLS:
         raise ValueError("试算控制点数超过预算，请拆分。")
