@@ -58,6 +58,22 @@ class FakeWindows:
             path.unlink()
 
 
+class WizardLanguageTests(unittest.TestCase):
+    def test_active_wizard_pages_override_english_defaults(self):
+        source = Path(__file__).resolve().parents[1] / "installer" / "setup.iss"
+        text = source.read_text(encoding="utf-8-sig")
+        section = text.split("[Messages]", 1)[1].split("[Files]", 1)[0]
+        messages = dict(line.split("=", 1) for line in section.splitlines() if "=" in line)
+        for key in ("ButtonWizardBrowse", "BrowseDialogTitle", "BrowseDialogLabel",
+                    "NameAndVersion", "ReadyLabel1", "ReadyLabel2a", "ReadyLabel2b",
+                    "WizardPreparing", "PreparingDesc", "InstallingLabel", "FinishedLabelNoIcons",
+                    "ClickFinish", "FinishedLabel", "ExitSetupMessage"):
+            with self.subTest(key=key):
+                self.assertRegex(messages.get(key, ""), r"[一-鿿]")
+        self.assertIn("%1", messages["NameAndVersion"])
+        self.assertIn("%2", messages["NameAndVersion"])
+
+
 class InstalledCandidateTests(unittest.TestCase):
     setUp = s33.WindowsCandidateTests.setUp
     source = s33.WindowsCandidateTests.source
