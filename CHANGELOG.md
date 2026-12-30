@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 补充二维进入空间工程前的合成基线回归：厘米来源仿射不重复应用、非对称高度网格行列及未知 Z 与显式设计零位的区别；未执行测试，不代表 A220 验收或 A301 交付。
+
 - A-501（部分交接，仍阻塞）：增加[输出能力与官方接口待办](docs/a501-output-capability.md)，区分现有文档声明、专用格式的未证实范围及合法接口需求。无程序改动、不恢复 S15，不新增 ENG/NC 读取或写出；未执行验收，不能视为 A-501 完成。
 
 - A-513（完整补全）双助手路线用户指南与阶梯标签综合二维练习：新增 [docs/a513-assistant-practice.md](docs/a513-assistant-practice.md) 与公开终态参照工程 [examples/a513-practice-c-finished.cad.json](examples/a513-practice-c-finished.cad.json)，补齐 A-219 离线内置助手与可选外发、外部 Codex 托管试算与桌面确认、手工修角/排字/关联标注及选层 R12 交换练习；桌面入口维持 **199**、MCP 工具维持 **352** 不变。 Windows 实际验证、A-220 和新手演练仍待本地。 两通道独立读回待实测。
