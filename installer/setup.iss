@@ -6,6 +6,7 @@
 AppId=EngravingWorkbench.A119
 AppName=精雕 AI 工作台
 AppVersion={#ProductVersion}
+AppVerName=精雕 AI 工作台 版本 {#ProductVersion}
 AppPublisher=Engraving Workbench
 DefaultDirName={localappdata}\Engraving Workbench Program
 CreateAppDir=no
@@ -44,7 +45,6 @@ ButtonYes=是(&Y)
 ButtonNo=否(&N)
 BrowseDialogTitle=选择文件夹
 BrowseDialogLabel=请选择文件夹，然后点击“确定”。
-NameAndVersion=%1 版本 %2
 SetupWindowTitle=安装 - %1
 WelcomeLabel1=欢迎使用 [name] 安装向导
 WelcomeLabel2=本向导将在您的计算机上安装 [name/ver]。

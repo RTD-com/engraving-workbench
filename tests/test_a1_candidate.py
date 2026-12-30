@@ -65,13 +65,13 @@ class WizardLanguageTests(unittest.TestCase):
         section = text.split("[Messages]", 1)[1].split("[Files]", 1)[0]
         messages = dict(line.split("=", 1) for line in section.splitlines() if "=" in line)
         for key in ("ButtonWizardBrowse", "BrowseDialogTitle", "BrowseDialogLabel",
-                    "NameAndVersion", "ReadyLabel1", "ReadyLabel2a", "ReadyLabel2b",
+                    "ReadyLabel1", "ReadyLabel2a", "ReadyLabel2b",
                     "WizardPreparing", "PreparingDesc", "InstallingLabel", "FinishedLabelNoIcons",
                     "ClickFinish", "FinishedLabel", "ExitSetupMessage"):
             with self.subTest(key=key):
                 self.assertRegex(messages.get(key, ""), r"[一-鿿]")
-        self.assertIn("%1", messages["NameAndVersion"])
-        self.assertIn("%2", messages["NameAndVersion"])
+        self.assertNotIn("NameAndVersion", messages)
+        self.assertIn("AppVerName=精雕 AI 工作台 版本 {#ProductVersion}", text.split("[Messages]", 1)[0])
 
 
 class InstalledCandidateTests(unittest.TestCase):
