@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy, QTest
 
 from engraving import drawing_batch
 from engraving.chinese_drawing_panel import DIALOG_TITLE, MENU_TITLE, ChineseDrawingPanel
@@ -141,8 +141,15 @@ class ChineseDrawingDesktopTests(unittest.TestCase):
         p = self.stage(ui, text)
         self.assertIsNotNone(p)
         other = c.preview_chinese_drawing_task(text + "。", **c.guard())
-        QTest.qWait(320)
+        # Refreshing controls must not push the pending poll back every time.
+        self.assertTrue(ui.timer.isActive())
+        pending = ui.timer.timerId()
+        ui.update_controls()
+        self.assertEqual(ui.timer.timerId(), pending)
+        self.assertTrue(QSignalSpy(ui.timer.timeout).wait(3000))
         self.assertIsNone(ui.preview)
+        self.assertFalse(ui.confirm_button.isEnabled())
+        self.unavailable(p)
         dialog.reject()
         self.app.processEvents()
         self.assertTrue(c._chinese_drawing_preview_current(other))

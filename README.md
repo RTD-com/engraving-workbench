@@ -329,6 +329,7 @@ MCP `check_part_measurements` 可[复核二维图纸尺寸与手填实测值](do
 - [S28：明确选区候选绑定](docs/s28-selection-candidates.md)可在「视图与选择」或「编辑」菜单打开，经 MCP `query_selection_candidates`、`read_selection_candidates`、`confirm_selection_candidates` 按当前工程、修订与选区代数分页核对并替换选区。
 - [S29：原子批量编辑与 R12 新增角色预览](docs/s29-edit-transaction.md)可经 `preview_edit_transaction` / `preview_r12_contour_role_edit` / `confirm_edit_transaction` 或桌面菜单审阅影响范围与将过期工序，确认后作为单步可撤销编辑写入。
 - [S30：本地中文编辑任务与无覆盖 R12 交接](docs/s30-chinese-edit-task.md)可按固定句式解析、消歧、确认并新建 R12 DXF（含开放带凸度多义线），不覆盖已有文件；[授权模型建议](docs/model-suggestion.md)仅在桌面单次明确授权后发出请求。
+- 使用「空白图纸：中文批绘制」时，其他请求生成的新预览会使旧预览失效。面板清除旧预览后会禁用确认，请重新预览并核对当前任务。
 - [S33：离线候选包与每用户版本保护](docs/s33-install-candidate.md)支持离线构建与校验 SHA-256/逐文件清单，并在独立安装根登记或复核版本。[Windows 普通用户手册](docs/s33-windows-user.md)说明便携环境核对、安装、启动、回滚与撤用；[制作便携环境](docs/s33-offline-runtime.md)与[固定 Windows x64 来源清单](docs/s33-pinned-windows-sources.md)不联网、不执行包内代码，并强制检查 `QtCore.pyd`、`QtGui.pyd`、`QtWidgets.pyd`。已装 CPython 3.12.0 x64 的用户可[就地核对管理解释器](docs/s33-existing-manager.md)。
 - Wave 2 扩展与工程格式 `v11`–`v21`/`v23` 覆盖离线雕刻区域/多岛口袋/配方对（`v11`/`v13`/`v15`）、浮雕 L 边界/保留框/双刀/平底粗+球刀精（`v12`/`v16`/`v17`/`v20`）、高度网格 Z 基准与 JDP 浮雕选择、命名轮廓与原序 R12 描线方案（`v14`/`v18`/`v19`/`v21`/`v23`）以及中文空白起图与 DXF 交接；详见证据索引 [docs/s-series-evidence.md](docs/s-series-evidence.md)。
 - [S13：工序毛坯、刀具与坐标](docs/s13-machining-setup.md)可为已有二维离线工序声明工件边界、厚度、刀形、图纸上的工件原点和参数来源。先预览再确认，支持撤销和工程重开。未声明的旧工序显示未知。
