@@ -254,6 +254,7 @@ class Drawing:
     spatial_objects: tuple[spatial_design.SpatialObject, ...] = ()
     spatial_curve_links: tuple = ()
     surface_recipes: tuple = ()
+    scan_history: tuple = ()
 
     def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
                            to_project_mm: AffineXY = IDENTITY_XY) -> "Drawing":
@@ -299,6 +300,9 @@ def validate_project_metadata(drawing: Drawing) -> None:
         spatial_design.validate_records(drawing.spatial_objects, (
             item.id for collection in (drawing.entities, drawing.height_grids) for item in collection
         ))
+    if drawing.scan_history != ():
+        from .scan_mesh import validate_history
+        validate_history(drawing)
     if drawing.surface_recipes != ():
         from .basic_surface import validate_surfaces
         validate_surfaces(drawing)
@@ -433,6 +437,7 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
             or edited.spatial_objects is not previous.spatial_objects
             or edited.spatial_curve_links is not previous.spatial_curve_links
             or edited.surface_recipes is not previous.surface_recipes
+            or edited.scan_history is not previous.scan_history
             or (edited.spatial_objects and edited.entities is not previous.entities)
             or edited.dimensions is not previous.dimensions
             or (edited.dimensions and edited.entities is not previous.entities)

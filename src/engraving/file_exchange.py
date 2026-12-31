@@ -22,8 +22,8 @@ _FORMATS = (
      "输入像素是描线候选，不自动等于毫米曲线；须标定与复核。不是原位图往返。"),
     ("height_png", ".png", "height_input", "derived_crop", "灰度高度场",
      "专用入口按显式尺寸/高度解释；可输出裁剪 PNG，不保留可编辑曲面或加工工序。"),
-    ("surface_obj", ".obj", "none", "derived_mesh", "浮雕表面网格",
-     "特定高度场可输出网格，不等于通用 OBJ 输入、实体或刀路。"),
+    ("surface_obj", ".obj", "checked_subset", "derived_mesh", "设计三角网格",
+     "有界 v/f 三角 OBJ 明确源单位输入、以毫米输出；高度场另有专用网格输出。非通用 OBJ 场景、实体或刀路。"),
     ("vector_other", ".ai/.eps/.plt/.gbr", "none", "none", "其他二维交换",
      "原手册列举不等于本工作台已支持；.ai 是 Illustrator 文件，不是智能助手。"),
     ("dxf_3d", ".dxf", "none", "none", "三维 DXF",
@@ -65,6 +65,7 @@ def geometry_blocker(geometry):
 
 
 _META_LABELS = {
+    "scan_history": "扫描网格的单位、操作、依据与快照",
     "cam_operations": "加工工序和设置", "groups": "分组与父子关系", "sources": "导入来源和单位依据",
     "spatial_objects": "空间设计对象", "height_grids": "高度网格", "contour_roles": "轮廓角色", "r12_source_index": "源文件对象序号",
     "recipe_pair_draft": "配方草案", "recipe_pair_plan": "配方方案", "capsule_contour_plan": "胶囊轮廓方案",
