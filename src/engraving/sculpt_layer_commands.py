@@ -115,6 +115,28 @@ class SculptLayerCommands:
         self._sculpt_ticket=t
         return self._review_sculpt(t.key)
 
+    def preview_sculpt_deform(self,mode,grid_id,document_id,expected_revision,*,source_id=None,
+                              center_xy_mm=None,target_xy_mm=None,radius_mm=None,angle_deg=None,
+                              vector_xyz_mm=None,height_mm=None,merge=None):
+        from .sculpt_deform import deform
+        d=self._write_guard(document_id,expected_revision);self._drop_sculpt()
+        old,epoch=d.drawing,d.selection_epoch
+        def make():
+            g=_grid(old,grid_id);prev=_record(old,grid_id)
+            r,out,stats=deform(old,g,prev,mode,source_id=source_id,center_xy_mm=center_xy_mm,
+                               target_xy_mm=target_xy_mm,radius_mm=radius_mm,angle_deg=angle_deg,
+                               vector_xyz_mm=vector_xyz_mm,height_mm=height_mm,merge=merge)
+            candidate=replace(old,height_grids=tuple(out if x.id==grid_id else x for x in old.height_grids),
+                              sculpt_layers=tuple(r if x.grid_id==grid_id else x for x in old.sculpt_layers))
+            validate_project_metadata(candidate)
+            return candidate,dict(mode="deform",deform_mode=mode,result_id=grid_id,before=_summary(g,prev),
+                                  after=_summary(out,r),design_only=True,**stats)
+        candidate,report=self._calculate(make)
+        t=LayerTicket(uuid4().hex,d,expected_revision,epoch,old,monotonic()+300,candidate,report)
+        if not t.current(self.document):raise WorkbenchError("STALE_PREVIEW","工程或选区已变化。")
+        self._sculpt_ticket=t
+        return self._review_sculpt(t.key)
+
     def _review_sculpt(self,key=None):
         from copy import deepcopy
         t=self._sculpt_ticket
