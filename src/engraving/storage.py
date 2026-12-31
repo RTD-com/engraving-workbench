@@ -24,11 +24,11 @@ from .document import (
     Entity, KeepoutReliefOperation, LReliefOperation, Layer, ReliefOperation, SavedMixedRecipePairPlan,
     RoughBallReliefOperation, TwoToolReliefOperation, WorkbenchError, validate_project_metadata,
 )
-from . import file_exchange
+from . import file_exchange, spatial_design
 from . import capsule_contour_plan, convex_line_contour_plan, engraving_recipe_pair_preset, mixed_recipe_pair_plan, rectangle_contour_plan, split_convex_recipe_pair_plan
 from . import design_paint, dimension_records, r12_source_index, r12_trace_plan
 from .path_text import PathText
-from .height_grid import read_grid_rows
+from .height_grid import MAX_HEIGHT_GRIDS, read_grid_rows
 from .machining_setup import check_geometry as check_setup_geometry, check_shared_identities, normalize as normalize_machining_setup
 from .dxf_blocks import (
     BLOCK_TYPES, MAX_BLOCK_ENTITIES, MAX_BLOCK_POLYLINE_VERTICES, MAX_EXPANDED_ENTITIES,
@@ -706,6 +706,24 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
+        spatial_format = type(version) is int and version == 32
+        spatial_objects = ()
+        height_origins = {}
+        if spatial_format:
+            version = data["schema_version"] = data.pop("spatial_base_schema_version")
+            if type(version) is not int or not 2 <= version <= 31 or nonrepresentable:
+                raise ValueError("v32 空间工程基础版本或数值无效。")
+            if data.pop("spatial_frame") != "design_xyz_mm":
+                raise ValueError("空间设计数据必须使用工程毫米框架。")
+            rows = data.pop("spatial_objects")
+            provenance = data.pop("spatial_height_origins")
+            if type(provenance) is not dict or len(provenance) > MAX_HEIGHT_GRIDS:
+                raise ValueError("高度场来源记录无效或超限。")
+            height_origins = {k: spatial_design.Origin.read(v) for k, v in provenance.items()}
+            if rows != [] or not height_origins:
+                spatial_objects = spatial_design.read_records(rows)
+        elif {"spatial_base_schema_version", "spatial_objects", "spatial_frame", "spatial_height_origins"}.intersection(data):
+            raise ValueError("空间设计记录需要 v32 封装。")
         dimension_format = type(version) is int and version == 31
         dimensions = ()
         if dimension_format:
@@ -802,7 +820,7 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
             raise ValueError("具名原序沿线声明须使用工程格式 v23。")
         if type(version) is not int or not 1 <= version <= 21 or data["units"] != PROJECT_UNITS:
             raise ValueError("未知工程版本或单位。")
-        if (point_format or curve_format or text_format or paint_format or dimension_format) and version in (2, 3):
+        if (point_format or curve_format or text_format or paint_format or dimension_format or spatial_format) and version in (2, 3):
             expected = {"schema_version", "units", "layers", "entities"}
             if version == 3:
                 expected.add("cam_operations")
@@ -859,7 +877,7 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
             if any(type(value) is not bool for value in flags.values()):
                 raise ValueError("图层状态必须是布尔值。")
             layer = Layer(name, _display_color(row["color"], layer=True), **flags)
-            if version >= 4 or point_format or curve_format or text_format or paint_format or dimension_format:
+            if version >= 4 or point_format or curve_format or text_format or paint_format or dimension_format or spatial_format:
                 _require_fields(row, layer.as_dict().keys())
             layers.append(layer)
         if "0" not in names:
@@ -887,7 +905,7 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                 raise ValueError("原生 Bézier 路径需要工程格式 v5。")
             validate_extents(geometry)
             entity = Entity(entity_id, geometry, layer, _display_color(row["color"]))
-            if version >= 4 or point_format or curve_format or text_format or paint_format or dimension_format:
+            if version >= 4 or point_format or curve_format or text_format or paint_format or dimension_format or spatial_format:
                 _require_fields(row, entity.as_dict().keys())
             entities.append(entity)
             identifiers.add(entity_id)
@@ -1020,6 +1038,10 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
             groups = tuple(replace(g, kind="collection") if g.id in collection_ids else g for g in groups)
         grid_rows = data["height_grids"] if version >= 6 else []
         grids = () if version < 6 or (version >= 7 and grid_rows == []) else read_grid_rows(grid_rows)
+        if height_origins:
+            if not height_origins.keys() <= {g.id for g in grids}:
+                raise ValueError("高度场来源指向不存在的网格。")
+            grids = tuple(replace(g, design_origin=height_origins[g.id]) if g.id in height_origins else g for g in grids)
         roles = []
         if version >= 7:
             rows = data["contour_roles"]
@@ -1065,7 +1087,7 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                           recipe_pair_draft=draft, recipe_pair_plan=plan, capsule_contour_plan=capsule,
                           convex_line_contour_plan=convex, split_convex_recipe_pair_plan=split_pair,
                           rectangle_contour_plan=rectangle, r12_source_index=index, r12_trace_plan=trace,
-                          design_paints=paints, dimensions=dimensions)
+                          design_paints=paints, dimensions=dimensions, spatial_objects=spatial_objects)
         validate_project_metadata(drawing)
         return drawing
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError, RecursionError) as error:
@@ -1378,6 +1400,11 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
     if drawing.dimensions:
         data.update(schema_version=31, dimension_base_schema_version=data["schema_version"],
                     dimensions=[dim.as_dict() for dim in drawing.dimensions])
+    origins = {g.id: g.design_origin.wire() for g in drawing.height_grids if g.design_origin is not None}
+    if drawing.spatial_objects or origins:
+        data.update(schema_version=32, spatial_base_schema_version=data["schema_version"],
+                    spatial_frame="design_xyz_mm", spatial_height_origins=origins,
+                    spatial_objects=[o.wire() for o in drawing.spatial_objects])
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)
@@ -1403,6 +1430,8 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
 
 
 def _r12_target(drawing: Drawing):
+    if drawing.spatial_objects:
+        raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 不保存空间设计对象；请另存原生工程或明确选二维层。")
     if drawing.height_grids:
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "R12 不保存高度网格。请另存工作台工程，或明确只导出指定二维图层。")
     target = ezdxf.new("R12")

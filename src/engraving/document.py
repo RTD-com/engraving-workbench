@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import re
 from uuid import uuid4
 
-from . import design_paint, dimension_records
+from . import design_paint, dimension_records, spatial_design
 from .geometry import Geometry, geometry_dict, geometry_type, number
 from .height_grid import HeightGrid, validate_grids
 
@@ -251,6 +251,8 @@ class Drawing:
     design_paints: tuple[design_paint.DesignPaint, ...] = ()
     dimensions: tuple[dimension_records.Dimension, ...] = ()
 
+    spatial_objects: tuple[spatial_design.SpatialObject, ...] = ()
+
     def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
                            to_project_mm: AffineXY = IDENTITY_XY) -> "Drawing":
         if not self.entities:
@@ -291,6 +293,10 @@ def validate_project_metadata(drawing: Drawing) -> None:
         from . import r12_source_index
         r12_source_index.validate(drawing)
     validate_grids(drawing.height_grids, (item.id for item in drawing.entities))
+    if drawing.spatial_objects != ():
+        spatial_design.validate_records(drawing.spatial_objects, (
+            item.id for collection in (drawing.entities, drawing.height_grids) for item in collection
+        ))
     if drawing.recipe_pair_draft is not None and not isinstance(drawing.recipe_pair_draft, SavedRecipePairDraft):
         raise ValueError("工程离线配方草稿记录无效。")
     if (drawing.recipe_pair_plan is not None
@@ -416,6 +422,8 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
             or edited.rectangle_contour_plan is not previous.rectangle_contour_plan
             or edited.r12_source_index is not previous.r12_source_index
             or edited.r12_trace_plan is not previous.r12_trace_plan
+            or edited.spatial_objects is not previous.spatial_objects
+            or (edited.spatial_objects and edited.entities is not previous.entities)
             or edited.dimensions is not previous.dimensions
             or (edited.dimensions and edited.entities is not previous.entities)
             or edited.design_paints is not previous.design_paints
