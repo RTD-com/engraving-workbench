@@ -439,6 +439,8 @@ class WorkbenchWindow(QMainWindow):
         industry_ui.setup_menus(self.editor, draw_menu, edit_menu, view_menu)
         from . import sheet_inventory_panel
         sheet_inventory_panel.setup_menus(self, view_menu, edit_menu)
+        from .spatial_view_panel import open_spatial_view
+        self._action(view_menu, "三维设计观察…", tag_entry("view.spatial.inspect", lambda: open_spatial_view(self)), switch=False)
         self._action(file_menu, RECOVERY_TITLE, tag_entry("file.recovery_review", lambda: self.open_recovery_review()),
                      switch=False)
         file_menu.addSeparator()
