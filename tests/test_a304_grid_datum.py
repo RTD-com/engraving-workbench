@@ -80,9 +80,13 @@ class GridDatumEvidenceTests(unittest.TestCase):
         self.assertEqual(c.document.drawing,before)
         self.assertEqual(c.document.drawing.height_grids[1].z_basis,SOURCE_Z)
         (r/"same.bmp").unlink()
-        c.open_project(project,**c.guard())
-        self.assertEqual(c.document.drawing.height_grids,(old_a,new_b))
-        self.assertFalse(c.document.drawing.cam_operations)
+        with self.assertRaises(WorkbenchError) as dirty:
+            c.open_project(project,**c.guard())
+        self.assertEqual(dirty.exception.code,"UNSAVED_CHANGES")
+        reopened = Commands()
+        reopened.open_project(project,**reopened.guard())
+        self.assertEqual(reopened.document.drawing.height_grids,(old_a,new_b))
+        self.assertFalse(reopened.document.drawing.cam_operations)
         self.assertNotIn("_review_height_grid_datum_on_desktop",PUBLIC_TOOLS)
 
     def test_origin_grid_cannot_opt_out_stale_cancel_does_not_cancel_new_proposal(self):
