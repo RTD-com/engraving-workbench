@@ -706,6 +706,16 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
+        surface_recipes=()
+        if type(version) is int and version==37:
+            from .basic_surface import read_surfaces
+            rows=data.pop("basic_surface_history")
+            version=data["schema_version"]=data.pop("basic_surface_base_schema_version")
+            if type(version) is not int or version not in (32,33,34,35,36) or nonrepresentable:
+                raise ValueError("v37 基础曲面记录无效。")
+            surface_recipes=read_surfaces(rows)
+        elif {"basic_surface_history","basic_surface_base_schema_version"}.intersection(data):
+            raise ValueError("基础曲面来源需要 v37 封装。")
         spatial_curve_links = ()
         if type(version) is int and version == 36:
             from .spatial_curve import CurveLink
@@ -1139,7 +1149,7 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                           convex_line_contour_plan=convex, split_convex_recipe_pair_plan=split_pair,
                           rectangle_contour_plan=rectangle, r12_source_index=index, r12_trace_plan=trace,
                           design_paints=paints, dimensions=dimensions, spatial_objects=spatial_objects,
-                          spatial_curve_links=spatial_curve_links)
+                          spatial_curve_links=spatial_curve_links,surface_recipes=surface_recipes)
         validate_project_metadata(drawing)
         return drawing
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError, RecursionError) as error:
@@ -1469,6 +1479,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
     if drawing.spatial_curve_links:
         data.update(schema_version=36, spatial_curve_base_schema_version=data["schema_version"],
                     spatial_curve_history=[r.wire() for r in drawing.spatial_curve_links])
+    if drawing.surface_recipes:
+        data.update(schema_version=37,basic_surface_base_schema_version=data["schema_version"],
+                    basic_surface_history=[r.wire() for r in drawing.surface_recipes])
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)

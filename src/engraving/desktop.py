@@ -72,6 +72,7 @@ from .height_design_panel import EDIT_TITLE as HEIGHT_EDIT_TITLE, GRAY_TITLE as 
 from .height_design_panel import open_gray_grid, open_grid_edit, open_grid_view
 from .section_relief_panel import open_section_relief
 from .art_surface_panel import open_art_surface
+from .basic_surface_panel import open_surface, open_surface_history
 from .spatial_curve_panel import open_curve, open_curve_history
 from .image_height_panel import open_image_height
 from .height_grid_datum_panel import MENU_TITLE as HEIGHT_GRID_DATUM_TITLE, open_height_grid_datum
@@ -441,6 +442,9 @@ class WorkbenchWindow(QMainWindow):
         artwork_library_panel.setup_menus(self.editor, file_menu, edit_menu)
         from . import industry_ui
         industry_ui.setup_menus(self.editor, draw_menu, edit_menu, view_menu)
+        self._action(draw_menu, "构造基础曲面…", tag_entry("draw.basic_surface",lambda: open_surface(self)))
+        self._action(edit_menu, "复核基础曲面候选…", tag_entry("edit.basic_surface.review",lambda: open_surface(self,review=True)))
+        self._action(view_menu, "基础曲面来源…", tag_entry("view.basic_surface.history",lambda: open_surface_history(self)),switch=False)
         self._action(draw_menu, "空间投影与截面线…", tag_entry("draw.spatial_curve", lambda: open_curve(self)))
         self._action(edit_menu, "复核空间曲线候选…", tag_entry("edit.spatial_curve.review", lambda: open_curve(self, review=True)))
         self._action(view_menu, "空间曲线来源…", tag_entry("view.spatial_curve.history", lambda: open_curve_history(self)), switch=False)
