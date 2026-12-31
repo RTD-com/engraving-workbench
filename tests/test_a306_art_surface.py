@@ -3,7 +3,7 @@ import asyncio
 from dataclasses import replace
 import json
 from pathlib import Path
-from struct import pack
+from struct import pack, unpack
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -160,7 +160,8 @@ class ReviewAndStorage(unittest.TestCase):
         self.assertEqual(rows(tex),[[3,5],[7,11]])
         for j in range(5):
             for i in range(5):
-                self.assertEqual(sample(before[-1],i,j),sample(design,i,j)+sample(tex,i%2,j%2))
+                expected = unpack("<f", pack("<f", sample(design,i,j)+sample(tex,i%2,j%2)))[0]
+                self.assertEqual(sample(before[-1],i,j),expected)
         p=self.root/"combined.cad.json"
         c.save_project_as(p,**c.guard())
         payload=json.loads(p.read_text("utf-8"))
