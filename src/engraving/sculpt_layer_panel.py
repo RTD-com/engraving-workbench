@@ -39,6 +39,9 @@ def image(grid,model,layer):
 
 def _review_text(o):
     a=o["after"];p=a["policy"]
+    if o["mode"]=="handoff":
+        from .sculpt_handoff_panel import summary
+        return summary(o)
     if o["mode"]=="effect":
         from .sculpt_effect_panel import NAMES
         channel = "只改原始色样，高度不变" if o["changed_channel"]=="raw_swatch" else "只改流动高度，色样不变"
@@ -77,6 +80,10 @@ def open_sculpt(w,*,review=False):
     # Bind cancellation to the candidate seen when the review opens. A later
     # reply must not replace what this dialog approves, or be cancelled by it.
     pic=QLabel()
+    from PySide6.QtWidgets import QPlainTextEdit
+    section_table=QPlainTextEdit();section_table.setReadOnly(True);section_table.setMaximumHeight(130)
+    section_table.hide()
+    section_table.setProperty("refreshesPreview",True)
     review_key=c._sculpt_ticket.key if review and c._sculpt_ticket is not None else None
     key=review_key
     def clear(*_):
@@ -85,6 +92,7 @@ def open_sculpt(w,*,review=False):
         key=None
         if getattr(dlg,"_preview_confirm",None) is not None:dlg._preview_confirm.setEnabled(False)
         detail.clear();pic.clear()
+        section_table.clear();section_table.hide()
     if not review:
         op=_combo(ACTIONS);grid=QComboBox()
         limit=QLineEdit();limit.setPlaceholderText("留空为全模型，或 x最小,y最小,x最大,y最大 (mm)")
@@ -126,7 +134,7 @@ def open_sculpt(w,*,review=False):
         for cb in (grid,ref,hm,target):cb.currentIndexChanged.connect(clear)
         for line in (limit,color,cell,z):line.textChanged.connect(clear)
         op.currentIndexChanged.connect(change);cm.currentIndexChanged.connect(state);change()
-    rows.addRow(detail);rows.addRow(pic)
+    rows.addRow(detail);rows.addRow(pic);rows.addRow(section_table)
     def prepare():
         nonlocal key
         if review:
@@ -143,7 +151,14 @@ def open_sculpt(w,*,review=False):
         key=r["sculpt_preview_id"];detail.setText(_review_text(r))
         q=c._sculpt_ticket.candidate;g=next(g for g in q.height_grids if g.id==r["result_id"])
         model=next(m for m in q.sculpt_layers if m.grid_id==g.id)
-        if r["mode"]=="effect":
+        section_table.clear();section_table.hide()
+        if r["mode"]=="handoff":
+            from .sculpt_handoff_panel import detail as section_detail
+            from .sculpt_brush_panel import brush_pixmap
+            base=next(x for x in c._sculpt_ticket.base.height_grids if x.id==g.id)
+            pic.setPixmap(brush_pixmap(g,model,base))
+            section_table.setPlainText(section_detail(r));section_table.show()
+        elif r["mode"]=="effect":
             from .sculpt_effect_panel import difference_image
             base=c._sculpt_ticket.base
             previous=next(z for z in base.sculpt_layers if z.grid_id==g.id)

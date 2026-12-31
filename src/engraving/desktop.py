@@ -75,6 +75,7 @@ from .art_surface_panel import open_art_surface
 from .scan_mesh_panel import open_scan, open_inspection, export_scan
 from .sculpt_brush_panel import open_brush
 from .sculpt_effect_panel import open_effect, open_section
+from .sculpt_handoff_panel import open_handoff as open_sculpt_handoff
 from .sculpt_deform_panel import open_deform
 from .sculpt_layer_panel import open_sculpt, open_inspection as open_sculpt_inspection
 from .basic_surface_panel import open_surface, open_surface_history
@@ -451,6 +452,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(draw_menu, "雕塑着色与磨光…", tag_entry("draw.sculpt.effect",lambda: open_effect(self)))
         self._action(draw_menu, "几何雕塑与变形…", tag_entry("draw.sculpt.deform",lambda: open_deform(self)))
         self._action(draw_menu, "雕塑分层与保护…", tag_entry("draw.sculpt.layers",lambda: open_sculpt(self)))
+        self._action(edit_menu, "三维模型交接…", tag_entry("edit.sculpt.handoff",lambda: open_sculpt_handoff(self)))
         self._action(edit_menu, "复核雕塑分层候选…", tag_entry("edit.sculpt.review",lambda: open_sculpt(self,review=True)))
         self._action(view_menu, "雕塑截面与属性…", tag_entry("view.sculpt.section",lambda: open_section(self)),switch=False)
         self._action(view_menu, "查看雕塑分层…", tag_entry("view.sculpt.layers",lambda: open_sculpt_inspection(self)),switch=False)
