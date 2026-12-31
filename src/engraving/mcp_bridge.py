@@ -898,6 +898,25 @@ def _register_tools(server, workspace: Path) -> None:
         return call("get_height_grid", document_id=document_id, grid_id=grid_id, offset=offset, limit=limit)
 
     @server.strict_tool
+    def preview_scan_mesh(mode: Literal["import_obj","weld_exact","subdivide","cap_triangle","rect_grid"],
+                          document_id: StrictStr,expected_revision: NonNegativeInt,
+                          source_id: DraftingId | None=None,
+                          obj_text: Annotated[StrictStr,Field(max_length=262144)] | None=None,
+                          unit: Literal["mm","cm","m","in"] | None=None,
+                          cells: Annotated[list[Annotated[StrictInt,Field(ge=1,le=64)]],Field(min_length=2,max_length=2)] | None=None,
+                          indices: Annotated[list[NonNegativeInt],Field(min_length=3,max_length=3)] | None=None,
+                          section_z_mm: FiniteFloat | None=None) -> dict[str,Any]:
+        """预览三角 OBJ 原文或指定设计网格的修复；绝不读取路径或远程确认。"""
+        return call("preview_scan_mesh",mode=mode,source_id=source_id,obj_text=obj_text,unit=unit,indices=indices,cells=cells,
+                    section_z_mm=section_z_mm,document_id=document_id,expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_scan_mesh(object_id: DraftingId,document_id: StrictStr,
+                          section_z_mm: FiniteFloat | None=None) -> dict[str,Any]:
+        """只读查看有向边界、非流形拓扑、设计截面与代数体积。非工件体积证明。"""
+        return call("inspect_scan_mesh",object_id=object_id,document_id=document_id,section_z_mm=section_z_mm)
+
+    @server.strict_tool
     def preview_basic_surface(mode: Literal["boundary","extrude","extrude_to_plane","ruled","revolve",
                                              "skin","network","single_rail","dual_rail","pipe","offset","corner_offset",
                                              "combine_faces","extend_edge","fair_patch","clip_plane","round_corner","stitch_edges"],
