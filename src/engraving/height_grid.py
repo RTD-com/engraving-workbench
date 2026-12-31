@@ -117,6 +117,10 @@ class HeightGrid:
                 "color_marker_raw": self.color_marker_raw,
                 **({"image_mapping": self.image_mapping.summary()} if self.image_mapping is not None else {})}
 
+    def source_identity_fields(self) -> dict:
+        """Inventory-only evidence; do not change existing operation snapshot hashes."""
+        return {"design_origin": self.design_origin.wire()} if self.design_origin is not None else {}
+
     def page(self, offset: int, limit: int) -> dict:
         # Command layer validates paging before calling.
         stop = min(self.count, offset + limit)

@@ -14,7 +14,10 @@ def grid_evidence(grid):
     lo, hi = grid["z_range_mm"]
     datum = grid["z_datum_mm"]
     basis = "来源未确认" if datum is None else f"{datum} mm"
-    return (f"网格 ID：{grid['id']}\n"
+    source = grid.get("design_origin") or {}
+    evidence = ("未记录" if not source else
+                "工程内创作" if source["kind"] == "authored" else f"导入快照 {source['import_id']}")
+    return (f"网格 ID：{grid['id']} · 来源：{evidence}\n"
             f"图纸原点 ({x}, {y}) · 间距 ({dx}, {dy}) mm\n"
             f"原高度 {lo} 至 {hi} mm · 设计 Z 基准：{basis}")
 
