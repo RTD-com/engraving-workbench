@@ -39,6 +39,14 @@ def image(grid,model,layer):
 
 def _review_text(o):
     a=o["after"];p=a["policy"]
+    if o["mode"]=="brush":
+        label={"raise":"增高","lower":"降低","smooth":"平滑"}[o["brush_mode"]]
+        return (f"一笔{label} · 模型 {a['grid_id']}；{len(o['path_xy_mm'])} 个轨迹点。\n"
+                f"半径 {o['radius_mm']:g} mm；强度 {o['strength']:g}；请求高度 {o['height_mm']} mm。\n"
+                f"包络内 {o['covered_points']} 个采样，实际改变 {o['changed_points']} 个；"
+                f"列行范围 {o['changed_cells_xy']}；最大变化 {o['max_change_mm']:g} mm。\n"
+                f"保护框 {p['box']}；颜色 {p['color_mode']} {p['color']}；升降 {p['height_mode']}。"
+                "橙色为笔迹；青色为实际改变采样；复核后整笔可撤销。")
     return (f"{ACTIONS[o['mode']]}；模型 {a['grid_id']}；来源 {a['source_id']}\n"
             f"操作范围：{p['box'] or '全模型'}；颜色 {p['color_mode']} {p['color']}；升降 {p['height_mode']}\n"
             f"允许 {a['allowed_points']}/{a['total_points']} 个采样；实际变化 {o['changed_points']} 个。"
@@ -54,7 +62,11 @@ def open_sculpt(w,*,review=False):
     if not form:return
     dlg,layout,rows=form
     detail=QLabel();detail.setWordWrap(True);detail.setTextFormat(Qt.TextFormat.PlainText)
-    pic=QLabel();key=None
+    # Bind cancellation to the candidate seen when the review opens. A later
+    # reply must not replace what this dialog approves, or be cancelled by it.
+    pic=QLabel()
+    review_key=c._sculpt_ticket.key if review and c._sculpt_ticket is not None else None
+    key=review_key
     def clear(*_):
         nonlocal key
         if key is not None:c._drop_sculpt(key)
@@ -105,7 +117,9 @@ def open_sculpt(w,*,review=False):
     rows.addRow(detail);rows.addRow(pic)
     def prepare():
         nonlocal key
-        if review:r=c._review_sculpt()
+        if review:
+            if review_key is None:raise ValueError("打开时没有待复核候选；请重开复核。")
+            r=c._review_sculpt(review_key)
         else:
             mode=op.currentData();args={}
             if mode=="configure":
@@ -117,7 +131,12 @@ def open_sculpt(w,*,review=False):
         key=r["sculpt_preview_id"];detail.setText(_review_text(r))
         q=c._sculpt_ticket.candidate;g=next(g for g in q.height_grids if g.id==r["result_id"])
         model=next(m for m in q.sculpt_layers if m.grid_id==g.id)
-        pic.setPixmap(image(g,model,"composite"))
+        if r["mode"]=="brush":
+            from .sculpt_brush_panel import brush_pixmap
+            old=next(x for x in c._sculpt_ticket.base.height_grids if x.id==g.id)
+            pic.setPixmap(brush_pixmap(g,model,old,r["path_xy_mm"]))
+        else:
+            pic.setPixmap(image(g,model,"composite"))
         return {"preview":[],"preview_status":"仅为设计模型候选；原始网格保留。"}
     def confirm():
         c._commit_sculpt(key)

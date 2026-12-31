@@ -38,6 +38,7 @@ BASIC = {
     "edit.chinese": (
         "workflow", "none", ("preview_chinese_edit_task", "confirm_chinese_edit_task"), (),
         (("request", "text"),)),
+    "draw.sculpt.brush": ("workflow","none",("preview_sculpt_brush",),("preview_sculpt_brush",),(("grid_id","sculpt model"),)),
     "draw.sculpt.layers": ("workflow","none",("preview_sculpt_layers",),("preview_sculpt_layers",),(("grid_id","source or sculpt model"),)),
     "edit.sculpt.review": ("workflow","none",(),(),()),
     "view.sculpt.layers": ("read","none",("inspect_sculpt_layers",),("inspect_sculpt_layers",),()),

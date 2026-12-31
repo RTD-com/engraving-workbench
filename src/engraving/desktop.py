@@ -73,6 +73,7 @@ from .height_design_panel import open_gray_grid, open_grid_edit, open_grid_view
 from .section_relief_panel import open_section_relief
 from .art_surface_panel import open_art_surface
 from .scan_mesh_panel import open_scan, open_inspection, export_scan
+from .sculpt_brush_panel import open_brush
 from .sculpt_layer_panel import open_sculpt, open_inspection as open_sculpt_inspection
 from .basic_surface_panel import open_surface, open_surface_history
 from .spatial_curve_panel import open_curve, open_curve_history
@@ -444,6 +445,7 @@ class WorkbenchWindow(QMainWindow):
         artwork_library_panel.setup_menus(self.editor, file_menu, edit_menu)
         from . import industry_ui
         industry_ui.setup_menus(self.editor, draw_menu, edit_menu, view_menu)
+        self._action(draw_menu, "雕塑笔刷…", tag_entry("draw.sculpt.brush",lambda: open_brush(self)))
         self._action(draw_menu, "雕塑分层与保护…", tag_entry("draw.sculpt.layers",lambda: open_sculpt(self)))
         self._action(edit_menu, "复核雕塑分层候选…", tag_entry("edit.sculpt.review",lambda: open_sculpt(self,review=True)))
         self._action(view_menu, "查看雕塑分层…", tag_entry("view.sculpt.layers",lambda: open_sculpt_inspection(self)),switch=False)
