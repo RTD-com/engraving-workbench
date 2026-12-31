@@ -898,6 +898,20 @@ def _register_tools(server, workspace: Path) -> None:
         return call("get_height_grid", document_id=document_id, grid_id=grid_id, offset=offset, limit=limit)
 
     @server.strict_tool
+    def preview_section_relief(entity_ids: Annotated[list[DraftingId], Field(min_length=1,max_length=32)],
+                               mode: Literal["region","feature_box","feature_free","directed_ridge"],
+                               profile: Literal["flat","triangle","ellipse","smooth"],
+                               direction: Literal["none","forward","reverse"], max_pitch_xy_mm: DraftingXY,
+                               base_mm: FiniteFloat, width_mm: FiniteFloat, start_lift_mm: FiniteFloat,
+                               end_lift_mm: FiniteFloat, name: StrictStr, document_id: StrictStr,
+                               expected_revision: NonNegativeInt, z_datum_mm: FiniteFloat | None = None) -> dict[str,Any]:
+        """在当前同序选区预览区域或单线设计高度；只可在桌面复核、确认。"""
+        return call("preview_section_relief", entity_ids=entity_ids,mode=mode,profile=profile,direction=direction,
+                    max_pitch_xy_mm=max_pitch_xy_mm,base_mm=base_mm,width_mm=width_mm,start_lift_mm=start_lift_mm,
+                    end_lift_mm=end_lift_mm,name=name,document_id=document_id,expected_revision=expected_revision,
+                    z_datum_mm=z_datum_mm)
+
+    @server.strict_tool
     def preview_image_height(path: StrictStr, anchor: Literal["bottom_left","bottom_right","top_left","top_right"],
                              anchor_xy_mm: DraftingXY, pitch_xy_mm: DraftingXY, black_z_mm: FiniteFloat,
                              white_z_mm: FiniteFloat, name: StrictStr, document_id: StrictStr,
