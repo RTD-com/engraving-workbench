@@ -706,6 +706,17 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
+        spatial_curve_links = ()
+        if type(version) is int and version == 36:
+            from .spatial_curve import CurveLink
+            rows=data.pop("spatial_curve_history")
+            version=data["schema_version"]=data.pop("spatial_curve_base_schema_version")
+            if (type(version) is not int or version not in (32,33,34,35) or nonrepresentable
+                    or type(rows) is not list or not 1 <= len(rows) <= spatial_design.MAX_OBJECTS):
+                raise ValueError("v36 空间曲线来源封装无效。")
+            spatial_curve_links=tuple(CurveLink.read(row) for row in rows)
+        elif {"spatial_curve_base_schema_version","spatial_curve_history"}.intersection(data):
+            raise ValueError("空间曲线依赖需要 v36 封装。")
         art_recipes = {}
         if type(version) is int and version == 35:
             from .art_surface_recipe import ArtRecipe
@@ -1127,7 +1138,8 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                           recipe_pair_draft=draft, recipe_pair_plan=plan, capsule_contour_plan=capsule,
                           convex_line_contour_plan=convex, split_convex_recipe_pair_plan=split_pair,
                           rectangle_contour_plan=rectangle, r12_source_index=index, r12_trace_plan=trace,
-                          design_paints=paints, dimensions=dimensions, spatial_objects=spatial_objects)
+                          design_paints=paints, dimensions=dimensions, spatial_objects=spatial_objects,
+                          spatial_curve_links=spatial_curve_links)
         validate_project_metadata(drawing)
         return drawing
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError, RecursionError) as error:
@@ -1454,6 +1466,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
     art = {g.id:g.art_recipe.wire() for g in drawing.height_grids if g.art_recipe is not None}
     if art:
         data.update(schema_version=35, art_surface_base_schema_version=data["schema_version"], art_surface_history=art)
+    if drawing.spatial_curve_links:
+        data.update(schema_version=36, spatial_curve_base_schema_version=data["schema_version"],
+                    spatial_curve_history=[r.wire() for r in drawing.spatial_curve_links])
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)

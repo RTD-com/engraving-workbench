@@ -27,6 +27,7 @@ from . import file_exchange, node_workflow, design_repair, editable_text_workflo
 from .artwork_workflow import ArtworkCommands
 from .section_relief import SectionReliefCommands
 from .art_surface import ArtSurfaceCommands
+from .spatial_curve_commands import SpatialCurveCommands
 from .image_height import ImageHeightCommands
 from .industry_workflow import IndustryCommands
 from .sheet_workflow import SheetCommands
@@ -91,6 +92,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
+    "inspect_spatial_curve", "preview_spatial_curve",
     "preview_art_surface",
     "preview_section_relief",
     "review_sheet_inventory", "preview_sheet_role_resolution",
@@ -199,7 +201,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
 } | TRACE_TOOLS
 
 
-class Commands(ArtSurfaceCommands, SectionReliefCommands, ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetCommands):
+class Commands(SpatialCurveCommands, ArtSurfaceCommands, SectionReliefCommands, ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetCommands):
     def __init__(self, on_change: Callable[[], None] | None = None, *, model_suggestion_transport=None):
         self.document = Document()
         self.on_change = on_change
@@ -226,6 +228,7 @@ class Commands(ArtSurfaceCommands, SectionReliefCommands, ImageHeightCommands, A
         self._sheet_ticket = None
         self._sheet_generation = 0
         self._industry_ticket = None
+        self._spatial_curve_ticket = None
         self._art_surface_ticket = None
         self._section_relief_ticket = None
         self._image_height_ticket = None
@@ -250,6 +253,8 @@ class Commands(ArtSurfaceCommands, SectionReliefCommands, ImageHeightCommands, A
         self.cancel_pending_preview()
         ticket = self._edit_transaction_ticket
         doc = self.document
+        if self._spatial_curve_ticket is not None and not self._spatial_curve_ticket.current(doc):
+            self._drop_spatial_curve()
         if self._art_surface_ticket is not None and not self._art_surface_ticket.current(doc):
             self._drop_art_surface()
         if self._section_relief_ticket is not None and not self._section_relief_ticket.current(doc):
