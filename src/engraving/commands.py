@@ -630,7 +630,7 @@ class Commands(ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetComm
     def list_height_grids(self, document_id: str) -> dict:
         doc = self._check(document_id)
         return {"document_id": doc.id, "revision": doc.revision, "units": "mm",
-                "height_grids": [grid.summary() for grid in doc.drawing.height_grids]}
+                "height_grids": [grid.summary() | grid.source_identity_fields() for grid in doc.drawing.height_grids]}
 
     def get_height_grid(self, document_id: str, grid_id: str, *, offset=0, limit=JDP_PAGE_DEFAULT) -> dict:
         doc = self._check(document_id)
@@ -639,7 +639,7 @@ class Commands(ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetComm
                 type(limit) is not int or not 1 <= limit <= JDP_PAGE_LIMIT):
             raise WorkbenchError("INVALID_ARGUMENT", "需要有效高度网格 ID 和 1 至 512 点的分页参数。")
         grid = self._height_grid(doc, grid_id)
-        return {"document_id": doc.id, "revision": doc.revision, "units": "mm", **grid.page(offset, limit)}
+        return {"document_id": doc.id, "revision": doc.revision, "units": "mm", **grid.page(offset, limit), **grid.source_identity_fields()}
 
     @staticmethod
     def _height_grid(doc, grid_id):
@@ -689,11 +689,12 @@ class Commands(ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetComm
                 "preview": preview, "plan_hash": digest, **data}
 
     def preview_height_grid_design_datum(self, grid_id: str, z_datum_mm: int | float, basis: str,
-                                        document_id: str, expected_revision: int) -> dict:
+                                        document_id: str, expected_revision: int, *, submit_to_desktop: bool = False) -> dict:
         """Review a metadata-only design reference declaration; never choose work/machine zero."""
         doc = self._write_guard(document_id, expected_revision)
         drawing = doc.drawing
         if (type(grid_id) is not str or not 1 <= len(grid_id) <= 128
+                or type(submit_to_desktop) is not bool
                 or type(basis) is not str or basis not in ("operator_confirmed", "drawing_reviewed")
                 or type(z_datum_mm) not in (int, float)):
             raise WorkbenchError("INVALID_ARGUMENT", "须明确选择网格、提供有限毫米数值并选择设计基准依据。")
@@ -705,18 +706,35 @@ class Commands(ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetComm
             raise WorkbenchError("INVALID_ARGUMENT", "设计 Z 基准须为可表示的有限毫米数值。") from error
         grid = self._height_grid(doc, grid_id)
         preview_id = uuid4().hex
-        report = height_grid_datum.preview(doc, grid, preview_id, datum, basis)
+        desktop_review = submit_to_desktop or grid.design_origin is not None
+        report = height_grid_datum.preview(doc, grid, preview_id, datum, basis, desktop_review)
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "设计基准预览期间工程已变化。")
         self._height_grid_datum_ticket = height_grid_datum.Ticket(
             doc, drawing, expected_revision, grid, preview_id, report["plan_hash"], basis, datum,
-            monotonic() + height_grid_datum.PREVIEW_SECONDS,
+            monotonic() + height_grid_datum.PREVIEW_SECONDS, desktop_review,
         )
+        return report
+
+    def _review_height_grid_datum_on_desktop(self):
+        doc = self.document
+        ticket = self._height_grid_datum_ticket
+        if ticket is None or not ticket.desktop_review or not ticket.current(doc, monotonic()):
+            raise WorkbenchError("HEIGHT_GRID_DATUM_PREVIEW_REQUIRED", "没有可接收的有效桌面基准提案。")
+        report = height_grid_datum.preview(doc, ticket.grid, ticket.preview_id, ticket.new_datum_mm,
+                                           ticket.basis, True)
+        if (self._height_grid_datum_ticket is not ticket or not ticket.current(self.document, monotonic())
+                or report["plan_hash"] != ticket.plan_hash):
+            raise WorkbenchError("PREVIEW_MISMATCH", "当前基准提案已经变化，请重新接收。")
         return report
 
     def confirm_height_grid_design_datum(self, grid_id: str, preview_id: str, plan_hash: str, confirmed: bool,
                                         document_id: str, expected_revision: int) -> dict:
-        """Consume one exact current declaration; false cancels it without editing the drawing."""
+        """Trusted desktop path. Remote calls pass through a separate non-overridable gate."""
+        return self._consume_grid_datum(grid_id, preview_id, plan_hash, confirmed, document_id,
+                                        expected_revision, remote=False)
+
+    def _consume_grid_datum(self, grid_id, preview_id, plan_hash, confirmed, document_id, expected_revision, *, remote):
         doc = self._write_guard(document_id, expected_revision)
         if (type(confirmed) is not bool or not engraving_recipe_pair_preset.valid_draft_id(preview_id)
                 or not engraving_recipe_pair_preset.valid_record_hash(plan_hash)
@@ -729,6 +747,8 @@ class Commands(ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetComm
             raise WorkbenchError("HEIGHT_GRID_DATUM_PREVIEW_REQUIRED", "设计基准预览不存在或已过期，请重新预览。")
         if (grid_id, preview_id, plan_hash) != (ticket.grid.id, ticket.preview_id, ticket.plan_hash):
             raise WorkbenchError("PREVIEW_MISMATCH", "网格或设计基准预览摘要不符。")
+        if confirmed and remote and ticket.desktop_review:
+            raise WorkbenchError("DESKTOP_CONFIRMATION_REQUIRED", "请在桌面接收并核对基准提案；助手不能代替人工确认。")
         grid = ticket.grid
         updated = grid
         if confirmed and (grid.z_basis != DESIGN_Z or grid.z_datum_mm != ticket.new_datum_mm):
@@ -9494,6 +9514,9 @@ class Commands(ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetComm
             raise WorkbenchError("UNKNOWN_TOOL", "命令不在二维工作台的工具列表中。")
         try:
             params = arguments.copy()
+            if name == "confirm_height_grid_design_datum":
+                # No client-supplied flag can turn an IPC call into a desktop event.
+                return self._consume_grid_datum(remote=True, **params)
             if name == "get_document":
                 # The workspace is supplied by the same-user dispatcher, not the caller.
                 return self._local_document(workspace, **params)
