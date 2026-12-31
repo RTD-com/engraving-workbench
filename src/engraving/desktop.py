@@ -1980,8 +1980,8 @@ class WorkbenchWindow(QMainWindow):
         depth._cam_show_level = show_level
         depth.currentIndexChanged.connect(show_level)
         show_level(level_index)
-        if result["parameters"]["mode"] == "drill_points":
-            self._cam_status.setText(f"{len(result['levels'])} 层 · 绿实线钻孔投影，紫虚线空移。仅离线预览。")
+        solid = "钻孔投影" if result["parameters"]["mode"] == "drill_points" else "刀心"
+        self._cam_status.setText(f"{len(result['levels'])} 层 · 绿实线{solid}，紫虚线空移。仅离线预览。")
 
     def open_cam_preview(self):
         doc = self.commands.document
@@ -2362,7 +2362,8 @@ class WorkbenchWindow(QMainWindow):
         modes = {"on_line": "线上", "closed_profile": "闭环", "pocket_raster": "口袋",
                  "round_pocket": "圆形口袋", "annular_pocket": "圆环口袋",
                  "eccentric_pocket": "偏心圆岛", "convex_pocket": "凸多边形口袋", "drill_points": "钻孔",
-                 "cutout_island_pocket": "凹区域圆岛口袋", "slanted_pocket": "斜边凹区无岛口袋", "slanted_island_pocket": "斜边凹区圆岛口袋"}
+                 "cutout_island_pocket": "凹区域圆岛口袋", "nested_cutout_pocket": "嵌套凹区口袋",
+                 "slanted_pocket": "斜边凹区无岛口袋", "slanted_island_pocket": "斜边凹区圆岛口袋"}
         for original, row in enumerate(entries, 1):
             operation_id = row["operation_id"]
             mode = operation_mode_text(row)
