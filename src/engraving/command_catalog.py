@@ -140,6 +140,7 @@ BASIC = {
     "view.window": ("view", "none", (), (), ()),
     "view.previous": ("view", "none", (), (), ()),
     "view.redraw": ("view", "none", (), (), ()),
+    "view.spatial.inspect": ("view", "none", (), (), ()),
     "view.inspector": ("view", "none", (), (), (("visible", "bool"),)),
     "view.builtin_assistant": ("view", "none", (), (), (("visible", "bool"),)),
     "view.workspace_properties": ("view", "none", (), (), ()),
