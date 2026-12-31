@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 修复 A3 系列回归用例扩充至 2,789 项后 `Windows regression` 工作流在较慢 GitHub Runner 上触及 60 分钟超时被中止的问题，将测试任务超时调整为 90 分钟（不删减或跳过任何测试）。
+
 - 修复 A-306 回归测试 `tests/test_a306_art_surface.py` 将 `HeightGrid` 的 IEEE 754 float32（`<f`）合成采样与未舍入的 Python float64 和做精确相等比较导致 0.5 ULP 偏差断言失败的问题：改为按 `<f` 单精度舍入值逐点做精确相等比对。
 
 - 修复 A-305 截面浮雕（`src/engraving/section_relief.py`）在采样点严格落于斜直特征边或区域边界上时，因线段参数双次除边长引入浮点 1 ULP 误差导致点到边距离为约 `6.28e-16` 而非精确零值的问题：对近边界直线段补充基于 `Fraction` 的精确共线与包围盒判定，落在线段上的采样点精确返回距离 `0.0` 与准确弧长参数。
