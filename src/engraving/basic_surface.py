@@ -233,12 +233,13 @@ class SurfaceRecipe:
                 for i,v in zip(self.source_ids,self.source_xyz_mm)}
 
 def validate_surfaces(drawing):
+    from .free_surface import FreeSurface
     links=drawing.surface_recipes
     if type(links) is not tuple or len(links)>MAX_OBJECTS: raise ValueError("基础曲面记录超限。")
     by={o.id:o for o in drawing.spatial_objects}
     seen=set()
     for r in links:
-        if type(r) is not SurfaceRecipe or r.result_id in seen or by.get(r.result_id)!=r.geometry:
+        if type(r) not in (SurfaceRecipe,FreeSurface) or r.result_id in seen or by.get(r.result_id)!=r.geometry:
             raise ValueError("基础曲面来源快照与保存结果不符、缺失或重复。")
         seen.add(r.result_id)
 
@@ -247,6 +248,8 @@ def evaluate(r,u,v):
     """u along the directed source; v across the patch or along the angular interval."""
     u,v=map(lambda x:Fraction(number(x)),(u,v))
     if not (0<=u<=1 and 0<=v<=1): raise ValueError("u、v 均须在 0 到 1 之间。")
+    from .free_surface import FreeSurface
+    if type(r) is FreeSurface: return r.point(u,v)
     if r.mode=="boundary": raise ValueError("任意单环平面没有本命令定义的矩形 UV 域。")
     if r.mode!="revolve":
         a,b,c,d=map(rational,r.geometry.vertices)
@@ -267,19 +270,31 @@ def evaluate(r,u,v):
         return _xyz(tuple(float(dec(f)+dec(k)*cs+dec(t)*sn/length)
                           for f,k,t in zip(foot,rad,cross(axis,rad))))
 
-def read_surfaces(rows):
+def read_surfaces(rows,*,advanced=False):
+    from .free_surface import FreeSurface, REQUIRED as FREE
     if type(rows) is not list or not 1<=len(rows)<=MAX_OBJECTS: raise ValueError("基础曲面记录数无效。")
     # Never materialize thousands of high-resolution recipes before rejecting
     # their aggregate size. For a pole, n+1 vertices and n faces are the
     # minimum; validate the actual cumulative totals incrementally too.
     out=[]; nv=nf=0
     for row in rows:
-        _fields(row,FIELDS)
+        if type(row) is not dict or type(row.get("mode")) is not str:
+            raise ValueError("曲面记录类型无效。")
+        free=row["mode"] in FREE
+        if free and not advanced: raise ValueError("自由曲面只接受 v38 原生工程。")
+        if not free: _fields(row,FIELDS)
+        if free and row["mode"] in ("skin","pipe"):
+            n=row.get("segments"); ids=row.get("source_ids")
+            if type(n) is not int or not 2<=n<=64 or type(ids) is not list or not 1<=len(ids)<=16:
+                raise ValueError("自由曲面分段或来源数无效。")
+            spans=n*(len(ids)-1) if row["mode"]=="skin" else n
+            if nv+2*(spans+(row["mode"]=="skin"))>MAX_VERTICES or nf+2*spans>MAX_FACES:
+                raise ValueError("自由曲面累计采样数超限。")
         if row["mode"]=="revolve":
             n=row["segments"]
             if type(n) is not int or not 1<=n<=MAX_STEPS or nv+n+1>MAX_VERTICES or nf+n>MAX_FACES:
                 raise ValueError("旋转曲面采样数超限。")
-        r=SurfaceRecipe.read(row)
+        r=FreeSurface.read(row) if free else SurfaceRecipe.read(row)
         nv+=len(r.geometry.vertices);nf+=len(r.geometry.faces)
         if nv>MAX_VERTICES or nf>MAX_FACES: raise ValueError("基础曲面累计几何量超限。")
         out.append(r)

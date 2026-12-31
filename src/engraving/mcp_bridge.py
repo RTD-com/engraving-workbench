@@ -898,16 +898,20 @@ def _register_tools(server, workspace: Path) -> None:
         return call("get_height_grid", document_id=document_id, grid_id=grid_id, offset=offset, limit=limit)
 
     @server.strict_tool
-    def preview_basic_surface(mode: Literal["boundary","extrude","extrude_to_plane","ruled","revolve"],
+    def preview_basic_surface(mode: Literal["boundary","extrude","extrude_to_plane","ruled","revolve",
+                                             "skin","network","single_rail","dual_rail","pipe","offset","corner_offset"],
                               source_ids: Annotated[list[DraftingId],Field(min_length=1,max_length=32)],
                               document_id: StrictStr,expected_revision: NonNegativeInt,
                               vector: Annotated[list[FiniteFloat],Field(min_length=3,max_length=3)] | None=None,
                               origin_mm: Annotated[list[FiniteFloat],Field(min_length=3,max_length=3)] | None=None,
                               distance_mm: FiniteFloat | None=None,start_deg: FiniteFloat | None=None,
                               end_deg: FiniteFloat | None=None,
-                              segments: Annotated[StrictInt,Field(ge=1,le=256)] | None=None) -> dict[str,Any]:
-        """依次选有向直线，按显式参数预览基础设计面。拉伸到面时第二条线提供平面法向。仅桌面可确认。"""
+                              segments: Annotated[StrictInt,Field(ge=1,le=256)] | None=None,
+                              reverse_ids: Annotated[list[DraftingId],Field(max_length=16)] | None=None,
+                              offsets_mm: Annotated[list[FiniteFloat],Field(min_length=4,max_length=4)] | None=None) -> dict[str,Any]:
+        """依次选有向空间线；等距选一个共面四角片。蒙皮显式站向，管面显式接缝方向及半径；仅桌面可确认。"""
         return call("preview_basic_surface",mode=mode,source_ids=source_ids,vector=vector,origin_mm=origin_mm,
+                    reverse_ids=reverse_ids,offsets_mm=offsets_mm,
                     distance_mm=distance_mm,start_deg=start_deg,end_deg=end_deg,segments=segments,
                     document_id=document_id,expected_revision=expected_revision)
 
