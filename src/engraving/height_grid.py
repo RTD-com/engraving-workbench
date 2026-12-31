@@ -7,6 +7,7 @@ import re
 from struct import Struct
 
 from .geometry import Point, number, point
+from .spatial_design import Origin
 
 MAX_HEIGHT_GRIDS = 16
 MAX_HEIGHT_SAMPLES = 4_000_000  # Aggregate project limit as well as per grid.
@@ -56,7 +57,13 @@ class HeightGrid:
     z_range_mm: tuple[float, float] = field(init=False, repr=False, compare=False)
     last_xy_mm: Point = field(init=False, repr=False, compare=False)
 
+    # Optional v32 metadata; legacy v6 rows stay byte-compatible.
+    design_origin: Origin | None = None
+
     def __post_init__(self):
+        if self.design_origin is not None and (type(self.design_origin) is not Origin
+                                               or self.design_origin.kind not in ("authored", "imported")):
+            raise ValueError("高度场来源应显式声明创作或导入，旧数据保持未知。")
         count = sample_count(self.nx, self.ny)
         if not isinstance(self.id, str) or re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", self.id) is None:
             raise ValueError("高度网格 ID 无效。")
