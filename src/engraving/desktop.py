@@ -76,6 +76,7 @@ from .scan_mesh_panel import open_scan, open_inspection, export_scan
 from .sculpt_brush_panel import open_brush
 from .sculpt_effect_panel import open_effect, open_section
 from .sculpt_handoff_panel import open_handoff as open_sculpt_handoff
+from .jdp_bundle_panel import open_bundle
 from .sculpt_deform_panel import open_deform
 from .sculpt_layer_panel import open_sculpt, open_inspection as open_sculpt_inspection
 from .basic_surface_panel import open_surface, open_surface_history
@@ -485,6 +486,10 @@ class WorkbenchWindow(QMainWindow):
         self._action(file_menu, R12_SOURCE_LOOKUP, tag_entry("file.r12_source_lookup", lambda: open_r12_source_lookup(self)))
         self._action(file_menu, R12_ROLE_REVIEW, tag_entry("file.r12_role_review", lambda: open_r12_role_review(self)))
         self._action(file_menu, "导入 JDP 5.21", self.import_jdp, switch=False)
+        self._action(file_menu, "将 JDP 二维设计与浮雕载入空白工程…",
+                     tag_entry("file.jdp_design_bundle",lambda:open_bundle(self)),switch=False)
+        self._action(edit_menu, "复核 JDP 设计载入候选…",
+                     tag_entry("edit.jdp_bundle.review",lambda:open_bundle(self,review=True)),switch=False)
         self._action(file_menu, "JDP 5.21：仅导入二维设计…", self.import_jdp_design_only, switch=False)
         self._action(file_menu, "JDP 5.21：只导入一个设计层…",
                      tag_entry("file.import_jdp_single_layer", lambda: import_design_layer(self)), switch=False)
