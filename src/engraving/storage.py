@@ -706,6 +706,17 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
+        art_recipes = {}
+        if type(version) is int and version == 35:
+            from .art_surface_recipe import ArtRecipe
+            raw = data.pop("art_surface_history")
+            version = data["schema_version"] = data.pop("art_surface_base_schema_version")
+            if (type(version) is not int or version not in (32,33,34) or nonrepresentable
+                    or type(raw) is not dict or not 1 <= len(raw) <= MAX_HEIGHT_GRIDS):
+                raise ValueError("v35 艺术曲面历史封装无效。")
+            art_recipes = {k:ArtRecipe.read(v) for k,v in raw.items()}
+        elif {"art_surface_history","art_surface_base_schema_version"}.intersection(data):
+            raise ValueError("艺术曲面历史须使用 v35 封装。")
         section_recipes = {}
         if type(version) is int and version == 34:
             from .section_relief_recipe import Recipe
@@ -1060,6 +1071,8 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
             groups = tuple(replace(g, kind="collection") if g.id in collection_ids else g for g in groups)
         grid_rows = data["height_grids"] if version >= 6 else []
         grids = () if version < 6 or (version >= 7 and grid_rows == []) else read_grid_rows(grid_rows)
+        if not art_recipes.keys() <= height_origins.keys():
+            raise ValueError("艺术曲面历史缺少来源身份。")
         if not section_recipes.keys() <= height_origins.keys():
             raise ValueError("截面浮雕历史找不到网格来源。")
         if not image_sources.keys() <= height_origins.keys():
@@ -1068,7 +1081,7 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
             if not height_origins.keys() <= {g.id for g in grids}:
                 raise ValueError("高度场来源指向不存在的网格。")
             grids = tuple(replace(g, design_origin=height_origins[g.id], image_mapping=image_sources.get(g.id),
-                                  section_recipe=section_recipes.get(g.id)) if g.id in height_origins else g for g in grids)
+                                  section_recipe=section_recipes.get(g.id), art_recipe=art_recipes.get(g.id)) if g.id in height_origins else g for g in grids)
         roles = []
         if version >= 7:
             rows = data["contour_roles"]
@@ -1438,6 +1451,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
     recipes = {g.id:g.section_recipe.wire() for g in drawing.height_grids if g.section_recipe is not None}
     if recipes:
         data.update(schema_version=34, section_relief_base_schema_version=data["schema_version"], section_relief_history=recipes)
+    art = {g.id:g.art_recipe.wire() for g in drawing.height_grids if g.art_recipe is not None}
+    if art:
+        data.update(schema_version=35, art_surface_base_schema_version=data["schema_version"], art_surface_history=art)
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)

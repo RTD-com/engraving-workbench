@@ -10,6 +10,7 @@ from .geometry import Point, number, point
 from .spatial_design import Origin
 from .image_height_source import PixelMapping
 from .section_relief_recipe import Recipe
+from .art_surface_recipe import ArtRecipe
 
 MAX_HEIGHT_GRIDS = 16
 MAX_HEIGHT_SAMPLES = 4_000_000  # Aggregate project limit as well as per grid.
@@ -64,7 +65,12 @@ class HeightGrid:
     image_mapping: PixelMapping | None = None
     section_recipe: Recipe | None = None  # creation evidence, not a live link to editable outlines
 
+    art_recipe: ArtRecipe | None = None  # historical creation, not a mutable dependency
+
     def __post_init__(self):
+        if self.art_recipe is not None and (type(self.art_recipe) is not ArtRecipe or self.section_recipe is not None
+                or self.image_mapping is not None or self.design_origin != Origin("authored") or self.id in self.art_recipe.grid_ids):
+            raise ValueError("艺术曲面历史必须属于独立创建的设计网格。")
         if self.section_recipe is not None and (type(self.section_recipe) is not Recipe or
                 self.image_mapping is not None or self.design_origin != Origin("authored")):
             raise ValueError("截面建模历史必须对应独立创作的设计网格。")
@@ -120,6 +126,7 @@ class HeightGrid:
                 "z_basis": self.z_basis, "z_datum_mm": self.z_datum_mm,
                 "color_layout": "raw_triplets_unverified" if self.color_triplets is not None else None,
                 "color_marker_raw": self.color_marker_raw,
+                **({"art_recipe": self.art_recipe.wire()} if self.art_recipe is not None else {}),
                 **({"section_recipe": self.section_recipe.wire()} if self.section_recipe is not None else {}),
                 **({"image_mapping": self.image_mapping.summary()} if self.image_mapping is not None else {})}
 

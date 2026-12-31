@@ -898,6 +898,20 @@ def _register_tools(server, workspace: Path) -> None:
         return call("get_height_grid", document_id=document_id, grid_id=grid_id, offset=offset, limit=limit)
 
     @server.strict_tool
+    def preview_art_surface(mode: Literal["loft_x","loft_y","texture_fit","texture_tile","sum","overlay_minus_base",
+                                         "higher","lower","replace"],
+                            grid_ids: Annotated[list[DraftingId],Field(min_length=2,max_length=16)],
+                            name: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+                            indices: Annotated[list[NonNegativeInt],Field(max_length=16)] | None = None,
+                            reverse: Annotated[list[StrictBool],Field(max_length=16)] | None = None,
+                            station_pitch_mm: FiniteFloat | None = None, zero_mm: FiniteFloat | None = None,
+                            gain: FiniteFloat | None = None) -> dict[str,Any]:
+        """从有序设计来源预览放样、纹理映射或高度合成；确认权只在桌面。"""
+        return call("preview_art_surface",mode=mode,grid_ids=grid_ids,name=name,document_id=document_id,
+                    expected_revision=expected_revision,indices=indices or [],reverse=reverse or [],
+                    station_pitch_mm=station_pitch_mm,zero_mm=zero_mm,gain=gain)
+
+    @server.strict_tool
     def preview_section_relief(entity_ids: Annotated[list[DraftingId], Field(min_length=1,max_length=32)],
                                mode: Literal["region","feature_box","feature_free","directed_ridge"],
                                profile: Literal["flat","triangle","ellipse","smooth"],

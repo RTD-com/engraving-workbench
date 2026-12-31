@@ -38,6 +38,9 @@ BASIC = {
     "edit.chinese": (
         "workflow", "none", ("preview_chinese_edit_task", "confirm_chinese_edit_task"), (),
         (("request", "text"),)),
+    "draw.art_surface": ("workflow", "none", ("preview_art_surface",), ("preview_art_surface",),
+                         (("grid_ids","ordered sources"), ("station_pitch_mm/zero_mm","design mm"))),
+    "edit.art_surface.review": ("workflow", "none", (), (), ()),
     "draw.section_relief": ("workflow", "none", ("preview_section_relief",), ("preview_section_relief",),
                             (("entity_ids","current selection"), ("max_pitch_xy_mm/width_mm","design mm"))),
     "edit.section_relief.review": ("workflow", "none", (), (), ()),
