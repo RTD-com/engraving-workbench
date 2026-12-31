@@ -25,6 +25,7 @@ from .geometry import (
 )
 from . import file_exchange, node_workflow, design_repair, editable_text_workflow
 from .artwork_workflow import ArtworkCommands
+from .image_height import ImageHeightCommands
 from .industry_workflow import IndustryCommands
 from .sheet_workflow import SheetCommands
 from .editable_text import EditableText
@@ -65,7 +66,7 @@ DUAL_FILE_TOOLS = {
 }
 FILE_TOOLS = DUAL_FILE_TOOLS | {"import_dxf", "preflight_dxf", "import_jdp", "preflight_jdp", "inspect_jdp_layer_blockers", "inspect_jdp_curve_record", "cam_verify_audit_json", "verify_part_measurement_report", "open_project", "save_project_as", "export_dxf", "start_image_trace", "relief_preview", "relief_section", "relief_export_obj", "relief_measure", "relief_crop_png", "relief_level_preview", "relief_level_paths", "relief_export_level_dxf", "relief_level_batch", "relief_export_batch_dxf"}
 FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_relief_grid",
-               "inspect_jdp_reference_path", "inspect_eng_reference", "inspect_eng_block_motion", "import_jdp_height_grid", "import_gray_height_grid"}
+               "inspect_jdp_reference_path", "inspect_eng_reference", "inspect_eng_block_motion", "import_jdp_height_grid", "import_gray_height_grid", "preview_image_height"}
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
     "preview_sheet_restore",
@@ -194,7 +195,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
 } | TRACE_TOOLS
 
 
-class Commands(ArtworkCommands, IndustryCommands, SheetCommands):
+class Commands(ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetCommands):
     def __init__(self, on_change: Callable[[], None] | None = None, *, model_suggestion_transport=None):
         self.document = Document()
         self.on_change = on_change
@@ -221,6 +222,7 @@ class Commands(ArtworkCommands, IndustryCommands, SheetCommands):
         self._sheet_ticket = None
         self._sheet_generation = 0
         self._industry_ticket = None
+        self._image_height_ticket = None
         self._spatial_view_pick = None  # view-local observation, never a 2D edit target
         self._dimension_ticket: dimension_workflow.DimensionTicket | None = None
         self._paint_ticket: design_paint_workflow.PaintTicket | None = None
@@ -242,6 +244,8 @@ class Commands(ArtworkCommands, IndustryCommands, SheetCommands):
         self.cancel_pending_preview()
         ticket = self._edit_transaction_ticket
         doc = self.document
+        if self._image_height_ticket is not None and not self._image_height_ticket.current(doc):
+            self._drop_image_height()
         if self._repair_proposal is not None and not self._repair_proposal.current(doc):
             self._repair_proposal = None
         if self._sheet_ticket is not None and not self._sheet_ticket.current(doc):

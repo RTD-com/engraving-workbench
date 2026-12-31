@@ -898,6 +898,16 @@ def _register_tools(server, workspace: Path) -> None:
         return call("get_height_grid", document_id=document_id, grid_id=grid_id, offset=offset, limit=limit)
 
     @server.strict_tool
+    def preview_image_height(path: StrictStr, anchor: Literal["bottom_left","bottom_right","top_left","top_right"],
+                             anchor_xy_mm: DraftingXY, pitch_xy_mm: DraftingXY, black_z_mm: FiniteFloat,
+                             white_z_mm: FiniteFloat, name: StrictStr, document_id: StrictStr,
+                             expected_revision: NonNegativeInt, z_datum_mm: FiniteFloat | None = None) -> dict[str, Any]:
+        """预览工作区图像的原始像素、黑白高度映射和四角行列；仅桌面可确认。"""
+        return call("preview_image_height", path=path, anchor=anchor, anchor_xy_mm=anchor_xy_mm,
+                    pitch_xy_mm=pitch_xy_mm, black_z_mm=black_z_mm, white_z_mm=white_z_mm, name=name,
+                    document_id=document_id, expected_revision=expected_revision, z_datum_mm=z_datum_mm)
+
+    @server.strict_tool
     def import_gray_height_grid(path: StrictStr, width_mm: FiniteFloat, height_mm: FiniteFloat,
                                 z_min_mm: FiniteFloat, z_max_mm: FiniteFloat, origin_xy_mm: DraftingXY,
                                 document_id: StrictStr, expected_revision: NonNegativeInt,

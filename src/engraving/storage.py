@@ -706,6 +706,17 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
+        image_sources = {}
+        if type(version) is int and version == 33:
+            from .image_height_source import PixelMapping
+            raw_sources = data.pop("image_height_sources")
+            version = data["schema_version"] = data.pop("image_height_base_schema_version")
+            if (type(version) is not int or version != 32 or nonrepresentable
+                    or type(raw_sources) is not dict or not 1 <= len(raw_sources) <= MAX_HEIGHT_GRIDS):
+                raise ValueError("v33 图像高度来源封装无效。")
+            image_sources = {k: PixelMapping.read(v) for k,v in raw_sources.items()}
+        elif {"image_height_sources","image_height_base_schema_version"}.intersection(data):
+            raise ValueError("图像高度来源须使用 v33 封装。")
         spatial_format = type(version) is int and version == 32
         spatial_objects = ()
         height_origins = {}
@@ -1038,10 +1049,12 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
             groups = tuple(replace(g, kind="collection") if g.id in collection_ids else g for g in groups)
         grid_rows = data["height_grids"] if version >= 6 else []
         grids = () if version < 6 or (version >= 7 and grid_rows == []) else read_grid_rows(grid_rows)
+        if not image_sources.keys() <= height_origins.keys():
+            raise ValueError("图像来源没有对应的空间网格来源。")
         if height_origins:
             if not height_origins.keys() <= {g.id for g in grids}:
                 raise ValueError("高度场来源指向不存在的网格。")
-            grids = tuple(replace(g, design_origin=height_origins[g.id]) if g.id in height_origins else g for g in grids)
+            grids = tuple(replace(g, design_origin=height_origins[g.id], image_mapping=image_sources.get(g.id)) if g.id in height_origins else g for g in grids)
         roles = []
         if version >= 7:
             rows = data["contour_roles"]
@@ -1405,6 +1418,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
         data.update(schema_version=32, spatial_base_schema_version=data["schema_version"],
                     spatial_frame="design_xyz_mm", spatial_height_origins=origins,
                     spatial_objects=[o.wire() for o in drawing.spatial_objects])
+    image_sources = {g.id:g.image_mapping.wire() for g in drawing.height_grids if g.image_mapping is not None}
+    if image_sources:
+        data.update(schema_version=33, image_height_base_schema_version=32, image_height_sources=image_sources)
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)
