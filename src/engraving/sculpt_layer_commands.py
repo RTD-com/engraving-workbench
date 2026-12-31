@@ -137,6 +137,39 @@ class SculptLayerCommands:
         self._sculpt_ticket=t
         return self._review_sculpt(t.key)
 
+    def preview_sculpt_effect(self, mode, grid_id, document_id, expected_revision, *,
+                              cell=None, swatch=None, side=None, strength=None):
+        from .sculpt_effects import effect
+        d = self._write_guard(document_id,expected_revision)
+        self._drop_sculpt()
+        old, epoch = d.drawing, d.selection_epoch
+        def make():
+            grid = _grid(old,grid_id); previous = _record(old,grid_id)
+            model, out, stats = effect(grid, previous, mode, cell=cell, swatch=swatch,
+                                       side=side, strength=strength)
+            candidate = replace(old, height_grids=tuple(out if g is grid else g for g in old.height_grids),
+                                sculpt_layers=tuple(model if r is previous else r for r in old.sculpt_layers))
+            validate_project_metadata(candidate)
+            return candidate, dict(mode="effect", effect_mode=mode, result_id=grid_id,
+                                   before=_summary(grid,previous), after=_summary(out,model),
+                                   design_only=True, **stats)
+        candidate, report = self._calculate(make)
+        t = LayerTicket(uuid4().hex,d,expected_revision,epoch,old,monotonic()+300,candidate,report)
+        if not t.current(self.document):raise WorkbenchError("STALE_PREVIEW","工程或选区已变化。")
+        self._sculpt_ticket = t
+        return self._review_sculpt(t.key)
+
+    def inspect_sculpt_section(self, document_id, grid_id, start_xy_mm, end_xy_mm, layer, samples):
+        from .sculpt_effects import section
+        d = self._check(document_id).drawing
+        return self._calculate(lambda: section(_grid(d,grid_id), _record(d,grid_id),
+                                               start_xy_mm,end_xy_mm,layer,samples))
+
+    def inspect_sculpt_properties(self, document_id, grid_id):
+        from .sculpt_effects import properties
+        d = self._check(document_id).drawing
+        return self._calculate(lambda: properties(_grid(d,grid_id),_record(d,grid_id)))
+
     def _review_sculpt(self,key=None):
         from copy import deepcopy
         t=self._sculpt_ticket
