@@ -1699,7 +1699,7 @@ def _register_tools(server, workspace: Path) -> None:
 
     @server.tool(structured_output=True)
     def get_selection(document_id: str) -> dict[str, Any]:
-        """读取当前画布的选区及对象 ID、类型。"""
+        """读取二维画布选区；另列可选的只读空间观察拾取，不属于二维编辑目标。"""
         return call("get_selection", document_id=document_id)
 
     @server.strict_tool

@@ -221,6 +221,7 @@ class Commands(ArtworkCommands, IndustryCommands, SheetCommands):
         self._sheet_ticket = None
         self._sheet_generation = 0
         self._industry_ticket = None
+        self._spatial_view_pick = None  # view-local observation, never a 2D edit target
         self._dimension_ticket: dimension_workflow.DimensionTicket | None = None
         self._paint_ticket: design_paint_workflow.PaintTicket | None = None
         self._path_text_ticket: path_text_workflow.PathTicket | None = None
@@ -2443,8 +2444,15 @@ class Commands(ArtworkCommands, IndustryCommands, SheetCommands):
         doc = self._check(document_id)
         entities = [{"id": item.id, "type": geometry_type(item.geometry)}
                     for item in self._entities(doc, doc.selection)]
-        return {"document_id": doc.id, "revision": doc.revision,
-                "count": len(entities), "entities": entities}
+        result = {"document_id": doc.id, "revision": doc.revision,
+                  "count": len(entities), "entities": entities}
+        pick = self._spatial_view_pick
+        if pick and pick[:2] == (doc.id, doc.revision):
+            result["spatial_view_selection"] = {
+                "id": pick[2], "kind": pick[3], "depth_rank": pick[4],
+                "hit_object_count": pick[5], "read_only": True,
+            }
+        return result
 
     def _candidate_context(self, document_id: str, expected_revision: int,
                            selection_epoch: int | None = None) -> Document:
