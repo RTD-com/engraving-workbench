@@ -66,7 +66,7 @@ def geometry_blocker(geometry):
 
 _META_LABELS = {
     "cam_operations": "加工工序和设置", "groups": "分组与父子关系", "sources": "导入来源和单位依据",
-    "height_grids": "高度网格", "contour_roles": "轮廓角色", "r12_source_index": "源文件对象序号",
+    "spatial_objects": "空间设计对象", "height_grids": "高度网格", "contour_roles": "轮廓角色", "r12_source_index": "源文件对象序号",
     "recipe_pair_draft": "配方草案", "recipe_pair_plan": "配方方案", "capsule_contour_plan": "胶囊轮廓方案",
     "convex_line_contour_plan": "凸轮廓方案", "split_convex_recipe_pair_plan": "分区方案",
     "rectangle_contour_plan": "矩形方案", "r12_trace_plan": "路径复核方案",
@@ -93,6 +93,9 @@ def r12_review(original: Drawing, exchange: Drawing, *, scoped: bool) -> dict:
         issue = geometry_blocker(entity.geometry)
         if issue:
             block(*issue, entity=entity)
+    if exchange.spatial_objects:
+        blockers["SPATIAL_DESIGN"] = dict(code="SPATIAL_DESIGN", count=len(exchange.spatial_objects), examples=[],
+                                          reason="R12 不保存空间设计对象；整图请使用原生格式。")
     if exchange.height_grids:
         blockers["HEIGHT_GRID"] = dict(code="HEIGHT_GRID", count=len(exchange.height_grids), examples=[],
                                        reason="R12 不保存高度网格：整图含高度网格，须保留工程或明确选二维图层。")
@@ -114,7 +117,7 @@ def r12_review(original: Drawing, exchange: Drawing, *, scoped: bool) -> dict:
                            if not scoped or not selected_ids.isdisjoint(dim.ids)),
          "关联尺寸标注及样式（仅工程保留，不转成轮廓或加工路径）")
     for field in fields(original):
-        if field.name in {"layers", "entities", "design_paints", "dimensions"} or field.name == "height_grids" and not scoped:
+        if field.name in {"layers", "entities", "design_paints", "dimensions"} or field.name in {"height_grids", "spatial_objects"} and not scoped:
             continue
         value = getattr(original, field.name)
         if value is not None:
