@@ -913,6 +913,17 @@ def _register_tools(server, workspace: Path) -> None:
                     swatch=swatch,cell=cell,height_mm=height_mm,target=target)
 
     @server.strict_tool
+    def preview_sculpt_brush(mode: Literal["raise","lower","smooth"], grid_id: DraftingId,
+                             path_xy_mm: Annotated[list[Annotated[list[FiniteFloat],Field(min_length=2,max_length=2)]],
+                                                   Field(min_length=1,max_length=256)],
+                             radius_mm: FiniteFloat, strength: FiniteFloat, document_id: StrictStr,
+                             expected_revision: NonNegativeInt, height_mm: FiniteFloat | None=None) -> dict[str,Any]:
+        """提议一笔设计 XY 毫米的雕塑增高、减低或平滑。预览不会写入；只能由桌面复核确认。"""
+        return call("preview_sculpt_brush",mode=mode,grid_id=grid_id,path_xy_mm=path_xy_mm,
+                    radius_mm=radius_mm,strength=strength,height_mm=height_mm,
+                    document_id=document_id,expected_revision=expected_revision)
+
+    @server.strict_tool
     def inspect_sculpt_layers(document_id: StrictStr,grid_id: DraftingId | None=None,
                              layer: Literal["solid","flow","composite"]="composite",offset: NonNegativeInt=0,
                              limit: Annotated[StrictInt,Field(ge=1,le=256)]=64) -> dict[str,Any]:

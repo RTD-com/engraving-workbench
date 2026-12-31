@@ -94,6 +94,27 @@ class SculptLayerCommands:
         self._sculpt_ticket=t
         return self._review_sculpt(t.key)
 
+    def preview_sculpt_brush(self,mode,grid_id,path_xy_mm,radius_mm,strength,document_id,expected_revision,*,height_mm=None):
+        from .sculpt_brush import stroke
+        d=self._write_guard(document_id,expected_revision)
+        self._drop_sculpt()
+        old,epoch=d.drawing,d.selection_epoch
+        def make():
+            g=_grid(old,grid_id);prev=_record(old,grid_id)
+            r,out,stats=stroke(g,prev,mode,path_xy_mm,radius_mm,strength,height_mm)
+            result=replace(old,height_grids=tuple(out if x.id==grid_id else x for x in old.height_grids),
+                           sculpt_layers=tuple(r if x.grid_id==grid_id else x for x in old.sculpt_layers))
+            validate_project_metadata(result)
+            return result,dict(mode="brush",brush_mode=mode,result_id=grid_id,before=_summary(g,prev),
+                               after=_summary(out,r),design_only=True,**stats)
+        candidate,report=self._calculate(make)
+        t=LayerTicket(uuid4().hex,d,expected_revision,epoch,old,monotonic()+300,candidate,report)
+        if not t.current(self.document):raise WorkbenchError("STALE_PREVIEW","工程或选区已变化。")
+        # Share the *same* single-owner keyed ticket and IPC short-write/close
+        # cleanup as layer edits; no new externally invocable confirmation.
+        self._sculpt_ticket=t
+        return self._review_sculpt(t.key)
+
     def _review_sculpt(self,key=None):
         from copy import deepcopy
         t=self._sculpt_ticket
