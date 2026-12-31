@@ -39,6 +39,12 @@ def image(grid,model,layer):
 
 def _review_text(o):
     a=o["after"];p=a["policy"]
+    if o["mode"]=="deform":
+        from .sculpt_deform_panel import NAMES
+        return (f"{NAMES[o['deform_mode']]} · {a['grid_id']}；参数 {o['parameters']}。\n"
+                f"覆盖 {o['covered_points']}；改变 {o['changed_points']}；列行范围 {o['changed_cells_xy']}；"
+                f"最大高度变化 {o['max_change_mm']:g} mm。因边界或保护无法插值而保留 {o.get('skipped_source_stencils',0)} 点。\n"
+                f"框 {p['box']} · 颜色 {p['color_mode']} {p['color']} · 升降 {p['height_mode']}；青色为实际改变位置。")
     if o["mode"]=="brush":
         label={"raise":"增高","lower":"降低","smooth":"平滑"}[o["brush_mode"]]
         return (f"一笔{label} · 模型 {a['grid_id']}；{len(o['path_xy_mm'])} 个轨迹点。\n"
@@ -131,10 +137,10 @@ def open_sculpt(w,*,review=False):
         key=r["sculpt_preview_id"];detail.setText(_review_text(r))
         q=c._sculpt_ticket.candidate;g=next(g for g in q.height_grids if g.id==r["result_id"])
         model=next(m for m in q.sculpt_layers if m.grid_id==g.id)
-        if r["mode"]=="brush":
+        if r["mode"] in ("brush","deform"):
             from .sculpt_brush_panel import brush_pixmap
             old=next(x for x in c._sculpt_ticket.base.height_grids if x.id==g.id)
-            pic.setPixmap(brush_pixmap(g,model,old,r["path_xy_mm"]))
+            pic.setPixmap(brush_pixmap(g,model,old,r.get("path_xy_mm",())))
         else:
             pic.setPixmap(image(g,model,"composite"))
         return {"preview":[],"preview_status":"仅为设计模型候选；原始网格保留。"}

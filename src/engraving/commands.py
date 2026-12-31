@@ -95,7 +95,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
-    "preview_sculpt_layers", "preview_sculpt_brush", "inspect_sculpt_layers",
+    "preview_sculpt_layers", "preview_sculpt_brush", "inspect_sculpt_layers", "preview_sculpt_deform",
     "preview_basic_surface", "inspect_basic_surface", "preview_scan_mesh", "inspect_scan_mesh",
     "inspect_spatial_curve", "preview_spatial_curve",
     "preview_art_surface",

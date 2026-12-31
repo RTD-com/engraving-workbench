@@ -924,6 +924,20 @@ def _register_tools(server, workspace: Path) -> None:
                     document_id=document_id,expected_revision=expected_revision)
 
     @server.strict_tool
+    def preview_sculpt_deform(mode: Literal["guide_raise","guide_lower","extrude","rotate_flow","pull_flow"],
+                              grid_id: DraftingId,document_id: StrictStr,expected_revision: NonNegativeInt,
+                              source_id: DraftingId | None=None, center_xy_mm: Annotated[list[FiniteFloat],Field(min_length=2,max_length=2)] | None=None,
+                              target_xy_mm: Annotated[list[FiniteFloat],Field(min_length=2,max_length=2)] | None=None,
+                              radius_mm: FiniteFloat | None=None,angle_deg: FiniteFloat | None=None,
+                              vector_xyz_mm: Annotated[list[FiniteFloat],Field(min_length=3,max_length=3)] | None=None,
+                              height_mm: FiniteFloat | None=None,merge: Literal["replace","higher","lower"] | None=None) -> dict[str,Any]:
+        """雕塑副本：沿二维导线堆去料、沿 XYZ 向量拉伸空间直线、局部旋转流动高度或从中心推拉到目标；只能预览。"""
+        return call("preview_sculpt_deform",mode=mode,grid_id=grid_id,source_id=source_id,
+                    center_xy_mm=center_xy_mm,target_xy_mm=target_xy_mm,radius_mm=radius_mm,
+                    angle_deg=angle_deg,vector_xyz_mm=vector_xyz_mm,height_mm=height_mm,merge=merge,
+                    document_id=document_id,expected_revision=expected_revision)
+
+    @server.strict_tool
     def inspect_sculpt_layers(document_id: StrictStr,grid_id: DraftingId | None=None,
                              layer: Literal["solid","flow","composite"]="composite",offset: NonNegativeInt=0,
                              limit: Annotated[StrictInt,Field(ge=1,le=256)]=64) -> dict[str,Any]:
