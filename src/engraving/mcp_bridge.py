@@ -898,6 +898,28 @@ def _register_tools(server, workspace: Path) -> None:
         return call("get_height_grid", document_id=document_id, grid_id=grid_id, offset=offset, limit=limit)
 
     @server.strict_tool
+    def preview_sculpt_layers(mode: Literal["initialize","configure","mark_color","set_sample","solidify","liquefy","erase_flow"],
+                             grid_id: DraftingId, document_id: StrictStr, expected_revision: NonNegativeInt,
+                             box: Annotated[list[FiniteFloat],Field(min_length=4,max_length=4)] | None=None,
+                             range_entity_id: DraftingId | None=None, color_mode: Literal["off","inside","outside"] | None=None,
+                             color: Annotated[list[StrictInt],Field(min_length=3,max_length=3)] | None=None,
+                             height_mode: Literal["both","raise","lower"] | None=None,
+                             swatch: Annotated[list[StrictInt],Field(min_length=3,max_length=3)] | None=None,
+                             cell: Annotated[list[NonNegativeInt],Field(min_length=2,max_length=2)] | None=None,
+                             height_mm: FiniteFloat | None=None, target: Literal["flow","composite"] | None=None) -> dict[str,Any]:
+        """预览分层副本、显式范围 / 色样保护或单点校样；仅可在桌面确认。"""
+        return call("preview_sculpt_layers",mode=mode,grid_id=grid_id,document_id=document_id,expected_revision=expected_revision,
+                    box=box,range_entity_id=range_entity_id,color_mode=color_mode,color=color,height_mode=height_mode,
+                    swatch=swatch,cell=cell,height_mm=height_mm,target=target)
+
+    @server.strict_tool
+    def inspect_sculpt_layers(document_id: StrictStr,grid_id: DraftingId | None=None,
+                             layer: Literal["solid","flow","composite"]="composite",offset: NonNegativeInt=0,
+                             limit: Annotated[StrictInt,Field(ge=1,le=256)]=64) -> dict[str,Any]:
+        """分页读取固化、流动或复合的设计高度，以及精确的允许区域与已知色样。"""
+        return call("inspect_sculpt_layers",document_id=document_id,grid_id=grid_id,layer=layer,offset=offset,limit=limit)
+
+    @server.strict_tool
     def preview_scan_mesh(mode: Literal["import_obj","weld_exact","subdivide","cap_triangle","rect_grid"],
                           document_id: StrictStr,expected_revision: NonNegativeInt,
                           source_id: DraftingId | None=None,
