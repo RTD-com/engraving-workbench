@@ -11,7 +11,7 @@ from uuid import uuid4
 import numpy as np
 
 from .document import WorkbenchError
-from .geometry import number, point
+from .geometry import Circle, Polyline, number, point
 from .height_grid import DESIGN_Z, SOURCE_Z, HeightGrid
 from .relief import MAX_MM, _gray_rows, heightfield, line_section
 
@@ -74,12 +74,43 @@ def _mean_neighbors(source, x0, y0, x1, y1):
     return total / count
 
 
-def edit_candidate(grid, region, operation, amount_mm=None, strength=None, mask_path=None):
+def _vector_mask(grid, region, geometry):
+    """Sample in drawing coordinates, including boundaries. Polygon fill uses even-odd parity."""
+    x0, y0, x1, y1 = region
+    ox, oy = grid.origin_xy_mm
+    dx, dy = grid.pitch_xy_mm
+    x = ox + np.arange(x0, x1, dtype=float)[None, :] * dx
+    y = oy + np.arange(y0, y1, dtype=float)[:, None] * dy
+    if isinstance(geometry, Circle):
+        cx, cy = geometry.center
+        return np.hypot(x - cx, y - cy) <= geometry.radius
+    if (not isinstance(geometry, Polyline) or not geometry.closed or len(geometry.vertices) < 3
+            or any(v.bulge for v in geometry.vertices)):
+        raise ValueError("矢量掩膜需要一个圆或至少三点的闭合直边多段线。")
+    if x.size * y.size * len(geometry.vertices) > 32_000_000:
+        raise ValueError("矢量掩膜计算量过大，请缩小选区或简化轮廓。")
+    inside = np.zeros((y.size, x.size), dtype=bool)
+    edge = np.zeros_like(inside)
+    for a, b in geometry.segments():
+        cross = (x - a.x) * (b.y - a.y) - (y - a.y) * (b.x - a.x)
+        edge |= ((cross == 0) & (x >= min(a.x, b.x)) & (x <= max(a.x, b.x))
+                 & (y >= min(a.y, b.y)) & (y <= max(a.y, b.y)))
+        inside ^= ((a.y > y) != (b.y > y)) & ((cross < 0) if b.y > a.y else (cross > 0))
+    return inside | edge
+
+
+def edit_candidate(grid, region, operation, amount_mm=None, strength=None, mask_path=None, mask_entity=None):
     x0, y0, x1, y1 = _region(grid, region)
     source = _array(grid)
     original = source[y0:y1, x0:x1]
     values = original.astype(np.float64)
-    weights, digest = _mask(mask_path, x1 - x0, y1 - y0)
+    if mask_entity is None:
+        weights, digest = _mask(mask_path, x1 - x0, y1 - y0)
+    else:
+        if mask_path is not None:
+            raise ValueError("灰度和矢量掩膜只能选择一种。")
+        weights = _vector_mask(grid, region, mask_entity.geometry)
+        digest = ["entity", mask_entity.id]
     if operation == "add" and strength is None:
         amount = number(amount_mm)
         if not 0 < abs(amount) <= MAX_MM:

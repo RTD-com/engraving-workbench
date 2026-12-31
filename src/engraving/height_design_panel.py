@@ -77,6 +77,14 @@ def open_grid_edit(window):
     mask_buttons.addWidget(clear)
     form.addRow("掩膜", mask)
     form.addRow(mask_buttons)
+    vector = QComboBox(objectName="heightGridVectorMask")
+    vector.addItem("不使用矢量掩膜", None)
+    selection = window.commands.document.selection
+    if len(selection) == 1:
+        vector.addItem("使用选中对象 · " + selection[0], selection[0])
+    else:
+        vector.setToolTip("先选中一个圆或闭合直边多段线，再打开编辑。")
+    form.addRow("矢量掩膜", vector)
     message = QLabel("", objectName="heightGridEditResult")
     message.setWordWrap(True)
     layout.addWidget(message)
@@ -106,6 +114,7 @@ def open_grid_edit(window):
         path, _ = QFileDialog.getOpenFileName(dialog, "选择与选区同尺寸的灰度掩膜",
                                                str(window.workspace), "PNG (*.png)")
         if path and window._form_is_current(dialog):
+            vector.setCurrentIndex(0)
             mask.setText(path)
 
     def execute(only_preview):
@@ -116,7 +125,8 @@ def open_grid_edit(window):
             op = kind.currentData()
             params = {"amount_mm" if op == "add" else "strength": float(amount.text())}
             result = window.commands.edit_height_grid(picker.currentData()["id"], [v.value() for v in coords],
-                op, mask_path=mask.text() or None, preview=only_preview, plan_hash=None if only_preview else plan,
+                op, mask_path=mask.text() or None, mask_entity_id=vector.currentData(),
+                preview=only_preview, plan_hash=None if only_preview else plan,
                 **guard, **params)
         except (ValueError, WorkbenchError, OverflowError) as error:
             invalidate()
@@ -140,7 +150,10 @@ def open_grid_edit(window):
     for control in coords:
         control.valueChanged.connect(invalidate)
     choose.clicked.connect(choose_mask)
+    vector.currentIndexChanged.connect(invalidate)
+    vector.currentIndexChanged.connect(lambda index: mask.clear() if index else None)
     clear.clicked.connect(mask.clear)
+    clear.clicked.connect(lambda: vector.setCurrentIndex(0))
     preview.clicked.connect(lambda: execute(True))
     commit.clicked.connect(lambda: execute(False))
     cancel.clicked.connect(dialog.reject)

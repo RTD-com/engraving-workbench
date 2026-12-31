@@ -705,7 +705,7 @@ class Commands(JdpDesignBundle, SculptHandoff, SculptLayerCommands, ScanMeshComm
         return {**self.get_document(), "height_grid": grid.summary()}
 
     def edit_height_grid(self, grid_id: str, region, operation: str, *, document_id: str, expected_revision: int,
-                         amount_mm=None, strength=None, mask_path: Path | str | None = None,
+                         amount_mm=None, strength=None, mask_path: Path | str | None = None, mask_entity_id=None,
                          preview=True, plan_hash: str | None = None) -> dict:
         from .height_design import edit_candidate, plan_digest
 
@@ -714,8 +714,12 @@ class Commands(JdpDesignBundle, SculptHandoff, SculptLayerCommands, ScanMeshComm
                 or (not preview and (type(plan_hash) is not str or len(plan_hash) != 64))):
             raise WorkbenchError("INVALID_ARGUMENT", "提交浮雕编辑前须有同一编辑的预览计划。")
         grid = self._height_grid(doc, grid_id)
+        mask_entity = None
+        if mask_entity_id is not None:
+            mask_entity, = self._entities(doc, [mask_entity_id])
+            self._require_editable(doc, [mask_entity])
         next_grid, data, signature = self._calculate(
-            lambda: edit_candidate(grid, region, operation, amount_mm, strength, mask_path))
+            lambda: edit_candidate(grid, region, operation, amount_mm, strength, mask_path, mask_entity))
         self._write_guard(document_id, expected_revision)
         digest = plan_digest(doc.id, expected_revision, grid.id, signature)
         if not preview and plan_hash != digest:

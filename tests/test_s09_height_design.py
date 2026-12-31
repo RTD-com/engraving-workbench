@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from mcp.server.mcpserver.exceptions import ToolError
-from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QLineEdit, QPushButton, QSlider
+from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QLabel, QLineEdit, QPushButton, QSlider
 
 from engraving.commands import Commands
 from engraving.desktop import WorkbenchWindow
@@ -283,3 +283,92 @@ class S09HeightDesignTests(unittest.TestCase):
         self.assertNotEqual(old, mesh.pixmap().cacheKey())
         self.assertFalse(view.findChild(QLabel, "heightGridSection").pixmap().isNull())
         self.assertEqual(c.get_document(), after)
+
+    def test_vector_mask_world_coordinates_boundaries_and_preview_identity(self):
+        grid = self.load()
+        c = self.c
+        a = c.create_circle([1, 7], 3, **c.guard())["entity_id"]
+        b = c.create_circle([1, 7], 3, **c.guard())["entity_id"]
+        poly = c.create_polyline([[-3, 7], [1, 7], [1, 10], [-3, 10]], True, **c.guard())["entity_id"]
+        line = c.create_line([-3, 7], [1, 7], **c.guard())["entity_id"]
+        params = dict(grid_id=grid["id"], region=[0, 0, 3, 2], operation="add", amount_mm=2, **c.guard())
+        before = c.document.drawing
+        plan = c.edit_height_grid(**params, mask_entity_id=a)
+        self.assertEqual(plan["changed_cells"], 2)
+        with self.assertRaises(WorkbenchError):
+            c.edit_height_grid(**params, mask_entity_id=b, preview=False, plan_hash=plan["plan_hash"])
+        for args in (dict(mask_entity_id=line), dict(mask_entity_id=a, mask_path=self.png)):
+            with self.assertRaises(WorkbenchError):
+                c.edit_height_grid(**params, **args)
+        self.assertIs(c.document.drawing, before)
+        c.edit_height_grid(**params, mask_entity_id=a, preview=False, plan_hash=plan["plan_hash"])
+        self.assertEqual(self.heights(grid["id"]), [-1, 8, -3, 5, 19, 46])
+        c.undo(**c.guard())
+        self.assertEqual(c.document.drawing, before)
+        params.update(c.guard())
+        self.assertEqual(c.edit_height_grid(**params, mask_entity_id=poly)["changed_cells"], 4)
+
+    def test_desktop_vector_mask_change_disarms_confirmation(self):
+        app = QApplication.instance() or QApplication([])
+        window = WorkbenchWindow(self.root)
+        self.addCleanup(app.processEvents)
+        self.addCleanup(window.deleteLater)
+        c = window.commands
+        self.load(c)
+        key = c.create_circle([1, 7], 3, **c.guard())["entity_id"]
+        c.select_entities([key])
+        next(a for a in window.actions() if a.text() == EDIT_TITLE).trigger()
+        dialog = window._operation_form
+        selector = dialog.findChild(QComboBox, "heightGridVectorMask")
+        selector.setCurrentIndex(1)
+        buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
+        buttons["预览修改"].click()
+        self.assertIn("2 个采样", dialog.findChild(QLabel, "heightGridEditResult").text())
+        self.assertTrue(buttons["应用修改"].isEnabled())
+        buttons["清除掩膜"].click()
+        self.assertIsNone(selector.currentData())
+        self.assertFalse(buttons["应用修改"].isEnabled())
+        dialog.reject()
+
+    def test_vector_mask_keeps_a303_source_datum_and_native_reopen_through_mcp(self):
+        c = self.c
+        preview = c.call_local("preview_image_height", dict(
+            path=self.png.name, anchor="bottom_left", anchor_xy_mm=[-3, 7],
+            pitch_xy_mm=[4, 3], black_z_mm=-5, white_z_mm=250,
+            name="非对称来源", z_datum_mm=-2, **c.guard()), self.root)
+        c._commit_image_height(preview["image_height_preview_id"])
+        mask_id = c.create_circle([1, 7], 3, **c.guard())["entity_id"]
+        before = c.document.drawing
+        original, = before.height_grids
+        args = dict(grid_id=original.id, region=[0, 0, 3, 2], operation="add",
+                    amount_mm=2, mask_entity_id=mask_id, **c.guard())
+
+        async def edit():
+            server = make_server(self.root)
+            with patch("engraving.mcp_bridge.request_tool", side_effect=lambda ws, n, data:
+                       {"ok": True, "result": c.call_local(n, data, ws)}):
+                reply = await server.call_tool("edit_height_grid", args)
+                plan = reply.structured_content["result"]
+                self.assertEqual(plan["changed_cells"], 2)
+                self.assertIs(c.document.drawing, before)
+                await server.call_tool("edit_height_grid", args | dict(
+                    preview=False, plan_hash=plan["plan_hash"]))
+        asyncio.run(edit())
+        edited, = c.document.drawing.height_grids
+        self.assertEqual(self.heights(edited.id), [-1, 8, -3, 5, 19, 46])
+        self.assertEqual(edited.design_origin, original.design_origin)
+        self.assertEqual(edited.image_mapping, original.image_mapping)
+        self.assertEqual(edited.image_mapping.pixels, bytes((10, 22, 51, 4, 11, 2)))
+        self.assertEqual((edited.z_basis, edited.z_datum_mm), (original.z_basis, -2))
+        self.assertEqual((edited.origin_xy_mm, edited.pitch_xy_mm), ((-3, 7), (4, 3)))
+        self.assertEqual(c.document.drawing.entities, before.entities)
+        c.undo(**c.guard())
+        self.assertEqual(c.document.drawing, before)
+        c.redo(**c.guard())
+        self.assertEqual(c.document.drawing.height_grids, (edited,))
+        project = self.root / "vector-mask.cad.json"
+        c.save_project_as(project, **c.guard())
+        self.png.unlink()
+        c.open_project(project, **c.guard())
+        self.assertEqual(c.document.drawing.height_grids, (edited,))
+        self.assertEqual(self.heights(edited.id), [-1, 8, -3, 5, 19, 46])

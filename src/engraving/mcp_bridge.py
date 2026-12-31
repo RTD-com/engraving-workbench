@@ -1117,12 +1117,14 @@ def _register_tools(server, workspace: Path) -> None:
     def edit_height_grid(grid_id: DraftingId, region: Annotated[list[NonNegativeInt], Field(min_length=4, max_length=4)],
                          operation: Literal["add", "smooth"], document_id: StrictStr, expected_revision: NonNegativeInt,
                          amount_mm: FiniteFloat | None = None, strength: FiniteFloat | None = None,
-                         mask_path: StrictStr | None = None, preview: StrictBool = True,
+                         mask_path: StrictStr | None = None, mask_entity_id: DraftingId | None = None,
+                         preview: StrictBool = True,
                          plan_hash: StrictStr | None = None) -> dict[str, Any]:
-        """预览或确认选区内的高度增减/平滑；可使用同尺寸灰度掩膜。"""
+        """预览或确认选区内的高度增减/平滑；可选同尺寸灰度掩膜或圆、闭合直边多段线的对象 ID。"""
         return call("edit_height_grid", grid_id=grid_id, region=region, operation=operation,
                     document_id=document_id, expected_revision=expected_revision, amount_mm=amount_mm,
-                    strength=strength, mask_path=mask_path, preview=preview, plan_hash=plan_hash)
+                    strength=strength, mask_path=mask_path, mask_entity_id=mask_entity_id,
+                    preview=preview, plan_hash=plan_hash)
 
     @server.strict_tool
     def preview_height_grid_design_datum(
