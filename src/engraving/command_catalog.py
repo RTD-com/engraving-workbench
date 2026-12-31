@@ -38,6 +38,9 @@ BASIC = {
     "edit.chinese": (
         "workflow", "none", ("preview_chinese_edit_task", "confirm_chinese_edit_task"), (),
         (("request", "text"),)),
+    "draw.image_height": ("workflow", "none", ("preview_image_height",), ("preview_image_height",),
+                          (("anchor_xy_mm/pitch_xy_mm", "mm"), ("black_z_mm/white_z_mm", "design mm"))),
+    "edit.image_height.review": ("workflow", "none", (), (), ()),
     "draw.chinese": (
         "workflow", "none", ("preview_chinese_drawing_task", "confirm_chinese_drawing_task"), (),
         (("request", "text"),)),

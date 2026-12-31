@@ -8,6 +8,7 @@ from struct import Struct
 
 from .geometry import Point, number, point
 from .spatial_design import Origin
+from .image_height_source import PixelMapping
 
 MAX_HEIGHT_GRIDS = 16
 MAX_HEIGHT_SAMPLES = 4_000_000  # Aggregate project limit as well as per grid.
@@ -59,6 +60,7 @@ class HeightGrid:
 
     # Optional v32 metadata; legacy v6 rows stay byte-compatible.
     design_origin: Origin | None = None
+    image_mapping: PixelMapping | None = None
 
     def __post_init__(self):
         if self.design_origin is not None and (type(self.design_origin) is not Origin
@@ -75,6 +77,11 @@ class HeightGrid:
         object.__setattr__(self, "origin_xy_mm", origin)
         object.__setattr__(self, "pitch_xy_mm", pitch)
         object.__setattr__(self, "last_xy_mm", last)
+        m = self.image_mapping
+        if m is not None and (type(m) is not PixelMapping or (m.columns, m.rows) != (self.nx, self.ny)
+                or m.origin != origin or m.pitch_xy_mm != pitch
+                or self.design_origin != Origin("imported", import_id=m.pixel_id)):
+            raise ValueError("图像高度来源与网格尺寸、位置或图像身份不匹配。")
         if self.z_basis == DESIGN_Z:
             object.__setattr__(self, "z_datum_mm", number(self.z_datum_mm))
         elif self.z_basis != SOURCE_Z or self.z_datum_mm is not None:
@@ -107,7 +114,8 @@ class HeightGrid:
                 "last_xy_mm": list(self.last_xy_mm), "z_range_mm": list(self.z_range_mm),
                 "z_basis": self.z_basis, "z_datum_mm": self.z_datum_mm,
                 "color_layout": "raw_triplets_unverified" if self.color_triplets is not None else None,
-                "color_marker_raw": self.color_marker_raw}
+                "color_marker_raw": self.color_marker_raw,
+                **({"image_mapping": self.image_mapping.summary()} if self.image_mapping is not None else {})}
 
     def page(self, offset: int, limit: int) -> dict:
         # Command layer validates paging before calling.
@@ -119,6 +127,13 @@ class HeightGrid:
                          "z_mm": _SAMPLE.unpack_from(self.elevations, i * _SAMPLE.size)[0],
                          "color_bytes": (list(self.color_triplets[i * 3:i * 3 + 3])
                                          if self.color_triplets is not None else None)})
+            if self.image_mapping is not None:
+                m = self.image_mapping
+                source_row = self.ny - 1 - y
+                j = source_row * self.nx + x
+                rgb = None if m.mode == "gray8" else list(m.pixels[3*j:3*j+3])
+                gray = m.pixels[j] if rgb is None else m.rgb_gray(*rgb)
+                rows[-1]["source_pixel"] = dict(row=source_row, column=x, gray8=gray, rgb=rgb)
         return {**self.summary(), "offset": offset, "samples": rows,
                 "next_offset": stop if stop < self.count else None}
 
