@@ -898,6 +898,22 @@ def _register_tools(server, workspace: Path) -> None:
         return call("get_height_grid", document_id=document_id, grid_id=grid_id, offset=offset, limit=limit)
 
     @server.strict_tool
+    def preview_spatial_curve(mode: Literal["project_ray","plane_section"],surface_id: DraftingId,
+                              vector: Annotated[list[FiniteFloat],Field(min_length=3,max_length=3)],
+                              document_id: StrictStr,expected_revision: NonNegativeInt,line_id: DraftingId | None=None,
+                              section_origin_mm: Annotated[list[FiniteFloat],Field(min_length=3,max_length=3)] | None=None,
+                              face_index: NonNegativeInt | None=None) -> dict[str,Any]:
+        """预览有向线段投影或有向平面截线；仅桌面可确认，无机床输出。"""
+        return call("preview_spatial_curve",mode=mode,surface_id=surface_id,vector=vector,line_id=line_id,
+                    section_origin_mm=section_origin_mm,face_index=face_index,document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_spatial_curve(result_id: DraftingId,document_id: StrictStr) -> dict[str,Any]:
+        """读取已确认设计线的精确来源快照及直接依赖状态；不重算、不改工程。"""
+        return call("inspect_spatial_curve",result_id=result_id,document_id=document_id)
+
+    @server.strict_tool
     def preview_art_surface(mode: Literal["loft_x","loft_y","texture_fit","texture_tile","sum","overlay_minus_base",
                                          "higher","lower","replace"],
                             grid_ids: Annotated[list[DraftingId],Field(min_length=2,max_length=16)],
