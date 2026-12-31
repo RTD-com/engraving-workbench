@@ -234,12 +234,13 @@ class SurfaceRecipe:
 
 def validate_surfaces(drawing):
     from .free_surface import FreeSurface
+    from .surface_repair import SurfaceRepair
     links=drawing.surface_recipes
     if type(links) is not tuple or len(links)>MAX_OBJECTS: raise ValueError("基础曲面记录超限。")
     by={o.id:o for o in drawing.spatial_objects}
     seen=set()
     for r in links:
-        if type(r) not in (SurfaceRecipe,FreeSurface) or r.result_id in seen or by.get(r.result_id)!=r.geometry:
+        if type(r) not in (SurfaceRecipe,FreeSurface,SurfaceRepair) or r.result_id in seen or by.get(r.result_id)!=r.geometry:
             raise ValueError("基础曲面来源快照与保存结果不符、缺失或重复。")
         seen.add(r.result_id)
 
@@ -249,7 +250,8 @@ def evaluate(r,u,v):
     u,v=map(lambda x:Fraction(number(x)),(u,v))
     if not (0<=u<=1 and 0<=v<=1): raise ValueError("u、v 均须在 0 到 1 之间。")
     from .free_surface import FreeSurface
-    if type(r) is FreeSurface: return r.point(u,v)
+    from .surface_repair import SurfaceRepair
+    if type(r) in (FreeSurface,SurfaceRepair): return r.point(u,v)
     if r.mode=="boundary": raise ValueError("任意单环平面没有本命令定义的矩形 UV 域。")
     if r.mode!="revolve":
         a,b,c,d=map(rational,r.geometry.vertices)
@@ -270,7 +272,8 @@ def evaluate(r,u,v):
         return _xyz(tuple(float(dec(f)+dec(k)*cs+dec(t)*sn/length)
                           for f,k,t in zip(foot,rad,cross(axis,rad))))
 
-def read_surfaces(rows,*,advanced=False):
+def read_surfaces(rows,*,advanced=False,repairs=False):
+    from .surface_repair import REQUIRED as REPAIR, SurfaceRepair
     from .free_surface import FreeSurface, REQUIRED as FREE
     if type(rows) is not list or not 1<=len(rows)<=MAX_OBJECTS: raise ValueError("基础曲面记录数无效。")
     # Never materialize thousands of high-resolution recipes before rejecting
@@ -282,7 +285,9 @@ def read_surfaces(rows,*,advanced=False):
             raise ValueError("曲面记录类型无效。")
         free=row["mode"] in FREE
         if free and not advanced: raise ValueError("自由曲面只接受 v38 原生工程。")
-        if not free: _fields(row,FIELDS)
+        repair=row['mode'] in REPAIR
+        if repair and not repairs: raise ValueError('曲面修补需要 v39 原生工程。')
+        if not (free or repair): _fields(row,FIELDS)
         if free and row["mode"] in ("skin","pipe"):
             n=row.get("segments"); ids=row.get("source_ids")
             if type(n) is not int or not 2<=n<=64 or type(ids) is not list or not 1<=len(ids)<=16:
@@ -294,7 +299,11 @@ def read_surfaces(rows,*,advanced=False):
             n=row["segments"]
             if type(n) is not int or not 1<=n<=MAX_STEPS or nv+n+1>MAX_VERTICES or nf+n>MAX_FACES:
                 raise ValueError("旋转曲面采样数超限。")
-        r=FreeSurface.read(row) if free else SurfaceRecipe.read(row)
+        if repair and row['mode'] in ('round_corner','stitch_edges'):
+            n=row.get('segments')
+            if type(n) is not int or not 2<=n<=64 or nv+2*(n+1)>MAX_VERTICES or nf+2*n>MAX_FACES:
+                raise ValueError('修补面累计显示量超限。')
+        r=SurfaceRepair.read(row) if repair else FreeSurface.read(row) if free else SurfaceRecipe.read(row)
         nv+=len(r.geometry.vertices);nf+=len(r.geometry.faces)
         if nv>MAX_VERTICES or nf>MAX_FACES: raise ValueError("基础曲面累计几何量超限。")
         out.append(r)

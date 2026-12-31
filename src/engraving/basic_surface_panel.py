@@ -5,17 +5,27 @@ from PySide6.QtWidgets import (QComboBox,QDialog,QDialogButtonBox,QLabel,QLineEd
                                QListWidget,QPushButton,QVBoxLayout)
 from .basic_surface import REQUIRED as BASIC,MAX_EDGES
 from .free_surface import REQUIRED as FREE,OFFSET
-REQUIRED=BASIC|FREE
+from .surface_repair import REQUIRED as REPAIR
+REQUIRED=BASIC|FREE|REPAIR
 from .document import Drawing
 from . import spatial_view
 
 LABEL={"boundary":"有界平面","extrude":"定长拉伸","extrude_to_plane":"拉伸到指定平面",
        "ruled":"直纹面","revolve":"旋转面","skin":"单向平滑蒙皮（平行直截线）",
        "network":"双向边界蒙皮（2×2 直线）","single_rail":"单直轨扫掠","dual_rail":"双直轨扫掠",
-       "pipe":"直线管道面","offset":"平面恒等距","corner_offset":"平面四角变等距"}
+       "pipe":"直线管道面","offset":"平面恒等距","corner_offset":"平面四角变等距",
+       "combine_faces":"组合平面片（不融合）","extend_edge":"矩形面选边延伸","fair_patch":"四角面自由光顺",
+       "clip_plane":"平面裁剪（保留法向侧）","round_corner":"直角相切圆角面","stitch_edges":"两边相切拼接"}
 FIELDS={"vector":"方向 XYZ","distance_mm":"有符号距离 / 管半径 mm","origin_mm":"轴 / 终止平面原点 mm",
-        "start_deg":"起始角 °","end_deg":"终止角 °","segments":"每跨 / 圆周显示段数","offsets_mm":"四角距离 mm（逗号分隔）"}
-HINT={"skin":"按顺序加 3–16 条平行直截线；填写垂直的等距站向，每跨 2–64 段；可翻转截线。",
+        "start_deg":"起始角 °","end_deg":"终止角 °","segments":"每跨 / 圆周显示段数","offsets_mm":"四角距离 mm（逗号分隔）",
+        "edges":"来源边号 0–3（依来源顺序，逗号分隔）"}
+HINT={"combine_faces":"依次加入 2–16 张平面四角片；保留每张面及组件顺序，不焊接。",
+      "extend_edge":"选矩形面，指定边号及正延伸量 mm；0 为 p00→p10，随后沿绕序。",
+      "fair_patch":"选非共面规则四角片；距离为全域允许的最大变形 mm。自由边界，不锁角。",
+      "clip_plane":"选平面片，指定裁剪平面原点与朝向保留侧的法向。不采用机床坐标。",
+      "round_corner":"依次选两张共边正交矩形，以两边号约定接缝。填写等半径与显示段数；只添相切圆角面，不裁原面。",
+      "stitch_edges":"两张矩形的间隙边须平行、等长、反向；填写各边号与显示段数。过渡带保正则与相切。",
+      "skin":"按顺序加 3–16 条平行直截线；填写垂直的等距站向，每跨 2–64 段；可翻转截线。",
       "network":"按 U0、U1、V0、V1 加入四根首尾搭接的有向边界直线。",
       "single_rail":"先截线，再直轨。截线起点搭在轨道起点。",
       "dual_rail":"先截线，再加入从截线起点、终点出发的两条直轨。",
@@ -35,7 +45,7 @@ def describe(r):
             f"显示顶点范围 {r['bounds_mm']} mm；{r['vertex_count']} 个顶点。"
             +(" 旋转面显示为指定角分段的近似网格。" if q["mode"]=="revolve" else "")
             +(f"；仅在此候选翻转：{', '.join(q['reverse_ids']) or '无'}" if q["mode"] in FREE else "")
-            +("；显示为近似网格，参数点可独立读取。" if q["mode"] in ("pipe","skin") else ""))
+            +("；显示为近似网格，参数点可独立读取。" if q["mode"] in ("pipe","skin","round_corner","stitch_edges") else ""))
 
 def preview_image(obj):
     pieces,_=spatial_view.scene(Drawing(spatial_objects=(obj,)))
@@ -97,7 +107,7 @@ def open_surface(w,*,review=False):
             clear()
             m=method.currentData()
             ordered.clear();source.clear()
-            kind="bilinear_patch" if m in OFFSET else "line"
+            kind="bilinear_patch" if m in OFFSET or m in REPAIR else "line"
             for o in c.document.drawing.spatial_objects:
                 if o.kind==kind: source.addItem(o.id,o.id)
             flip.setEnabled(m in FREE and m not in OFFSET)
@@ -118,6 +128,7 @@ def open_surface(w,*,review=False):
                 if not ed.isEnabled(): continue
                 t=ed.text()
                 kw[k]=([float(x) for x in t.replace("，",",").split(",")] if k in ("vector","origin_mm","offsets_mm")
+                       else [int(x) for x in t.replace("，",",").split(",")] if k=="edges"
                        else int(t) if k=="segments" else float(t))
             items=[ordered.item(i) for i in range(ordered.count())]
             ids=[it.data(Qt.ItemDataRole.UserRole) for it in items]
