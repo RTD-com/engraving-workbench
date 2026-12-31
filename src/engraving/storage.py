@@ -706,6 +706,16 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
+        sculpt_layers=()
+        if type(version) is int and version==41:
+            from .sculpt_layers import read_rows as read_sculpt_layers
+            rows=data.pop("sculpt_layers")
+            version=data["schema_version"]=data.pop("sculpt_base_schema_version")
+            if type(version) is not int or version not in range(32,41) or nonrepresentable:
+                raise ValueError("v41 雕塑模型封装无效。")
+            sculpt_layers=read_sculpt_layers(rows)
+        elif {"sculpt_layers","sculpt_base_schema_version"}.intersection(data):
+            raise ValueError("雕塑模型需要 v41 封装。")
         scan_history=()
         if type(version) is int and version==40:
             from .scan_mesh import read_history
@@ -1167,7 +1177,8 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                           convex_line_contour_plan=convex, split_convex_recipe_pair_plan=split_pair,
                           rectangle_contour_plan=rectangle, r12_source_index=index, r12_trace_plan=trace,
                           design_paints=paints, dimensions=dimensions, spatial_objects=spatial_objects,
-                          spatial_curve_links=spatial_curve_links,surface_recipes=surface_recipes,scan_history=scan_history)
+                          spatial_curve_links=spatial_curve_links,surface_recipes=surface_recipes,scan_history=scan_history,
+                          sculpt_layers=sculpt_layers)
         validate_project_metadata(drawing)
         return drawing
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError, RecursionError) as error:
@@ -1507,6 +1518,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
     if drawing.scan_history:
         data.update(schema_version=40,scan_mesh_base_schema_version=data["schema_version"],
                     scan_mesh_history=[r.wire() for r in drawing.scan_history])
+    if drawing.sculpt_layers:
+        data.update(schema_version=41,sculpt_base_schema_version=data["schema_version"],
+                    sculpt_layers=[r.wire() for r in drawing.sculpt_layers])
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)

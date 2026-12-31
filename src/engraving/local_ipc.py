@@ -159,6 +159,8 @@ class LocalCommandServer(QObject):
             trace = getattr(self.commands, "trace_session", None)
             if trace is not None and type(result) is dict and type(result.get("trace_proposal_id")) is str:
                 trace.withdraw_external(result["trace_proposal_id"])
+            if type(result) is dict and type(result.get("sculpt_preview_id")) is str:
+                self.commands._drop_sculpt(result["sculpt_preview_id"])
             if type(result) is dict and type(result.get("scan_preview_id")) is str:
                 self.commands._drop_scan(result["scan_preview_id"])
             if type(result) is dict and type(result.get("surface_preview_id")) is str:
@@ -267,6 +269,7 @@ class LocalCommandServer(QObject):
         self.commands._drop_art_surface()
         self.commands._drop_surface()
         self.commands._drop_scan()
+        self.commands._drop_sculpt()
         self.commands._drop_spatial_curve()
         self.commands._drop_section_relief()
         self.commands._drop_image_height()

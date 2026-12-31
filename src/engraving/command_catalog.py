@@ -38,6 +38,9 @@ BASIC = {
     "edit.chinese": (
         "workflow", "none", ("preview_chinese_edit_task", "confirm_chinese_edit_task"), (),
         (("request", "text"),)),
+    "draw.sculpt.layers": ("workflow","none",("preview_sculpt_layers",),("preview_sculpt_layers",),(("grid_id","source or sculpt model"),)),
+    "edit.sculpt.review": ("workflow","none",(),(),()),
+    "view.sculpt.layers": ("read","none",("inspect_sculpt_layers",),("inspect_sculpt_layers",),()),
     "draw.scan_mesh": ("workflow","none",("preview_scan_mesh",),("preview_scan_mesh",),(("mode","OBJ or indexed triangle repair"),)),
     "edit.scan_mesh.review": ("workflow","none",(),(),()),
     "view.scan_mesh": ("read","none",("inspect_scan_mesh",),("inspect_scan_mesh",),()),
@@ -208,7 +211,7 @@ _PROJECT_FILE_READERS = frozenset((
     "file.artwork.serial",
     "file.paper.preview",
     "view.industry.routes",
-    "view.spatial_curve.history", "view.basic_surface.history", "view.scan_mesh",
+    "view.spatial_curve.history", "view.basic_surface.history", "view.scan_mesh", "view.sculpt.layers",
     "view.sheet.inventory",
 ))
 _DESKTOP_INTERNAL = frozenset(("new_project", "new_blank_project", "discard_unsaved", "save_current_project",
