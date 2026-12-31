@@ -38,6 +38,10 @@ BASIC = {
     "edit.chinese": (
         "workflow", "none", ("preview_chinese_edit_task", "confirm_chinese_edit_task"), (),
         (("request", "text"),)),
+    "draw.scan_mesh": ("workflow","none",("preview_scan_mesh",),("preview_scan_mesh",),(("mode","OBJ or indexed triangle repair"),)),
+    "edit.scan_mesh.review": ("workflow","none",(),(),()),
+    "view.scan_mesh": ("read","none",("inspect_scan_mesh",),("inspect_scan_mesh",),()),
+    "file.scan_mesh.export": ("file","none",("_export_scan_obj",),(),(("path","new local OBJ"),)),
     "draw.basic_surface": ("workflow","none",("preview_basic_surface",),("preview_basic_surface",),
                            (("source_ids","ordered lines or quad patches"),("mode","basic / free / repair design surface"),
                             ("edges","per-source directed boundary index for edge edits"))),
@@ -204,7 +208,7 @@ _PROJECT_FILE_READERS = frozenset((
     "file.artwork.serial",
     "file.paper.preview",
     "view.industry.routes",
-    "view.spatial_curve.history", "view.basic_surface.history",
+    "view.spatial_curve.history", "view.basic_surface.history", "view.scan_mesh",
     "view.sheet.inventory",
 ))
 _DESKTOP_INTERNAL = frozenset(("new_project", "new_blank_project", "discard_unsaved", "save_current_project",
