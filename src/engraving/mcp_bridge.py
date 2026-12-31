@@ -899,7 +899,8 @@ def _register_tools(server, workspace: Path) -> None:
 
     @server.strict_tool
     def preview_basic_surface(mode: Literal["boundary","extrude","extrude_to_plane","ruled","revolve",
-                                             "skin","network","single_rail","dual_rail","pipe","offset","corner_offset"],
+                                             "skin","network","single_rail","dual_rail","pipe","offset","corner_offset",
+                                             "combine_faces","extend_edge","fair_patch","clip_plane","round_corner","stitch_edges"],
                               source_ids: Annotated[list[DraftingId],Field(min_length=1,max_length=32)],
                               document_id: StrictStr,expected_revision: NonNegativeInt,
                               vector: Annotated[list[FiniteFloat],Field(min_length=3,max_length=3)] | None=None,
@@ -908,10 +909,11 @@ def _register_tools(server, workspace: Path) -> None:
                               end_deg: FiniteFloat | None=None,
                               segments: Annotated[StrictInt,Field(ge=1,le=256)] | None=None,
                               reverse_ids: Annotated[list[DraftingId],Field(max_length=16)] | None=None,
-                              offsets_mm: Annotated[list[FiniteFloat],Field(min_length=4,max_length=4)] | None=None) -> dict[str,Any]:
-        """依次选有向空间线；等距选一个共面四角片。蒙皮显式站向，管面显式接缝方向及半径；仅桌面可确认。"""
+                              offsets_mm: Annotated[list[FiniteFloat],Field(min_length=4,max_length=4)] | None=None,
+                              edges: Annotated[list[Annotated[StrictInt,Field(ge=0,le=3)]],Field(min_length=1,max_length=2)] | None=None) -> dict[str,Any]:
+        """有序来源和毫米参数生成构面或修补草稿；选边依各四角片有向边号，仅桌面可确认。"""
         return call("preview_basic_surface",mode=mode,source_ids=source_ids,vector=vector,origin_mm=origin_mm,
-                    reverse_ids=reverse_ids,offsets_mm=offsets_mm,
+                    reverse_ids=reverse_ids,offsets_mm=offsets_mm,edges=edges,
                     distance_mm=distance_mm,start_deg=start_deg,end_deg=end_deg,segments=segments,
                     document_id=document_id,expected_revision=expected_revision)
 
