@@ -1,5 +1,6 @@
 """Bounded, independent planar section fields. No tool, material or machine output."""
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from math import ceil, dist, fsum, isfinite, sqrt, ulp
 from struct import pack, unpack_from
 from time import monotonic
@@ -93,6 +94,16 @@ def generate(items, recipe, name, datum=None):
             for edge in edges:
                 u = edge.closest_parameter((x,y))
                 d = dist((x,y), edge.at(u))
+                if edge.arc is None and 0. < d <= 1e-12 * max(1., abs(x), abs(y), edge.length):
+                    fx, fy = Fraction(x), Fraction(y)
+                    ax, ay = Fraction(edge.start[0]), Fraction(edge.start[1])
+                    bx, by = Fraction(edge.end[0]), Fraction(edge.end[1])
+                    if ((fx - ax) * (by - ay) == (fy - ay) * (bx - ax)
+                            and min(ax, bx) <= fx <= max(ax, bx)
+                            and min(ay, by) <= fy <= max(ay, by)):
+                        edx, edy = bx - ax, by - ay
+                        u = float(((fx - ax) * edx + (fy - ay) * edy) / (edx * edx + edy * edy))
+                        d = 0.
                 a = offset+edge.length*u
                 if d < best:
                     best, along, tied = d, a, False
