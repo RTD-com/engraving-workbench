@@ -10,7 +10,7 @@ from .document import WorkbenchError
 from .engraving_recipe_pair_preset import valid_draft_id, valid_record_hash
 from .height_design_panel import _grid_form
 from .height_grid import DESIGN_Z
-from .height_grid_datum import SCOPE
+from .height_grid_datum import SCOPE, source_record
 from .relief_finishing_panel import _FormVisibility, _strict_mm, _text
 
 MENU_TITLE = "声明浮雕网格设计 Z 基准…"
@@ -43,6 +43,7 @@ def _preview_view(report, grid, guard, value, basis):
         if (report["scope"] != SCOPE or report["document_id"] != guard["document_id"]
                 or report["revision"] != guard["expected_revision"] or report["grid_id"] != grid["id"]
                 or report["grid_name"] != grid["name"] or report["basis"] != basis
+                or report["desktop_confirmation_required"] is not True or report["source_record"] != source_record(grid)
                 or report["design_datum_before"] != before or report["design_datum_after"] != after
                 or report["would_change"] is not (before != after) or limits != sampling["after"]
                 or any(limits[key] != grid[key] for key in ("nx", "ny", "sample_count", "origin_xy_mm", "pitch_xy_mm",
@@ -69,6 +70,12 @@ def _preview_view(report, grid, guard, value, basis):
             f"共 {limits['sample_count']} 点，高程与色样不变。\n"
             f"引用此网格的已存工序：{len(operations)} 道。"
             + ("改值会使旧绑定过期；同值不新增修改。" if report["would_change"] else "数值已相同，不新增修改。"))
+    origin = (report["source_record"]["origin"] or {})
+    source = origin.get("import_id") or ("工程内创作" if origin.get("kind") == "authored" else "未记录")
+    text += f"\n工程内来源身份：{source}；未读取外部文件。"
+    if mapping := report["source_record"]["pixel_mapping"]:
+        text += (f"\n原图像：{mapping['source_mode']}，从上到下；网格从下到上。"
+                 f" 黑/白设计高度 {mapping['black_z_mm']} / {mapping['white_z_mm']} mm（不变）。")
     if operations:
         text += "\n" + "\n".join(operations)
     return ({key: report[key] for key in ("grid_id", "preview_id", "plan_hash")}, text)
@@ -107,7 +114,9 @@ def open_height_grid_datum(window):
         QPushButton(label, objectName=_PREFIX + name) for name, label in
         (("Preview", "预览声明"), ("Confirm", "确认设计基准"), ("Cancel", "取消预览"), ("Close", "关闭"))
     )
-    for button in (preview, confirm, cancel, close):
+    receive = QPushButton("接收提案", objectName=_PREFIX + "Receive")
+    receive.setToolTip("读取待核的设计基准提案，不修改工程")
+    for button in (receive, preview, confirm, cancel, close):
         button.setAutoDefault(False)
         button.setDefault(False)
         buttons.addWidget(button)
@@ -115,7 +124,7 @@ def open_height_grid_datum(window):
 
     generation, pending, accepting = 0, None, None
     running = False
-    widgets = (window, dialog, picker, value, basis, details, status, preview, confirm, cancel, close)
+    widgets = (window, dialog, picker, value, basis, details, status, receive, preview, confirm, cancel, close)
 
     def active():
         return (all(isValid(widget) for widget in widgets) and window._form_is_current(dialog)
@@ -153,6 +162,7 @@ def open_height_grid_datum(window):
     def sync():
         if all(isValid(widget) for widget in widgets):
             has_form = owns_context()
+            receive.setEnabled(has_form and not running and pending is None)
             preview.setEnabled(has_form and not running and picker.currentData() is not None
                                and basis.currentData() in _BASES and bool(value.text().strip()))
             confirm.setEnabled(has_form and not running and pending is not None)
@@ -173,7 +183,7 @@ def open_height_grid_datum(window):
         sync()
         try:
             datum = _mm(value.text().strip())
-            report = commands.preview_height_grid_design_datum(row["id"], datum, source, **guard)
+            report = commands.preview_height_grid_design_datum(row["id"], datum, source, submit_to_desktop=True, **guard)
             binding, text = _preview_view(report, row, guard, datum, source)
             if generation != ticket or not active():
                 cancel_exact(binding)
@@ -183,6 +193,38 @@ def open_height_grid_datum(window):
             status.setText("请核对声明与工序影响，再另行确认或取消。")
         except (WorkbenchError, ValueError) as error:
             if generation == ticket and active():
+                status.setText(f"{error.code}：{error}" if isinstance(error, WorkbenchError) else str(error))
+        finally:
+            running = False
+            sync()
+
+    def receive_proposal():
+        nonlocal pending, running
+        if running or pending is not None or not active():
+            return
+        running = True
+        sync()
+        try:
+            report = commands._review_height_grid_datum_on_desktop()
+            # Select the exact identity, never by label, filename, size or similar heights.
+            index = next((i for i in range(picker.count()) if
+                          (picker.itemData(i) or {}).get("id") == report["grid_id"]), -1)
+            if index < 0:
+                raise WorkbenchError("PREVIEW_MISMATCH", "本次没有同一工程网格，请重新打开。")
+            datum, source = report["design_datum_after"]["z_datum_mm"], report["basis"]
+            picker.setCurrentIndex(index)
+            value.setText(str(datum))
+            basis.setCurrentIndex(basis.findData(source))
+            binding, text = _preview_view(report, picker.currentData(), guard, datum, source)
+            if (not active() or picker.currentIndex() != index or value.text() != str(datum)
+                    or basis.currentData() != source):
+                cancel_exact(binding)
+                return
+            pending = binding
+            details.setPlainText(text)
+            status.setText("已接收。请核对网格、原始来源与新基准；未确认不会写入工程。")
+        except (WorkbenchError, ValueError) as error:
+            if active():
                 status.setText(f"{error.code}：{error}" if isinstance(error, WorkbenchError) else str(error))
         finally:
             running = False
@@ -236,6 +278,7 @@ def open_height_grid_datum(window):
     picker.currentIndexChanged.connect(changed_input)
     basis.currentIndexChanged.connect(changed_input)
     value.textChanged.connect(changed_input)
+    receive.clicked.connect(receive_proposal)
     preview.clicked.connect(prepare)
     confirm.clicked.connect(apply)
     cancel.clicked.connect(changed_input)

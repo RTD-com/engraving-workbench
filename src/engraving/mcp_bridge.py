@@ -933,18 +933,18 @@ def _register_tools(server, workspace: Path) -> None:
     @server.strict_tool
     def preview_height_grid_design_datum(
         grid_id: DraftingId, z_datum_mm: StrictInt | FiniteFloat, basis: Literal["operator_confirmed", "drawing_reviewed"],
-        document_id: StrictStr, expected_revision: NonNegativeInt,
+        document_id: StrictStr, expected_revision: NonNegativeInt, submit_to_desktop: StrictBool = False,
     ) -> dict[str, Any]:
-        """核对已载入网格的设计 Z 基准声明，只看前后值，不改样点或设置工件零点。"""
+        """按网格 ID 声明设计基准；新流程传 submit_to_desktop=true，由桌面接收确认。不是工件零点。"""
         return call("preview_height_grid_design_datum", grid_id=grid_id, z_datum_mm=z_datum_mm, basis=basis,
-                    document_id=document_id, expected_revision=expected_revision)
+                    document_id=document_id, expected_revision=expected_revision, submit_to_desktop=submit_to_desktop)
 
     @server.strict_tool
     def confirm_height_grid_design_datum(
         grid_id: DraftingId, preview_id: ProjectRecipeDraftId, plan_hash: ProjectRecipeDigest, confirmed: StrictBool,
         document_id: StrictStr, expected_revision: NonNegativeInt,
     ) -> dict[str, Any]:
-        """另行确认（仅改工程内存、可撤销）或明确取消同一设计基准预览；不写盘。"""
+        """取消同一提案；仅旧无来源网格的非桌面提案允许兼容确认。桌面票不能通过 MCP 确认。"""
         return call("confirm_height_grid_design_datum", grid_id=grid_id, preview_id=preview_id, plan_hash=plan_hash,
                     confirmed=confirmed, document_id=document_id, expected_revision=expected_revision)
 

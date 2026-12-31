@@ -129,7 +129,8 @@ class JDPHeightGridDatumDesktopTests(unittest.TestCase):
             QTest.keyClick(self.ui_Value, Qt.Key.Key_Return)
             plan.assert_not_called()
         self.assertIs(self.window._operation_form, form)
-        via_mcp = self.tool(core._PREVIEW, grid_id=identifier, z_datum_mm=-12.125, basis="drawing_reviewed")
+        via_mcp = self.tool(core._PREVIEW, grid_id=identifier, z_datum_mm=-12.125, basis="drawing_reviewed",
+                            submit_to_desktop=True)
         via_qt = self.render_preview()
         unspecific = ("plan_hash", "preview_id")
         self.assertEqual({key: value for key, value in via_qt.items() if key not in unspecific},
