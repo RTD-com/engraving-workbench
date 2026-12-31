@@ -70,6 +70,7 @@ from .machining_setup_panel import MENU_TITLE as MACHINING_SETUP_TITLE, open_mac
 from .model_suggestion import HTTPSChatTransport
 from .height_design_panel import EDIT_TITLE as HEIGHT_EDIT_TITLE, GRAY_TITLE as HEIGHT_GRAY_TITLE, VIEW_TITLE as HEIGHT_VIEW_TITLE
 from .height_design_panel import open_gray_grid, open_grid_edit, open_grid_view
+from .section_relief_panel import open_section_relief
 from .image_height_panel import open_image_height
 from .height_grid_datum_panel import MENU_TITLE as HEIGHT_GRID_DATUM_TITLE, open_height_grid_datum
 from .height_grid_picker import grid_caption, grid_evidence
@@ -438,6 +439,8 @@ class WorkbenchWindow(QMainWindow):
         artwork_library_panel.setup_menus(self.editor, file_menu, edit_menu)
         from . import industry_ui
         industry_ui.setup_menus(self.editor, draw_menu, edit_menu, view_menu)
+        self._action(draw_menu, "区域与单线浮雕…", tag_entry("draw.section_relief", lambda: open_section_relief(self)))
+        self._action(edit_menu, "复核截面浮雕候选…", tag_entry("edit.section_relief.review", lambda: open_section_relief(self, review=True)))
         self._action(draw_menu, "图像转设计高度…", tag_entry("draw.image_height", lambda: open_image_height(self)))
         self._action(edit_menu, "复核图像高度候选…", tag_entry("edit.image_height.review", lambda: open_image_height(self, review=True)))
         from . import sheet_inventory_panel
