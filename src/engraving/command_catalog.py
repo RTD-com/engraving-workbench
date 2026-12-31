@@ -39,7 +39,7 @@ BASIC = {
         "workflow", "none", ("preview_chinese_edit_task", "confirm_chinese_edit_task"), (),
         (("request", "text"),)),
     "draw.basic_surface": ("workflow","none",("preview_basic_surface",),("preview_basic_surface",),
-                           (("source_ids","ordered directed lines"),("mode","basic design surface"))),
+                           (("source_ids","ordered directed lines or planar patch"),("mode","basic / free design surface"))),
     "edit.basic_surface.review": ("workflow","none",(),(),()),
     "view.basic_surface.history": ("read","none",("inspect_basic_surface",),("inspect_basic_surface",),()),
     "draw.spatial_curve": ("workflow", "none", ("preview_spatial_curve",), ("preview_spatial_curve",),

@@ -707,13 +707,17 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                           parse_float=project_float, parse_constant=project_float)
         version = data["schema_version"]
         surface_recipes=()
-        if type(version) is int and version==37:
+        if type(version) is int and version in (37,38):
+            supports_free=version==38
             from .basic_surface import read_surfaces
+            from .free_surface import REQUIRED as FREE_SURFACE_MODES
             rows=data.pop("basic_surface_history")
             version=data["schema_version"]=data.pop("basic_surface_base_schema_version")
             if type(version) is not int or version not in (32,33,34,35,36) or nonrepresentable:
                 raise ValueError("v37 基础曲面记录无效。")
-            surface_recipes=read_surfaces(rows)
+            surface_recipes=read_surfaces(rows,advanced=supports_free)
+            if supports_free and not any(r.mode in FREE_SURFACE_MODES for r in surface_recipes):
+                raise ValueError("v38 工程缺少自由曲面记录。")
         elif {"basic_surface_history","basic_surface_base_schema_version"}.intersection(data):
             raise ValueError("基础曲面来源需要 v37 封装。")
         spatial_curve_links = ()
@@ -1480,7 +1484,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
         data.update(schema_version=36, spatial_curve_base_schema_version=data["schema_version"],
                     spatial_curve_history=[r.wire() for r in drawing.spatial_curve_links])
     if drawing.surface_recipes:
-        data.update(schema_version=37,basic_surface_base_schema_version=data["schema_version"],
+        from .free_surface import FreeSurface
+        version=38 if any(type(r) is FreeSurface for r in drawing.surface_recipes) else 37
+        data.update(schema_version=version,basic_surface_base_schema_version=data["schema_version"],
                     basic_surface_history=[r.wire() for r in drawing.surface_recipes])
 
     def write(stream):

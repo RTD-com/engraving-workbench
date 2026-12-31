@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 from time import monotonic
 from uuid import uuid4
 from .basic_surface import SurfaceRecipe, MAX_EDGES, evaluate
+from .free_surface import FreeSurface, REQUIRED as FREE, OFFSET
 from .document import WorkbenchError, validate_project_metadata
 from .spatial_design import _id
 
@@ -12,7 +13,10 @@ def summary(r):
             "face_count":len(o.faces),"bounds_mm":[[f(p[i] for p in o.vertices) for i in range(3)]
                                                  for f in (min,max)],
             "representation":"analytic_revolution_with_display_mesh" if r.mode=="revolve" else
+                             "interpolatory_skin_with_display_mesh" if r.mode=="skin" else
+                             "analytic_open_cylinder_with_display_mesh" if r.mode=="pipe" else
                              "planar_domain" if r.mode=="boundary" else "bilinear_patch",
+            "bounds_basis":"display_vertices" if r.mode in ("skin","pipe","revolve") else "patch_vertices",
             "design_only":True}
 
 @dataclass(frozen=True)
@@ -24,7 +28,7 @@ class SurfaceTicket:
     epoch: int
     deadline: float
     candidate: object
-    link: SurfaceRecipe
+    link: SurfaceRecipe | FreeSurface
 
     def current(self,doc):
         return (doc is self.doc and doc.drawing is self.drawing and doc.revision==self.revision
@@ -37,20 +41,31 @@ class BasicSurfaceCommands:
             self._surface_ticket=None
 
     def preview_basic_surface(self,mode,source_ids,*,document_id,expected_revision,vector=None,
-                              distance_mm=None,origin_mm=None,start_deg=None,end_deg=None,segments=None):
+                              distance_mm=None,origin_mm=None,start_deg=None,end_deg=None,segments=None,
+                              reverse_ids=None,offsets_mm=None):
         doc=self._write_guard(document_id,expected_revision)
         self._drop_surface()
         drawing,epoch=doc.drawing,doc.selection_epoch
         def prepare():
             if not isinstance(source_ids,(list,tuple)) or not 1<=len(source_ids)<=MAX_EDGES:
                 raise ValueError("请选择有序的空间直线来源。")
+            if type(mode) is not str: raise ValueError("构造方式必须明确。")
+            kind="bilinear_patch" if mode in OFFSET else "line"
             by={o.id:o for o in drawing.spatial_objects}
             sources=[]
             for key in source_ids:
                 o=by.get(_id(key))
-                if o is None or o.kind!="line": raise ValueError("来源不是本工程中现存的有向空间直线。")
+                if o is None or o.kind!=kind: raise ValueError("来源须为本工程所选方式需要的有向直线或四角面片。")
                 sources.append(o.vertices)
-            link=SurfaceRecipe(uuid4().hex,mode,source_ids,sources,vector,distance_mm,origin_mm,start_deg,end_deg,segments)
+            if mode in FREE:
+                if any(v is not None for v in (origin_mm,start_deg,end_deg)):
+                    raise ValueError("自由曲面不接受轴原点或旋转角。")
+                link=FreeSurface(uuid4().hex,mode,source_ids,sources,() if reverse_ids is None else reverse_ids,
+                                 vector,distance_mm,segments,offsets_mm)
+            else:
+                if reverse_ids is not None or offsets_mm is not None:
+                    raise ValueError("基础曲面不接受自由曲面专用参数。")
+                link=SurfaceRecipe(uuid4().hex,mode,source_ids,sources,vector,distance_mm,origin_mm,start_deg,end_deg,segments)
             next_drawing=replace(drawing,spatial_objects=(*drawing.spatial_objects,link.geometry),
                                  surface_recipes=(*drawing.surface_recipes,link))
             validate_project_metadata(next_drawing)
