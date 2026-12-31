@@ -27,6 +27,7 @@ from . import file_exchange, node_workflow, design_repair, editable_text_workflo
 from .artwork_workflow import ArtworkCommands
 from .section_relief import SectionReliefCommands
 from .art_surface import ArtSurfaceCommands
+from .basic_surface_commands import BasicSurfaceCommands
 from .spatial_curve_commands import SpatialCurveCommands
 from .image_height import ImageHeightCommands
 from .industry_workflow import IndustryCommands
@@ -92,6 +93,7 @@ RAW_WORKSPACE_FILE_TOOLS = {
 }
 FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
+    "preview_basic_surface", "inspect_basic_surface",
     "inspect_spatial_curve", "preview_spatial_curve",
     "preview_art_surface",
     "preview_section_relief",
@@ -201,7 +203,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
 } | TRACE_TOOLS
 
 
-class Commands(SpatialCurveCommands, ArtSurfaceCommands, SectionReliefCommands, ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetCommands):
+class Commands(BasicSurfaceCommands, SpatialCurveCommands, ArtSurfaceCommands, SectionReliefCommands, ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetCommands):
     def __init__(self, on_change: Callable[[], None] | None = None, *, model_suggestion_transport=None):
         self.document = Document()
         self.on_change = on_change
@@ -228,6 +230,7 @@ class Commands(SpatialCurveCommands, ArtSurfaceCommands, SectionReliefCommands, 
         self._sheet_ticket = None
         self._sheet_generation = 0
         self._industry_ticket = None
+        self._surface_ticket = None
         self._spatial_curve_ticket = None
         self._art_surface_ticket = None
         self._section_relief_ticket = None
@@ -253,6 +256,8 @@ class Commands(SpatialCurveCommands, ArtSurfaceCommands, SectionReliefCommands, 
         self.cancel_pending_preview()
         ticket = self._edit_transaction_ticket
         doc = self.document
+        if self._surface_ticket is not None and not self._surface_ticket.current(doc):
+            self._drop_surface()
         if self._spatial_curve_ticket is not None and not self._spatial_curve_ticket.current(doc):
             self._drop_spatial_curve()
         if self._art_surface_ticket is not None and not self._art_surface_ticket.current(doc):
