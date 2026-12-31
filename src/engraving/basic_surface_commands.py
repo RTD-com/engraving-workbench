@@ -1,0 +1,88 @@
+"""One guarded A308 proposal for either caller. No remote confirm API."""
+from dataclasses import dataclass, replace
+from time import monotonic
+from uuid import uuid4
+from .basic_surface import SurfaceRecipe, MAX_EDGES, evaluate
+from .document import WorkbenchError, validate_project_metadata
+from .spatial_design import _id
+
+def summary(r):
+    o=r.geometry
+    return {"recipe":r.wire(),"object_kind":o.kind,"vertex_count":len(o.vertices),
+            "face_count":len(o.faces),"bounds_mm":[[f(p[i] for p in o.vertices) for i in range(3)]
+                                                 for f in (min,max)],
+            "representation":"analytic_revolution_with_display_mesh" if r.mode=="revolve" else
+                             "planar_domain" if r.mode=="boundary" else "bilinear_patch",
+            "design_only":True}
+
+@dataclass(frozen=True)
+class SurfaceTicket:
+    key: str
+    doc: object
+    drawing: object
+    revision: int
+    epoch: int
+    deadline: float
+    candidate: object
+    link: SurfaceRecipe
+
+    def current(self,doc):
+        return (doc is self.doc and doc.drawing is self.drawing and doc.revision==self.revision
+                and doc.selection_epoch==self.epoch and monotonic()<self.deadline)
+
+class BasicSurfaceCommands:
+    def _drop_surface(self,key=None):
+        t=self._surface_ticket
+        if key is None or t is not None and t.key==key:
+            self._surface_ticket=None
+
+    def preview_basic_surface(self,mode,source_ids,*,document_id,expected_revision,vector=None,
+                              distance_mm=None,origin_mm=None,start_deg=None,end_deg=None,segments=None):
+        doc=self._write_guard(document_id,expected_revision)
+        self._drop_surface()
+        drawing,epoch=doc.drawing,doc.selection_epoch
+        def prepare():
+            if not isinstance(source_ids,(list,tuple)) or not 1<=len(source_ids)<=MAX_EDGES:
+                raise ValueError("请选择有序的空间直线来源。")
+            by={o.id:o for o in drawing.spatial_objects}
+            sources=[]
+            for key in source_ids:
+                o=by.get(_id(key))
+                if o is None or o.kind!="line": raise ValueError("来源不是本工程中现存的有向空间直线。")
+                sources.append(o.vertices)
+            link=SurfaceRecipe(uuid4().hex,mode,source_ids,sources,vector,distance_mm,origin_mm,start_deg,end_deg,segments)
+            next_drawing=replace(drawing,spatial_objects=(*drawing.spatial_objects,link.geometry),
+                                 surface_recipes=(*drawing.surface_recipes,link))
+            validate_project_metadata(next_drawing)
+            return next_drawing,link
+        candidate,link=self._calculate(prepare)
+        t=SurfaceTicket(uuid4().hex,doc,drawing,expected_revision,epoch,monotonic()+300,candidate,link)
+        if not t.current(self.document): raise WorkbenchError("STALE_PREVIEW","构面来源已变化。")
+        self._surface_ticket=t
+        return self._review_surface(t.key)
+
+    def _review_surface(self,key=None):
+        t=self._surface_ticket
+        if not t or not t.current(self.document) or key is not None and key!=t.key:
+            raise WorkbenchError("STALE_PREVIEW","请重新预览基础曲面。")
+        return summary(t.link)|{"surface_preview_id":t.key,"document_id":t.doc.id,"revision":t.revision,
+                                "desktop_confirmation_required":True}
+
+    def _commit_surface(self,key):
+        if type(key) is not str or not key: raise WorkbenchError("STALE_PREVIEW","请先复核候选。")
+        self._review_surface(key)
+        t=self._surface_ticket
+        self.document.edit(t.candidate)
+        self._drop_surface(key)
+        self._changed()
+        return {"result_id":t.link.result_id}
+
+    def inspect_basic_surface(self,result_id,document_id,*,u=None,v=None):
+        doc=self._check(document_id)
+        for r in doc.drawing.surface_recipes:
+            if r.result_id==result_id:
+                report=summary(r)|{"direct_dependencies":r.dependencies(doc.drawing.spatial_objects)}
+                if u is not None or v is not None:
+                    report["design_xyz_mm"]=self._calculate(lambda:evaluate(r,u,v))
+                return report
+        raise WorkbenchError("INVALID_ARGUMENT","未找到基础曲面的创建记录。")

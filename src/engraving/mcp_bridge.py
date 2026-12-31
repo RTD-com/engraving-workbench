@@ -898,6 +898,26 @@ def _register_tools(server, workspace: Path) -> None:
         return call("get_height_grid", document_id=document_id, grid_id=grid_id, offset=offset, limit=limit)
 
     @server.strict_tool
+    def preview_basic_surface(mode: Literal["boundary","extrude","extrude_to_plane","ruled","revolve"],
+                              source_ids: Annotated[list[DraftingId],Field(min_length=1,max_length=32)],
+                              document_id: StrictStr,expected_revision: NonNegativeInt,
+                              vector: Annotated[list[FiniteFloat],Field(min_length=3,max_length=3)] | None=None,
+                              origin_mm: Annotated[list[FiniteFloat],Field(min_length=3,max_length=3)] | None=None,
+                              distance_mm: FiniteFloat | None=None,start_deg: FiniteFloat | None=None,
+                              end_deg: FiniteFloat | None=None,
+                              segments: Annotated[StrictInt,Field(ge=1,le=256)] | None=None) -> dict[str,Any]:
+        """依次选有向直线，按显式参数预览基础设计面。拉伸到面时第二条线提供平面法向。仅桌面可确认。"""
+        return call("preview_basic_surface",mode=mode,source_ids=source_ids,vector=vector,origin_mm=origin_mm,
+                    distance_mm=distance_mm,start_deg=start_deg,end_deg=end_deg,segments=segments,
+                    document_id=document_id,expected_revision=expected_revision)
+
+    @server.strict_tool
+    def inspect_basic_surface(result_id: DraftingId,document_id: StrictStr,u: FiniteFloat | None=None,
+                              v: FiniteFloat | None=None) -> dict[str,Any]:
+        """读取已确认面的创建参数、有序来源快照及直接依赖。不是加工输出。"""
+        return call("inspect_basic_surface",result_id=result_id,document_id=document_id,u=u,v=v)
+
+    @server.strict_tool
     def preview_spatial_curve(mode: Literal["project_ray","plane_section"],surface_id: DraftingId,
                               vector: Annotated[list[FiniteFloat],Field(min_length=3,max_length=3)],
                               document_id: StrictStr,expected_revision: NonNegativeInt,line_id: DraftingId | None=None,

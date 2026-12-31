@@ -38,6 +38,10 @@ BASIC = {
     "edit.chinese": (
         "workflow", "none", ("preview_chinese_edit_task", "confirm_chinese_edit_task"), (),
         (("request", "text"),)),
+    "draw.basic_surface": ("workflow","none",("preview_basic_surface",),("preview_basic_surface",),
+                           (("source_ids","ordered directed lines"),("mode","basic design surface"))),
+    "edit.basic_surface.review": ("workflow","none",(),(),()),
+    "view.basic_surface.history": ("read","none",("inspect_basic_surface",),("inspect_basic_surface",),()),
     "draw.spatial_curve": ("workflow", "none", ("preview_spatial_curve",), ("preview_spatial_curve",),
                            (("surface_id","finite planar face"),("vector","explicit design-space direction"))),
     "edit.spatial_curve.review": ("workflow", "none", (), (), ()),
@@ -199,7 +203,7 @@ _PROJECT_FILE_READERS = frozenset((
     "file.artwork.serial",
     "file.paper.preview",
     "view.industry.routes",
-    "view.spatial_curve.history",
+    "view.spatial_curve.history", "view.basic_surface.history",
     "view.sheet.inventory",
 ))
 _DESKTOP_INTERNAL = frozenset(("new_project", "new_blank_project", "discard_unsaved", "save_current_project",
