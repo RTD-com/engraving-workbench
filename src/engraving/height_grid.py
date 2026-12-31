@@ -9,6 +9,7 @@ from struct import Struct
 from .geometry import Point, number, point
 from .spatial_design import Origin
 from .image_height_source import PixelMapping
+from .section_relief_recipe import Recipe
 
 MAX_HEIGHT_GRIDS = 16
 MAX_HEIGHT_SAMPLES = 4_000_000  # Aggregate project limit as well as per grid.
@@ -61,8 +62,12 @@ class HeightGrid:
     # Optional v32 metadata; legacy v6 rows stay byte-compatible.
     design_origin: Origin | None = None
     image_mapping: PixelMapping | None = None
+    section_recipe: Recipe | None = None  # creation evidence, not a live link to editable outlines
 
     def __post_init__(self):
+        if self.section_recipe is not None and (type(self.section_recipe) is not Recipe or
+                self.image_mapping is not None or self.design_origin != Origin("authored")):
+            raise ValueError("截面建模历史必须对应独立创作的设计网格。")
         if self.design_origin is not None and (type(self.design_origin) is not Origin
                                                or self.design_origin.kind not in ("authored", "imported")):
             raise ValueError("高度场来源应显式声明创作或导入，旧数据保持未知。")
@@ -115,6 +120,7 @@ class HeightGrid:
                 "z_basis": self.z_basis, "z_datum_mm": self.z_datum_mm,
                 "color_layout": "raw_triplets_unverified" if self.color_triplets is not None else None,
                 "color_marker_raw": self.color_marker_raw,
+                **({"section_recipe": self.section_recipe.wire()} if self.section_recipe is not None else {}),
                 **({"image_mapping": self.image_mapping.summary()} if self.image_mapping is not None else {})}
 
     def source_identity_fields(self) -> dict:
