@@ -4,10 +4,10 @@
 ; @A119_DEFINES@
 [Setup]
 AppId=EngravingWorkbench.A119
-AppName=精雕 AI 工作台
+AppName=森鑫墨琢 SenxinCraft
 AppVersion={#ProductVersion}
-AppVerName=精雕 AI 工作台 版本 {#ProductVersion}
-AppPublisher=Engraving Workbench
+AppVerName=森鑫墨琢 SenxinCraft 版本 {#ProductVersion}
+AppPublisher=SenxinCraft
 DefaultDirName={localappdata}\Engraving Workbench Program
 CreateAppDir=no
 DisableDirPage=yes

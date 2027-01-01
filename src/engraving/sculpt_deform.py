@@ -6,7 +6,7 @@ from math import cos, floor, fsum, hypot, radians, sin
 from .geometry import Line, Polyline, CurveChain, number, point
 from .height_grid import DESIGN_Z
 from .sculpt_brush import MAX_XY_MM, MIN_RAD_MM, _bounds, _f32, stroke
-from .sculpt_layers import F, _sum
+from .sculpt_layers import ChangedCells, F, _sum
 from .spatial_design import _id, _xyz
 
 FIELDS = {
@@ -128,7 +128,7 @@ def deform(d,g,r,mode,**opts):
             if not 0<hypot(mx,my)<rad/2:
                 raise ValueError("本版局部推拉要求位移非零且小于半径之半，以免逆映射折返。")
             params["target_xy_mm"]=(tx,ty)
-    data=bytearray(r.flow); changed=[]; max_delta=0.; covered=0; unreadable=0
+    data=bytearray(r.flow); changed = ChangedCells(); max_delta=0.; covered=0; unreadable=0
     for row,y in enumerate(axes[1]):
         for col,x in enumerate(axes[0]):
             i=row*g.nx+col; j=i*4
@@ -162,9 +162,9 @@ def deform(d,g,r,mode,**opts):
                 dest=_sum(solid,new_flow)
                 if _f32(dest)!=dest: raise ValueError("变形结果无法无损和已有固化层相加。")
             if dest==old or r.policy.height_mode=="raise" and dest<old or r.policy.height_mode=="lower" and dest>old:continue
-            F.pack_into(data,j,new_flow);changed.append((col,row));max_delta=max(max_delta,abs(dest-old))
-    if not changed:raise ValueError("没有可变采样：请检查网格、流动层、范围、方向和保护。")
-    rec=replace(r,flow=bytes(data));out=replace(g,elevations=rec.composite());xx,yy=zip(*changed)
-    return rec,out,dict(parameters=params,covered_points=covered,changed_points=len(changed),
+            F.pack_into(data,j,new_flow);changed.add(col,row);max_delta=max(max_delta,abs(dest-old))
+    if not changed.count:raise ValueError("没有可变采样：请检查网格、流动层、范围、方向和保护。")
+    rec=replace(r,flow=bytes(data));out=replace(g,elevations=rec.composite())
+    return rec,out,dict(parameters=params,covered_points=covered,changed_points=changed.count,
                         skipped_source_stencils=unreadable,max_change_mm=max_delta,
-                        changed_cells_xy=(min(xx),min(yy),max(xx),max(yy)))
+                        changed_cells_xy=changed.bounds)

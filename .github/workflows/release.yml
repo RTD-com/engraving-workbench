@@ -98,7 +98,7 @@ jobs:
             fi
           else
             gh release create "$RELEASE_TAG" --verify-tag --draft \
-              --title "Engraving Workbench $RELEASE_TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
+              --title "森鑫墨琢 SenxinCraft $RELEASE_TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
 
           assets="$RUNNER_TEMP/release-assets.txt"

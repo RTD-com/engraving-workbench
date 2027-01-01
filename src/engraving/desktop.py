@@ -8,7 +8,7 @@ from uuid import uuid4
 import sys
 
 from PySide6.QtCore import QPoint, QSignalBlocker, QTimer, Qt, Signal
-from PySide6.QtGui import QAction, QFont, QKeySequence
+from PySide6.QtGui import QAction, QFont, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
@@ -114,6 +114,7 @@ from .relief_process_panel import (
 from .relief_rough_ball_panel import MENU_TITLE as RELIEF_ROUGH_BALL_TITLE, open_relief_rough_ball, open_saved_rough_ball_relief
 from .relief_two_tool_panel import MENU_TITLE as RELIEF_TWO_TOOL_TITLE, open_relief_two_tool, open_saved_two_tool_relief
 from .selection_candidates_panel import MENU_TITLE as SELECTION_CANDIDATES_TITLE, open_selection_candidates
+from . import PRODUCT_NAME
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .toolpath_panel import MENU_TITLE as TOOLPATH_TITLE, open_toolpath_panel
 from .trace_panel import TracePanel
@@ -288,6 +289,7 @@ class WorkbenchWindow(QMainWindow):
     def __init__(self, workspace: Path, *, model_suggestion_transport=_DEFAULT_MODEL_TRANSPORT,
                  layout_path: Path | None = None, installed_version: str | None = None):
         super().__init__()
+        self.setWindowIcon(QIcon(str(Path(__file__).with_name("senxincraft.ico"))))
         self._installed_version = installed_version
         self.workspace = workspace.resolve()
         if model_suggestion_transport is _DEFAULT_MODEL_TRANSPORT:
@@ -820,7 +822,7 @@ class WorkbenchWindow(QMainWindow):
         self.file_name.setText(f"{name}{suffix}    版本 {state['revision']}")
         self.file_name.setToolTip(self.file_name.text())
         installed = f" · {self._installed_version}" if self._installed_version else ""
-        self.setWindowTitle(f"{name} | 森鑫墨琢 SenxinCraft{installed}")
+        self.setWindowTitle(f"{name} | {PRODUCT_NAME}{installed}")
         if new_document:
             self.canvas.set_layout_frame()
         self.canvas.render(document.drawing, selection, fit=new_document)
@@ -2915,7 +2917,10 @@ def main():
     from .local_ipc import BRIDGE_READY, LocalCommandServer
 
     app = QApplication([])
+    # Keep the original AppLocalDataLocation for layouts and recovery.
     app.setApplicationName("Engraving Workbench")
+    app.setApplicationDisplayName(PRODUCT_NAME)
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("senxincraft.ico"))))
     app.setFont(QFont("Microsoft YaHei UI", 10))
     layout_path = user_layout_path()
     installed_version = None

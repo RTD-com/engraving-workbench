@@ -22,6 +22,7 @@ STATE = ".engraving-install.json"
 LOCK = ".engraving-install.lock"
 VERSIONS = "versions"
 PLATFORM = {"os": "windows", "architecture": "x64", "python": "3.12"}
+ICON = "src/engraving/senxincraft.ico"
 FILES = {"pyproject.toml", "requirements.lock", "README.md"}
 REQUIRED = FILES | {f"src/engraving/{name}.py" for name in ("__init__", "desktop", "mcp_bridge")}
 MODULE = re.compile(r"src/engraving/[a-z_][a-z_0-9]*\.py")
@@ -212,7 +213,7 @@ def _atomic(path, raw, check, *, replace=False):
 
 
 def _plain_path(value):
-    return type(value) is str and (value in FILES or
+    return type(value) is str and (value in FILES or value == ICON or
            (MODULE.fullmatch(value) is not None and not _device(value.rsplit("/", 1)[-1])))
 
 
@@ -335,7 +336,7 @@ def build_package(source, output):
          "UNSAFE_OUTPUT", "请在源码目录之外明确指定另一个新的 .zip 文件。")
     source_modules = directory.path / "src" / "engraving"
     _directory(source_modules)
-    modules = {p.relative_to(directory.path).as_posix() for p in source_modules.iterdir() if p.suffix == ".py"}
+    modules = {p.relative_to(directory.path).as_posix() for p in source_modules.iterdir() if p.suffix == ".py" or p.name == "senxincraft.ico"}
     count = len(modules) + len(FILES)
     need(count <= MAX_FILES, "PACKAGE_LIMIT", f"候选包含 {count} 个文件，超过 {MAX_FILES} 个文件的上限。")
     need(all(_plain_path(name) for name in modules) and REQUIRED <= FILES | modules,

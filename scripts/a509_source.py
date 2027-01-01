@@ -64,7 +64,7 @@ class FrozenSource:
                       "BUILD_SOURCE_CHANGED", "冻结源码或安装构建资源在检查期间已改变。")
         actual = {p.relative_to(self.root.path).as_posix()
                   for p in (self.root.path / "src" / "engraving").iterdir()
-                  if p.suffix.lower() == ".py"}
+                  if p.suffix.lower() == ".py" or p.name == "senxincraft.ico"}
         core.need(actual == (set(self.payload_names) - core.FILES), "BUILD_SOURCE_CHANGED",
                   "运行源码清单被更改或加入未登记 Python 文件。")
 
@@ -88,7 +88,7 @@ def capture(source, commit, tree, *, extra=()):
         info, separator, name = row.partition(b"\t")
         fields = info.decode("ascii").split(" ")
         name = name.decode("utf-8")
-        if name.startswith("src/engraving/") and not name.lower().endswith(".py"):
+        if name.startswith("src/engraving/") and name != core.ICON and not name.lower().endswith(".py"):
             continue  # Non-runtime assets are intentionally not packed by S33.
         core.need(separator and len(fields) == 3 and fields[0] in ("100644", "100755")
                   and fields[1] == "blob" and SHA.fullmatch(fields[2])
@@ -101,7 +101,7 @@ def capture(source, commit, tree, *, extra=()):
     directory = root.path / "src" / "engraving"
     core._directory(directory)
     actual = {p.relative_to(root.path).as_posix() for p in directory.iterdir()
-              if p.suffix.lower() == ".py"}
+              if p.suffix.lower() == ".py" or p.name == "senxincraft.ico"}
     core.need(actual == set(names) - core.FILES, "BUILD_SOURCE_MISMATCH",
               "工作树含未登记、被忽略或缺失的运行源码文件。")
     files = {}

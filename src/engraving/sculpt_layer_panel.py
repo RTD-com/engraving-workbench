@@ -1,7 +1,7 @@
 """Sculpt layer tools; switching the visible layer is not a document edit."""
 from PySide6.QtCore import QObject, Qt, Slot
 from PySide6.QtGui import QColor, QImage, QPixmap
-from PySide6.QtWidgets import (QComboBox,QDialog,QDialogButtonBox,QLabel,QLineEdit,QPushButton,QVBoxLayout)
+from PySide6.QtWidgets import (QComboBox,QDialog,QDialogButtonBox,QLabel,QLineEdit,QProgressDialog,QPushButton,QVBoxLayout)
 from .document import WorkbenchError
 from .sculpt_layers import F
 
@@ -147,7 +147,26 @@ def open_sculpt(w,*,review=False):
                           color=_numbers(color,int) if cm.currentData()!="off" else None,height_mode=hm.currentData())
             elif mode=="mark_color":args=dict(swatch=_numbers(color,int))
             elif mode=="set_sample":args=dict(cell=_numbers(cell,int),height_mm=float(z.text()),target=target.currentData())
-            r=c.preview_sculpt_layers(mode,grid.currentData(),**args,**guard)
+            source = next((g for g in d.height_grids if g.id == grid.currentData()), None)
+            if mode == "initialize" and source is not None and source.count > 65536:
+                bar = QProgressDialog("正在建立雕塑副本…", "取消", 0, source.count, dlg)
+                bar.setWindowModality(Qt.WindowModality.WindowModal)
+                bar.setAutoReset(False)
+                bar.setMinimumDuration(0)
+                epoch = w._form_preview_epoch
+                def progress(done, total):
+                    # A modal setValue can process incoming desk/IPC events.
+                    bar.setValue(done)
+                    if bar.wasCanceled() or w._form_preview_epoch != epoch or not w._form_is_current(dlg):
+                        raise ValueError("已停止创建副本，未修改工程。")
+                try:
+                    bar.show()
+                    r = c._layer_preview(mode, source.id, progress=progress, **guard)
+                finally:
+                    bar.hide()
+                    bar.deleteLater()
+            else:
+                r=c.preview_sculpt_layers(mode,grid.currentData(),**args,**guard)
         key=r["sculpt_preview_id"];detail.setText(_review_text(r))
         q=c._sculpt_ticket.candidate;g=next(g for g in q.height_grids if g.id==r["result_id"])
         model=next(m for m in q.sculpt_layers if m.grid_id==g.id)

@@ -1,6 +1,6 @@
 """A312: independently authored design-grid layer state. No brush, device, or file output."""
 from base64 import b64encode
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from math import isfinite
 import re
@@ -11,7 +11,8 @@ from .height_grid import DESIGN_Z, SOURCE_Z, HeightGrid, _blob
 from .spatial_design import Origin, _id
 
 F = Struct("<f")
-MAX_POINTS = 65536
+MAX_POINTS = 1_048_576  # Aggregate across all layer copies.
+MAX_AXIS = 65_536  # Bound section knot arrays even on one-row inputs.
 MAX_MODELS = 8
 MODES = ("initialize", "configure", "mark_color", "set_sample", "solidify", "liquefy", "erase_flow")
 LAYERS = ("solid", "flow", "composite")
@@ -111,13 +112,14 @@ class Layers:
     flow: bytes
     labels: bytes                     # [known, raw0, raw1, raw2] per sample
     policy: Policy
+    _combined: bytes = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
         _id(self.grid_id); _id(self.source_id)
         if self.grid_id == self.source_id or not isinstance(self.source_hash, str) or not re.fullmatch("[0-9a-f]{64}", self.source_hash):
             raise ValueError("雕塑副本必须有独立 ID 与来源指纹。")
-        if type(self.nx) is not int or type(self.ny) is not int or min(self.nx, self.ny) < 1 or self.nx*self.ny > MAX_POINTS:
-            raise ValueError("雕塑分层支持最多 65,536 个网格采样。")
+        if type(self.nx) is not int or type(self.ny) is not int or min(self.nx, self.ny) < 1 or max(self.nx,self.ny) > MAX_AXIS or self.nx*self.ny > MAX_POINTS:
+            raise ValueError("雕塑分层尺寸超出支持范围。")
         f=self.coordinate_frame
         if not isinstance(f,(tuple,list)) or len(f)!=6:
             raise ValueError("雕塑模型缺少 XY 间距或高度基准状态。")
@@ -131,9 +133,17 @@ class Layers:
             if self.labels[i] not in (0,1) or self.labels[i] == 0 and self.labels[i+1:i+4] != bytes(3):
                 raise ValueError("未知色样不能携带伪造的颜色。")
         # Also rejects nonfinite components and a sum impossible to store in the grid.
-        self.composite()
+        object.__setattr__(self, "_combined", self._combine())
 
     def composite(self):
+        return self._combined
+
+    def _combine(self):
+        # Both inputs are immutable bytes. Keep signed zeros in an untouched base.
+        if self.flow.count(0) == len(self.flow):
+            if not all(isfinite(v) for v, in F.iter_unpack(self.solid)):
+                raise ValueError("雕塑层包含非有限高度。")
+            return self.solid
         out = bytearray()
         for (a,), (b,) in zip(F.iter_unpack(self.solid), F.iter_unpack(self.flow)):
             if not (isfinite(a) and isfinite(b)):
@@ -153,13 +163,42 @@ class Layers:
                     **{k:b64encode(getattr(self,k)).decode("ascii") for k in ("solid","flow","labels")})
 
 
-def initialize(g, new_id):
-    if g.count > MAX_POINTS:
-        raise ValueError("源网格超过雕塑分层上限，不自动降采样。")
-    labels=bytearray(4*g.count)
-    if g.color_triplets is not None:
-        for i in range(g.count):
-            labels[4*i:4*i+4]=b"\x01"+g.color_triplets[3*i:3*i+3]
+class ChangedCells:
+    """Streaming extent for edits that visit each changed sample once."""
+
+    def __init__(self):
+        self.count = 0
+
+    def add(self, x, y):
+        if self.count:
+            left, bottom, right, top = self.bounds
+            self.bounds = min(x, left), min(y, bottom), max(x, right), max(y, top)
+        else:
+            self.bounds = x, y, x, y
+        self.count += 1
+
+
+def check_budget(sizes):
+    total = 0
+    for x, y in sizes:
+        if type(x) is not int or type(y) is not int or min(x,y) < 1 or max(x,y) > MAX_AXIS:
+            raise ValueError(f"雕塑每轴须为 1–{MAX_AXIS:,} 个采样。")
+        total += x*y
+        if total > MAX_POINTS:
+            raise ValueError(f"雕塑分层总采样超过 {MAX_POINTS:,} 点，未自动降采样。")
+
+
+def initialize(g, new_id, progress=None):
+    check_budget([(g.nx, g.ny)])
+    labels = bytearray(4*g.count)
+    for start in range(0, g.count, 16384):
+        if progress:
+            progress(start, g.count)
+        if g.color_triplets is not None:
+            end = min(start+16384, g.count)
+            labels[4*start:4*end:4] = bytes([1])*(end-start)
+            for j in range(3):
+                labels[4*start+j+1:4*end:4] = g.color_triplets[3*start+j:3*end:3]
     r=Layers(new_id,g.id,source_fingerprint(g),g.nx,g.ny,frame(g),g.elevations,bytes(4*g.count),bytes(labels),Policy())
     # Clear inherited recipe/source bindings. Source remains untouched in the project.
     derived=HeightGrid(new_id,("雕塑："+g.name)[:120],g.nx,g.ny,g.origin_xy_mm,g.pitch_xy_mm,g.elevations,
@@ -191,7 +230,9 @@ def update(g, r, mode, *, policy=None, swatch=None, cell=None, height_mm=None, t
         if any(v is not None for v in (cell,height_mm,target)):
             raise ValueError("此操作不接受单点高度参数。")
         indices=range(g.count)
-    solid,flow,labels=map(bytearray,(r.solid,r.flow,r.labels))
+    solid = bytearray(r.solid) if mode in ("solidify", "liquefy") else r.solid
+    flow = r.flow if mode == "mark_color" else bytearray(r.flow)
+    labels = bytearray(r.labels) if mode == "mark_color" else r.labels
     changed=0
     for i in indices:
         if not r.policy.allows(g,r.labels,i):continue
@@ -212,7 +253,9 @@ def update(g, r, mode, *, policy=None, swatch=None, cell=None, height_mm=None, t
         if (r.policy.height_mode=="raise" and new<z) or (r.policy.height_mode=="lower" and new>z):continue
         av,bv=_exact(aa),_exact(bb);_exact(new)
         if av!=solid[j:j+4] or bv!=flow[j:j+4]:
-            solid[j:j+4]=av;flow[j:j+4]=bv;changed+=1
+            if av != solid[j:j+4]:
+                solid[j:j+4] = av
+            flow[j:j+4]=bv;changed+=1
     if not changed:raise ValueError("没有可修改的采样；请核对保护区、升降限制和目标值。")
     n=replace(r,solid=bytes(solid),flow=bytes(flow),labels=bytes(labels))
     elev=n.composite()
@@ -221,12 +264,14 @@ def update(g, r, mode, *, policy=None, swatch=None, cell=None, height_mm=None, t
 
 def read_rows(rows):
     if type(rows) is not list or not 1<=len(rows)<=MAX_MODELS:raise ValueError("雕塑模型数量无效。")
+    if any(type(row) is not dict for row in rows):
+        raise ValueError("雕塑记录字段无效。")
+    check_budget((row.get("nx"), row.get("ny")) for row in rows)
     result=[]
     for row in rows:
         if type(row) is not dict or set(row)!={"grid_id","source_id","source_hash","nx","ny","coordinate_frame","policy","solid","flow","labels"}:
             raise ValueError("雕塑记录字段无效。")
         x,y=row["nx"],row["ny"]
-        if type(x) is not int or type(y) is not int or min(x,y)<1 or x*y>MAX_POINTS:raise ValueError("雕塑尺寸无效。")
         p=row["policy"]
         if type(p) is not dict or set(p)!={"box","color_mode","color","height_mode"}:raise ValueError("保护规则字段无效。")
         result.append(Layers(row["grid_id"],row["source_id"],row["source_hash"],x,y,row["coordinate_frame"],
@@ -237,6 +282,7 @@ def read_rows(rows):
 def validate(d):
     rows=d.sculpt_layers
     if type(rows) is not tuple or len(rows)>MAX_MODELS:raise ValueError("无效的雕塑模型列表。")
+    check_budget((r.nx, r.ny) for r in rows if type(r) is Layers)
     grids={g.id:g for g in d.height_grids};seen=set()
     for r in rows:
         if type(r) is not Layers or r.grid_id in seen:raise ValueError("无效或重复的雕塑模型。")

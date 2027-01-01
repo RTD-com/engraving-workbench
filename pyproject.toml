@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "engraving-workbench"
 version = "1.1.1"
-description = "Windows 2D CAD workbench for contour editing, image centerline tracing, and R12 DXF export"
+description = "森鑫墨琢 SenxinCraft — Windows CAD, relief modeling and MCP workbench"
 readme = "README.md"
 requires-python = ">=3.12"
 keywords = ["cad", "dxf", "centerline-tracing", "engraving", "mcp"]
@@ -30,6 +30,9 @@ Releases = "https://github.com/RTD-com/engraving-workbench/releases"
 [project.scripts]
 engraving-workbench = "engraving.desktop:main"
 engraving-mcp = "engraving.mcp_bridge:main"
+
+[tool.setuptools.package-data]
+engraving = ["senxincraft.ico"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
