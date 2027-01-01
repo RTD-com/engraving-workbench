@@ -446,14 +446,20 @@ def _inspect_curve_object(data: mmap.mmap | bytes, offset: int, limit: int, *,
 
 
 def _object(
-    data: mmap.mmap | bytes, offset: int, limit: int, layer_name: str, layer_color: int
+    data: mmap.mmap | bytes, offset: int, limit: int, layer_name: str, layer_color: int,
+    *, section_review=None
 ) -> tuple[Entity, int, _Composite | None]:
     kind, next_offset, color = _drawable_object_header(data, offset, limit)
     payload = offset + _OBJECT.size
     geometry: Geometry
     composite = None
     if kind == _COMPOSITE_KIND:
-        geometry, composite = _composite(data, payload, next_offset)
+        try:
+            geometry, composite = _composite(data, payload, next_offset)
+        except _JdpUnsupported as error:
+            if section_review is None or error.known_segment_type not in (_LINE_SEGMENT, _CURVE_SEGMENT):
+                raise
+            geometry = section_review.decode(data, payload, next_offset)
     elif kind == _ROUND_KIND:
         if next_offset != payload + _ARC.size:
             raise _unsupported(offset, "圆记录长度超出已验证范围。")

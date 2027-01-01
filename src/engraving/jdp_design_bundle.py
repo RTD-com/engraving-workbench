@@ -12,7 +12,7 @@ from . import jdp_sections as frames
 from .spatial_design import Origin
 
 
-def build(source):
+def build(source, *, review_curve_sections=False):
     raw = source.snapshot.data
     index = frames._sections(raw)
     known = {frames._COMPOSITE_KIND, frames._ROUND_KIND, frames._GROUP, frames._RELIEF, frames._PATH, frames._JOB}
@@ -22,7 +22,9 @@ def build(source):
     if len(index.relief) > MAX_HEIGHT_GRIDS:
         raise WorkbenchError("HEIGHT_GRID_LIMIT", "全部设计网格超过工程上限；未取部分网格。")
     # Index once, then decode every planar object and all heights from these immutable bytes.
-    drawing, _ = frames._design_from_frames(raw,index,combined=True)
+    from .jdp_section_review import SectionReview
+    audit = SectionReview(frames._MAX_PLANAR_SEGMENTS - index.planar_segments) if review_curve_sections else None
+    drawing, _ = frames._design_from_frames(raw,index,combined=True,section_review=audit)
     grids, origins = [], []
     remaining = MAX_HEIGHT_SAMPLES
     for name, _, _, rows in index.layers:
@@ -50,6 +52,7 @@ def build(source):
                          planar_entities=len(drawing.entities),relief_grids=origins,
                          height_samples=MAX_HEIGHT_SAMPLES-remaining,excluded_stored_paths=len(index.paths),
                          excluded_auxiliary_job=index.auxiliary_job,tail_declarations=len(index.extras),
+                         section_review=audit.report() if audit else None,
                          known_design_decoded=True,validates_entire_original=False,
                          validates_recorded_paths=False,creates_operations=False)
 
@@ -78,8 +81,11 @@ class JdpDesignBundle:
         t=self._jdp_bundle
         if t is not None and (key is None or key==t.key): self._jdp_bundle=None
 
-    def preview_jdp_design_bundle(self,path,document_id,expected_revision,*,workspace,source_sha256=None):
+    def preview_jdp_design_bundle(self,path,document_id,expected_revision,*,workspace,source_sha256=None,
+                                  review_curve_sections=False):
         d=self._write_guard(document_id,expected_revision)
+        if type(review_curve_sections) is not bool:
+            raise WorkbenchError("INVALID_ARGUMENT", "分段复核须明确选择是或否。")
         base,epoch=d.drawing,d.selection_epoch
         if base!=Drawing():
             raise WorkbenchError("BLANK_PROJECT_REQUIRED","请先另存现有工作，另建空白工程；此入口不清空或合并当前内容。")
@@ -89,7 +95,7 @@ class JdpDesignBundle:
         source=files._file(root,path)
         if source_sha256 is not None and source.sha256!=source_sha256:
             raise WorkbenchError("JDP_SOURCE_CHANGED","文件不是所选目录对应的原件。")
-        drawing,report=self._calculate(lambda:build(source))
+        drawing,report=self._calculate(lambda:build(source,review_curve_sections=review_curve_sections))
         files._check_file(source,root)
         t=Ticket(d,base,expected_revision,epoch,uuid4().hex,monotonic()+300,
                  root,path,source.source_hash,drawing,report)
