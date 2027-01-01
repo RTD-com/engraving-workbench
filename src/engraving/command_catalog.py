@@ -172,6 +172,8 @@ BASIC = {
     "view.spatial.inspect": ("view", "none", (), (), ()),
     "view.inspector": ("view", "none", (), (), (("visible", "bool"),)),
     "view.builtin_assistant": ("view", "none", (), (), (("visible", "bool"),)),
+    "edit.sculpt.handoff": ("workflow","none",("inspect_sculpt_handoff","select_sculpt_handoff","preview_sculpt_handoff"),
+                            ("inspect_sculpt_handoff","select_sculpt_handoff","preview_sculpt_handoff"),()),
     "view.workspace_properties": ("view", "none", (), (), ()),
     "view.workspace_layers": ("view", "none", (), (), ()),
     "view.workspace_operations": ("view", "none", (), (), ()),

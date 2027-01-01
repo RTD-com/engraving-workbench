@@ -924,6 +924,33 @@ def _register_tools(server, workspace: Path) -> None:
                     document_id=document_id,expected_revision=expected_revision)
 
     @server.strict_tool
+    def inspect_sculpt_handoff(document_id: StrictStr) -> dict[str, Any]:
+        """读取当前共享雕塑选区、版本和可用副本。不选择第一个模型。"""
+        return call("inspect_sculpt_handoff", document_id=document_id)
+
+    @server.strict_tool
+    def select_sculpt_handoff(document_id: StrictStr, expected_revision: NonNegativeInt,
+                              selection_epoch: NonNegativeInt, scope_generation: NonNegativeInt,
+                              grid_id: DraftingId, layer: Literal["solid","flow","composite"],
+                              box_xy_mm: Annotated[list[FiniteFloat],Field(min_length=4,max_length=4)],
+                              start_xy_mm: Annotated[list[FiniteFloat],Field(min_length=2,max_length=2)],
+                              end_xy_mm: Annotated[list[FiniteFloat],Field(min_length=2,max_length=2)],
+                              samples: Annotated[int,Field(strict=True,ge=2,le=64)]) -> dict[str,Any]:
+        """显式选定工作框与有向截面。仅交接临时选择，不改工程，不授权写入。"""
+        return call("select_sculpt_handoff",document_id=document_id,expected_revision=expected_revision,
+                    selection_epoch=selection_epoch,scope_generation=scope_generation,grid_id=grid_id,layer=layer,
+                    box_xy_mm=box_xy_mm,start_xy_mm=start_xy_mm,end_xy_mm=end_xy_mm,samples=samples)
+
+    @server.strict_tool
+    def preview_sculpt_handoff(document_id: StrictStr, expected_revision: NonNegativeInt,scope_id: StrictStr,
+                               cell: Annotated[list[NonNegativeInt],Field(min_length=2,max_length=2)] | None=None,
+                               target_height_mm: FiniteFloat | None=None, operation: Literal["set_sample","polish"]="set_sample",
+                               strength: FiniteFloat | None=None) -> dict[str,Any]:
+        """预览共享范围内的单点赋高或复合层局部磨光，对比截面。仅桌面可以确认。"""
+        return call("preview_sculpt_handoff",document_id=document_id,expected_revision=expected_revision,
+                    scope_id=scope_id,cell=cell,target_height_mm=target_height_mm,operation=operation,strength=strength)
+
+    @server.strict_tool
     def preview_sculpt_effect(mode: Literal["seed_color","level_color","polish"], grid_id: DraftingId,
                               document_id: StrictStr, expected_revision: NonNegativeInt,
                               cell: Annotated[list[NonNegativeInt], Field(min_length=2,max_length=2)] | None=None,

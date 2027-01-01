@@ -61,6 +61,7 @@ class BuiltinAssistantDock(QDockWidget):
         super().__init__(TITLE, window, objectName=_PREFIX + "Dock")
         self.host = window
         self._owned_panel = None
+        self._sculpt_dialog = None
         self._opening = self._exposed = False
         self._generation = self._input_generation = 0
         self._page = self._stamp = None
@@ -101,6 +102,8 @@ class BuiltinAssistantDock(QDockWidget):
         self.role_button.setEnabled(False)
         layout.addWidget(self.role)
         layout.addWidget(self.role_button)
+        sculpt = _button("Sculpt", "三维模型交接（离线）…")
+        layout.addWidget(sculpt)
         layout.addWidget(edit)
         layout.addWidget(model)
         self.status = _label("Status", "离线使用无需配置。模型只建议文字，每次外发均须另行审阅、同意。")
@@ -116,6 +119,7 @@ class BuiltinAssistantDock(QDockWidget):
         for field in (self.dx, self.dy):
             field.textChanged.connect(self._input_changed)
         self.role.currentIndexChanged.connect(self._input_changed)
+        sculpt.clicked.connect(self._show_sculpt)
         edit.clicked.connect(lambda: self._show_wizard(model=False))
         model.clicked.connect(lambda: self._show_wizard(model=True))
         window._document_refreshed.connect(self._context_changed)
@@ -178,6 +182,8 @@ class BuiltinAssistantDock(QDockWidget):
         self.dy.clear()
         self.role.setCurrentIndex(0)
         self.status.setText("助手已收起。重新打开后可离线使用，或单次审阅模型请求。")
+        sd,self._sculpt_dialog=self._sculpt_dialog,None
+        if sd is not None and isValid(sd) and self.host._operation_form is sd:sd.reject()
         panel, self._owned_panel = self._owned_panel, None
         if panel is not None and isValid(panel) and panel.owned():
             # Only this dialog: never invoke the global command switch here.
@@ -262,6 +268,18 @@ class BuiltinAssistantDock(QDockWidget):
     def _release(self, panel):
         if self._owned_panel is panel:
             self._owned_panel = None
+
+    def _show_sculpt(self):
+        if not self._active() or self._opening:return
+        sd=self._sculpt_dialog
+        if sd is not None and isValid(sd) and self.host._operation_form is sd:
+            sd.raise_();sd.activateWindow();return
+        if self._other_tool_busy():
+            self.status.setText("请先完成或取消当前命令。");return
+        from .sculpt_handoff_panel import open_handoff
+        self._sculpt_dialog=open_handoff(self.host)
+        # Opening the form only inspects the shared selection; it does not
+        # send data to a provider or consume a pending external sculpt ticket.
 
     def _show_wizard(self, *, model):
         panel = self._wizard()

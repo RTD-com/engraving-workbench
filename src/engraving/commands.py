@@ -29,6 +29,7 @@ from .section_relief import SectionReliefCommands
 from .art_surface import ArtSurfaceCommands
 from .scan_mesh_commands import ScanMeshCommands
 from .sculpt_layer_commands import SculptLayerCommands
+from .sculpt_handoff import SculptHandoff
 from .basic_surface_commands import BasicSurfaceCommands
 from .spatial_curve_commands import SpatialCurveCommands
 from .image_height import ImageHeightCommands
@@ -97,6 +98,7 @@ FILE_TOOLS |= RAW_WORKSPACE_FILE_TOOLS
 PUBLIC_TOOLS = FILE_TOOLS | {
     "preview_sculpt_layers", "preview_sculpt_brush", "inspect_sculpt_layers", "preview_sculpt_deform",
     "preview_sculpt_effect", "inspect_sculpt_section", "inspect_sculpt_properties",
+    "inspect_sculpt_handoff", "select_sculpt_handoff", "preview_sculpt_handoff",
     "preview_basic_surface", "inspect_basic_surface", "preview_scan_mesh", "inspect_scan_mesh",
     "inspect_spatial_curve", "preview_spatial_curve",
     "preview_art_surface",
@@ -207,7 +209,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
 } | TRACE_TOOLS
 
 
-class Commands(SculptLayerCommands, ScanMeshCommands, BasicSurfaceCommands, SpatialCurveCommands, ArtSurfaceCommands, SectionReliefCommands, ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetCommands):
+class Commands(SculptHandoff, SculptLayerCommands, ScanMeshCommands, BasicSurfaceCommands, SpatialCurveCommands, ArtSurfaceCommands, SectionReliefCommands, ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetCommands):
     def __init__(self, on_change: Callable[[], None] | None = None, *, model_suggestion_transport=None):
         self.document = Document()
         self.on_change = on_change
@@ -234,7 +236,8 @@ class Commands(SculptLayerCommands, ScanMeshCommands, BasicSurfaceCommands, Spat
         self._sheet_ticket = None
         self._sheet_generation = 0
         self._industry_ticket = None
-        self._sculpt_ticket = None
+        self._sculpt_ticket = self._sculpt_scope = None
+        self._sculpt_generation = 0
         self._scan_ticket = None
         self._surface_ticket = None
         self._spatial_curve_ticket = None
@@ -262,6 +265,7 @@ class Commands(SculptLayerCommands, ScanMeshCommands, BasicSurfaceCommands, Spat
         self.cancel_pending_preview()
         ticket = self._edit_transaction_ticket
         doc = self.document
+        self._live_sculpt_scope(doc)
         if self._sculpt_ticket is not None and not self._sculpt_ticket.current(doc):
             self._drop_sculpt()
         if self._scan_ticket is not None and not self._scan_ticket.current(doc):
