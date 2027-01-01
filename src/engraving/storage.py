@@ -689,11 +689,14 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
     _input_file(path, ".cad.json")
     try:
         with path.open("rb") as source:
-            if os.fstat(source.fileno()).st_size > max_bytes:
+            size = os.fstat(source.fileno()).st_size
+            if not 0 <= size <= max_bytes:
                 raise WorkbenchError("PROJECT_FILE_LIMIT", f"工作台工程文件超过 {max_bytes // (1024*1024)} MiB。")
-            raw = source.read(max_bytes + 1)
-        if len(raw) > max_bytes:
-            raise WorkbenchError("PROJECT_FILE_LIMIT", f"工作台工程文件超过 {max_bytes // (1024*1024)} MiB。")
+            # BufferedReader allocates for the requested length. Probe one
+            # byte beyond the observed file, not beyond the global ceiling.
+            raw = source.read(size + 1)
+            if len(raw) != size:
+                raise WorkbenchError("INVALID_FILE", "读取期间工程长度已改变，请重新打开。")
         nonrepresentable = False
 
         def project_float(spelling):
@@ -703,8 +706,11 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
             nonrepresentable |= not isfinite(value) or (value == 0 and any(ch in "123456789" for ch in digits))
             return value
 
-        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_project_object,
+        decoded = raw.decode("utf-8")
+        del raw
+        data = json.loads(decoded, object_pairs_hook=_unique_project_object,
                           parse_float=project_float, parse_constant=project_float)
+        del decoded
         version = data["schema_version"]
         sculpt_layers=()
         if type(version) is int and version==41:
@@ -1181,6 +1187,8 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                           sculpt_layers=sculpt_layers)
         validate_project_metadata(drawing)
         return drawing
+    except MemoryError as error:
+        raise WorkbenchError("PROJECT_MEMORY_LIMIT", "可用内存不足，无法打开工程。请释放内存后重试。") from error
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, OverflowError, RecursionError) as error:
         raise WorkbenchError("INVALID_FILE", f"无法打开工程 {path.name}。{error}") from error
 

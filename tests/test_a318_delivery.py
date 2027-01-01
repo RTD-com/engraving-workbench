@@ -69,6 +69,31 @@ class Delivery(TestCase):
         c._commit_sculpt(proposal["sculpt_preview_id"])
         self.assertEqual(c.document.drawing.height_grids, (g,derived))
 
+    def test_small_legacy_read_does_not_reserve_full_project_limit(self):
+        from engraving import storage
+        path = self.root / "old.cad.json"
+        storage.save_project(Drawing(), path)
+        size = path.stat().st_size
+        with path.open("rb") as source, patch.object(Path, "open", return_value=source), \
+                patch.object(source, "read", wraps=source.read) as read:
+            self.assertEqual(storage.read_project(path), Drawing())
+            self.assertLessEqual(read.call_args_list[0].args[0], size + 1)
+        with patch.object(storage.os, "fstat") as fstat:
+            fstat.return_value.st_size = size - 1
+            with self.assertRaises(WorkbenchError):
+                storage.read_project(path)
+
+    def test_out_of_memory_on_reopen_preserves_active_project(self):
+        from engraving import storage
+        path = self.root / "old.cad.json"
+        storage.save_project(Drawing(), path)
+        old = self.c.document
+        with patch.object(storage.json, "loads", side_effect=MemoryError):
+            with self.assertRaises(WorkbenchError) as e:
+                self.c.open_project(path, **self.c.guard())
+        self.assertEqual(e.exception.code, "PROJECT_MEMORY_LIMIT")
+        self.assertIs(self.c.document, old)
+
     def test_total_limit_checked_before_allocating_or_decoding(self):
         c = self.c
         g = grid(3, 2)
