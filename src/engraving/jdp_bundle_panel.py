@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFileDialog, QLabel, QPlainTextEdit
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QLabel, QPlainTextEdit
 
 from .document import WorkbenchError
 
@@ -23,13 +23,26 @@ def open_bundle(w,*,review=False):
     hint.setTextFormat(Qt.TextFormat.PlainText);rows.addRow(hint)
     detail=QPlainTextEdit();detail.setReadOnly(True);detail.setProperty("refreshesPreview",True)
     detail.setObjectName("jdpBundleReport");rows.addRow(detail)
+    if not review:
+        sections=QCheckBox("扩展分段复核（允许以直线补接 ≤ 0.01 mm 的微隙）")
+        sections.setObjectName("reviewCurveSections")
+        rows.addRow(sections)
     key=seen
+    if not review:
+        def invalidate():
+            nonlocal key
+            if key:
+                c._drop_jdp_bundle(key)
+                key=None
+            detail.clear()
+        sections.toggled.connect(invalidate)
     def show():
         nonlocal key
         if review:
             r=c._review_jdp_bundle(seen)
         else:
-            r=c.preview_jdp_design_bundle(source.name,workspace=source.parent,**guard)
+            r=c.preview_jdp_design_bundle(source.name,workspace=source.parent,
+                                          review_curve_sections=sections.isChecked(),**guard)
         key=r["jdp_bundle_preview_id"]
         gridrows=[f"  {g['layer']} [{g['index_path'][0]}]  行列 {g['shape_yx']}，原点 {g['origin_xy_mm']}，"
                   f"步距 {g['pitch_xy_mm']} mm；Z 基准未定。" for g in r['relief_grids']]
@@ -37,6 +50,17 @@ def open_bundle(w,*,review=False):
             f"源图层 {r['source_layer_count']}，组 {r['groups']}，二维图元 {r['planar_entities']}；"
             f"浮雕 {len(gridrows)}，共 {r['height_samples']} 个采样。\n"
             f"排除已有路径 {r['excluded_stored_paths']}；不导入加工附属段、尾表或刀路。\n"+"\n".join(gridrows))
+        audit = r["section_review"]
+        if audit:
+            detail.appendPlainText(f"扩展复核 {audit['objects']} 个对象，原始段 {audit['source_spans']}；"
+                                   f"补接直线 {audit['links']} 条，最大间隙 {audit['max_gap_mm']:.8g} mm。"
+                                   "保留端点与手柄，不导入原节点编辑约束。")
+            for entry in audit["examples"]:
+                detail.appendPlainText(f"记录 0x{entry['object_offset']:X} · 第 {entry['step']+1} 段补接 "
+                                       f"{entry['gap_mm']:.8g} mm")
+            if audit["examples_truncated"]:
+                detail.appendPlainText("仅列出前 16 条补接。")
+            detail.verticalScrollBar().setValue(0)
         # Counts and grid sources cover the whole supported import. Draw only small visible
         # geometry rows, to avoid serializing an enormous UI preview or implying hidden lines are visible.
         drawing=c._jdp_bundle.candidate

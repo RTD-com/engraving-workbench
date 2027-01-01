@@ -835,9 +835,11 @@ def _register_tools(server, workspace: Path) -> None:
 
     @server.strict_tool
     def preview_jdp_design_bundle(path: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
-                                  source_sha256: StrictStr | None=None) -> dict[str,Any]:
-        """给空白工程提议整份受支持的二维设计和浮雕。已有刀路不作为输入；仅桌面可确认。"""
+                                  source_sha256: StrictStr | None=None,
+                                  review_curve_sections: StrictBool=False) -> dict[str,Any]:
+        """空白工程预览设计和浮雕。可选扩展分段复核，允许用直线补接不超过 0.01 mm 的端点间隙。仅桌面确认，不载入刀路。"""
         return call("preview_jdp_design_bundle",path=path,document_id=document_id,
+                    review_curve_sections=review_curve_sections,
                     expected_revision=expected_revision,source_sha256=source_sha256)
 
     @server.strict_tool

@@ -328,7 +328,7 @@ def read_jdp_design_only(path: Path, *, layer_name=None, source_sha256=None) -> 
     return _load(path, None, read)
 
 
-def _design_from_frames(data,index,layer_name=None,source_sha256=None,*,combined=False):
+def _design_from_frames(data,index,layer_name=None,source_sha256=None,*,combined=False,section_review=None):
     # The combined reader can keep empty layers and a relief-only design; the legacy
     # strict all-planar and selected-layer entry points retain their previous scope.
     selected = layer_name is not None
@@ -347,7 +347,8 @@ def _design_from_frames(data,index,layer_name=None,source_sha256=None,*,combined
                 add(record.children, name, color, key, direct, address)
             else:
                 try:
-                    entity, _, _ = _object(data, record.start, record.end, name, color)
+                    entity, _, _ = _object(data, record.start, record.end, name, color,
+                                           section_review=section_review)
                 except WorkbenchError as error:
                     raise _located(error, name, address, record.start) from error
                 entities.append(entity)
