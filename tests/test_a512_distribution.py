@@ -109,6 +109,8 @@ class DistributionRoundtrip(unittest.TestCase):
 
     def prepared(self):
         src = self.source("8.12.0")
+        icon = (SCRIPT.parents[1] / core.ICON).read_bytes()
+        (src / core.ICON).write_bytes(icon)
         (src / ".gitignore").write_text(".env\n*.cad.json\n", encoding="utf-8")
         lock = (src / "requirements.lock").read_bytes()
         package = self.parent / "synthetic-candidate.zip"
@@ -141,6 +143,7 @@ class DistributionRoundtrip(unittest.TestCase):
         stage = self.parent / "synthetic-seal"
         prep = install.prepare(src, commit, runtime / "runtime", runtime / "runtime-manifest.json",
                                report["runtime_sha256"], index, index_sha, stage)
+        self.assertEqual((stage / "app.ico").read_bytes(), icon)
         launcher = self.parent / "synthetic-launcher.exe"
         launcher.write_bytes(offline.base.x64_pe())
         seal = install.seal(stage, prep["prepare_sha256"], launcher, digest(launcher.read_bytes()))

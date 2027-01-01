@@ -14,6 +14,7 @@ from PySide6.QtCore import QLockFile, QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 from .bridge_diagnostics import safe_activity
+from . import PRODUCT_NAME
 from .document import WorkbenchError
 from .handoff_context import workspace_key
 
@@ -88,7 +89,7 @@ class LocalCommandServer(QObject):
         self.lock.setStaleLockTime(0)
         if not self.lock.tryLock(0):
             if self.lock.error() == QLockFile.LockError.LockFailedError:
-                raise WorkbenchError("APP_ALREADY_RUNNING", "这个项目已经打开了一个二维精雕工作台。")
+                raise WorkbenchError("APP_ALREADY_RUNNING", f"这个项目已经打开了一个 {PRODUCT_NAME} 窗口。")
             raise WorkbenchError("PIPE_UNAVAILABLE", "无法在项目目录建立本地连接锁。")
         self.server = QLocalServer(self)
         self.server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
@@ -302,7 +303,7 @@ def request_tool(workspace: Path, name: str, arguments: dict) -> dict:
     try:
         socket.connectToServer(socket_name(workspace))
         if not socket.waitForConnected(1200):
-            return error_reply("APP_OFFLINE", "请先打开同一项目的二维精雕工作台。")
+            return error_reply("APP_OFFLINE", f"请先打开同一项目的 {PRODUCT_NAME}。")
         try:
             build = installed_build()
         except WorkbenchError as error:

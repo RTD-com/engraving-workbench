@@ -71,7 +71,7 @@ class WizardLanguageTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertRegex(messages.get(key, ""), r"[一-鿿]")
         self.assertNotIn("NameAndVersion", messages)
-        self.assertIn("AppVerName=精雕 AI 工作台 版本 {#ProductVersion}", text.split("[Messages]", 1)[0])
+        self.assertIn("AppVerName=森鑫墨琢 SenxinCraft 版本 {#ProductVersion}", text.split("[Messages]", 1)[0])
 
 
 class InstalledCandidateTests(unittest.TestCase):

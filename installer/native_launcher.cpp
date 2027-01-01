@@ -141,7 +141,8 @@ static int shortcut(const std::wstring& target, const std::wstring& work, const 
                           IID_PPV_ARGS(&link));
     if (SUCCEEDED(hr)) hr = link->SetPath(target.c_str());
     if (SUCCEEDED(hr)) hr = link->SetArguments((L"--workspace " + quote(work)).c_str());
-    if (SUCCEEDED(hr)) hr = link->SetDescription(L"精雕 AI 工作台");
+    if (SUCCEEDED(hr)) hr = link->SetIconLocation(target.c_str(), 0);
+    if (SUCCEEDED(hr)) hr = link->SetDescription(L"森鑫墨琢 SenxinCraft");
     if (SUCCEEDED(hr)) hr = link->QueryInterface(IID_PPV_ARGS(&persist));
     if (SUCCEEDED(hr)) hr = persist->Save(file.c_str(), TRUE);
     if (persist) persist->Release();
@@ -255,7 +256,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool desktop = _wcsicmp(name.c_str(), L"EngravingWorkbench.exe") == 0;
     auto fail = [&]() -> int {
         if (!mcp) MessageBoxW(nullptr, L"无法核实安装管理程序或启动条件。请核对安装完整性与当前工作区。",
-                             L"精雕 AI 工作台", MB_ICONERROR | MB_OK);
+                             L"森鑫墨琢 SenxinCraft", MB_ICONERROR | MB_OK);
         return 2;
     };
     if ((!mcp && !uninstall && !desktop) || !verify_host(bin)) return fail();
@@ -271,12 +272,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (uninstall) {
         if (!supplied.empty()) return fail();
         if (MessageBoxW(nullptr, L"卸载登记的程序和已建立的快捷方式？用户工程及恢复资料将保留。",
-                        L"卸载精雕 AI 工作台", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return 0;
+                        L"卸载森鑫墨琢 SenxinCraft", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return 0;
         args.insert(args.end(), {L"uninstall-request", L"--root", root,
                     L"--launcher-pid", std::to_wstring(GetCurrentProcessId())});
     } else if (desktop && supplied.size() == 2 && supplied[0] == L"--rollback") {
         if (MessageBoxW(nullptr, L"明确回退到所指定的已登记程序版本？不会回退或覆盖用户工程。",
-                        L"精雕 AI 工作台", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return 0;
+                        L"森鑫墨琢 SenxinCraft", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return 0;
         args.insert(args.end(), {L"rollback", L"--root", root, L"--version", supplied[1], L"--confirmed"});
     } else if (mcp && supplied.size() == 3 && supplied[0] == L"--print-config" &&
                supplied[1] == L"--workspace") {
@@ -290,6 +291,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     int code = execute(bin, args, mcp);
     if (code && !mcp)
         MessageBoxW(nullptr, L"程序未正常完成操作。先核对同一工作区、当前运行版本和安装状态；不会自动重复执行。",
-                    L"精雕 AI 工作台", MB_ICONERROR | MB_OK);
+                    L"森鑫墨琢 SenxinCraft", MB_ICONERROR | MB_OK);
     return code;
 }

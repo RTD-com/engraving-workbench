@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from .document import WorkbenchError, validate_project_metadata
 from .geometry import bounds_of
-from .sculpt_layers import F, LAYERS, Policy, initialize, source_fingerprint, update
+from .sculpt_layers import F, LAYERS, MAX_MODELS, Policy, check_budget, initialize, source_fingerprint, update
 from .spatial_design import _id
 
 
@@ -42,7 +42,7 @@ def _summary(g,r):
     return {"grid_id":g.id,"source_id":r.source_id,"shape":[g.ny,g.nx],
             "origin_xy_mm":g.origin_xy_mm,"pitch_xy_mm":g.pitch_xy_mm,
             "z_basis":g.z_basis,"z_datum_mm":g.z_datum_mm,"policy":r.policy.wire(),
-            "allowed_points":sum(r.policy.allows(g,r.labels,i) for i in range(g.count)),
+            "allowed_points":g.count if r.policy.box is None and r.policy.color_mode == 'off' else sum(r.policy.allows(g,r.labels,i) for i in range(g.count)),
             "total_points":g.count,"composite_range_mm":g.z_range_mm}
 
 
@@ -52,6 +52,13 @@ class SculptLayerCommands:
 
     def preview_sculpt_layers(self,mode,grid_id,document_id,expected_revision,*,box=None,range_entity_id=None,
                               color_mode=None,color=None,height_mode=None,swatch=None,cell=None,height_mm=None,target=None):
+        return self._layer_preview(mode, grid_id, document_id, expected_revision, box=box,
+                                   range_entity_id=range_entity_id, color_mode=color_mode, color=color,
+                                   height_mode=height_mode, swatch=swatch, cell=cell, height_mm=height_mm, target=target)
+
+    def _layer_preview(self, mode, grid_id, document_id, expected_revision, *, progress=None,
+                       box=None, range_entity_id=None, color_mode=None, color=None,
+                       height_mode=None, swatch=None, cell=None, height_mm=None, target=None):
         d=self._write_guard(document_id,expected_revision)
         self._drop_sculpt()
         old,epoch=d.drawing,d.selection_epoch
@@ -62,7 +69,10 @@ class SculptLayerCommands:
             if mode=="initialize":
                 if any(v is not None for v in settings+extras):raise ValueError("创建分层不接受限制或高度参数。")
                 if any(r.grid_id==grid_id for r in old.sculpt_layers):raise ValueError("这是已有的雕塑模型，请选择源网格。")
-                r,next_g=initialize(g,uuid4().hex);before=None;n=0
+                if len(old.sculpt_layers) >= MAX_MODELS:
+                    raise ValueError("雕塑副本数量已达上限。")
+                check_budget([(r.nx,r.ny) for r in old.sculpt_layers] + [(g.nx,g.ny)])
+                r,next_g=initialize(g,uuid4().hex,progress);before=None;n=0
                 result=replace(old,height_grids=(*old.height_grids,next_g),sculpt_layers=(*old.sculpt_layers,r))
             else:
                 prev=_record(old,grid_id);before=_summary(g,prev)
@@ -89,6 +99,11 @@ class SculptLayerCommands:
                     "range_entity_id":range_entity_id,"assigned_swatch":swatch,"design_only":True}
             return result,report
         candidate,report=self._calculate(make)
+        if progress:
+            count = report["after"]["total_points"]
+            progress(count, count)
+            if self._sculpt_ticket is not None:
+                raise WorkbenchError("STALE_PREVIEW", "期间已有新候选，未替换。")
         t=LayerTicket(uuid4().hex,d,expected_revision,epoch,old,monotonic()+300,candidate,report)
         if not t.current(self.document):raise WorkbenchError("STALE_PREVIEW","工程或选区已变化。")
         self._sculpt_ticket=t

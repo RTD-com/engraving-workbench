@@ -6,7 +6,7 @@ from fractions import Fraction
 from math import hypot
 
 from .sculpt_brush import MAX_XY_MM, _bounds, _f32, _pair, _value
-from .sculpt_layers import F, LAYERS, _byte, _sum, _vec
+from .sculpt_layers import ChangedCells, F, LAYERS, _byte, _sum, _vec
 
 
 def _neighbours(i, nx, ny):
@@ -23,7 +23,7 @@ def effect(g, r, mode, *, cell=None, swatch=None, side=None, strength=None):
     # cells may not become new donors and one smoothing pass is not a scan-order filter.
     allowed = [r.policy.allows(g, r.labels, i) for i in range(g.count)]
     z = [x for x, in F.iter_unpack(g.elevations)]
-    changed = []
+    changed = ChangedCells()
     maximum = 0.
     if mode == "polish":
         if any(v is not None for v in (cell, swatch, side)):
@@ -47,7 +47,7 @@ def effect(g, r, mode, *, cell=None, swatch=None, side=None, strength=None):
             if _sum(solid, component) != dest:
                 raise ValueError("目标不能无损分解到既有固化层，整次磨光已拒绝。")
             F.pack_into(flow, i*4, component)
-            changed.append(i)
+            changed.add(i % g.nx, i // g.nx)
             maximum = max(maximum, abs(dest-original))
         model = replace(r, flow=bytes(flow))
         out = replace(g, elevations=model.composite())
@@ -85,15 +85,14 @@ def effect(g, r, mode, *, cell=None, swatch=None, side=None, strength=None):
         for i in points:
             if r.labels[4*i:4*i+4] != label:
                 labels[4*i:4*i+4] = label
-                changed.append(i)
+                changed.add(i % g.nx, i // g.nx)
         model, out = replace(r, labels=bytes(labels)), g
     else:
         raise ValueError("未知颜色或效果。")
-    if not changed:
+    if not changed.count:
         raise ValueError("没有可修改的样点。")
-    rows, cols = zip(*(divmod(i,g.nx) for i in changed))
-    return model, out, dict(parameters=params, changed_points=len(changed),
-                            changed_cells_xy=(min(cols),min(rows),max(cols),max(rows)),
+    return model, out, dict(parameters=params, changed_points=changed.count,
+                            changed_cells_xy=changed.bounds,
                             changed_channel="flow_height" if mode=="polish" else "raw_swatch",
                             max_height_change_mm=maximum)
 

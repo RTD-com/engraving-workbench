@@ -10,7 +10,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import struct
 import subprocess
 import sys
 from zipfile import ZipFile, ZIP_STORED
@@ -42,23 +41,6 @@ def _row(path, name):
 
 def _write(path, body):
     core._atomic(path, body, lambda: core._directory(path.parent))
-
-
-def icon_bytes():
-    """Original small bitmap icon: dark teal sheet with white geometric linework."""
-    width = height = 32
-    rgba = bytearray()
-    for y in reversed(range(height)):
-        for x in range(width):
-            inside = 3 <= x < 29 and 3 <= y < 29
-            line = (8 <= x <= 23 and y in (9, 22) or 9 <= y <= 22 and x in (8, 23)
-                    or (x-15)**2+(y-15)**2 in range(12, 25))
-            rgba.extend((255, 250, 240, 255) if inside and line else
-                        (107, 99, 35, 255) if inside else (0, 0, 0, 0))
-    mask = bytes(4 * height)
-    info = struct.pack("<IIIHHIIIIII", 40, width, height*2, 1, 32, 0, len(rgba), 0, 0, 0, 0)
-    resource = info + rgba + mask
-    return struct.pack("<HHHBBBBHHII", 0, 1, 1, width, height, 0, 0, 1, 32, len(resource), 22) + resource
 
 
 def prepare(source, commit, runtime, runtime_manifest, runtime_sha, inputs, inputs_sha, output):
@@ -139,7 +121,8 @@ def prepare(source, commit, runtime, runtime_manifest, runtime_sha, inputs, inpu
         lines.append(f'    {{L"{row["path"]}", {row["bytes"]}ULL, "{row["sha256"]}"}},')
     lines.append("};")
     _write(out / "host_seal.h", ("\n".join(lines)+"\n").encode("ascii"))
-    _write(out / "app.ico", icon_bytes())
+    need(core.ICON in candidate.payload, "BUILD_SOURCE", "安装包缺少应用图标。")
+    _write(out / "app.ico", candidate.payload[core.ICON])
     # This is a generated engine resource, not a promise of installed app version.
     _write(out / "app.rc", b'1 ICON "app.ico"\n')
     fields = {"schema": 1, "project": core.PROJECT, "version": candidate.manifest["version"],

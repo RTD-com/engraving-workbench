@@ -39,7 +39,7 @@ core, win, need = payload.core, payload.win, payload.need
 STATE = ".engraving-a119.json"
 LEASE = ".engraving-a119.lease"
 REGKEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\EngravingWorkbench.A119"
-APP = "精雕 AI 工作台"
+APP = "森鑫墨琢 SenxinCraft"
 MAX_ROWS = 65_536
 MAX_VERSIONS = 16
 # S33 small package metadata and the installed per-file ledger are different.
@@ -337,7 +337,7 @@ class WindowsHooks:
             ole.CoTaskMemFree(location)
 
     def desktop(self):
-        return self._known_folder("B4BFCC3A-DB2C-424C-B029-7FE99A87C641") / "精雕 AI 工作台.lnk"
+        return self._known_folder("B4BFCC3A-DB2C-424C-B029-7FE99A87C641") / (APP + ".lnk")
 
     def data_roots(self):
         if os.name != "nt":
@@ -401,7 +401,7 @@ class WindowsHooks:
 def _registry(root, state):
     # REG_SZ = 1 / REG_DWORD = 4; no global PATH, system or Codex writes.
     version = state["active"]
-    return {"DisplayName": (APP, 1), "DisplayVersion": (version, 1), "Publisher": ("Engraving Workbench", 1),
+    return {"DisplayName": (APP, 1), "DisplayVersion": (version, 1), "Publisher": ("SenxinCraft", 1),
             "InstallLocation": (str(root.path), 1), "A119Identity": (state["identity"], 1),
             "DisplayIcon": (str(root.path / "bin" / "EngravingWorkbench.exe"), 1),
             "UninstallString": ('"' + str(root.path / "bin" / "Uninstall.exe") + '"', 1),
