@@ -22,7 +22,8 @@ def grid(nx=501, ny=601):
 
 class Delivery(TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        # A runner's TEMP can be an alias. Recovery pins the physical root.
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.c = Commands()
 
     def test_large_model_local_edit_and_standalone_reopen(self):
