@@ -48,7 +48,7 @@ class WorkbenchPackageTests(unittest.TestCase):
 
     def test_current_workbench_fits_and_roundtrips_every_runtime_module(self):
         checkout = SCRIPT.parents[1]
-        expected = candidate.FILES | {p.relative_to(checkout).as_posix()
+        expected = candidate.FILES | {candidate.ICON} | {p.relative_to(checkout).as_posix()
                                       for p in (checkout / "src/engraving").glob("*.py")}
         with TemporaryDirectory() as folder:
             path = Path(folder).resolve() / "workbench.zip"

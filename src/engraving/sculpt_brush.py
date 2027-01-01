@@ -3,7 +3,7 @@ from dataclasses import replace
 from math import ceil, floor, hypot, isfinite
 
 from .geometry import number
-from .sculpt_layers import F, _sum
+from .sculpt_layers import ChangedCells, F, _sum
 
 MAX_KNOTS = 256
 MAX_VISITS = 1_000_000          # maximum bounding-box sample visits per stroke
@@ -104,7 +104,7 @@ def stroke(g, rec, mode, path_xy_mm, radius_mm, strength, height_mm=None):
     w = _weights(g, path, rad)
     before = [z for (z,) in F.iter_unpack(g.elevations)]
     flow = bytearray(rec.flow)
-    touched = []
+    touched = ChangedCells()
     max_change = 0.
     for i, weight in w.items():
         if not rec.policy.allows(g, rec.labels, i):
@@ -130,14 +130,13 @@ def stroke(g, rec, mode, path_xy_mm, radius_mm, strength, height_mm=None):
         if _sum(solid, component) != dest:
             raise ValueError("笔画目标无法无损拆为已有固化层和流动层；未应用整笔。")
         F.pack_into(flow, 4*i, component)
-        touched.append((x,y))
+        touched.add(x,y)
         max_change = max(max_change, abs(dest-old))
-    if not touched:
+    if not touched.count:
         raise ValueError("这一笔未改变采样；请核对范围、保护、强度和网格精度。")
     model = replace(rec, flow=bytes(flow))
     grid = replace(g, elevations=model.composite())
-    xs, ys = zip(*touched)
     report = dict(path_xy_mm=path, radius_mm=rad, strength=strength, height_mm=height_mm,
-                  covered_points=len(w), changed_points=len(touched), max_change_mm=max_change,
-                  changed_cells_xy=(min(xs), min(ys), max(xs), max(ys)))
+                  covered_points=len(w), changed_points=touched.count, max_change_mm=max_change,
+                  changed_cells_xy=touched.bounds)
     return model, grid, report

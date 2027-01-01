@@ -5,6 +5,7 @@ No command execution, project read, transport, file read or user data is needed.
 from dataclasses import dataclass
 from re import match
 
+from . import PRODUCT_NAME
 from .document import WorkbenchError
 
 
@@ -239,7 +240,7 @@ class Feedback:
 
     def diagnostic(self):
         """A minimal report, built exclusively from static text and bounded ordinal data."""
-        return f"精雕 AI 工作台 · A117 本机诊断 v1\n阶段：{self.stage}\n主题：{TOPICS[self.topic].title}\n{self.text()}"
+        return f"{PRODUCT_NAME} · A117 本机诊断 v1\n阶段：{self.stage}\n主题：{TOPICS[self.topic].title}\n{self.text()}"
 
 
 def feedback(error, stage="general", *, field=None, readback_unknown=False):

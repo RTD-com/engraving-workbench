@@ -13,6 +13,7 @@ from PySide6.QtCore import QCoreApplication
 from .cam import canonical_digest
 from .cam_audit import MAX_AUDIT_PAGE
 from .commands import ENTITY_PAGE_LIMIT, GROUP_MEMBER_LIMIT, MAX_R12_ROLE_PROPOSALS
+from . import PRODUCT_NAME
 from .document import CONTOUR_ROLES
 from .capsule_contour_plan import NAME_LIMIT as CAPSULE_CONTOUR_NAME_LIMIT
 from .convex_line_contour_plan import NAME_LIMIT as CONVEX_LINE_PLAN_NAME_LIMIT
@@ -642,7 +643,7 @@ class PartMeasurementInput(BaseModel):
 
 class WorkbenchMCPServer(MCPServer):
     def __init__(self):
-        super().__init__("二维精雕工作台")
+        super().__init__(PRODUCT_NAME)
         self._strict_fields: dict[str, frozenset[str]] = {}
 
     def strict_tool(self, function):
