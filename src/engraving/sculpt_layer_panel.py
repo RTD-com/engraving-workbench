@@ -39,6 +39,12 @@ def image(grid,model,layer):
 
 def _review_text(o):
     a=o["after"];p=a["policy"]
+    if o["mode"]=="effect":
+        from .sculpt_effect_panel import NAMES
+        channel = "只改原始色样，高度不变" if o["changed_channel"]=="raw_swatch" else "只改流动高度，色样不变"
+        return (f"{NAMES[o['effect_mode']]} · {a['grid_id']} · {channel}。\n"
+                f"参数 {o['parameters']}；改变 {o['changed_points']} 点，列行范围 {o['changed_cells_xy']}；"
+                f"最大高度变化 {o['max_height_change_mm']:g} mm。")
     if o["mode"]=="deform":
         from .sculpt_deform_panel import NAMES
         return (f"{NAMES[o['deform_mode']]} · {a['grid_id']}；参数 {o['parameters']}。\n"
@@ -137,7 +143,12 @@ def open_sculpt(w,*,review=False):
         key=r["sculpt_preview_id"];detail.setText(_review_text(r))
         q=c._sculpt_ticket.candidate;g=next(g for g in q.height_grids if g.id==r["result_id"])
         model=next(m for m in q.sculpt_layers if m.grid_id==g.id)
-        if r["mode"] in ("brush","deform"):
+        if r["mode"]=="effect":
+            from .sculpt_effect_panel import difference_image
+            base=c._sculpt_ticket.base
+            previous=next(z for z in base.sculpt_layers if z.grid_id==g.id)
+            pic.setPixmap(difference_image(g,previous,model,r["changed_channel"]))
+        elif r["mode"] in ("brush","deform"):
             from .sculpt_brush_panel import brush_pixmap
             old=next(x for x in c._sculpt_ticket.base.height_grids if x.id==g.id)
             pic.setPixmap(brush_pixmap(g,model,old,r.get("path_xy_mm",())))

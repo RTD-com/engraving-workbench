@@ -38,6 +38,8 @@ BASIC = {
     "edit.chinese": (
         "workflow", "none", ("preview_chinese_edit_task", "confirm_chinese_edit_task"), (),
         (("request", "text"),)),
+    "draw.sculpt.effect": ("workflow","none",("preview_sculpt_effect",),("preview_sculpt_effect",),(("grid_id","sculpt model"),)),
+    "view.sculpt.section": ("read","none",("inspect_sculpt_section","inspect_sculpt_properties"),("inspect_sculpt_section","inspect_sculpt_properties"),()),
     "draw.sculpt.deform": ("workflow","none",("preview_sculpt_deform",),("preview_sculpt_deform",),(("grid_id","sculpt model"),)),
     "draw.sculpt.brush": ("workflow","none",("preview_sculpt_brush",),("preview_sculpt_brush",),(("grid_id","sculpt model"),)),
     "draw.sculpt.layers": ("workflow","none",("preview_sculpt_layers",),("preview_sculpt_layers",),(("grid_id","source or sculpt model"),)),
@@ -213,7 +215,7 @@ _PROJECT_FILE_READERS = frozenset((
     "file.artwork.serial",
     "file.paper.preview",
     "view.industry.routes",
-    "view.spatial_curve.history", "view.basic_surface.history", "view.scan_mesh", "view.sculpt.layers",
+    "view.spatial_curve.history", "view.basic_surface.history", "view.scan_mesh", "view.sculpt.layers", "view.sculpt.section",
     "view.sheet.inventory",
 ))
 _DESKTOP_INTERNAL = frozenset(("new_project", "new_blank_project", "discard_unsaved", "save_current_project",
