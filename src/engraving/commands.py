@@ -30,6 +30,7 @@ from .art_surface import ArtSurfaceCommands
 from .scan_mesh_commands import ScanMeshCommands
 from .sculpt_layer_commands import SculptLayerCommands
 from .sculpt_handoff import SculptHandoff
+from .jdp_design_bundle import JdpDesignBundle
 from .basic_surface_commands import BasicSurfaceCommands
 from .spatial_curve_commands import SpatialCurveCommands
 from .image_height import ImageHeightCommands
@@ -76,6 +77,7 @@ FILE_TOOLS |= {"inspect_jdp_sections", "import_jdp_design_only", "inspect_jdp_re
                "inspect_jdp_reference_path", "inspect_eng_reference", "inspect_eng_block_motion", "import_jdp_height_grid", "import_gray_height_grid", "preview_image_height"}
 # Preserve these literal workspace-relative names for their own file checks.
 RAW_WORKSPACE_FILE_TOOLS = {
+    "preview_jdp_design_bundle",
     "preview_sheet_restore",
     "inspect_jdp_relief_sources", "preview_jdp_height_grid_import", "confirm_jdp_height_grid_import",
     "compare_eng_reference", "read_eng_comparison_rows",
@@ -209,7 +211,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
 } | TRACE_TOOLS
 
 
-class Commands(SculptHandoff, SculptLayerCommands, ScanMeshCommands, BasicSurfaceCommands, SpatialCurveCommands, ArtSurfaceCommands, SectionReliefCommands, ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetCommands):
+class Commands(JdpDesignBundle, SculptHandoff, SculptLayerCommands, ScanMeshCommands, BasicSurfaceCommands, SpatialCurveCommands, ArtSurfaceCommands, SectionReliefCommands, ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetCommands):
     def __init__(self, on_change: Callable[[], None] | None = None, *, model_suggestion_transport=None):
         self.document = Document()
         self.on_change = on_change
@@ -236,6 +238,7 @@ class Commands(SculptHandoff, SculptLayerCommands, ScanMeshCommands, BasicSurfac
         self._sheet_ticket = None
         self._sheet_generation = 0
         self._industry_ticket = None
+        self._jdp_bundle = None
         self._sculpt_ticket = self._sculpt_scope = None
         self._sculpt_generation = 0
         self._scan_ticket = None
@@ -265,6 +268,8 @@ class Commands(SculptHandoff, SculptLayerCommands, ScanMeshCommands, BasicSurfac
         self.cancel_pending_preview()
         ticket = self._edit_transaction_ticket
         doc = self.document
+        if self._jdp_bundle is not None and not self._jdp_bundle.current(doc):
+            self._drop_jdp_bundle(self._jdp_bundle.key)
         self._live_sculpt_scope(doc)
         if self._sculpt_ticket is not None and not self._sculpt_ticket.current(doc):
             self._drop_sculpt()

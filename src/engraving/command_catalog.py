@@ -172,6 +172,8 @@ BASIC = {
     "view.spatial.inspect": ("view", "none", (), (), ()),
     "view.inspector": ("view", "none", (), (), (("visible", "bool"),)),
     "view.builtin_assistant": ("view", "none", (), (), (("visible", "bool"),)),
+    "file.jdp_design_bundle": ("preview","none",("preview_jdp_design_bundle",),("preview_jdp_design_bundle",),()),
+    "edit.jdp_bundle.review": ("workflow","none",(),(),()),
     "edit.sculpt.handoff": ("workflow","none",("inspect_sculpt_handoff","select_sculpt_handoff","preview_sculpt_handoff"),
                             ("inspect_sculpt_handoff","select_sculpt_handoff","preview_sculpt_handoff"),()),
     "view.workspace_properties": ("view", "none", (), (), ()),
@@ -226,7 +228,8 @@ _DESKTOP_INTERNAL = frozenset(("new_project", "new_blank_project", "discard_unsa
 
 def _local_only(entry_id):
     # A desktop file chooser or pure viewport action has no workspace-scoped MCP peer unless listed.
-    if entry_id in _PROJECT_FILE_READERS:
+    # The bundle peer reads a workspace-scoped file to populate a proposal; never commits or writes a file.
+    if entry_id in _PROJECT_FILE_READERS or entry_id == "file.jdp_design_bundle":
         return False
     return (entry_id.startswith(("file.", "device.", "view."))
             or entry_id in {"selection.all", "selection.cancel_or_clear"})

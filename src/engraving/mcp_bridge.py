@@ -833,6 +833,13 @@ def _register_tools(server, workspace: Path) -> None:
                     limit=limit, snapshot_id=snapshot_id)
 
     @server.strict_tool
+    def preview_jdp_design_bundle(path: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
+                                  source_sha256: StrictStr | None=None) -> dict[str,Any]:
+        """给空白工程提议整份受支持的二维设计和浮雕。已有刀路不作为输入；仅桌面可确认。"""
+        return call("preview_jdp_design_bundle",path=path,document_id=document_id,
+                    expected_revision=expected_revision,source_sha256=source_sha256)
+
+    @server.strict_tool
     def import_jdp_design_only(path: StrictStr, document_id: StrictStr, expected_revision: NonNegativeInt,
                                layer: StrictStr | None = None, source_sha256: StrictStr | None = None) -> dict[str, Any]:
         """仅导入二维设计；默认整图，明确传目录层名与摘要则只取该层。参考数据永不导入。"""

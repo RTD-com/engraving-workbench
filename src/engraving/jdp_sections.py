@@ -323,55 +323,62 @@ def read_jdp_design_only(path: Path, *, layer_name=None, source_sha256=None) -> 
             data = _snapshot(data)
             _source_digest(data, source_sha256)
         index = _sections(data)
-        entities: list[Entity] = []
-        groups: list[tuple[str, str | None, list[str]]] = []
-        layers = {}
-
-        def add(records, name, color, parent=None, members=None, parents=()):
-            for ordinal, record in enumerate(records):
-                address = (*parents, ordinal)
-                if record.kind in (_RELIEF, _PATH):
-                    continue
-                if record.kind == _GROUP:
-                    key, direct = uuid4().hex, []
-                    groups.append((key, parent, direct))
-                    add(record.children, name, color, key, direct, address)
-                else:
-                    try:
-                        entity, _, _ = _object(data, record.start, record.end, name, color)
-                    except WorkbenchError as error:
-                        raise _located(error, name, address, record.start) from error
-                    entities.append(entity)
-                    if members is not None:
-                        members.append(entity.id)
-
-        frames = index.layers
-        if selected:
-            frames = [row for row in frames if row[0] == layer_name]
-            if not frames:
-                raise WorkbenchError("LAYER_NOT_FOUND", "未找到指定的目录图层。")
-        for name, color, layer, records in frames:
-            start = len(entities)
-            add(records, name, color)
-            if len(entities) != start:
-                layers[name.casefold()] = layer
-        if not entities:
-            raise WorkbenchError("NO_JDP_DESIGN", "没有可导入的二维设计，当前工程未改变。")
-        layers.setdefault("0", Layer("0"))
-        drawing = Drawing(tuple(layers.values()), tuple(entities), groups=tuple(
-            DrawingGroup(key, f"组 {i}", tuple(members), parent)
-            for i, (key, parent, members) in enumerate(groups, 1)
-        )).with_import_source("jdp", "mm", "known_format")
-        summary = index.summary()
-        summary.update(scope="design_only", omitted_relief_count=len(index.relief),
-                       omitted_recorded_path_count=len(index.paths), imported_planar_count=len(entities))
-        if selected:
-            summary.update(scope="one_design_layer_only", selected_layer=layer_name, source_sha256=source_sha256,
-                           omitted_other_planar_count=index.planar - len(entities),
-                           other_layers_geometry_verified=False)
-        return drawing, summary
+        return _design_from_frames(data,index,layer_name,source_sha256)
 
     return _load(path, None, read)
+
+
+def _design_from_frames(data,index,layer_name=None,source_sha256=None,*,combined=False):
+    # The combined reader can keep empty layers and a relief-only design; the legacy
+    # strict all-planar and selected-layer entry points retain their previous scope.
+    selected = layer_name is not None
+    entities: list[Entity] = []
+    groups: list[tuple[str, str | None, list[str]]] = []
+    layers = {}
+
+    def add(records, name, color, parent=None, members=None, parents=()):
+        for ordinal, record in enumerate(records):
+            address = (*parents, ordinal)
+            if record.kind in (_RELIEF, _PATH):
+                continue
+            if record.kind == _GROUP:
+                key, direct = uuid4().hex, []
+                groups.append((key, parent, direct))
+                add(record.children, name, color, key, direct, address)
+            else:
+                try:
+                    entity, _, _ = _object(data, record.start, record.end, name, color)
+                except WorkbenchError as error:
+                    raise _located(error, name, address, record.start) from error
+                entities.append(entity)
+                if members is not None:
+                    members.append(entity.id)
+
+    frames = index.layers
+    if selected:
+        frames = [row for row in frames if row[0] == layer_name]
+        if not frames:
+            raise WorkbenchError("LAYER_NOT_FOUND", "未找到指定的目录图层。")
+    for name, color, layer, records in frames:
+        start = len(entities)
+        add(records, name, color)
+        if combined or len(entities) != start:
+            layers[name.casefold()] = layer
+    if not entities and not (combined and index.relief):
+        raise WorkbenchError("NO_JDP_DESIGN", "没有可导入的二维设计，当前工程未改变。")
+    layers.setdefault("0", Layer("0"))
+    drawing = Drawing(tuple(layers.values()), tuple(entities), groups=tuple(
+        DrawingGroup(key, f"组 {i}", tuple(members), parent)
+        for i, (key, parent, members) in enumerate(groups, 1)
+    )).with_import_source("jdp", "mm", "known_format")
+    summary = index.summary()
+    summary.update(scope="design_only", omitted_relief_count=len(index.relief),
+                   omitted_recorded_path_count=len(index.paths), imported_planar_count=len(entities))
+    if selected:
+        summary.update(scope="one_design_layer_only", selected_layer=layer_name, source_sha256=source_sha256,
+                       omitted_other_planar_count=index.planar - len(entities),
+                       other_layers_geometry_verified=False)
+    return drawing, summary
 
 
 def _page(index, offset, limit):
@@ -418,21 +425,25 @@ def read_jdp_height_grid(path: Path, index: int, *, name: str, z_datum_mm: float
 
     def read(data):
         row = _at(_sections(data).relief, index, "浮雕")
-        header, z_start, color_start = _relief_header(data, row)
-        count = header["sample_count"]
-        if count > remaining_samples:
-            raise WorkbenchError("HEIGHT_GRID_LIMIT", "所选浮雕超过工程剩余采样容量，未导入。")
-        try:
-            return HeightGrid(
-                uuid4().hex, name, header["nx"], header["ny"], header["origin_xy_mm"],
-                header["pitch_xy_mm"], data[z_start:z_start + count * _Z.size],
-                data[color_start:row.end], header["color_marker_raw"],
-                SOURCE_Z if z_datum_mm is None else DESIGN_Z, z_datum_mm,
-            )
-        except (TypeError, ValueError, OverflowError) as error:
-            raise _invalid(row.start, str(error)) from error
+        return _grid_from_frame(data, row, name=name, z_datum_mm=z_datum_mm, remaining_samples=remaining_samples)
 
     return _load(path, None, read)
+
+
+def _grid_from_frame(data,row,*,name,z_datum_mm,remaining_samples,origin=None):
+    header, z_start, color_start = _relief_header(data, row)
+    count = header["sample_count"]
+    if count > remaining_samples:
+        raise WorkbenchError("HEIGHT_GRID_LIMIT", "所选浮雕超过工程剩余采样容量，未导入。")
+    try:
+        return HeightGrid(
+            uuid4().hex, name, header["nx"], header["ny"], header["origin_xy_mm"],
+            header["pitch_xy_mm"], data[z_start:z_start + count * _Z.size],
+            data[color_start:row.end], header["color_marker_raw"],
+            SOURCE_Z if z_datum_mm is None else DESIGN_Z, z_datum_mm, design_origin=origin,
+        )
+    except (TypeError, ValueError, OverflowError) as error:
+        raise _invalid(row.start, str(error)) from error
 
 
 def inspect_jdp_reference_path(path: Path, index: int, *, record_index=None,
