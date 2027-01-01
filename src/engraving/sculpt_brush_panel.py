@@ -71,6 +71,7 @@ def brush_pixmap(g,model,old=None,path=()):
 
 class StrokePad(QWidget):
     strokeChanged=Signal()
+    strokeFinished=Signal()
     def __init__(self):
         super().__init__();self.setFixedSize(W,H);self.setObjectName("sculptStrokePad")
         self.g=self.bg=None;self.path=[];self.dragging=False;self.error=""
@@ -114,6 +115,7 @@ class StrokePad(QWidget):
     def mouseReleaseEvent(self,e):
         if self.dragging and e.button()==Qt.MouseButton.LeftButton:
             self.append_point(e.position());self.dragging=False;e.accept()
+            if self.path and not self.error:self.strokeFinished.emit()
 
 
 def open_brush(w):
