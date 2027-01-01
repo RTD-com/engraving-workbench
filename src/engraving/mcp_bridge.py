@@ -924,6 +924,32 @@ def _register_tools(server, workspace: Path) -> None:
                     document_id=document_id,expected_revision=expected_revision)
 
     @server.strict_tool
+    def preview_sculpt_effect(mode: Literal["seed_color","level_color","polish"], grid_id: DraftingId,
+                              document_id: StrictStr, expected_revision: NonNegativeInt,
+                              cell: Annotated[list[NonNegativeInt], Field(min_length=2,max_length=2)] | None=None,
+                              swatch: Annotated[list[NonNegativeInt], Field(min_length=3,max_length=3)] | None=None,
+                              side: Literal["at_least","at_most"] | None=None,
+                              strength: FiniteFloat | None=None) -> dict[str,Any]:
+        """着色只改色样，磨光只改流动高度。只生成桌面复核的候选。"""
+        return call("preview_sculpt_effect",mode=mode,grid_id=grid_id,document_id=document_id,
+                    expected_revision=expected_revision,cell=cell,swatch=swatch,side=side,strength=strength)
+
+    @server.strict_tool
+    def inspect_sculpt_section(document_id: StrictStr, grid_id: DraftingId,
+                               start_xy_mm: Annotated[list[FiniteFloat],Field(min_length=2,max_length=2)],
+                               end_xy_mm: Annotated[list[FiniteFloat],Field(min_length=2,max_length=2)],
+                               layer: Literal["solid","flow","composite"],
+                               samples: Annotated[int,Field(strict=True,ge=2,le=256)]) -> dict[str,Any]:
+        """查询有向设计 XY 线的指定层截面；不保存实体，不是刀路。"""
+        return call("inspect_sculpt_section",document_id=document_id,grid_id=grid_id,
+                    start_xy_mm=start_xy_mm,end_xy_mm=end_xy_mm,layer=layer,samples=samples)
+
+    @server.strict_tool
+    def inspect_sculpt_properties(document_id: StrictStr,grid_id: DraftingId) -> dict[str,Any]:
+        """只读雕塑模型的尺寸、样点数、设计高度基准和色样状态。"""
+        return call("inspect_sculpt_properties",document_id=document_id,grid_id=grid_id)
+
+    @server.strict_tool
     def preview_sculpt_deform(mode: Literal["guide_raise","guide_lower","extrude","rotate_flow","pull_flow"],
                               grid_id: DraftingId,document_id: StrictStr,expected_revision: NonNegativeInt,
                               source_id: DraftingId | None=None, center_xy_mm: Annotated[list[FiniteFloat],Field(min_length=2,max_length=2)] | None=None,
