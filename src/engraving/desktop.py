@@ -82,6 +82,7 @@ from .process_catalog_panel import open_catalog
 from .process_tree_panel import open_process_tree
 from .declared_region_panel import open_region_job
 from .process_sequence_panel import open_process_sequence
+from .material_frame_panel import pick_source as pick_material_frame
 from .rest_cleanup_panel import open_rest_cleanup
 from .surface_paths_panel import open_surface_paths
 from .relief_finish_zones_panel import open_finish_zones
@@ -456,6 +457,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, "浮雕定高开粗与残料…", tag_entry("cam.relief_rough_stock", lambda: open_rough_stock(self)), switch=False)
         self._action(cam_menu, "路径编辑与模板…", tag_entry("cam.path_edit", lambda: open_path_edit(self)), switch=False)
         self._action(cam_menu, "复核 AI 路径编辑候选…", tag_entry("cam.path_edit.review", lambda: open_path_edit(self, review=True)), switch=False)
+        self._action(cam_menu, "逐段材料与干涉…", tag_entry("cam.material_frame", lambda: pick_material_frame(self)), switch=False)
         self._action(cam_menu, "进退刀与工序衔接复核…", tag_entry("cam.process_sequence", lambda: open_process_sequence(self)), switch=False)
         self._action(cam_menu, "工艺树…", tag_entry("cam.process_tree", lambda: open_process_tree(self)), switch=False)
         self._action(cam_menu, "复核工艺树候选…", tag_entry("cam.process_tree.review", lambda: open_process_tree(self, review=True)), switch=False)

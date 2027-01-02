@@ -4272,6 +4272,15 @@ def _register_tools(server, workspace: Path) -> None:
                     limit=limit,model_hash=model_hash)
 
     @server.strict_tool
+    def read_material_frame(source: dict[str,Any], nx: Annotated[StrictInt,Field(ge=1,le=48)],
+                            ny: Annotated[StrictInt,Field(ge=1,le=48)], cursor: NonNegativeInt,
+                            reference_z_mm: Annotated[StrictFloat, Field(allow_inf_nan=False)], holders: dict[str,Any], document_id: str,
+                            expected_revision: NonNegativeInt, model_hash: StrictStr|None=None) -> dict[str,Any]:
+        """复用已声明的二维衔接或球刀精加工试算。逐段看材料高度区间、比较面及显式夹头干涉；无设备输出。"""
+        return call("read_material_frame",source=source,nx=nx,ny=ny,cursor=cursor,reference_z_mm=reference_z_mm,
+                    holders=holders,document_id=document_id,expected_revision=expected_revision,model_hash=model_hash)
+
+    @server.strict_tool
     def read_process_sequence(operation_ids: list[StrictStr], links: list[dict[str, Any]], document_id: str,
                               expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
                               limit: Annotated[StrictInt, Field(ge=1, le=100)] = 40,

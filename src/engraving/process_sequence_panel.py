@@ -63,10 +63,12 @@ def open_process_sequence(w):
             boxes.append((a["operation_id"],b["operation_id"],ta,tb,yes,z))
             yes.toggled.connect(reset); z.textChanged.connect(reset)
         table.resizeColumnsToContents()
+    def declarations():
+        return [dict(from_id=a,to_id=b,from_tool=ta,to_tool=tb,change_tool=box.isChecked(),
+                          clearance_z_mm=float(z.text())) for a,b,ta,tb,box,z in boxes]
     def show_page(next_page):
         try:
-            links = [dict(from_id=a,to_id=b,from_tool=ta,to_tool=tb,change_tool=box.isChecked(),
-                          clearance_z_mm=float(z.text())) for a,b,ta,tb,box,z in boxes]
+            links=declarations()
             page=c.read_process_sequence([r["operation_id"] for r in selected()],links,**guard,
                       offset=state["next"] if next_page else 0,limit=40,
                       sequence_hash=state["hash"] if next_page else None)
@@ -77,6 +79,21 @@ def open_process_sequence(w):
         note.setText(f'已显示 {page["offset"]+1}–{page["offset"]+len(page["steps"])} / {page["step_count"]} 个离线动作。')
         detail.setPlainText("\n".join(json.dumps(s,ensure_ascii=False) for s in page["steps"]))
         more.setEnabled(state["next"] is not None)
+    simulation=QPushButton("逐段材料与干涉…");simulation.setObjectName("sequence_material_frame")
+    simulation.setAutoDefault(False);actions.addWidget(simulation)
+    def simulate():
+        from .material_frame_panel import open_frame
+        try:
+            if c.guard()!=guard:raise ValueError("工程已改变，请重新选择来源。")
+            chosen=selected()
+            if not chosen:raise ValueError("请选择起始及末道工序。")
+            keys=[r["settings"].get("tool_id") for r in chosen]
+            if not all(keys):raise ValueError("该入口只接已声明的二维工序。")
+            source=dict(mode="sequence",operation_ids=[r["operation_id"] for r in chosen],links=declarations())
+            open_frame(w,dlg,source,list(dict.fromkeys(keys)))
+        except (WorkbenchError,ValueError) as exc:
+            reset();note.setText(str(exc))
+    simulation.clicked.connect(simulate)
     first.currentIndexChanged.connect(rebuild);last.currentIndexChanged.connect(rebuild)
     read.clicked.connect(lambda:show_page(False));more.clicked.connect(lambda:show_page(True))
     close=QDialogButtonBox(QDialogButtonBox.StandardButton.Close);close.rejected.connect(dlg.reject)

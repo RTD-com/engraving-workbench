@@ -183,6 +183,7 @@ BASIC = {
     "cam.path_edit": ("workflow","none",("path_edit_catalog","read_path_edit","preview_path_edit"),
                       ("path_edit_catalog","read_path_edit","preview_path_edit"),()),
     "cam.path_edit.review": ("workflow","none",(),(),()),
+    "cam.material_frame": ("read","none",("read_material_frame",),("read_material_frame",),()),
     "cam.process_sequence": ("read","none",("read_process_sequence",),("read_process_sequence",),()),
     "cam.process_tree": ("workflow","none",("read_process_tree","preview_process_tree"),("read_process_tree","preview_process_tree"),()),
     "cam.process_tree.review": ("workflow","none",(),(),()),

@@ -70,6 +70,21 @@ def open_finish_zones(w):
                        f' · 中心线全段球尖高差 {row["centerline_tip_minus_design_z_interval_mm"]} mm')
             lines.append(base)
         out.setPlainText("\n".join(lines) if lines else "当前分区没有满足条件的完整切段。")
+    simulation=QPushButton("逐段材料与干涉…");simulation.setObjectName("finish_material_frame")
+    simulation.setAutoDefault(False);lay.addWidget(simulation)
+    def simulate():
+        from .material_frame_panel import open_frame
+        try:
+            if c.guard()!=guard:raise ValueError("工程已改变，请重新选择来源。")
+            step,span,safe,ratio=(float(x.text()) for x in inputs)
+            key=tools.currentData()
+            if not key or not source.currentData():raise ValueError("须选择球刀和当前设计配方。")
+            src=dict(mode="ball_finish",operation_id=source.currentData(),ball_tool_ref=key,
+                     stepover_mm=step,max_span_mm=span,safety_z_mm=safe,zone=zone.currentData(),grade_threshold=ratio)
+            open_frame(w,dlg,src,[key])
+        except (ValueError,OverflowError,WorkbenchError) as exc:
+            reset();status.setText(str(exc))
+    simulation.clicked.connect(simulate)
     for q in (source,tools,zone):
         q.currentIndexChanged.connect(reset)
     for field in inputs:

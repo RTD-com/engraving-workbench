@@ -106,7 +106,7 @@ def _boundary(left, right, la, ra, declaration, fixture):
     yield from move(tuple(ra),"boundary_lower_to_entry",after,new_radius)
 
 
-def review(cmd, ids, links, document_id, revision, offset, limit, expected_hash):
+def review(cmd, ids, links, document_id, revision, offset, limit, expected_hash, *, _rows_sink=None):
     doc = cmd._write_guard(document_id,revision)
     drawing = doc.drawing
     if (type(ids) is not list or not 1 <= len(ids) <= toolpath_model.MAX_OPERATIONS
@@ -162,6 +162,8 @@ def review(cmd, ids, links, document_id, revision, offset, limit, expected_hash)
         raise WorkbenchError("PREVIEW_MISMATCH","边界、工序、刀具、动作或修订有变化，请重新读取第一页。")
     if offset > len(journal):
         refuse("页偏移超过动作总数。")
+    if _rows_sink is not None:
+        _rows_sink.extend(journal)  # Internal read-only consumers; public pages remain bounded.
     end = offset + limit
     return dict(scope="declared_planar_sequence_review",units="workpiece_mm",document_id=document_id,
                 revision=revision,sequence_hash=digest,operations=summary,step_count=len(journal),
