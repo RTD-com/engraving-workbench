@@ -61,6 +61,9 @@ def _box(value):
 def parameters(spec: dict, *, allow_offline_recipe=False) -> dict:
     if not isinstance(spec, dict):
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数必须是对象。")
+    if spec.get("mode") == "declared_drill":
+        from .declared_drill import parameters as point_parameters
+        return point_parameters(spec)
     required = {"mode", "tool_diameter_mm", "depth_mm", "max_stepdown_mm", "safety_z_mm", "stock_bounds_mm"}
     if required - spec.keys() or spec.keys() - required - {"work_origin_mm", "compensation", "stepover_mm", "direction", "start_near_mm", "window_ids"}:
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数缺失或包含未知字段。")
@@ -374,7 +377,13 @@ def inspect(entities: list[Entity], mode: str = "closed_profile", *, window_ids=
     ]}
 
 
-def preview(entities: list[Entity], spec: dict) -> dict:
+def preview(entities: list[Entity], spec: dict, *, drawing=None) -> dict:
+    if isinstance(spec, dict) and spec.get("mode") == "declared_drill":
+        from .declared_drill import solve
+        try:
+            return solve(drawing, entities, parameters(spec))
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise WorkbenchError("POINT_JOB_GEOMETRY", f"钻孔清单不能可靠表示这些声明：{exc}") from exc
     if any(isinstance(e.geometry, EditableText) for e in entities):
         raise WorkbenchError("UNSUPPORTED_GEOMETRY", "可编辑文字不提供切削轮廓，预览字形不是加工几何。")
     if any(isinstance(e.geometry, Ellipse) for e in entities):

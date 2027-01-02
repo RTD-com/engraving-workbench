@@ -61,7 +61,7 @@ def open_catalog(w, *, review=False):
         new_key = line("复制目标 ID")
         name, group = line("名称"), line("分类（可留空）")
         unit = choices("原始长度单位", [("请选择",None), ("毫米 mm","mm"), ("英寸 in","in")])
-        shape = choices("刀形", [("未知",None),("平底","flat_end"),("球头","ball_end"),("V 形","v_bit")])
+        shape = choices("刀形", [("未知",None),("平底","flat_end"),("球头","ball_end"),("V 形","v_bit"),("钻头（名义直径）","drill")])
         labels = {"diameter":"刀具标称直径", "tip_diameter":"V 刀尖直径", "included_angle_deg":"V 刀夹角（度）",
                   "max_depth":"材料声明：最大切深", "max_slot_depth":"材料声明：最大槽深",
                   "lateral_ratio":"材料声明：横向比（无量纲）"}
