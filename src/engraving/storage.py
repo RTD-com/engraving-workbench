@@ -712,6 +712,16 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                           parse_float=project_float, parse_constant=project_float)
         del decoded
         version = data["schema_version"]
+        catalog = ()
+        if type(version) is int and version == 42:
+            from .process_catalog import read_rows as read_catalog
+            rows = data.pop("process_catalog")
+            version = data["schema_version"] = data.pop("catalog_base_schema_version")
+            if type(version) is not int or not 1 <= version <= 41 or nonrepresentable:
+                raise ValueError("v42 工程刀具与材料库封装无效。")
+            catalog = read_catalog(rows)
+        elif {"process_catalog", "catalog_base_schema_version"}.intersection(data):
+            raise ValueError("工程库需要明确的 v42 封装。")
         sculpt_layers=()
         if type(version) is int and version==41:
             from .sculpt_layers import read_rows as read_sculpt_layers
@@ -1184,7 +1194,7 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                           rectangle_contour_plan=rectangle, r12_source_index=index, r12_trace_plan=trace,
                           design_paints=paints, dimensions=dimensions, spatial_objects=spatial_objects,
                           spatial_curve_links=spatial_curve_links,surface_recipes=surface_recipes,scan_history=scan_history,
-                          sculpt_layers=sculpt_layers)
+                          sculpt_layers=sculpt_layers, process_catalog=catalog)
         validate_project_metadata(drawing)
         return drawing
     except MemoryError as error:
@@ -1529,6 +1539,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
     if drawing.sculpt_layers:
         data.update(schema_version=41,sculpt_base_schema_version=data["schema_version"],
                     sculpt_layers=[r.wire() for r in drawing.sculpt_layers])
+    if drawing.process_catalog:
+        data.update(schema_version=42, catalog_base_schema_version=data["schema_version"],
+                    process_catalog=[r.wire() for r in drawing.process_catalog])
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)

@@ -256,6 +256,7 @@ class Drawing:
     surface_recipes: tuple = ()
     scan_history: tuple = ()
     sculpt_layers: tuple = ()
+    process_catalog: tuple = ()
 
     def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
                            to_project_mm: AffineXY = IDENTITY_XY) -> "Drawing":
@@ -293,6 +294,9 @@ def _check_affine(values: object) -> None:
 
 def validate_project_metadata(drawing: Drawing) -> None:
     """Validate design metadata without treating old CAM refs as live memberships."""
+    if drawing.process_catalog != ():
+        from .process_catalog import validate as validate_process_catalog
+        validate_process_catalog(drawing.process_catalog)
     if drawing.r12_source_index is not None:
         from . import r12_source_index
         r12_source_index.validate(drawing)
@@ -442,6 +446,7 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
             or edited.spatial_curve_links is not previous.spatial_curve_links
             or edited.surface_recipes is not previous.surface_recipes
             or edited.sculpt_layers is not previous.sculpt_layers
+            or edited.process_catalog is not previous.process_catalog
             or edited.scan_history is not previous.scan_history
             or (edited.spatial_objects and edited.entities is not previous.entities)
             or edited.dimensions is not previous.dimensions

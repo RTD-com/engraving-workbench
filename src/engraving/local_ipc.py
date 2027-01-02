@@ -160,6 +160,8 @@ class LocalCommandServer(QObject):
             trace = getattr(self.commands, "trace_session", None)
             if trace is not None and type(result) is dict and type(result.get("trace_proposal_id")) is str:
                 trace.withdraw_external(result["trace_proposal_id"])
+            if type(result) is dict and type(result.get("catalog_preview_id")) is str:
+                self.commands._drop_catalog(result["catalog_preview_id"])
             if type(result) is dict and type(result.get("jdp_bundle_preview_id")) is str:
                 self.commands._drop_jdp_bundle(result["jdp_bundle_preview_id"])
             if type(result) is dict and type(result.get("opened_sculpt_scope_id")) is str:
@@ -274,6 +276,7 @@ class LocalCommandServer(QObject):
         self.commands._drop_art_surface()
         self.commands._drop_surface()
         self.commands._drop_scan()
+        self.commands._catalog_ticket = None
         self.commands._drop_jdp_bundle()
         if self.commands._sculpt_scope is not None:
             self.commands._clear_sculpt_scope(self.commands._sculpt_scope.key)

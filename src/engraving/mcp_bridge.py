@@ -4218,6 +4218,24 @@ def _register_tools(server, workspace: Path) -> None:
                     selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def query_process_catalog(document_id: str, expected_revision: NonNegativeInt,
+                              kind: Literal["tool", "material"] | None = None, key: StrictStr | None = None,
+                              search: StrictStr = "", include_history: StrictBool = False,
+                              offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 32) -> dict[str, Any]:
+        """查询当前工程的版本化声明；未知值不是加工许可。"""
+        return call("query_process_catalog", document_id=document_id, expected_revision=expected_revision,
+                    kind=kind, key=key, search=search, include_history=include_history, offset=offset, limit=limit)
+
+    @server.strict_tool
+    def preview_process_catalog(document_id: str, expected_revision: NonNegativeInt, kind: Literal["tool","material"],
+                                key: StrictStr, action: Literal["add","revise","copy","archive"],
+                                base_version: Annotated[StrictInt, Field(ge=1, le=99999)] | None = None,
+                                value: dict[str, Any] | None = None, new_key: StrictStr | None = None) -> dict[str, Any]:
+        """提议工程库变更；仅当前桌面可确认，不更改工序或输出。"""
+        return call("preview_process_catalog", document_id=document_id, expected_revision=expected_revision,
+                    kind=kind, key=key, action=action, base_version=base_version, value=value, new_key=new_key)
+
+    @server.strict_tool
     def list_artwork_library(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """只读列出本工作台已由用户确认的会话模板；不搜索磁盘或读取其他工程。"""
         return call("list_artwork_library", document_id=document_id, expected_revision=expected_revision)
