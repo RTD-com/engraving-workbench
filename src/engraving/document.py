@@ -257,6 +257,7 @@ class Drawing:
     scan_history: tuple = ()
     sculpt_layers: tuple = ()
     process_catalog: tuple = ()
+    fixture_setup_json: str | None = None
 
     def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
                            to_project_mm: AffineXY = IDENTITY_XY) -> "Drawing":
@@ -297,6 +298,12 @@ def validate_project_metadata(drawing: Drawing) -> None:
     if drawing.process_catalog != ():
         from .process_catalog import validate as validate_process_catalog
         validate_process_catalog(drawing.process_catalog)
+    if drawing.fixture_setup_json is not None:
+        import json as fixture_json
+        from .fixture_setup import encode
+        raw = drawing.fixture_setup_json
+        if type(raw) is not str or encode(fixture_json.loads(raw), drawing.process_catalog) != raw:
+            raise ValueError("工程装夹声明格式无效。")
     if drawing.r12_source_index is not None:
         from . import r12_source_index
         r12_source_index.validate(drawing)
@@ -447,6 +454,7 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
             or edited.surface_recipes is not previous.surface_recipes
             or edited.sculpt_layers is not previous.sculpt_layers
             or edited.process_catalog is not previous.process_catalog
+            or edited.fixture_setup_json != previous.fixture_setup_json
             or edited.scan_history is not previous.scan_history
             or (edited.spatial_objects and edited.entities is not previous.entities)
             or edited.dimensions is not previous.dimensions

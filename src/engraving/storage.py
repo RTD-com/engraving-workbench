@@ -712,6 +712,14 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                           parse_float=project_float, parse_constant=project_float)
         del decoded
         version = data["schema_version"]
+        fixture_spec = None
+        if type(version) is int and version == 43:
+            fixture_spec = data.pop("fixture_setup")
+            version = data["schema_version"] = data.pop("fixture_base_schema_version")
+            if type(version) is not int or not 1 <= version <= 42 or type(fixture_spec) is not dict or nonrepresentable:
+                raise ValueError("v43 装夹声明封装无效。")
+        elif {"fixture_setup", "fixture_base_schema_version"}.intersection(data):
+            raise ValueError("装夹声明需要 v43 封装。")
         catalog = ()
         if type(version) is int and version == 42:
             from .process_catalog import read_rows as read_catalog
@@ -1195,6 +1203,10 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                           design_paints=paints, dimensions=dimensions, spatial_objects=spatial_objects,
                           spatial_curve_links=spatial_curve_links,surface_recipes=surface_recipes,scan_history=scan_history,
                           sculpt_layers=sculpt_layers, process_catalog=catalog)
+        if fixture_spec is not None:
+            from dataclasses import replace as with_fixture
+            from .fixture_setup import encode
+            drawing = with_fixture(drawing, fixture_setup_json=encode(fixture_spec, catalog))
         validate_project_metadata(drawing)
         return drawing
     except MemoryError as error:
@@ -1542,6 +1554,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
     if drawing.process_catalog:
         data.update(schema_version=42, catalog_base_schema_version=data["schema_version"],
                     process_catalog=[r.wire() for r in drawing.process_catalog])
+    if drawing.fixture_setup_json is not None:
+        data.update(schema_version=43, fixture_base_schema_version=data["schema_version"],
+                    fixture_setup=json.loads(drawing.fixture_setup_json))
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)
