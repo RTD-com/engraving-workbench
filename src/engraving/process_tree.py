@@ -37,6 +37,11 @@ def selected(ids, by_id):
 
 
 class ProcessTreeCommands:
+    def read_process_sequence(self, operation_ids, links, document_id, expected_revision, *,
+                              offset=0, limit=40, sequence_hash=None):
+        from .process_sequence import review
+        return review(self, operation_ids, links, document_id, expected_revision, offset, limit, sequence_hash)
+
     def read_process_tree(self, document_id, expected_revision):
         doc = self._write_guard(document_id, expected_revision)
         result = self.cam_list(document_id)

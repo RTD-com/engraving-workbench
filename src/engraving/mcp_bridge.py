@@ -4218,6 +4218,16 @@ def _register_tools(server, workspace: Path) -> None:
                     selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def read_process_sequence(operation_ids: list[StrictStr], links: list[dict[str, Any]], document_id: str,
+                              expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
+                              limit: Annotated[StrictInt, Field(ge=1, le=100)] = 40,
+                              sequence_hash: StrictStr | None = None) -> dict[str, Any]:
+        """按树序复核连续的已存钻孔、轮廓、区域工序。每个边界显式声明 from_id、to_id、
+        from_tool、to_tool、change_tool 和 clearance_z_mm。换刀仅为名义事件；不确认、写出或控制机床。"""
+        return call("read_process_sequence", operation_ids=operation_ids, links=links, document_id=document_id,
+                    expected_revision=expected_revision, offset=offset, limit=limit, sequence_hash=sequence_hash)
+
+    @server.strict_tool
     def read_process_tree(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """按实际顺序读取离线工序的分组、来源、启停、过期原因；不返回历史刀路。"""
         return call("read_process_tree", document_id=document_id, expected_revision=expected_revision)

@@ -176,6 +176,7 @@ BASIC = {
     "cam.declared_region": ("workflow","none",("read_fixture_setup","query_process_catalog","preview_process_tree"),("read_fixture_setup","query_process_catalog","preview_process_tree"),()),
     "cam.declared_contour": ("workflow","none",("read_fixture_setup","query_process_catalog","preview_process_tree"),("read_fixture_setup","query_process_catalog","preview_process_tree"),()),
     "cam.declared_drill": ("workflow","none",("read_fixture_setup","query_process_catalog","preview_process_tree"),("read_fixture_setup","query_process_catalog","preview_process_tree"),()),
+    "cam.process_sequence": ("read","none",("read_process_sequence",),("read_process_sequence",),()),
     "cam.process_tree": ("workflow","none",("read_process_tree","preview_process_tree"),("read_process_tree","preview_process_tree"),()),
     "cam.process_tree.review": ("workflow","none",(),(),()),
     "cam.fixture_setup": ("workflow","none",("read_fixture_setup","preview_fixture_setup"),("read_fixture_setup","preview_fixture_setup"),()),

@@ -120,7 +120,7 @@ def _steps(preview, remaining):
         raise WorkbenchError("UNSUPPORTED_TOOLPATH_SOURCE", "只接受当前软件的毫米离线几何预览。")
     if not preview["levels"]:
         raise WorkbenchError("INVALID_TOOLPATH", "没有可读取的预览深度。")
-    drilling = preview["parameters"]["mode"] == "drill_points"
+    drilling = preview["parameters"]["mode"] in ("drill_points", "declared_drill")
     count = 0
     for level_index, level in enumerate(preview["levels"]):
         z = level["z_mm"]
@@ -184,3 +184,11 @@ def from_previews(records, *, source_kind="computed_offline_preview"):
         remaining -= len(steps)
         rows.append(_operation_row(operation_id, entities, setup, steps, source_kind))
     return parse_toolpath({"schema_version": VERSION, "scope": SCOPE, "units": "mm", "operations": rows})
+
+
+def computed_motion_rows(preview, operation_id, entity_ids, budget):
+    """S14 line/arc validation without inventing a stock, frame or S13 tool declaration."""
+    source = toolpath_model.PathSource("computed_offline_preview", operation_id, tuple(entity_ids), ())
+    ids = set(entity_ids)
+    for index, row in enumerate(_steps(preview, budget)):
+        yield toolpath_model._read_motion(row, source, f"steps[{index}]", ids)
