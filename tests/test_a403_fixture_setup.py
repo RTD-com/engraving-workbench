@@ -102,7 +102,7 @@ class FixtureTests(unittest.TestCase):
         self.commit(config(material_ref="oak..v1"))
         with self.assertRaises(WorkbenchError):
             self.c.preview_process_catalog("material","oak","archive",**self.c.guard(),base_version=1)
-        d=self.c.document.drawing;save_project(d,p)
+        d=self.c.document.drawing;save_project(d,p,overwrite=True)
         self.assertEqual(read_project(p),d)
         data=json.loads(p.read_text("utf-8"))
         self.assertEqual((data["schema_version"],data["fixture_base_schema_version"]),(43,42))
