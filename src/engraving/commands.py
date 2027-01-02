@@ -26,6 +26,7 @@ from .geometry import (
 from . import file_exchange, node_workflow, design_repair, editable_text_workflow
 from .artwork_workflow import ArtworkCommands
 from .process_catalog import CatalogCommands
+from .process_tree import ProcessTreeCommands
 from .fixture_setup import FixtureCommands
 from .section_relief import SectionReliefCommands
 from .art_surface import ArtSurfaceCommands
@@ -110,7 +111,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "review_sheet_inventory", "preview_sheet_role_resolution",
     "list_industry_routes", "preview_industry_circles",
     "query_process_catalog", "preview_process_catalog",
-    "read_fixture_setup", "preview_fixture_setup",
+    "read_fixture_setup", "preview_fixture_setup", "read_process_tree", "preview_process_tree",
     "list_artwork_library", "preview_artwork_library", "review_paper_preview",
     "review_design_region", "review_design_measurement", "list_design_dimensions", "preview_design_dimension", "review_file_exchange", "preview_node_edit", "preview_design_repair", "preview_editable_text", "preview_path_text", "preview_design_paint",
     "inspect_project_jdp_sources",
@@ -215,7 +216,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
 } | TRACE_TOOLS
 
 
-class Commands(FixtureCommands, CatalogCommands, JdpDesignBundle, SculptHandoff, SculptLayerCommands, ScanMeshCommands, BasicSurfaceCommands, SpatialCurveCommands, ArtSurfaceCommands, SectionReliefCommands, ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetCommands):
+class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignBundle, SculptHandoff, SculptLayerCommands, ScanMeshCommands, BasicSurfaceCommands, SpatialCurveCommands, ArtSurfaceCommands, SectionReliefCommands, ImageHeightCommands, ArtworkCommands, IndustryCommands, SheetCommands):
     def __init__(self, on_change: Callable[[], None] | None = None, *, model_suggestion_transport=None):
         self.document = Document()
         self.on_change = on_change
@@ -244,6 +245,7 @@ class Commands(FixtureCommands, CatalogCommands, JdpDesignBundle, SculptHandoff,
         self._industry_ticket = None
         self._jdp_bundle = None
         self._catalog_ticket = None
+        self._tree_ticket = None
         self._fixture_ticket = None
         self._sculpt_ticket = self._sculpt_scope = None
         self._sculpt_generation = 0
@@ -274,6 +276,9 @@ class Commands(FixtureCommands, CatalogCommands, JdpDesignBundle, SculptHandoff,
         self.cancel_pending_preview()
         ticket = self._edit_transaction_ticket
         doc = self.document
+        tt = self._tree_ticket
+        if tt and (doc is not tt[0] or doc.drawing is not tt[1] or doc.revision != tt[2]):
+            self._drop_tree(tt[3])
         ft = self._fixture_ticket
         if ft and (doc is not ft[0] or doc.drawing is not ft[1] or doc.revision != ft[2]):
             self._drop_fixture(ft[3])

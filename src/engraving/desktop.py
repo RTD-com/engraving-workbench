@@ -78,6 +78,7 @@ from .sculpt_effect_panel import open_effect, open_section
 from .sculpt_handoff_panel import open_handoff as open_sculpt_handoff
 from .jdp_bundle_panel import open_bundle
 from .process_catalog_panel import open_catalog
+from .process_tree_panel import open_process_tree
 from .fixture_setup_panel import open_fixture
 from .sculpt_deform_panel import open_deform
 from .sculpt_layer_panel import open_sculpt, open_inspection as open_sculpt_inspection
@@ -437,6 +438,8 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, OPERATION_IMPACT_TITLE,
                      tag_entry("view.operation_impact", lambda: open_operation_impact(self)), switch=False)
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
+        self._action(cam_menu, "工艺树…", tag_entry("cam.process_tree", lambda: open_process_tree(self)), switch=False)
+        self._action(cam_menu, "复核工艺树候选…", tag_entry("cam.process_tree.review", lambda: open_process_tree(self, review=True)), switch=False)
         self._action(cam_menu, "工件坐标与装夹…", tag_entry("cam.fixture_setup", lambda: open_fixture(self)), switch=False)
         self._action(cam_menu, "复核装夹候选…", tag_entry("cam.fixture_setup.review", lambda: open_fixture(self, review=True)), switch=False)
         self._action(cam_menu, "工程刀具与材料库…", tag_entry("cam.process_catalog", lambda: open_catalog(self)), switch=False)
