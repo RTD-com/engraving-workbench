@@ -8,7 +8,8 @@ from .document import (CamOperation, KeepoutReliefOperation, LReliefOperation, R
                        RoughBallReliefOperation, TwoToolReliefOperation, WorkbenchError)
 
 
-JOB_REVIEW = {"declared_drill":"point_job_review","declared_contour":"contour_job_review"}
+JOB_REVIEW = {"declared_drill":"point_job_review","declared_contour":"contour_job_review",
+              "declared_region":"region_job_review"}
 
 
 def group_name(name):

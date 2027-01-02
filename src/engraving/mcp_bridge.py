@@ -4226,7 +4226,7 @@ def _register_tools(server, workspace: Path) -> None:
     def preview_process_tree(document_id: str, expected_revision: NonNegativeInt, specification: dict[str, Any]) -> dict[str, Any]:
         """提议 group / enable / order / refresh / create_planar。A405 用 create_planar + declared_drill；
         明确列出每个设计点/圆心的 ID、孔径和次序。A406 用 declared_contour：选一个设计原件，
-        声明刻线/浅轮廓/到料底、方向、补偿侧和刀具版本；闭环显式提供工件起点参考。两者均由桌面确认。"""
+        声明刻线/浅轮廓/到料底、方向、补偿侧和刀具版本；闭环显式提供工件起点参考。A407 用 declared_region，须指定外框、每个保留岛及回开区 ID、策略和刀具版本。均只由桌面确认。"""
         return call("preview_process_tree", document_id=document_id, expected_revision=expected_revision, specification=specification)
 
     @server.strict_tool

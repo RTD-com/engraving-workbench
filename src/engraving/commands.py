@@ -26,7 +26,7 @@ from .geometry import (
 from . import file_exchange, node_workflow, design_repair, editable_text_workflow
 from .artwork_workflow import ArtworkCommands
 from .process_catalog import CatalogCommands
-from .process_tree import ProcessTreeCommands
+from .process_tree import JOB_REVIEW, ProcessTreeCommands
 from .fixture_setup import FixtureCommands
 from .section_relief import SectionReliefCommands
 from .art_surface import ArtSurfaceCommands
@@ -4997,7 +4997,7 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
 
     def cam_commit(self, entity_ids: list[str], spec: dict, document_id: str, expected_revision: int,
                    plan_hash: str, request_id: str) -> dict:
-        if isinstance(spec, dict) and spec.get("mode") in ("declared_drill","declared_contour"):
+        if isinstance(spec, dict) and spec.get("mode") in JOB_REVIEW:
             raise WorkbenchError("DESKTOP_CONFIRMATION_REQUIRED", "请在桌面复核工序清单。")
         return self._store_planar_preview(entity_ids, spec, document_id, expected_revision, plan_hash, request_id)
 
@@ -5033,7 +5033,7 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
         if roles is None:
             roles = dict(doc.drawing.contour_roles)
         params = json.loads(operation.settings_json)
-        bound_job = params.get("mode") in ("declared_drill","declared_contour")
+        bound_job = params.get("mode") in JOB_REVIEW
         if bound_job:
             point_sources = set(operation.entity_ids)
             hidden_layers = {layer.name.casefold() for layer in doc.drawing.layers if not layer.visible}
@@ -5102,7 +5102,7 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
             raise WorkbenchError("UNKNOWN_OPERATION", "未找到该工序。")
         if not isinstance(entry, CamOperation):
             raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "浮雕工序使用自己的 S20 设置，不适用二维设置入口。")
-        if json.loads(entry.settings_json).get("mode") in ("declared_drill","declared_contour"):
+        if json.loads(entry.settings_json).get("mode") in JOB_REVIEW:
             raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "此工序只绑定 A402/A403，不能附加旧版 S13 设备设置。")
         info, entities = self._cam_entry(doc, entry)
         return doc, entry, info, entities
@@ -8622,7 +8622,7 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
         if not isinstance(refresh_hash, str) or len(refresh_hash) != 64:
             raise WorkbenchError("INVALID_ARGUMENT", "需要当前重算预览的哈希。")
         doc, operation, source_hash, dependency_hash, result = self._cam_refresh(operation_id, document_id, expected_revision)
-        if json.loads(operation.settings_json).get("mode") in ("declared_drill","declared_contour"):
+        if json.loads(operation.settings_json).get("mode") in JOB_REVIEW:
             raise WorkbenchError("DESKTOP_CONFIRMATION_REQUIRED", "请从工艺树预览、复核工序重算。")
         if result["refresh_hash"] != refresh_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "工序或重算预览已变化，请重新计算。")

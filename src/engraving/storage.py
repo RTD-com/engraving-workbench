@@ -1126,6 +1126,10 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                     raise ValueError("平面加工工序不能引用尚未转换的可编辑文字。")
                 try:
                     settings = parameters(row["parameters"])
+                    if settings["mode"] == "declared_region":
+                        from .declared_region import declared_ids
+                        if set(refs) != set(declared_ids(settings)) or row.get("machining_setup") is not None:
+                            raise ValueError("区域工序来源与外框／岛／回开声明不符或混入了旧装夹。")
                     if settings["mode"] == "declared_contour" and (len(refs) != 1 or row.get("machining_setup") is not None):
                         raise ValueError("轮廓工序须绑定一个原件，只采用声明的工程装夹。")
                     if settings["mode"] == "declared_drill" and (

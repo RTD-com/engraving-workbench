@@ -61,6 +61,9 @@ def _box(value):
 def parameters(spec: dict, *, allow_offline_recipe=False) -> dict:
     if not isinstance(spec, dict):
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数必须是对象。")
+    if spec.get("mode") == "declared_region":
+        from .declared_region import parameters as region_parameters
+        return region_parameters(spec)
     if spec.get("mode") == "declared_contour":
         from .declared_contour import parameters as contour_parameters
         return contour_parameters(spec)
@@ -381,6 +384,12 @@ def inspect(entities: list[Entity], mode: str = "closed_profile", *, window_ids=
 
 
 def preview(entities: list[Entity], spec: dict, *, drawing=None) -> dict:
+    if isinstance(spec, dict) and spec.get("mode") == "declared_region":
+        from .declared_region import solve as region_solve
+        try:
+            return region_solve(drawing, entities, parameters(spec))
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise WorkbenchError("REGION_JOB_GEOMETRY", f"所选区域或参数不能可靠计算：{exc}") from exc
     if isinstance(spec, dict) and spec.get("mode") == "declared_contour":
         from .declared_contour import solve as contour_solve
         try:

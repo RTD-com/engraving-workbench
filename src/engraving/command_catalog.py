@@ -173,6 +173,7 @@ BASIC = {
     "view.inspector": ("view", "none", (), (), (("visible", "bool"),)),
     "view.builtin_assistant": ("view", "none", (), (), (("visible", "bool"),)),
     "cam.process_catalog": ("workflow","none",("query_process_catalog","preview_process_catalog"),("query_process_catalog","preview_process_catalog"),()),
+    "cam.declared_region": ("workflow","none",("read_fixture_setup","query_process_catalog","preview_process_tree"),("read_fixture_setup","query_process_catalog","preview_process_tree"),()),
     "cam.declared_contour": ("workflow","none",("read_fixture_setup","query_process_catalog","preview_process_tree"),("read_fixture_setup","query_process_catalog","preview_process_tree"),()),
     "cam.declared_drill": ("workflow","none",("read_fixture_setup","query_process_catalog","preview_process_tree"),("read_fixture_setup","query_process_catalog","preview_process_tree"),()),
     "cam.process_tree": ("workflow","none",("read_process_tree","preview_process_tree"),("read_process_tree","preview_process_tree"),()),

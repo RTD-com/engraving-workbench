@@ -104,7 +104,11 @@ def _envelope(shape, spec, f):
     Includes the analytic arc extrema and the whole interval between cutting and lift
     planes. One source per operation: cross-layer reposition lies inside that box.
     """
-    b = bounds_of(shape)
+    return _envelope_bounds(bounds_of(shape), spec, f)
+
+
+def _envelope_bounds(b, spec, f):
+    """Check an entire work-coordinate cutter-centre box, including raised travel."""
     r = Fraction(spec["tool_diameter_mm"])/2
     x = (Fraction(b.min_x)-r, Fraction(b.max_x)+r)
     y = (Fraction(b.min_y)-r, Fraction(b.max_y)+r)
