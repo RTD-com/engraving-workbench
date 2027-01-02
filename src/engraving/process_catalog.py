@@ -156,6 +156,10 @@ def references(drawing, kind, key, versions):
         return type(node) is list and any(uses(v) for v in node)
 
     result = []
+    if kind == "material" and drawing.fixture_setup_json is not None:
+        pin = json.loads(drawing.fixture_setup_json)["material_ref"]
+        if pin is not None and pin.casefold() in ids:
+            result.append("fixture-setup")
     saved = (*drawing.cam_operations, drawing.recipe_pair_draft, drawing.recipe_pair_plan,
              drawing.capsule_contour_plan, drawing.convex_line_contour_plan, drawing.split_convex_recipe_pair_plan,
              drawing.rectangle_contour_plan, drawing.r12_trace_plan)

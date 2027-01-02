@@ -173,6 +173,8 @@ BASIC = {
     "view.inspector": ("view", "none", (), (), (("visible", "bool"),)),
     "view.builtin_assistant": ("view", "none", (), (), (("visible", "bool"),)),
     "cam.process_catalog": ("workflow","none",("query_process_catalog","preview_process_catalog"),("query_process_catalog","preview_process_catalog"),()),
+    "cam.fixture_setup": ("workflow","none",("read_fixture_setup","preview_fixture_setup"),("read_fixture_setup","preview_fixture_setup"),()),
+    "cam.fixture_setup.review": ("workflow","none",(),(),()),
     "cam.process_catalog.review": ("workflow","none",(),(),()),
     "file.jdp_design_bundle": ("preview","none",("preview_jdp_design_bundle",),("preview_jdp_design_bundle",),()),
     "edit.jdp_bundle.review": ("workflow","none",(),(),()),
