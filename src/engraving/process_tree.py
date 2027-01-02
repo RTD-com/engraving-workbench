@@ -37,6 +37,13 @@ def selected(ids, by_id):
 
 
 class ProcessTreeCommands:
+    def read_relief_finish_zones(self, operation_id, ball_tool_ref, stepover_mm, max_span_mm, safety_z_mm,
+                                 zone, grade_threshold, document_id, expected_revision, *, offset=0, limit=40,
+                                 model_hash=None):
+        from .relief_finish_zones import review
+        return review(self,operation_id,ball_tool_ref,stepover_mm,max_span_mm,safety_z_mm,zone,grade_threshold,
+                      document_id,expected_revision,offset,limit,model_hash)
+
     def read_relief_rough_stock(self, operation_id, nx, ny, view, document_id, expected_revision, *,
                                 offset=0, limit=40, model_hash=None):
         from .relief_rough_stock import review

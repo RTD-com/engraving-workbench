@@ -4218,6 +4218,19 @@ def _register_tools(server, workspace: Path) -> None:
                     selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def read_relief_finish_zones(operation_id: StrictStr, ball_tool_ref: StrictStr, stepover_mm: PositiveFiniteFloat,
+                                 max_span_mm: PositiveFiniteFloat, safety_z_mm: PositiveFiniteFloat,
+                                 zone: Literal["all","gentle","steep"], grade_threshold: FiniteFloat,
+                                 document_id: StrictStr, expected_revision: NonNegativeInt, offset: NonNegativeInt=0,
+                                 limit: Annotated[StrictInt,Field(ge=1,le=100)]=40,
+                                 model_hash: StrictStr | None=None) -> dict[str,Any]:
+        """从声明加工域与原设计网格重新计算球刀名义精加工，按轨迹坡比筛选并核对截面。无写出。"""
+        return call("read_relief_finish_zones",operation_id=operation_id,ball_tool_ref=ball_tool_ref,
+                    stepover_mm=stepover_mm,max_span_mm=max_span_mm,safety_z_mm=safety_z_mm,zone=zone,
+                    grade_threshold=grade_threshold,document_id=document_id,expected_revision=expected_revision,
+                    offset=offset,limit=limit,model_hash=model_hash)
+
+    @server.strict_tool
     def read_relief_rough_stock(operation_id: StrictStr, nx: Annotated[StrictInt, Field(ge=1, le=64)],
                                 ny: Annotated[StrictInt, Field(ge=1, le=64)], view: Literal["cells","moves"],
                                 document_id: StrictStr, expected_revision: NonNegativeInt,
