@@ -77,6 +77,7 @@ from .sculpt_brush_panel import open_brush
 from .sculpt_effect_panel import open_effect, open_section
 from .sculpt_handoff_panel import open_handoff as open_sculpt_handoff
 from .jdp_bundle_panel import open_bundle
+from .process_catalog_panel import open_catalog
 from .sculpt_deform_panel import open_deform
 from .sculpt_layer_panel import open_sculpt, open_inspection as open_sculpt_inspection
 from .basic_surface_panel import open_surface, open_surface_history
@@ -435,6 +436,8 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, OPERATION_IMPACT_TITLE,
                      tag_entry("view.operation_impact", lambda: open_operation_impact(self)), switch=False)
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
+        self._action(cam_menu, "工程刀具与材料库…", tag_entry("cam.process_catalog", lambda: open_catalog(self)), switch=False)
+        self._action(cam_menu, "复核工程库候选…", tag_entry("cam.process_catalog.review", lambda: open_catalog(self, review=True)), switch=False)
         self._action(cam_menu, MACHINING_SETUP_TITLE, tag_entry("cam.machining_setup", lambda: open_machining_setup(self)))
         self._action(cam_menu, TOOLPATH_TITLE, tag_entry("cam.toolpath_model", lambda: open_toolpath_panel(self)))
         self._action(cam_menu, ENG_COMPARISON_TITLE, tag_entry("cam.eng_compare", lambda: open_eng_comparison(self)))
