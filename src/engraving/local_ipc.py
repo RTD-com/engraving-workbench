@@ -160,6 +160,8 @@ class LocalCommandServer(QObject):
             trace = getattr(self.commands, "trace_session", None)
             if trace is not None and type(result) is dict and type(result.get("trace_proposal_id")) is str:
                 trace.withdraw_external(result["trace_proposal_id"])
+            if type(result) is dict and type(result.get("path_edit_preview_id")) is str:
+                self.commands._drop_path_edit(result["path_edit_preview_id"])
             if type(result) is dict and type(result.get("tree_preview_id")) is str:
                 self.commands._drop_tree(result["tree_preview_id"])
             if type(result) is dict and type(result.get("fixture_preview_id")) is str:

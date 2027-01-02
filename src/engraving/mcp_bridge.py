@@ -4282,6 +4282,24 @@ def _register_tools(server, workspace: Path) -> None:
                     expected_revision=expected_revision, offset=offset, limit=limit, sequence_hash=sequence_hash)
 
     @server.strict_tool
+    def path_edit_catalog(document_id: str, expected_revision: NonNegativeInt) -> dict[str,Any]:
+        """列出工程中的命名模板及人工编辑意图；不生成或确认刀路。"""
+        return call("path_edit_catalog",document_id=document_id,expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_path_edit(operation: StrictStr,document_id: str,expected_revision: NonNegativeInt,
+                       rest_tool: StrictStr | None = None,offset: NonNegativeInt = 0,
+                       limit: Annotated[StrictInt,Field(ge=1,le=100)] = 40) -> dict[str,Any]:
+        """从当前设计复算切段；过期人工标注不应用。仅离线分段，无跨段运动。"""
+        return call("read_path_edit",operation=operation,rest_tool=rest_tool,document_id=document_id,
+                    expected_revision=expected_revision,offset=offset,limit=limit)
+
+    @server.strict_tool
+    def preview_path_edit(specification: dict[str,Any],document_id: str,expected_revision: NonNegativeInt) -> dict[str,Any]:
+        """仅提议 template/apply/rebind/discard。替换需匹配人工摘要及当前来源；请在桌面复核确认。"""
+        return call("preview_path_edit",specification=specification,document_id=document_id,expected_revision=expected_revision)
+
+    @server.strict_tool
     def read_process_tree(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
         """按实际顺序读取离线工序的分组、来源、启停、过期原因；不返回历史刀路。"""
         return call("read_process_tree", document_id=document_id, expected_revision=expected_revision)

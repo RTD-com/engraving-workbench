@@ -260,6 +260,7 @@ class Drawing:
     sculpt_layers: tuple = ()
     process_catalog: tuple = ()
     fixture_setup_json: str | None = None
+    path_edits_json: str | None = None
 
     def with_import_source(self, kind: str, source_unit: str, unit_basis: str,
                            to_project_mm: AffineXY = IDENTITY_XY) -> "Drawing":
@@ -297,6 +298,12 @@ def _check_affine(values: object) -> None:
 
 def validate_project_metadata(drawing: Drawing) -> None:
     """Validate design metadata without treating old CAM refs as live memberships."""
+    if drawing.path_edits_json is not None:
+        import json
+        from .path_edit import native
+        raw=drawing.path_edits_json
+        if type(raw) is not str or len(raw)>262144 or native(json.loads(raw))!=raw:
+            raise ValueError("路径编辑意图不是有效的工程记录。")
     if drawing.process_catalog != ():
         from .process_catalog import validate as validate_process_catalog
         validate_process_catalog(drawing.process_catalog)
@@ -456,6 +463,7 @@ def _keep_live_metadata(previous: Drawing, edited: Drawing) -> Drawing:
             or edited.surface_recipes is not previous.surface_recipes
             or edited.sculpt_layers is not previous.sculpt_layers
             or edited.process_catalog is not previous.process_catalog
+            or edited.path_edits_json != previous.path_edits_json
             or edited.fixture_setup_json != previous.fixture_setup_json
             or edited.scan_history is not previous.scan_history
             or (edited.spatial_objects and edited.entities is not previous.entities)

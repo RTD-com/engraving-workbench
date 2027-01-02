@@ -712,6 +712,15 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                           parse_float=project_float, parse_constant=project_float)
         del decoded
         version = data["schema_version"]
+        path_edits = None
+        if type(version) is int and version == 45:
+            from .path_edit import native
+            path_edits = native(data.pop("path_edit_intentions"))
+            version = data["schema_version"] = data.pop("path_edit_base_schema_version")
+            if type(version) is not int or not 1 <= version <= 44 or nonrepresentable:
+                raise ValueError("v45 路径编辑封装无效。")
+        elif {"path_edit_intentions","path_edit_base_schema_version"}.intersection(data):
+            raise ValueError("路径编辑需要 v45 封装。")
         groups_by_operation = {}
         if type(version) is int and version == 44:
             from .process_tree import read_groups
@@ -1226,7 +1235,7 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                           rectangle_contour_plan=rectangle, r12_source_index=index, r12_trace_plan=trace,
                           design_paints=paints, dimensions=dimensions, spatial_objects=spatial_objects,
                           spatial_curve_links=spatial_curve_links,surface_recipes=surface_recipes,scan_history=scan_history,
-                          sculpt_layers=sculpt_layers, process_catalog=catalog)
+                          sculpt_layers=sculpt_layers, process_catalog=catalog,path_edits_json=path_edits)
         if fixture_spec is not None:
             from dataclasses import replace as with_fixture
             from .fixture_setup import encode
@@ -1586,6 +1595,9 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
         from .process_tree import read_groups
         data.update(schema_version=44, tree_base_schema_version=data["schema_version"],
                     operation_groups=read_groups(op_groups))
+    if drawing.path_edits_json is not None:
+        data.update(schema_version=45,path_edit_base_schema_version=data["schema_version"],
+                    path_edit_intentions=json.loads(drawing.path_edits_json))
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)
