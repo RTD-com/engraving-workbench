@@ -104,6 +104,9 @@ class BuiltinAssistantDock(QDockWidget):
         layout.addWidget(self.role_button)
         sculpt = _button("Sculpt", "三维模型交接（离线）…")
         layout.addWidget(sculpt)
+        machining = _button("ProcessReview", "工艺参数、方案与影响（只读）…")
+        layout.addWidget(machining)
+        machining.clicked.connect(self._show_process_review)
         layout.addWidget(edit)
         layout.addWidget(model)
         self.status = _label("Status", "离线使用无需配置。模型只建议文字，每次外发均须另行审阅、同意。")
@@ -268,6 +271,15 @@ class BuiltinAssistantDock(QDockWidget):
     def _release(self, panel):
         if self._owned_panel is panel:
             self._owned_panel = None
+
+    def _show_process_review(self):
+        if not self._active() or self._opening:
+            return
+        if self._other_tool_busy():
+            self.status.setText("请先完成或取消当前命令。")
+            return
+        from .process_review_panel import open_review
+        open_review(self.host)
 
     def _show_sculpt(self):
         if not self._active() or self._opening:return

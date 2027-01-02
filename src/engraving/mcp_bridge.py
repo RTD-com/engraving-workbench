@@ -4272,6 +4272,13 @@ def _register_tools(server, workspace: Path) -> None:
                     limit=limit,model_hash=model_hash)
 
     @server.strict_tool
+    def read_process_review(operation_id: StrictStr, request: dict[str,Any], document_id: StrictStr,
+                            expected_revision: NonNegativeInt) -> dict[str,Any]:
+        """只读。按稳定工序 ID 读工艺依据；可显式比较备选参数、查看设计影响和当前基线材料帧。不确认、不改工程。"""
+        return call("read_process_review",operation_id=operation_id,request=request,
+                    document_id=document_id,expected_revision=expected_revision)
+
+    @server.strict_tool
     def read_material_frame(source: dict[str,Any], nx: Annotated[StrictInt,Field(ge=1,le=48)],
                             ny: Annotated[StrictInt,Field(ge=1,le=48)], cursor: NonNegativeInt,
                             reference_z_mm: Annotated[StrictFloat, Field(allow_inf_nan=False)], holders: dict[str,Any], document_id: str,

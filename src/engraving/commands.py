@@ -111,7 +111,7 @@ PUBLIC_TOOLS = FILE_TOOLS | {
     "preview_section_relief",
     "review_sheet_inventory", "preview_sheet_role_resolution",
     "list_industry_routes", "preview_industry_circles",
-    "read_material_frame", "read_path_edit", "path_edit_catalog", "preview_path_edit",
+    "read_process_review", "read_material_frame", "read_path_edit", "path_edit_catalog", "preview_path_edit",
     "query_process_catalog", "preview_process_catalog",
     "read_fixture_setup", "preview_fixture_setup", "read_process_tree", "preview_process_tree", "read_process_sequence", "read_relief_rough_stock", "read_relief_finish_zones", "read_corner_rest", "read_relief_rest", "read_surface_paths",
     "list_artwork_library", "preview_artwork_library", "review_paper_preview",

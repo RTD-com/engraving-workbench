@@ -37,6 +37,10 @@ def selected(ids, by_id):
 
 
 class ProcessTreeCommands:
+    def read_process_review(self, operation_id, request, document_id, expected_revision):
+        from .process_review import review
+        return review(self,operation_id,request,document_id,expected_revision)
+
     def read_surface_paths(self, specification, document_id, expected_revision):
         from .surface_paths import build
         doc = self._write_guard(document_id, expected_revision)
