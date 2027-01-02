@@ -53,7 +53,7 @@ def _payload(kind, value):
         if v is None:
             continue
         if k == "shape":
-            if v not in TOOL_KINDS:
+            if v not in (*TOOL_KINDS, "drill"):
                 raise ValueError("刀形须为已支持的显式类型或未知。")
             continue
         n = number(v)
@@ -135,7 +135,7 @@ def snapshot(e):
     data = {k + "_mm": None if v is None else number(v * factor)
             for k, v in fields.items() if k in ("diameter", "tip_diameter", "max_depth", "max_slot_depth")}
     value.update(reference_id=e.identity, dimensions_mm=data, setup_tool=None)
-    if e.kind == "tool" and not e.archived and fields["shape"] and data["diameter_mm"] is not None:
+    if e.kind == "tool" and not e.archived and fields["shape"] in TOOL_KINDS and data["diameter_mm"] is not None:
         spec = {"tool_id": e.identity, "kind": fields["shape"], "diameter_mm": data["diameter_mm"]}
         if spec["kind"] == "v_bit":
             if fields["included_angle_deg"] is None or data["tip_diameter_mm"] is None:

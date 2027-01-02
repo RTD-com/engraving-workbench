@@ -79,6 +79,7 @@ from .sculpt_handoff_panel import open_handoff as open_sculpt_handoff
 from .jdp_bundle_panel import open_bundle
 from .process_catalog_panel import open_catalog
 from .process_tree_panel import open_process_tree
+from .declared_drill_panel import open_point_job
 from .fixture_setup_panel import open_fixture
 from .sculpt_deform_panel import open_deform
 from .sculpt_layer_panel import open_sculpt, open_inspection as open_sculpt_inspection
@@ -438,6 +439,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, OPERATION_IMPACT_TITLE,
                      tag_entry("view.operation_impact", lambda: open_operation_impact(self)), switch=False)
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
+        self._action(cam_menu, "有序钻孔和点加工…", tag_entry("cam.declared_drill", lambda: open_point_job(self)), switch=False)
         self._action(cam_menu, "工艺树…", tag_entry("cam.process_tree", lambda: open_process_tree(self)), switch=False)
         self._action(cam_menu, "复核工艺树候选…", tag_entry("cam.process_tree.review", lambda: open_process_tree(self, review=True)), switch=False)
         self._action(cam_menu, "工件坐标与装夹…", tag_entry("cam.fixture_setup", lambda: open_fixture(self)), switch=False)
@@ -1991,7 +1993,7 @@ class WorkbenchWindow(QMainWindow):
         depth._cam_show_level = show_level
         depth.currentIndexChanged.connect(show_level)
         show_level(level_index)
-        solid = "钻孔投影" if result["parameters"]["mode"] == "drill_points" else "刀心"
+        solid = "钻孔投影" if result["parameters"]["mode"] in ("drill_points","declared_drill") else "刀心"
         self._cam_status.setText(f"{len(result['levels'])} 层 · 绿实线{solid}，紫虚线空移。仅离线预览。")
 
     def open_cam_preview(self):
@@ -2372,7 +2374,7 @@ class WorkbenchWindow(QMainWindow):
         operations.setAccessibleName("工序顺序")
         modes = {"on_line": "线上", "closed_profile": "闭环", "pocket_raster": "口袋",
                  "round_pocket": "圆形口袋", "annular_pocket": "圆环口袋",
-                 "eccentric_pocket": "偏心圆岛", "convex_pocket": "凸多边形口袋", "drill_points": "钻孔",
+                 "eccentric_pocket": "偏心圆岛", "convex_pocket": "凸多边形口袋", "drill_points": "钻孔", "declared_drill":"有序钻孔",
                  "cutout_island_pocket": "凹区域圆岛口袋", "nested_cutout_pocket": "嵌套凹区口袋",
                  "slanted_pocket": "斜边凹区无岛口袋", "slanted_island_pocket": "斜边凹区圆岛口袋"}
         for original, row in enumerate(entries, 1):

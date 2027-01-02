@@ -4923,11 +4923,18 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
 
     def cam_preview(self, entity_ids: list[str], spec: dict, document_id: str, expected_revision: int) -> dict:
         doc = self._write_guard(document_id, expected_revision)
+        if isinstance(spec, dict) and spec.get("mode") == "declared_drill" and isinstance(entity_ids,list):
+            existing = {e.id for e in doc.drawing.entities}
+            missing = [k for k in entity_ids if isinstance(k,str) and k not in existing]
+            if missing:
+                raise WorkbenchError("POINT_JOB_SELECTION", f"此工程没有选定的孔源：{missing[:64]}。")
         entities = self._cam_entities(doc, entity_ids)
         if isinstance(spec, dict):
             self._require_nested_roles(doc, spec.get("mode"), entities, spec.get("window_ids"))
         self._require_unignored_cam_sources(doc, entity_ids)
-        result = cam.preview(entities, spec)
+        result = (cam.preview(entities, spec, drawing=doc.drawing)
+                  if isinstance(spec, dict) and str(spec.get("mode", "")).startswith("declared_")
+                  else cam.preview(entities, spec))
         source_hash = cam.geometry_fingerprint(entities)
         plan_hash = cam.canonical_digest({"document_id": doc.id, "revision": doc.revision,
                                           "source_hash": source_hash, "result": result})
@@ -4994,6 +5001,11 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
 
     def cam_commit(self, entity_ids: list[str], spec: dict, document_id: str, expected_revision: int,
                    plan_hash: str, request_id: str) -> dict:
+        if isinstance(spec, dict) and spec.get("mode") == "declared_drill":
+            raise WorkbenchError("DESKTOP_CONFIRMATION_REQUIRED", "请在桌面复核钻孔清单。")
+        return self._store_planar_preview(entity_ids, spec, document_id, expected_revision, plan_hash, request_id)
+
+    def _store_planar_preview(self, entity_ids, spec, document_id, expected_revision, plan_hash, request_id):
         doc = self._check(document_id)
         if not isinstance(request_id, str) or not 1 <= len(request_id) <= 128 or not request_id.strip():
             raise WorkbenchError("INVALID_ARGUMENT", "需要非空的请求 ID（最长 128 字符）。")
@@ -5024,7 +5036,18 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
     def _cam_dependency_hash(doc: Document, operation: CamOperation, roles=None) -> str:
         if roles is None:
             roles = dict(doc.drawing.contour_roles)
+        params = json.loads(operation.settings_json)
+        point_job = params.get("mode") == "declared_drill"
+        if point_job:
+            point_sources = set(operation.entity_ids)
+            hidden_layers = {layer.name.casefold() for layer in doc.drawing.layers if not layer.visible}
         return cam.canonical_digest({
+            **({"fixture":doc.drawing.fixture_setup_json,
+                "hidden_sources":sorted(e.id for e in doc.drawing.entities if e.id in point_sources
+                    and e.layer.casefold() in hidden_layers),
+                "tool_version":[e.wire() for e in doc.drawing.process_catalog if e.kind == "tool"
+                                and (e.identity == params["tool_id"] or (e.archived and
+                                     e.key == params["tool_id"].split("..v")[0]))]} if point_job else {}),
             "schema": 1, "operation_id": operation.id,
             "selected_roles": [[key, roles.get(key)] for key in operation.entity_ids],
             "parameters": json.loads(operation.settings_json),
@@ -5083,6 +5106,8 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
             raise WorkbenchError("UNKNOWN_OPERATION", "未找到该工序。")
         if not isinstance(entry, CamOperation):
             raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "浮雕工序使用自己的 S20 设置，不适用二维设置入口。")
+        if json.loads(entry.settings_json).get("mode") == "declared_drill":
+            raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "此工序只绑定 A402/A403，不能附加旧版 S13 设备设置。")
         info, entities = self._cam_entry(doc, entry)
         return doc, entry, info, entities
 
@@ -8576,7 +8601,9 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
         self._require_unignored_cam_sources(doc, operation.entity_ids)
         if operation.machining_setup_json is not None:
             machining_setup.check_geometry(json.loads(operation.machining_setup_json), entities)
-        preview = cam.preview(entities, parameters)
+        preview = (cam.preview(entities, parameters, drawing=drawing)
+                   if isinstance(parameters, dict) and str(parameters.get("mode", "")).startswith("declared_")
+                   else cam.preview(entities, parameters))
         if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
             raise WorkbenchError("STALE_DOCUMENT", "重算期间工程已变化，请重新读取工序。")
         source_hash = cam.geometry_fingerprint(entities)
@@ -8601,6 +8628,8 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
         if not isinstance(refresh_hash, str) or len(refresh_hash) != 64:
             raise WorkbenchError("INVALID_ARGUMENT", "需要当前重算预览的哈希。")
         doc, operation, source_hash, dependency_hash, result = self._cam_refresh(operation_id, document_id, expected_revision)
+        if json.loads(operation.settings_json).get("mode") == "declared_drill":
+            raise WorkbenchError("DESKTOP_CONFIRMATION_REQUIRED", "请从工艺树预览、复核钻孔重算。")
         if result["refresh_hash"] != refresh_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "工序或重算预览已变化，请重新计算。")
         if (self._write_guard(document_id, expected_revision) is not doc
@@ -8626,7 +8655,9 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
                     return {**info, "revision": doc.revision, "preview": None}
                 info, entities = self._cam_entry(doc, operation)
                 reviewable = info["enabled"] and not info["stale"] and info["dependency_status"] == "current"
-                result = cam.preview(entities, info["parameters"]) if reviewable else None
+                result = ((cam.preview(entities, info["parameters"], drawing=doc.drawing)
+                           if isinstance(info["parameters"], dict) and str(info["parameters"].get("mode", "")).startswith("declared_")
+                           else cam.preview(entities, info["parameters"])) if reviewable else None)
                 return {**info, "revision": doc.revision, "preview": result}
         raise WorkbenchError("UNKNOWN_OPERATION", "找不到加工预览工序。")
 

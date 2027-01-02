@@ -1126,6 +1126,10 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                     raise ValueError("平面加工工序不能引用尚未转换的可编辑文字。")
                 try:
                     settings = parameters(row["parameters"])
+                    if settings["mode"] == "declared_drill" and (
+                            set(refs) != {r["entity_id"] for r in settings["targets"]} or
+                            row.get("machining_setup") is not None):
+                        raise ValueError("钻孔清单引用不完整或混入非本工序的设置。")
                 except WorkbenchError as error:
                     raise ValueError(str(error)) from error
                 setup_json = None
