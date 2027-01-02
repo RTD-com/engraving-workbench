@@ -81,6 +81,7 @@ from .process_catalog_panel import open_catalog
 from .process_tree_panel import open_process_tree
 from .declared_region_panel import open_region_job
 from .process_sequence_panel import open_process_sequence
+from .relief_rough_stock_panel import open_rough_stock
 from .declared_contour_panel import open_contour_job
 from .declared_drill_panel import open_point_job
 from .fixture_setup_panel import open_fixture
@@ -445,6 +446,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, "定向沿线与闭合轮廓…", tag_entry("cam.declared_contour", lambda: open_contour_job(self)), switch=False)
         self._action(cam_menu, "区域、保留岛与清边…", tag_entry("cam.declared_region", lambda: open_region_job(self)), switch=False)
         self._action(cam_menu, "有序钻孔和点加工…", tag_entry("cam.declared_drill", lambda: open_point_job(self)), switch=False)
+        self._action(cam_menu, "浮雕定高开粗与残料…", tag_entry("cam.relief_rough_stock", lambda: open_rough_stock(self)), switch=False)
         self._action(cam_menu, "进退刀与工序衔接复核…", tag_entry("cam.process_sequence", lambda: open_process_sequence(self)), switch=False)
         self._action(cam_menu, "工艺树…", tag_entry("cam.process_tree", lambda: open_process_tree(self)), switch=False)
         self._action(cam_menu, "复核工艺树候选…", tag_entry("cam.process_tree.review", lambda: open_process_tree(self, review=True)), switch=False)

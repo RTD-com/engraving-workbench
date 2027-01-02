@@ -4218,6 +4218,17 @@ def _register_tools(server, workspace: Path) -> None:
                     selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def read_relief_rough_stock(operation_id: StrictStr, nx: Annotated[StrictInt, Field(ge=1, le=64)],
+                                ny: Annotated[StrictInt, Field(ge=1, le=64)], view: Literal["cells","moves"],
+                                document_id: StrictStr, expected_revision: NonNegativeInt,
+                                offset: NonNegativeInt = 0, limit: Annotated[StrictInt, Field(ge=1, le=100)] = 40,
+                                model_hash: StrictStr | None = None) -> dict[str,Any]:
+        """由工艺树中已存纯粗加工配方和当前设计网格试算定高切段及整格残料范围；只读，不授权上机。"""
+        return call("read_relief_rough_stock", operation_id=operation_id,nx=nx,ny=ny,view=view,
+                    document_id=document_id,expected_revision=expected_revision,offset=offset,
+                    limit=limit,model_hash=model_hash)
+
+    @server.strict_tool
     def read_process_sequence(operation_ids: list[StrictStr], links: list[dict[str, Any]], document_id: str,
                               expected_revision: NonNegativeInt, offset: NonNegativeInt = 0,
                               limit: Annotated[StrictInt, Field(ge=1, le=100)] = 40,
