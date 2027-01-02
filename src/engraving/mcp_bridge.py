@@ -4218,6 +4218,20 @@ def _register_tools(server, workspace: Path) -> None:
                     selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def read_fixture_setup(document_id: str, expected_revision: NonNegativeInt,
+                           points_model_mm: Annotated[list[list[StrictFloat | StrictInt]], Field(max_length=128)] | None = None):
+        """读取已保存装夹，按模型点列离线核对。不产生路径。"""
+        return call("read_fixture_setup", document_id=document_id, expected_revision=expected_revision,
+                    points_model_mm=points_model_mm)
+
+    @server.strict_tool
+    def preview_fixture_setup(document_id: str, expected_revision: NonNegativeInt, specification: dict[str, Any],
+                              points_model_mm: Annotated[list[list[StrictFloat | StrictInt]], Field(max_length=128)] | None = None):
+        """提议毫米坐标与装夹声明。只有桌面能确认；不会连接设备。"""
+        return call("preview_fixture_setup", document_id=document_id, expected_revision=expected_revision,
+                    specification=specification, points_model_mm=points_model_mm)
+
+    @server.strict_tool
     def query_process_catalog(document_id: str, expected_revision: NonNegativeInt,
                               kind: Literal["tool", "material"] | None = None, key: StrictStr | None = None,
                               search: StrictStr = "", include_history: StrictBool = False,
