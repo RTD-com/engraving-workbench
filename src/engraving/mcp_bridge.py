@@ -4218,6 +4218,16 @@ def _register_tools(server, workspace: Path) -> None:
                     selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def read_process_tree(document_id: str, expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """按实际顺序读取离线工序的分组、来源、启停、过期原因；不返回历史刀路。"""
+        return call("read_process_tree", document_id=document_id, expected_revision=expected_revision)
+
+    @server.strict_tool
+    def preview_process_tree(document_id: str, expected_revision: NonNegativeInt, specification: dict[str, Any]) -> dict[str, Any]:
+        """提议 group / enable / order / refresh / create_planar。桌面核对后才修改工程，不执行或导出。"""
+        return call("preview_process_tree", document_id=document_id, expected_revision=expected_revision, specification=specification)
+
+    @server.strict_tool
     def read_fixture_setup(document_id: str, expected_revision: NonNegativeInt,
                            points_model_mm: Annotated[list[list[StrictFloat | StrictInt]], Field(max_length=128)] | None = None):
         """读取已保存装夹，按模型点列离线核对。不产生路径。"""

@@ -61,6 +61,7 @@ class CamOperation:
     machining_setup_json: str | None = None
     enabled: bool = True
     dependency_hash: str | None = None
+    process_group: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +77,7 @@ class ReliefOperation:
     dependency_hash: str
     request_hash: str
     enabled: bool = True
+    process_group: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)

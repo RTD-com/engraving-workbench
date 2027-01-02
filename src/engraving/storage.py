@@ -712,6 +712,15 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                           parse_float=project_float, parse_constant=project_float)
         del decoded
         version = data["schema_version"]
+        groups_by_operation = {}
+        if type(version) is int and version == 44:
+            from .process_tree import read_groups
+            groups_by_operation = read_groups(data.pop("operation_groups"))
+            version = data["schema_version"] = data.pop("tree_base_schema_version")
+            if type(version) is not int or not 3 <= version <= 43 or nonrepresentable:
+                raise ValueError("v44 工艺树封装无效。")
+        elif {"operation_groups", "tree_base_schema_version"}.intersection(data):
+            raise ValueError("工序分组需要 v44 封装。")
         fixture_spec = None
         if type(version) is int and version == 43:
             fixture_spec = data.pop("fixture_setup")
@@ -1196,6 +1205,11 @@ def read_project(path: Path, *, max_bytes: int = _MAX_PROJECT_FILE_BYTES) -> Dra
                 rectangle = rectangle_contour_plan.read(data["rectangle_contour_plan"])
         except WorkbenchError as error:
             raise ValueError(str(error)) from error
+        if groups_by_operation:
+            if not groups_by_operation.keys() <= {op.id for op in operations}:
+                raise ValueError("工序组引用了不存在的工序。")
+            operations = [replace(op, process_group=groups_by_operation[op.id]) if op.id in groups_by_operation else op
+                          for op in operations]
         drawing = Drawing(tuple(layers), tuple(entities), tuple(operations), groups, sources, grids, tuple(roles),
                           recipe_pair_draft=draft, recipe_pair_plan=plan, capsule_contour_plan=capsule,
                           convex_line_contour_plan=convex, split_convex_recipe_pair_plan=split_pair,
@@ -1557,6 +1571,11 @@ def save_project(drawing: Drawing, path: Path, *, overwrite: bool = False, befor
     if drawing.fixture_setup_json is not None:
         data.update(schema_version=43, fixture_base_schema_version=data["schema_version"],
                     fixture_setup=json.loads(drawing.fixture_setup_json))
+    op_groups = {op.id: op.process_group for op in drawing.cam_operations if op.process_group is not None}
+    if op_groups:
+        from .process_tree import read_groups
+        data.update(schema_version=44, tree_base_schema_version=data["schema_version"],
+                    operation_groups=read_groups(op_groups))
 
     def write(stream):
         json.dump(data, stream, ensure_ascii=False, allow_nan=False, indent=2)
