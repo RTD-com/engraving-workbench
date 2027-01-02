@@ -172,6 +172,8 @@ BASIC = {
     "view.spatial.inspect": ("view", "none", (), (), ()),
     "view.inspector": ("view", "none", (), (), (("visible", "bool"),)),
     "view.builtin_assistant": ("view", "none", (), (), (("visible", "bool"),)),
+    "cam.process_catalog": ("workflow","none",("query_process_catalog","preview_process_catalog"),("query_process_catalog","preview_process_catalog"),()),
+    "cam.process_catalog.review": ("workflow","none",(),(),()),
     "file.jdp_design_bundle": ("preview","none",("preview_jdp_design_bundle",),("preview_jdp_design_bundle",),()),
     "edit.jdp_bundle.review": ("workflow","none",(),(),()),
     "edit.sculpt.handoff": ("workflow","none",("inspect_sculpt_handoff","select_sculpt_handoff","preview_sculpt_handoff"),

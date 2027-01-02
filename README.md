@@ -1,5 +1,7 @@
 # 森鑫墨琢 · SenxinCraft
 
+[工程刀具与材料库（A-402）](docs/a402-process-catalog.md)：保存明确单位的声明和版本，保留未知项；旧工序不会随库修订而改写。
+
 桌面窗口、MCP 服务和 Windows 安装向导显示森鑫墨琢 SenxinCraft。安装版另显示版本号。程序文件名、MCP 配置和本地布局、恢复目录保持兼容。旧版安装管理器与新版不同，请先保留工程和恢复记录，按[安装指南](docs/a1-candidate.md)核对版本。
 
 [大网格雕塑与恢复（A-318）](docs/a318-model-delivery.md) · [混合 JDP 设计与浮雕隔离载入（A-317）](docs/a317-jdp-design-bundle.md)。选择源网格，预览分层副本，核对局部改动后在桌面确认，另存重开。
