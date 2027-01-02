@@ -15,6 +15,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QPlainTextEdit, QPushButton
 
+from menu_test_support import leaf
 from engraving.desktop import WorkbenchWindow
 from engraving.document import Document, WorkbenchError
 
@@ -36,8 +37,7 @@ class EngravingRegionReviewDesktopTests(unittest.TestCase):
         self.c = self.window.commands
 
     def action(self, label):
-        menu = next(action.menu() for action in self.window.menuBar().actions() if action.text() == "加工")
-        return next(action for action in menu.actions() if action.text() == label)
+        return leaf(self.window, label)
 
     def open(self):
         self.action("区域边界复核…").trigger()

@@ -169,7 +169,7 @@ class ActionsTests(unittest.TestCase):
             issues = [p["detail"] for p in self.window.command_catalog()["problems"]
                       if p["code"] == "DUPLICATE_SHORTCUT"]
             self.assertEqual(len(issues), 1)
-            for text in ("history.undo", "draw.circle.form", "编辑", "绘制", "Ctrl+Z"):
+            for text in ("history.undo", "draw.circle.form", "编辑", "绘图 / 圆与圆弧", "Ctrl+Z"):
                 self.assertIn(text, issues[0])
             self.focus(self.window.canvas)
             QTest.keyClick(self.window.canvas, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)

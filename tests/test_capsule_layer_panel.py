@@ -10,6 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QPushButton, QScrollArea
 
+from menu_test_support import leaf
 from engraving.capsule_preview_panel import LAYER_MENU_TITLE, MENU_TITLE
 from engraving.desktop import WorkbenchWindow
 from engraving.geometry import Arc, Circle, Line, Polyline
@@ -32,9 +33,8 @@ class CapsuleLayerPanelTests(unittest.TestCase):
         window.load_dxf(path, cmd.guard(), source_unit="mm")
         self.assertEqual(cmd.get_document()["entity_count"], 7)
         self.assertEqual(cmd.document.selection, ())
-        cam = next(action.menu() for action in window.menuBar().actions() if action.text() == "加工")
-        self.assertIn(MENU_TITLE, [action.text() for action in cam.actions()])
-        next(action for action in cam.actions() if action.text() == LAYER_MENU_TITLE).trigger()
+        self.assertIsNotNone(leaf(window, MENU_TITLE))
+        leaf(window, LAYER_MENU_TITLE).trigger()
         self.app.processEvents()
         dock = window._cam_dock
         self.assertEqual(dock.objectName(), "capsuleLayerPreviewDock")

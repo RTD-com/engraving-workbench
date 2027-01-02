@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from fixture_support import bamboo_or_sample_dxf
+from menu_test_support import leaf, entries
 from engraving.desktop import CommandTab, WorkbenchWindow
 from engraving.document import WorkbenchError
 from engraving.local_ipc import LocalCommandServer
@@ -249,13 +250,12 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(window.deleteLater)
         window.show()
         menu_actions = window.menuBar().actions()
-        self.assertEqual([action.text() for action in menu_actions], ["文件", "编辑", "变换", "绘制", "视图", "加工", "帮助"])
+        self.assertEqual([action.text() for action in menu_actions], ["文件", "编辑", "视图", "绘图", "变换", "艺术", "曲面", "虚拟雕塑", "刀具路径", "助手", "帮助"])
         file_menu = menu_actions[0].menu()
         save = next(action for action in file_menu.actions() if action.text() == "保存")
         self.assertTrue(any(button.defaultAction() is save for button in window.findChildren(QToolButton)))
 
-        view_menu = menu_actions[4].menu()
-        inspector_toggle = next(action for action in view_menu.actions() if action.text() == "显示属性面板")
+        inspector_toggle = leaf(window, "view.inspector")
         self.assertTrue(window.inspector.isVisible())
         window.resize(920, 580)
         self.application.processEvents()
@@ -345,9 +345,8 @@ class DesktopTests(unittest.TestCase):
         self.application.processEvents()
         drawing, view = window.findChildren(CommandTab)
         self.assertEqual((drawing.text(), view.text()), ("绘制与编辑", "视图与选择"))
-        draw_actions = window.menuBar().actions()[3].menu().actions()
-        line = next(action for action in draw_actions if action.text() == "直线")
-        self.assertIn(line, drawing.menu().actions())
+        line = leaf(window, "draw.line.form")
+        self.assertIn(line, [path[-1] for path in entries(drawing.menu())])
         def enter(tab):
             pos = tab.rect().center()
             # Offscreen Qt has no dependable native cursor or window activation.
@@ -442,7 +441,7 @@ class DesktopTests(unittest.TestCase):
         window = WorkbenchWindow(ROOT)
         self.addCleanup(window.deleteLater)
         window.show()
-        action = next((item for item in window.transform_menu.actions() if item.text() == "等比缩放"), None)
+        action = leaf(window, "等比缩放")
         self.assertIsNotNone(action)
         self.assertFalse(action.isEnabled())
         original = window.commands.create_circle((2, 3), 5, **window.commands.guard())
@@ -540,7 +539,7 @@ class DesktopTests(unittest.TestCase):
         window.commands.select_entities([base, moving, enclosing])
         self.application.processEvents()
         window.canvas.fit_all()
-        action = next((item for item in window.transform_menu.actions() if item.text() == "对齐"), None)
+        action = leaf(window, "对齐")
         self.assertIsNotNone(action)
         action.trigger()
         dialog = self.visible_dialog(window, "对齐")
@@ -560,7 +559,7 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(window.deleteLater)
         window.show()
         window.commands.create_line((10, 5), (30, 5), **window.commands.guard())
-        action = next((item for item in window.transform_menu.actions() if item.text() == "矩形阵列"), None)
+        action = leaf(window, "矩形阵列")
         self.assertIsNotNone(action)
         action.trigger()
         dialog = self.visible_dialog(window, "矩形阵列")

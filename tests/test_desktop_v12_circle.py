@@ -12,6 +12,7 @@ from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
+from menu_test_support import mouse_menu
 from engraving.desktop import WorkbenchWindow
 from engraving.geometry import Circle
 
@@ -41,15 +42,7 @@ class MouseCircleTests(unittest.TestCase):
         return window
 
     def start_circle(self, window):
-        bar = window.menuBar()
-        draw = next(action for action in bar.actions() if action.text() == "绘制")
-        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.actionGeometry(draw).center())
-        menu = draw.menu()
-        self.application.processEvents()
-        self.assertTrue(menu.isVisible())
-        target = next(action for action in menu.actions() if action.text() == "鼠标画圆")
-        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(target).center())
-        self.application.processEvents()
+        mouse_menu(window, "鼠标画圆")
         cancel = next(button for button in window.findChildren(QPushButton, "cancelCanvasDrawing")
                       if button.isVisible())
         self.assertEqual(cancel.text(), "取消绘制")

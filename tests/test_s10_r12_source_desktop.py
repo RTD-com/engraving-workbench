@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from engraving import r12_source_index, storage
+from menu_test_support import leaf
 from engraving.desktop import WorkbenchWindow
 from engraving.mcp_bridge import make_server
 from engraving.r12_source_panel import IMPORT_TITLE, LOOKUP_TITLE
@@ -45,8 +46,7 @@ class DesktopR12SourceTests(unittest.TestCase):
         self.app.processEvents()
 
     def action(self, name):
-        menu = next(a.menu() for a in self.window.menuBar().actions() if a.text() == "文件")
-        return next(a for a in menu.actions() if a.text() == name)
+        return leaf(self.window, name)
 
     def import_form(self, filename=None):
         with patch.object(QFileDialog, "getOpenFileName", return_value=(str(filename or self.path), "DXF")):

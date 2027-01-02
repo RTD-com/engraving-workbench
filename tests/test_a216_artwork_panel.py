@@ -12,6 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialogButtonBox, QFileDialog, QLineEdit,
                                QPlainTextEdit, QPushButton, QSpinBox, QTextBrowser)
 
+from menu_test_support import mouse_menu
 from engraving.canvas import Canvas
 from engraving.desktop import WorkbenchWindow
 from engraving.document import WorkbenchError
@@ -46,27 +47,7 @@ class ArtworkPanelTests(TestCase):
         self.app.processEvents()
 
     def menu(self, key):
-        bar = self.w.menuBar()
-        top = next(a for a in bar.actions() if a.text() == ("编辑" if key.startswith("edit.") else "文件"))
-        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.actionGeometry(top).center())
-        self.app.processEvents()
-        menu = top.menu()
-        self.assertTrue(menu.isVisible())
-        if key != "file.paper.preview":
-            submenu = next(a for a in menu.actions() if a.text() == ("批量文字" if key.startswith("edit.") else "用户图库"))
-            pos = menu.actionGeometry(submenu).center()
-            self.app.sendEvent(menu, QMouseEvent(QEvent.Type.MouseMove, QPointF(pos), QPointF(menu.mapToGlobal(pos)),
-                               Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
-            menu = submenu.menu()
-            for _ in range(40):
-                if menu.isVisible():
-                    break
-                QTest.qWait(25)
-            self.assertTrue(menu.isVisible())
-        a = next(a for a in menu.actions() if a.property("catalogEntryId") == key)
-        self.assertTrue(a.isEnabled())
-        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(a).center())
-        self.app.processEvents()
+        mouse_menu(self.w, key)
         self.assertIsNotNone(self.w._operation_form)
         return self.w._operation_form
 

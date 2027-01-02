@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialogButtonBox, QFileDialog, QInputDialog, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
 )
 
+from menu_test_support import leaf
 from engraving.desktop import WorkbenchWindow
 from engraving.local_ipc import LocalCommandServer
 from engraving.mcp_bridge import make_server
@@ -42,8 +43,7 @@ class DesktopR12RoleReviewTests(unittest.TestCase):
         self.app.processEvents()
 
     def action(self, name):
-        menu = next(a.menu() for a in self.window.menuBar().actions() if a.text() == "文件")
-        return next(a for a in menu.actions() if a.text() == name)
+        return leaf(self.window, name)
 
     def load(self):
         self.c.import_dxf(self.path, source_unit="mm", preserve_layer_state=True,

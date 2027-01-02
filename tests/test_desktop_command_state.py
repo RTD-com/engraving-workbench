@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialogButtonBox, QInputDialog, QLabel, QLineEdit, QPushButton,
 )
 
+from menu_test_support import entries
 from engraving.desktop import CommandTab, WorkbenchWindow
 
 
@@ -67,7 +68,7 @@ class DesktopCommandStateTests(unittest.TestCase):
         frame = self.canvas._frame
         shared = self.action("圆角矩形")
         tab = next(tab for tab in self.window.findChildren(CommandTab) if tab.text() == "绘制与编辑")
-        self.assertIn(shared, tab.menu().actions())
+        self.assertIn(shared, [path[-1] for path in entries(tab.menu())])
         shared.trigger()
         old = self.window._operation_form
         self.button(old, "预览").click()

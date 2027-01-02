@@ -9,6 +9,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialogButtonBox, QLineEdit, QPushButton
 
+from menu_test_support import mouse_menu
 from engraving.desktop import WorkbenchWindow
 
 
@@ -35,15 +36,7 @@ class NativeCurveMouseTests(unittest.TestCase):
         self.w.snap_enabled.setChecked(False)
 
     def menu(self, label):
-        bar = self.w.menuBar()
-        action = next(a for a in bar.actions() if a.text() == "绘制")
-        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.actionGeometry(action).center())
-        self.app.processEvents()
-        menu = action.menu()
-        self.assertTrue(menu.isVisible())
-        action = next(a for a in menu.actions() if a.text() == label)
-        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
-        self.app.processEvents()
+        mouse_menu(self.w, label)
 
     def pick(self, x, y):
         p = self.w.canvas.mapFromScene(QPointF(x, -y))

@@ -12,6 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialogButtonBox, QFileDialog, QLabel,
                                QLineEdit, QPlainTextEdit, QPushButton, QTableWidget)
 
+from menu_test_support import mouse_menu
 from engraving.desktop import WorkbenchWindow
 from engraving.document import WorkbenchError
 from test_s10_r12_source_index import write_drawing
@@ -60,16 +61,7 @@ class SheetInventoryUiTests(TestCase):
         self.click(self.button(key))
 
     def inventory(self, external=False):
-        bar = self.w.menuBar()
-        menu = next(a for a in bar.actions() if a.text() == ("编辑" if external else "视图"))
-        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.actionGeometry(menu).center())
-        self.app.processEvents()
-        popup = menu.menu()
-        key = "edit.sheet.review" if external else "view.sheet.inventory"
-        action = next(a for a in popup.actions() if a.property("catalogEntryId") == key)
-        self.assertTrue(popup.isVisible() and action.isEnabled())
-        QTest.mouseClick(popup, Qt.MouseButton.LeftButton, pos=popup.actionGeometry(action).center())
-        self.app.processEvents()
+        mouse_menu(self.w, "edit.sheet.review" if external else "view.sheet.inventory")
         return self.form
 
     def fixture(self):

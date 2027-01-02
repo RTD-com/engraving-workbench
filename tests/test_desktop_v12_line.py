@@ -12,6 +12,7 @@ from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLineEdit, QPushButton
 
+from menu_test_support import mouse_menu
 from engraving.desktop import WorkbenchWindow
 from engraving.geometry import Line
 
@@ -41,15 +42,7 @@ class MouseLineTests(unittest.TestCase):
         return window
 
     def click_draw_action(self, window, title):
-        bar = window.menuBar()
-        draw = next(action for action in bar.actions() if action.text() == "绘制")
-        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.actionGeometry(draw).center())
-        menu = draw.menu()
-        self.application.processEvents()
-        self.assertTrue(menu.isVisible())
-        target = next(action for action in menu.actions() if action.text() == title)
-        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(target).center())
-        self.application.processEvents()
+        mouse_menu(window, title)
 
     def start_line(self, window):
         self.click_draw_action(window, "鼠标画直线")

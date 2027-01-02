@@ -17,6 +17,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QLabel, QLineEdit, QPushButton
 
 from engraving import toolpath_model
+from menu_test_support import leaf
 from engraving.desktop import WorkbenchWindow
 from engraving.geometry import Arc, Circle
 from engraving.local_ipc import LocalCommandServer
@@ -64,8 +65,7 @@ class S22PlanarDesktopTests(unittest.TestCase):
         return edge, configured(c, [edge, cw, ccw], BASE | {"work_origin_mm": list(origin)}, name)
 
     def action(self, title=PLANAR_MENU_TITLE):
-        menu = next(action.menu() for action in self.window.menuBar().actions() if action.text() == "加工")
-        return next(action for action in menu.actions() if action.text() == title)
+        return leaf(self.window, title)
 
     def open(self, planar=True):
         self.action(PLANAR_MENU_TITLE if planar else MENU_TITLE).trigger()

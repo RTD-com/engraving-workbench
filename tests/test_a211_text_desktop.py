@@ -14,6 +14,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QLabel, QLineEdit, QPlainTextEdit, QPushButton
 
+from menu_test_support import mouse_menu
 from engraving.desktop import WorkbenchWindow
 from engraving.document import WorkbenchError
 from engraving.mcp_bridge import make_server
@@ -47,16 +48,7 @@ class EditableTextMouseTests(unittest.TestCase):
         self.w.snap_enabled.setChecked(False)
 
     def menu(self, menu_title, title):
-        bar = self.w.menuBar()
-        parent = next(a for a in bar.actions() if a.text() == menu_title)
-        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.actionGeometry(parent).center())
-        self.app.processEvents()
-        menu = parent.menu()
-        self.assertTrue(menu.isVisible())
-        action = next(a for a in menu.actions() if a.text() == title)
-        self.assertTrue(action.isEnabled())
-        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
-        self.app.processEvents()
+        mouse_menu(self.w, title)
         return self.w._operation_form
 
     def click(self, field):

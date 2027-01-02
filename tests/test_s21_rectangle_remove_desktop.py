@@ -9,6 +9,7 @@ from unittest.mock import patch
 from PySide6.QtWidgets import QComboBox, QFileDialog, QLabel, QMenu, QPushButton
 
 from engraving import rectangle_contour_plan as plan, rectangle_contour_toolpath, storage
+from menu_test_support import leaf
 from engraving.document import WorkbenchError
 from engraving.rectangle_contour_remove_panel import MENU_TITLE
 import test_cam
@@ -25,9 +26,7 @@ class RemoveRectangleDesktopTests(TestCase):
         ui.tool, ui.state, ui.draw, ui.identify, ui.request, ui.approve, ui.save)
 
     def action(self, menu, title):
-        group, = [m for m in self.win.menuBar().findChildren(QMenu) if m.title() == menu]
-        a, = [a for a in group.actions() if a.text() == title]
-        return a
+        return leaf(self.win, title)
 
     def open(self):
         self.action("加工", MENU_TITLE).trigger()

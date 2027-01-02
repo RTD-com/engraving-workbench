@@ -12,6 +12,7 @@ from unittest.mock import patch
 import numpy as np
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
+from menu_test_support import leaf
 from engraving.document import Drawing
 from engraving.height_grid import DESIGN_Z, HeightGrid
 from engraving.spatial_design import Origin, SpatialObject
@@ -110,8 +111,7 @@ class SpatialInspectMouse(unittest.TestCase):
         self.w.refresh()
         saved=doc.drawing
         revision=doc.revision
-        view=next(a.menu() for a in self.w.menuBar().actions() if a.text()=="视图")
-        next(a for a in view.actions() if a.text()=="三维设计观察…").trigger()
+        leaf(self.w, "view.spatial.inspect").trigger()
         self.app.processEvents()
         panel=self.w._spatial_view_dialog
         self.assertTrue(panel.isVisible())

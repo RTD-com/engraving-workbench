@@ -129,6 +129,7 @@ from .relief_rough_ball_panel import MENU_TITLE as RELIEF_ROUGH_BALL_TITLE, open
 from .relief_two_tool_panel import MENU_TITLE as RELIEF_TWO_TOOL_TITLE, open_relief_two_tool, open_saved_two_tool_relief
 from .selection_candidates_panel import MENU_TITLE as SELECTION_CANDIDATES_TITLE, open_selection_candidates
 from . import PRODUCT_NAME
+from .manual_navigation import MenuSource, install_menus, tool_families
 from .theme import STYLE, WorkbenchBackdrop, toolbar_icon
 from .toolpath_panel import MENU_TITLE as TOOLPATH_TITLE, open_toolpath_panel
 from .trace_panel import TracePanel
@@ -225,11 +226,10 @@ class CommandTab(QToolButton):
         self.setToolTip("停留或点击展开工具")
         menu = QMenu(self)
         menu.setAccessibleName(title)
-        for index, group in enumerate(groups):
-            if index:
-                menu.addSeparator()
+        for family, group in groups:
+            submenu = menu.addMenu(family)
             for action in group:
-                menu.addAction(action)
+                submenu.addAction(action)
         self.setMenu(menu)
         self._hover = QTimer(self)
         self._hover.setSingleShot(True)
@@ -402,10 +402,11 @@ class WorkbenchWindow(QMainWindow):
         return button
 
     def _build(self):
+        registrations = []
         file_menu, edit_menu, self.transform_menu, draw_menu, view_menu = (
-            self.menuBar().addMenu(title) for title in ("文件", "编辑", "变换", "绘制", "视图")
+            MenuSource((title,), registrations) for title in ("文件", "编辑", "变换", "绘制", "视图")
         )
-        cam_menu = self.menuBar().addMenu("加工")
+        cam_menu = MenuSource(("刀具路径",), registrations)
         self._action(cam_menu, "二维刀路预览…", self.open_cam_preview)
         self._action(cam_menu, R12_TRACE_TITLE, tag_entry("cam.r12_trace", lambda: open_r12_trace_preview(self)))
         self._action(cam_menu, R12_TRACE_PLAN_TITLE, tag_entry("cam.r12_trace_plan", lambda: open_r12_trace_plan(self)))
@@ -599,10 +600,13 @@ class WorkbenchWindow(QMainWindow):
         self._action(view_menu, HANDOFF_REVIEW_TITLE,
                      tag_entry("view.handoff_review", lambda: open_handoff_review(self)), switch=False)
         catalog = self._action(view_menu, "命令清单…", self.show_command_catalog, switch=False)
-        help_menu = self.menuBar().addMenu("帮助")
+        help_menu = MenuSource(("帮助",), registrations)
         self._action(help_menu, "操作与故障帮助…", tag_entry("view.help", lambda: show_help(self)), switch=False)
         self.inspector_action.setCheckable(True)
         self.inspector_action.setChecked(True)
+
+        menus = install_menus(self.menuBar(), registrations)
+        self.transform_menu = menus[("变换",)]
 
         shell = WorkbenchBackdrop()
         layout = QVBoxLayout(shell)
@@ -618,9 +622,11 @@ class WorkbenchWindow(QMainWindow):
         self.file_name = label("", "documentName")
         self.file_name.setTextFormat(Qt.TextFormat.PlainText)
         self.file_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        row.addWidget(CommandTab("绘制与编辑", (drawing, (self.move_action, copy, self.align_action, array_action))))
-        row.addWidget(CommandTab("视图与选择", ((fit, self.fit_selection_action, self.window_view_action,
-                       zoom_in, zoom_out, self.previous_view_action, redraw), (select_all, clear, candidates), (catalog,))))
+        row.addWidget(CommandTab("绘制与编辑", tool_families(
+            [*drawing, self.move_action, copy, self.align_action, array_action])))
+        row.addWidget(CommandTab("视图与选择", (("观察", (fit, self.fit_selection_action, self.window_view_action,
+                       zoom_in, zoom_out, self.previous_view_action, redraw)), ("选择", (select_all, clear, candidates)),
+                       ("查找命令", (catalog,)))))
         row.addSpacing(6)
         row.addWidget(self.file_name, 1)
         for group in ((open_project, save), (self.undo_action, self.redo_action), (export_dxf, import_dxf)):

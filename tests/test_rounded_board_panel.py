@@ -12,6 +12,7 @@ from PySide6.QtCore import QElapsedTimer, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QPushButton, QScrollArea
 
+from menu_test_support import leaf
 from engraving.desktop import WorkbenchWindow
 from engraving.geometry import Circle, Polyline
 from engraving.rounded_board_panel import DOCK_NAME, MENU_TITLE
@@ -43,8 +44,7 @@ class RoundedBoardPanelTests(unittest.TestCase):
         by_layer = {e.layer:e.id for e in cmd.document.drawing.entities}
         out,a,b,note = (by_layer[layer] for layer in ("BODY","LEFT","RIGHT","NOTES"))
         cmd.select_entities([b,out,a])
-        cam = next(act.menu() for act in w.menuBar().actions() if act.text()=="加工")
-        action = next(act for act in cam.actions() if act.text()==MENU_TITLE)
+        action = leaf(w, MENU_TITLE)
         return w,action,(out,a,b,note)
 
     def open(self,window,action):

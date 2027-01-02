@@ -12,6 +12,7 @@ from PySide6.QtCore import QElapsedTimer, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QPushButton, QScrollArea
 
+from menu_test_support import entries
 from engraving.desktop import WorkbenchWindow
 from engraving.rounded_board_panel import DOCK_NAME, ENGRAVE_DOCK_NAME, ENGRAVE_MENU_TITLE, MENU_TITLE
 from test_rounded_board_engrave import DXF, HOLE, MARK, PROJECT, TOOL
@@ -44,8 +45,7 @@ class RoundedBoardEngravePanelTests(unittest.TestCase):
         ids = tuple(roles[k] for k in ("BODY","LEFT","RIGHT","MARK","NOTES"))
         out,a,b,line,_ = ids
         c.select_entities([line,b,out,a])
-        cam = next(act.menu() for act in w.menuBar().actions() if act.text()=="加工")
-        actions = {act.text():act for act in cam.actions()}
+        actions = {path[-1].text(): path[-1] for path in entries(w.menuBar())}
         return w, actions, ids
 
     def open(self, w, action):

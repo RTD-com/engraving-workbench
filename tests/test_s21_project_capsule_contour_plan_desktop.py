@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QPlainTextEdit
 
+from menu_test_support import leaf
 from engraving.capsule_contour_panel import SAVED_DIALOG_TITLE, SAVED_MENU_TITLE
 from engraving.relief_playback_panel import PLANAR_MENU_TITLE
 import test_s17_split_capsule_toolpath_desktop as old
@@ -87,8 +88,7 @@ class CapsulePlanDesktopTests(unittest.TestCase):
         return dialog
 
     def file_action(self, label):
-        menu = next(action.menu() for action in self.window.menuBar().actions() if action.text() == "文件")
-        return next(action for action in menu.actions() if action.text() == label)
+        return leaf(self.window, label)
 
     def identity(self, record):
         return {"plan_id": record["id"], "name": record["name"],

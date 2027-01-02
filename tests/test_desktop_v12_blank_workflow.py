@@ -14,6 +14,7 @@ from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton, QToolButton
 
+from menu_test_support import mouse_menu
 from engraving.desktop import WorkbenchWindow
 from engraving.geometry import Arc, Circle, Line, Polyline
 
@@ -45,16 +46,7 @@ class BlankCanvasMouseWorkflowTests(unittest.TestCase):
         self.app.processEvents()
 
     def menu(self, name, choice):
-        bar = self.window.menuBar()
-        menu_action = next(action for action in bar.actions() if action.text() == name)
-        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.actionGeometry(menu_action).center())
-        menu = menu_action.menu()
-        self.app.processEvents()
-        self.assertTrue(menu.isVisible())
-        action = next(action for action in menu.actions() if action.text() == choice)
-        self.assertTrue(action.isEnabled())
-        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
-        self.app.processEvents()
+        mouse_menu(self.window, choice)
 
     def pixel(self, point):
         x, y = point

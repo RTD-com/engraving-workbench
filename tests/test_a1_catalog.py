@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QPushButton, QToolButton, QTreeWidget,
 )
 
+from menu_test_support import entries
 from engraving.catalog_bridge import registered_catalog_tools
 from engraving.command_catalog import definition_issues
 from engraving.commands import PUBLIC_TOOLS
@@ -115,7 +116,8 @@ class A1CommandCatalogTests(unittest.TestCase):
         toolbar_entries = set()
         for button in self.window.findChildren(QToolButton):
             if isinstance(button, CommandTab):
-                for action in button.menu().actions():
+                for path in entries(button.menu()):
+                    action = path[-1]
                     if not action.isSeparator():
                         entry = action.property("catalogEntryId")
                         toolbar_entries.add(entry)

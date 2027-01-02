@@ -6,6 +6,7 @@ from struct import pack_into
 import unittest
 from unittest.mock import patch
 
+from menu_test_support import entries
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QComboBox, QLabel, QLineEdit, QMenu, QPlainTextEdit, QPushButton
@@ -39,8 +40,8 @@ class JDPReliefSelectionDesktopTests(unittest.TestCase):
 
     def enter(self):
         action = self.action(_ACTION)
-        self.assertTrue(any(action in menu.actions() and menu.title() == "文件"
-                            for menu in self.window.findChildren(QMenu)))
+        self.assertTrue(any(path[0].text() == "文件" and path[-1] is action
+                            for path in entries(self.window.menuBar())))
         action.trigger()
         self.app.processEvents()
         form = self.dialog(DIALOG_TITLE)

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
+from menu_test_support import leaf, path_to
 from engraving.desktop import WorkbenchWindow
 from engraving.document import WorkbenchError
 from engraving.local_ipc import LocalCommandServer
@@ -46,8 +47,7 @@ class DesktopR12TraceTests(unittest.TestCase):
         self.app.processEvents()
 
     def action(self, menu, name):
-        menu = next(a.menu() for a in self.window.menuBar().actions() if a.text() == menu)
-        return next(a for a in menu.actions() if a.text() == name)
+        return leaf(self.window, name)
 
     def by_name(self, dialog, cls, name):
         child = dialog.findChild(cls, "r12Trace" + name)
@@ -55,7 +55,9 @@ class DesktopR12TraceTests(unittest.TestCase):
         return child
 
     def form(self):
-        order = [a.text() for a in self.action("加工", MENU_TITLE).parent().actions()]
+        path = path_to(self.window, MENU_TITLE)
+        self.assertEqual([a.text() for a in path[:-1]], ["刀具路径", "点与二维路径"])
+        order = [a.text() for a in path[-2].menu().actions()]
         self.assertEqual(order[order.index(MENU_TITLE) - 1], "二维刀路预览…")
         self.action("加工", MENU_TITLE).trigger()
         d = self.window._operation_form

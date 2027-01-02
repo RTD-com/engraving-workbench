@@ -3,6 +3,7 @@
 import unittest
 from unittest.mock import patch
 
+from menu_test_support import entries
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QComboBox, QLabel, QLineEdit, QMenu, QPushButton, QScrollArea, QTabWidget
@@ -42,7 +43,8 @@ class TwoToolDesktopTests(unittest.TestCase):
 
     def open(self):
         action = self.action(MENU_TITLE)
-        self.assertTrue(any(action in men.actions() and men.title() == "加工" for men in self.window.findChildren(QMenu)))
+        self.assertTrue(any(path[0].text() == "刀具路径" and path[-1] is action
+                            for path in entries(self.window.menuBar())))
         action.trigger()
         self.application.processEvents()
         dialog = self.window._operation_form

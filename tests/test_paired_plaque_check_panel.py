@@ -15,6 +15,7 @@ from PySide6.QtCore import QElapsedTimer, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
+from menu_test_support import leaf
 from engraving.desktop import WorkbenchWindow
 from engraving.paired_plaque_check_panel import MENU_TITLE
 from test_capsule_layer_batch import DXF, PROJECT, independently_write_r12, setup_jobs
@@ -58,8 +59,7 @@ class PairedPlaqueCheckPanelTests(unittest.TestCase):
         self.assertEqual(report["sha256"], sha256(raw).hexdigest())
         self.assertEqual(json.loads(raw)["jobs"][1]["label"], B_LABEL)
         cmd.open_project(root / PROJECT, **cmd.guard())
-        menu = next(a.menu() for a in w.menuBar().actions() if a.text() == "加工")
-        action = next(a for a in menu.actions() if a.text() == MENU_TITLE)
+        action = leaf(w, MENU_TITLE)
         action.trigger()
         self.wait_for(lambda: w._paired_plaque_check_dialog is not None and w._paired_plaque_check_dialog.isVisible(),
                       "加工菜单没有打开交接清单复核窗口。")

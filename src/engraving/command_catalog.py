@@ -561,25 +561,23 @@ def _entry_paths(window, actions):
     menus = {action: [] for action in actions}
     bars = {action: [] for action in actions}
 
-    def visit(menu, path):
+    def visit(menu, path, locations):
         for action in menu.actions():
             if action.isSeparator():
                 continue
             if child := action.menu():
-                visit(child, (*path, child.title()))
-            elif action in menus:
-                menus[action].append(" / ".join((*path, action.text())))
+                visit(child, (*path, child.title()), locations)
+            elif action in locations:
+                locations[action].append(" / ".join((*path, action.text())))
 
     for item in window.menuBar().actions():
         if menu := item.menu():
-            visit(menu, (menu.title(),))
+            visit(menu, (menu.title(),), menus)
     for button in window.findChildren(QToolButton):
         if (action := button.defaultAction()) in bars:
             bars[action].append("顶部快捷栏 / " + action.text())
         if button.objectName() == "commandTab" and (menu := button.menu()):
-            for action in menu.actions():
-                if action in bars:
-                    bars[action].append("顶部 / " + button.text() + " / " + action.text())
+            visit(menu, ("顶部", button.text()), bars)
     return menus, bars
 
 

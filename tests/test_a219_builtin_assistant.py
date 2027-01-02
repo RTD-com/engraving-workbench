@@ -15,6 +15,7 @@ from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QDockWidget, QLineEdit, QPlainTextEdit, QPushButton
 
+from menu_test_support import mouse_menu
 from engraving.chinese_edit_panel import ChineseTaskPanel
 from engraving.chinese_edit_task import MAX_CLAUSES, parse
 from engraving.commands import PUBLIC_TOOLS
@@ -70,16 +71,7 @@ class BuiltinAssistantTests(TestCase):
         self.app.processEvents()
 
     def menu(self, key):
-        bar = self.window.menuBar()
-        top, action = next((top, action) for top in bar.actions() if top.menu() is not None
-                           for action in top.menu().actions() if action.property("catalogEntryId") == key)
-        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.actionGeometry(top).center())
-        self.app.processEvents()
-        menu = top.menu()
-        self.assertTrue(menu.isVisible())
-        self.assertTrue(action.isEnabled())
-        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
-        self.app.processEvents()
+        mouse_menu(self.window, key)
 
     def toggle(self):
         self.menu("view.builtin_assistant")

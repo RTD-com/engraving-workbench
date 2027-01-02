@@ -15,6 +15,7 @@ from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QPushButton
 
+from menu_test_support import entries
 from engraving.desktop import CommandTab, WorkbenchWindow
 from engraving.document import WorkbenchError
 from engraving.geometry import Line
@@ -128,7 +129,7 @@ class DesktopSelectionCandidateTests(unittest.TestCase):
         ids, group = self.fixture(x, y, with_operation=True)
         before = self.unchanged()
         tab = next(tab for tab in self.window.findChildren(CommandTab) if tab.text() == "视图与选择")
-        self.assertIn(self.action(MENU_TITLE), tab.menu().actions())
+        self.assertIn(self.action(MENU_TITLE), [path[-1] for path in entries(tab.menu())])
         dialog = self.open_candidates()
         self.assertIsNone(self.control(dialog, QComboBox, "Scope").currentData())
         self.assertFalse(self.button(dialog, "Prepare").isEnabled())

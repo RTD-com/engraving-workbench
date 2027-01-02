@@ -12,6 +12,7 @@ from PySide6.QtCore import QElapsedTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
+from menu_test_support import leaf
 from engraving.desktop import WorkbenchWindow
 from engraving.paired_plaque_panel import MENU_TITLE
 from test_capsule_layer_batch import DXF, PROJECT, independently_write_r12
@@ -44,8 +45,7 @@ class PairedPlaquePanelTests(unittest.TestCase):
         jobs, _ = inputs()
         receipt = cmd.save_paired_plaque_setup(workspace=root, output_path=RECIPE, jobs=jobs, **cmd.guard())
         cmd.open_project(root / PROJECT, **cmd.guard())
-        menu = next(action.menu() for action in window.menuBar().actions() if action.text() == "加工")
-        action = next(a for a in menu.actions() if a.text() == MENU_TITLE)
+        action = leaf(w, MENU_TITLE)
         action.trigger()
         self.wait_for(lambda: window._paired_plaque_dialog is not None and window._paired_plaque_dialog.isVisible(),
                       "加工菜单没有打开双木牌审图。")

@@ -6,6 +6,7 @@ from struct import pack
 import unittest
 from unittest.mock import patch
 
+from menu_test_support import entries
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QMenu, QPushButton
@@ -64,8 +65,8 @@ class SavedTwoToolDesktopTests(unittest.TestCase):
         with (patch("engraving.desktop.QInputDialog.getItem", side_effect=choose),
               patch.object(self.window, "_make_cam_panel", side_effect=AssertionError("wrong planar route"))):
             action = self.action("查看保存的工序…")
-            self.assertTrue(any(action in menu.actions() and menu.title() == "加工"
-                                for menu in self.window.findChildren(QMenu)))
+            self.assertTrue(any(path[0].text() == "刀具路径" and path[-1] is action
+                            for path in entries(self.window.menuBar())))
             action.trigger()
         dialog = self.window._operation_form
         self.assertEqual(dialog.windowTitle(), SAVED_DIALOG_TITLE)

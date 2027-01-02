@@ -14,6 +14,7 @@ from PySide6.QtCore import QElapsedTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
+from menu_test_support import entries
 from engraving.desktop import WorkbenchWindow
 from engraving.paired_plaque_author import MENU_TITLE as AUTHOR
 from engraving.paired_plaque_panel import MENU_TITLE as VIEW
@@ -45,8 +46,7 @@ class PairedPlaqueAuthorTests(unittest.TestCase):
         w.load_dxf(root/DXF,c.guard(),source_unit="mm")
         if persist:
             c.save_project_as(root/PROJECT,**c.guard())
-        cam = next(a.menu() for a in w.menuBar().actions() if a.text() == "加工")
-        actions = {a.text():a for a in cam.actions()}
+        actions = {path[-1].text(): path[-1] for path in entries(w.menuBar())}
         actions[AUTHOR].trigger()
         self.wait_for(lambda: w._paired_plaque_author is not None and w._paired_plaque_author.isVisible(),
                       "加工菜单没有打开配方编辑。")

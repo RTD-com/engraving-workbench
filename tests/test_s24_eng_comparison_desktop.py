@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from engraving import eng_reference_compare
+from menu_test_support import leaf
 from engraving.desktop import WorkbenchWindow
 from engraving.eng_comparison_panel import DIALOG_TITLE, MENU_TITLE, EngComparisonReview
 from engraving.local_ipc import LocalCommandServer
@@ -89,8 +90,7 @@ class S24EngComparisonDesktopTests(unittest.TestCase):
                 {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
 
     def action(self, title):
-        menu = next(action.menu() for action in self.window.menuBar().actions() if action.text() == "加工")
-        return next(action for action in menu.actions() if action.text() == title)
+        return leaf(self.window, title)
 
     def open(self):
         self.action(MENU_TITLE).trigger()

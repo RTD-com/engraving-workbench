@@ -11,6 +11,7 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
+from menu_test_support import mouse_menu
 from engraving.desktop import WorkbenchWindow
 from engraving.geometry import Polyline
 
@@ -33,15 +34,7 @@ class MousePolylineTests(unittest.TestCase):
         return window
 
     def draw_menu(self, window, title):
-        bar = window.menuBar()
-        draw = next(action for action in bar.actions() if action.text() == "绘制")
-        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.actionGeometry(draw).center())
-        menu = draw.menu()
-        self.application.processEvents()
-        self.assertTrue(menu.isVisible())
-        tool = next(action for action in menu.actions() if action.text() == title)
-        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(tool).center())
-        self.application.processEvents()
+        mouse_menu(window, title)
 
     def buttons(self, window):
         controls = tuple(window.findChildren(QPushButton, name)

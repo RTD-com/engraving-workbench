@@ -7,6 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 from PySide6.QtCore import QCoreApplication,QEvent,QPointF,Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication,QComboBox,QDialogButtonBox,QPushButton
+from menu_test_support import mouse_menu
 from engraving.desktop import WorkbenchWindow
 from engraving.geometry import Line
 from engraving.mcp_bridge import make_server
@@ -33,13 +34,7 @@ class NodeMouseTests(unittest.TestCase):
         c=self.w.canvas;c.resetTransform();c.scale(9,9);c.centerOn(QPointF())
 
     def menu(self,name):
-        bar=self.w.menuBar();edit=next(a for a in bar.actions() if a.text()=="编辑")
-        QTest.mouseClick(bar,Qt.MouseButton.LeftButton,pos=bar.actionGeometry(edit).center())
-        self.app.processEvents()
-        menu=edit.menu();action=next(a for a in menu.actions() if a.text()==name)
-        self.assertTrue(action.isEnabled())
-        QTest.mouseClick(menu,Qt.MouseButton.LeftButton,pos=menu.actionGeometry(action).center())
-        self.app.processEvents()
+        mouse_menu(self.w, name)
         return self.w._operation_form
 
     def click(self,b):

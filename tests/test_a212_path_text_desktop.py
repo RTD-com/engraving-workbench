@@ -13,6 +13,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialogButtonBox, QLabel, QLineEdit,
                                QPushButton)
 
+from menu_test_support import mouse_menu
 from engraving.desktop import WorkbenchWindow
 from engraving.document import WorkbenchError
 from engraving.local_ipc import LocalCommandServer
@@ -50,16 +51,7 @@ class PathTextDesktopTests(OutlineTestCase):
         self.app.processEvents()
 
     def menu(self, label, title):
-        bar = self.win.menuBar()
-        top = next(action for action in bar.actions() if action.text() == label)
-        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.actionGeometry(top).center())
-        self.app.processEvents()
-        menu = top.menu()
-        self.assertTrue(menu.isVisible())
-        action = next(a for a in menu.actions() if a.text() == title)
-        self.assertTrue(action.isEnabled())
-        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
-        self.app.processEvents()
+        mouse_menu(self.win, title)
         return self.win._operation_form
 
     def click(self, widget):

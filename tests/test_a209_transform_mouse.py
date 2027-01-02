@@ -3,6 +3,7 @@ from unittest import TestCase
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QCheckBox, QComboBox, QDialogButtonBox, QPushButton, QSpinBox
+from menu_test_support import leaf, mouse_menu
 import test_a206_node_mouse as ui
 
 
@@ -15,11 +16,7 @@ class TransformMouseTests(TestCase):
 
     def test_real_two_picks_preview_and_one_undo(self):
         old=self.c.document.drawing
-        bar=self.w.menuBar();top=next(a for a in bar.actions() if a.text()=="变换")
-        QTest.mouseClick(bar,Qt.MouseButton.LeftButton,pos=bar.actionGeometry(top).center());self.app.processEvents()
-        action=next(a for a in top.menu().actions() if a.text()=="精确变换与阵列…")
-        QTest.mouseClick(top.menu(),Qt.MouseButton.LeftButton,pos=top.menu().actionGeometry(action).center())
-        self.app.processEvents()
+        mouse_menu(self.w, "transform.design.review")
         f=self.w._operation_form
         keep=f.findChild(QCheckBox,"transformKeep")
         QTest.mouseClick(keep,Qt.MouseButton.LeftButton,pos=QPoint(8,keep.height()//2));self.app.processEvents()
@@ -40,8 +37,7 @@ class TransformMouseTests(TestCase):
     def test_position_limits_follow_mode_and_number_of_moving_items(self):
         other = self.c.create_line([0, 1], [8, 1], **self.c.guard())["entity_id"]
         self.c.select_entities([self.id, other])
-        top = next(a for a in self.w.menuBar().actions() if a.text() == "变换")
-        next(a for a in top.menu().actions() if a.text() == "精确变换与阵列…").trigger()
+        leaf(self.w, "transform.design.review").trigger()
         self.app.processEvents()
         form = self.w._operation_form
         mode = form.findChild(QComboBox, "designTransformMode")

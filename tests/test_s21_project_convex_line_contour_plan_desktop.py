@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest.mock import patch
 
+from menu_test_support import entries
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QMenu, QPlainTextEdit, QScrollArea
@@ -76,8 +77,8 @@ class ConvexLinePlanDesktopTests(unittest.TestCase):
 
     def saved(self, size=None):
         action = self.action(CONVEX_LINE_SAVED_MENU_TITLE)
-        self.assertTrue(any(action in menu.actions() and menu.title() == "加工"
-                            for menu in self.window.findChildren(QMenu)))
+        self.assertTrue(any(path[0].text() == "刀具路径" and path[-1] is action
+                            for path in entries(self.window.menuBar())))
         action.trigger()
         self.app.processEvents()
         dialog = self.window._operation_form

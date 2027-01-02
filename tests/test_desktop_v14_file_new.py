@@ -14,6 +14,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from engraving import storage
+from menu_test_support import mouse_menu
 from engraving.commands import Commands
 from engraving.desktop import WorkbenchWindow
 from engraving.document import WorkbenchError
@@ -52,15 +53,7 @@ class FileNewTests(unittest.TestCase):
         self.app.processEvents()
 
     def file_menu(self, name):
-        bar = self.window.menuBar()
-        file_item = next(action for action in bar.actions() if action.text() == "文件")
-        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.actionGeometry(file_item).center())
-        menu = file_item.menu()
-        self.app.processEvents()
-        self.assertTrue(menu.isVisible())
-        item = next(action for action in menu.actions() if action.text() == name)
-        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(item).center())
-        self.app.processEvents()
+        mouse_menu(self.window, name)
 
     def xy(self, x, y):
         pixel = self.canvas.mapFromScene(QPointF(x, -y))

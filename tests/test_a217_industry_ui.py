@@ -9,6 +9,7 @@ from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QLineEdit, QPushButton, QTextBrowser
 
+from menu_test_support import mouse_menu
 from engraving.desktop import WorkbenchWindow
 from engraving.document import WorkbenchError
 from engraving.geometry import Circle
@@ -41,16 +42,7 @@ class IndustryUiTests(TestCase):
         self.app.processEvents()
 
     def menu(self, title, key):
-        bar = self.w.menuBar()
-        top = next(a for a in bar.actions() if a.text() == title)
-        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.actionGeometry(top).center())
-        self.app.processEvents()
-        m = top.menu()
-        self.assertTrue(m.isVisible())
-        a = next(a for a in m.actions() if a.property("catalogEntryId") == key)
-        self.assertTrue(a.isEnabled())
-        QTest.mouseClick(m, Qt.MouseButton.LeftButton, pos=m.actionGeometry(a).center())
-        self.app.processEvents()
+        mouse_menu(self.w, key)
         return self.w._operation_form
 
     def boundary(self):

@@ -3,6 +3,7 @@ from unittest import TestCase
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QComboBox, QDialogButtonBox, QLabel, QLineEdit, QPushButton
+from menu_test_support import mouse_menu
 import test_a206_node_mouse as ui
 
 
@@ -14,15 +15,7 @@ class LayoutMouseTests(TestCase):
     menu = ui.NodeMouseTests.menu
 
     def form(self, mode):
-        bar = self.w.menuBar()
-        transform = next(a for a in bar.actions() if a.text() == "变换")
-        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.actionGeometry(transform).center())
-        self.app.processEvents()
-        menu = transform.menu()
-        action = next(a for a in menu.actions() if a.text() == "分组、对齐与排样…")
-        self.assertTrue(action.isEnabled())
-        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
-        self.app.processEvents()
+        mouse_menu(self.w, "transform.layout.review")
         form = self.w._operation_form
         self.choose(form, "designLayoutMode", mode)
         return form

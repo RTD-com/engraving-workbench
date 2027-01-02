@@ -9,6 +9,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QMenu, QPlainTextEdit, QPushButton, QTableWidget
 
 from engraving import cam, rectangle_contour_toolpath, storage
+from menu_test_support import leaf
 from engraving.desktop import WorkbenchWindow
 from engraving.rectangle_contour_points_panel import MENU_TITLE
 import test_s21_project_rectangle_contour_plan as archive
@@ -50,8 +51,7 @@ class RectanglePointsDesktopTests(TestCase):
         return record, receipt
 
     def open(self):
-        menu = next(m for m in self.win.menuBar().findChildren(QMenu) if m.title() == "加工")
-        action, = [a for a in menu.actions() if isinstance(a, QAction) and a.text() == MENU_TITLE]
+        action = leaf(self.win, MENU_TITLE)
         action.trigger()
         self.app.processEvents()
         d = self.win._operation_form
