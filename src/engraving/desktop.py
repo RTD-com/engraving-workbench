@@ -82,6 +82,7 @@ from .process_tree_panel import open_process_tree
 from .declared_region_panel import open_region_job
 from .process_sequence_panel import open_process_sequence
 from .rest_cleanup_panel import open_rest_cleanup
+from .surface_paths_panel import open_surface_paths
 from .relief_finish_zones_panel import open_finish_zones
 from .relief_rough_stock_panel import open_rough_stock
 from .declared_contour_panel import open_contour_job
@@ -448,6 +449,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, "定向沿线与闭合轮廓…", tag_entry("cam.declared_contour", lambda: open_contour_job(self)), switch=False)
         self._action(cam_menu, "区域、保留岛与清边…", tag_entry("cam.declared_region", lambda: open_region_job(self)), switch=False)
         self._action(cam_menu, "有序钻孔和点加工…", tag_entry("cam.declared_drill", lambda: open_point_job(self)), switch=False)
+        self._action(cam_menu, "曲面投影、旋转与包裹…", tag_entry("cam.surface_paths", lambda: open_surface_paths(self)), switch=False)
         self._action(cam_menu, "清角与残料补加工…", tag_entry("cam.rest_cleanup", lambda: open_rest_cleanup(self)), switch=False)
         self._action(cam_menu, "浮雕球刀精加工分区…", tag_entry("cam.relief_finish_zones", lambda: open_finish_zones(self)), switch=False)
         self._action(cam_menu, "浮雕定高开粗与残料…", tag_entry("cam.relief_rough_stock", lambda: open_rough_stock(self)), switch=False)

@@ -37,6 +37,15 @@ def selected(ids, by_id):
 
 
 class ProcessTreeCommands:
+    def read_surface_paths(self, specification, document_id, expected_revision):
+        from .surface_paths import build
+        doc = self._write_guard(document_id, expected_revision)
+        drawing = doc.drawing
+        result = self._calculate(lambda: build(drawing, specification))
+        if self._write_guard(document_id, expected_revision) is not doc or doc.drawing is not drawing:
+            raise WorkbenchError("STALE_DOCUMENT", "计算中工程发生变化，请重新复核。")
+        return result | {"document_id": document_id, "revision": expected_revision}
+
     def read_corner_rest(self, operation_id, finish_tool_ref, document_id, expected_revision):
         from .rest_cleanup import corner_review
         return corner_review(self, operation_id, finish_tool_ref, document_id, expected_revision)

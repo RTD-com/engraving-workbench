@@ -4218,6 +4218,16 @@ def _register_tools(server, workspace: Path) -> None:
                     selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def read_surface_paths(specification: dict[str, Any], document_id: StrictStr,
+                           expected_revision: NonNegativeInt) -> dict[str, Any]:
+        """工程毫米内生成仅供复核的无补偿投影/圆柱分行/包裹轨迹。三种 mode 均需 surface_id、
+        depth_mm、chord_tol_mm；project 另需 entity_id、face_index（片填 null）；
+        wrap 另需 entity_id、flat_origin_mm[XY]；rotate 另需 axial_range_mm、angle_range_deg、
+        row_count、alternating。无工程写入、轴指令或设备输出。"""
+        return call("read_surface_paths", specification=specification, document_id=document_id,
+                    expected_revision=expected_revision)
+
+    @server.strict_tool
     def read_corner_rest(operation_id: StrictStr, finish_tool_ref: StrictStr, document_id: StrictStr,
                          expected_revision: NonNegativeInt) -> dict[str,Any]:
         """重新计算区域锐角的局部名义补加工见证，仅供离线复核。"""

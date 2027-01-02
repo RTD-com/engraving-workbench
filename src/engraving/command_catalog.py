@@ -176,6 +176,7 @@ BASIC = {
     "cam.declared_region": ("workflow","none",("read_fixture_setup","query_process_catalog","preview_process_tree"),("read_fixture_setup","query_process_catalog","preview_process_tree"),()),
     "cam.declared_contour": ("workflow","none",("read_fixture_setup","query_process_catalog","preview_process_tree"),("read_fixture_setup","query_process_catalog","preview_process_tree"),()),
     "cam.declared_drill": ("workflow","none",("read_fixture_setup","query_process_catalog","preview_process_tree"),("read_fixture_setup","query_process_catalog","preview_process_tree"),()),
+    "cam.surface_paths": ("read","none",("read_surface_paths",),("read_surface_paths",),()),
     "cam.rest_cleanup": ("read","none",("read_corner_rest","read_relief_rest"),("read_corner_rest","read_relief_rest"),()),
     "cam.relief_finish_zones": ("read","none",("read_relief_finish_zones",),("read_relief_finish_zones",),()),
     "cam.relief_rough_stock": ("read","none",("read_relief_rough_stock",),("read_relief_rough_stock",),()),
