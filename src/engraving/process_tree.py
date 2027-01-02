@@ -1,5 +1,4 @@
 """A404: organize real saved offline operations. Never store cached cutter motion."""
-import json
 from copy import deepcopy
 from dataclasses import replace
 from time import monotonic
@@ -9,8 +8,7 @@ from .document import (CamOperation, KeepoutReliefOperation, LReliefOperation, R
                        RoughBallReliefOperation, TwoToolReliefOperation, WorkbenchError)
 
 
-def json_point_job(operation):
-    return json.loads(operation.settings_json).get("mode") == "declared_drill"
+JOB_REVIEW = {"declared_drill":"point_job_review","declared_contour":"contour_job_review"}
 
 
 def group_name(name):
@@ -49,7 +47,7 @@ class ProcessTreeCommands:
                          "enabled":op.enabled, "state":status, "stale":info["stale"],
                          "reasons":info["stale_reasons"], "dependency_status":info["dependency_status"],
                          "source_ids":info["entity_ids"] if isinstance(op,CamOperation) else [op.grid_id],
-                         "fixture_dependency":("bound_to_a403" if info["parameters"].get("mode") == "declared_drill" else "not_bound_to_a403"),
+                         "fixture_dependency":("bound_to_a403" if info["parameters"].get("mode") in JOB_REVIEW else "not_bound_to_a403"),
                          "settings":info["parameters"]})
         return {"document_id":document_id, "revision":expected_revision, "operations":rows,
                 "fixture_dependency":("per_operation" if any(r["fixture_dependency"] == "bound_to_a403" for r in rows) else "not_bound_to_a403"), "fixture_probe_inherited":False,
@@ -140,10 +138,14 @@ class ProcessTreeCommands:
                            previous_stale=info["stale"], previous_reasons=info["stale_reasons"],
                            previous_dependency_status=info["dependency_status"],
                            old_source=old.source_hash, new_source=updated.source_hash)
-        if action == "create_planar" and "point_job_review" in report:
-            summary["point_job_review"] = deepcopy(report["point_job_review"])
-        if action == "refresh" and type(old) is CamOperation and json_point_job(old):
-            summary["point_job_review"] = self.cam_preview(list(old.entity_ids), info["parameters"], **guard)["point_job_review"]
+        if action == "create_planar":
+            key_review = JOB_REVIEW.get(parameters.get("mode"))
+            if key_review:
+                summary[key_review] = deepcopy(report[key_review])
+        if action == "refresh" and type(old) is CamOperation:
+            key_review = JOB_REVIEW.get(info["parameters"].get("mode"))
+            if key_review:
+                summary[key_review] = self.cam_preview(list(old.entity_ids), info["parameters"], **guard)[key_review]
         ident = uuid4().hex
         self._tree_ticket = (doc,drawing,expected_revision,ident,monotonic()+300,ops,create,summary)
         return self._review_tree(ident)
@@ -164,7 +166,7 @@ class ProcessTreeCommands:
         doc, drawing, revision, _, _, ops, create, _ = self._tree_ticket
         if create is not None:
             ids, params, digest, req = create
-            outcome = (self._store_planar_preview if params.get("mode") == "declared_drill" else self.cam_commit)(
+            outcome = (self._store_planar_preview if params.get("mode") in JOB_REVIEW else self.cam_commit)(
                 ids, params, doc.id, revision, digest, req)
         else:
             if ops != drawing.cam_operations:

@@ -79,6 +79,7 @@ from .sculpt_handoff_panel import open_handoff as open_sculpt_handoff
 from .jdp_bundle_panel import open_bundle
 from .process_catalog_panel import open_catalog
 from .process_tree_panel import open_process_tree
+from .declared_contour_panel import open_contour_job
 from .declared_drill_panel import open_point_job
 from .fixture_setup_panel import open_fixture
 from .sculpt_deform_panel import open_deform
@@ -439,6 +440,7 @@ class WorkbenchWindow(QMainWindow):
         self._action(cam_menu, OPERATION_IMPACT_TITLE,
                      tag_entry("view.operation_impact", lambda: open_operation_impact(self)), switch=False)
         self._action(cam_menu, "查看保存的工序…", self.open_saved_cam_preview)
+        self._action(cam_menu, "定向沿线与闭合轮廓…", tag_entry("cam.declared_contour", lambda: open_contour_job(self)), switch=False)
         self._action(cam_menu, "有序钻孔和点加工…", tag_entry("cam.declared_drill", lambda: open_point_job(self)), switch=False)
         self._action(cam_menu, "工艺树…", tag_entry("cam.process_tree", lambda: open_process_tree(self)), switch=False)
         self._action(cam_menu, "复核工艺树候选…", tag_entry("cam.process_tree.review", lambda: open_process_tree(self, review=True)), switch=False)

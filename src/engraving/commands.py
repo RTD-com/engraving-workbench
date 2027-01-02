@@ -4997,8 +4997,8 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
 
     def cam_commit(self, entity_ids: list[str], spec: dict, document_id: str, expected_revision: int,
                    plan_hash: str, request_id: str) -> dict:
-        if isinstance(spec, dict) and spec.get("mode") == "declared_drill":
-            raise WorkbenchError("DESKTOP_CONFIRMATION_REQUIRED", "请在桌面复核钻孔清单。")
+        if isinstance(spec, dict) and spec.get("mode") in ("declared_drill","declared_contour"):
+            raise WorkbenchError("DESKTOP_CONFIRMATION_REQUIRED", "请在桌面复核工序清单。")
         return self._store_planar_preview(entity_ids, spec, document_id, expected_revision, plan_hash, request_id)
 
     def _store_planar_preview(self, entity_ids, spec, document_id, expected_revision, plan_hash, request_id):
@@ -5033,8 +5033,8 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
         if roles is None:
             roles = dict(doc.drawing.contour_roles)
         params = json.loads(operation.settings_json)
-        point_job = params.get("mode") == "declared_drill"
-        if point_job:
+        bound_job = params.get("mode") in ("declared_drill","declared_contour")
+        if bound_job:
             point_sources = set(operation.entity_ids)
             hidden_layers = {layer.name.casefold() for layer in doc.drawing.layers if not layer.visible}
         return cam.canonical_digest({
@@ -5043,7 +5043,7 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
                     and e.layer.casefold() in hidden_layers),
                 "tool_version":[e.wire() for e in doc.drawing.process_catalog if e.kind == "tool"
                                 and (e.identity == params["tool_id"] or (e.archived and
-                                     e.key == params["tool_id"].split("..v")[0]))]} if point_job else {}),
+                                     e.key == params["tool_id"].split("..v")[0]))]} if bound_job else {}),
             "schema": 1, "operation_id": operation.id,
             "selected_roles": [[key, roles.get(key)] for key in operation.entity_ids],
             "parameters": json.loads(operation.settings_json),
@@ -5102,7 +5102,7 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
             raise WorkbenchError("UNKNOWN_OPERATION", "未找到该工序。")
         if not isinstance(entry, CamOperation):
             raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "浮雕工序使用自己的 S20 设置，不适用二维设置入口。")
-        if json.loads(entry.settings_json).get("mode") == "declared_drill":
+        if json.loads(entry.settings_json).get("mode") in ("declared_drill","declared_contour"):
             raise WorkbenchError("UNSUPPORTED_OPERATION_TYPE", "此工序只绑定 A402/A403，不能附加旧版 S13 设备设置。")
         info, entities = self._cam_entry(doc, entry)
         return doc, entry, info, entities
@@ -8622,8 +8622,8 @@ class Commands(ProcessTreeCommands, FixtureCommands, CatalogCommands, JdpDesignB
         if not isinstance(refresh_hash, str) or len(refresh_hash) != 64:
             raise WorkbenchError("INVALID_ARGUMENT", "需要当前重算预览的哈希。")
         doc, operation, source_hash, dependency_hash, result = self._cam_refresh(operation_id, document_id, expected_revision)
-        if json.loads(operation.settings_json).get("mode") == "declared_drill":
-            raise WorkbenchError("DESKTOP_CONFIRMATION_REQUIRED", "请从工艺树预览、复核钻孔重算。")
+        if json.loads(operation.settings_json).get("mode") in ("declared_drill","declared_contour"):
+            raise WorkbenchError("DESKTOP_CONFIRMATION_REQUIRED", "请从工艺树预览、复核工序重算。")
         if result["refresh_hash"] != refresh_hash:
             raise WorkbenchError("PREVIEW_MISMATCH", "工序或重算预览已变化，请重新计算。")
         if (self._write_guard(document_id, expected_revision) is not doc

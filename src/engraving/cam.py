@@ -61,6 +61,9 @@ def _box(value):
 def parameters(spec: dict, *, allow_offline_recipe=False) -> dict:
     if not isinstance(spec, dict):
         raise WorkbenchError("INVALID_ARGUMENT", "刀路参数必须是对象。")
+    if spec.get("mode") == "declared_contour":
+        from .declared_contour import parameters as contour_parameters
+        return contour_parameters(spec)
     if spec.get("mode") == "declared_drill":
         from .declared_drill import parameters as point_parameters
         return point_parameters(spec)
@@ -378,6 +381,12 @@ def inspect(entities: list[Entity], mode: str = "closed_profile", *, window_ids=
 
 
 def preview(entities: list[Entity], spec: dict, *, drawing=None) -> dict:
+    if isinstance(spec, dict) and spec.get("mode") == "declared_contour":
+        from .declared_contour import solve as contour_solve
+        try:
+            return contour_solve(drawing, entities, parameters(spec))
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise WorkbenchError("CONTOUR_JOB_GEOMETRY", f"不能可靠表示所选线弧或补偿：{exc}") from exc
     if isinstance(spec, dict) and spec.get("mode") == "declared_drill":
         from .declared_drill import solve
         try:
