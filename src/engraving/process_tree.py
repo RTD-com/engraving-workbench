@@ -37,6 +37,16 @@ def selected(ids, by_id):
 
 
 class ProcessTreeCommands:
+    def read_corner_rest(self, operation_id, finish_tool_ref, document_id, expected_revision):
+        from .rest_cleanup import corner_review
+        return corner_review(self, operation_id, finish_tool_ref, document_id, expected_revision)
+
+    def read_relief_rest(self, operation_id, ball_tool_ref, nx, ny, stepover_mm, max_span_mm,
+                         safety_z_mm, document_id, expected_revision, *, offset=0, limit=40, model_hash=None):
+        from .rest_cleanup import relief_review
+        return relief_review(self, operation_id, ball_tool_ref, nx, ny, stepover_mm, max_span_mm,
+                             safety_z_mm, document_id, expected_revision, offset, limit, model_hash)
+
     def read_relief_finish_zones(self, operation_id, ball_tool_ref, stepover_mm, max_span_mm, safety_z_mm,
                                  zone, grade_threshold, document_id, expected_revision, *, offset=0, limit=40,
                                  model_hash=None):

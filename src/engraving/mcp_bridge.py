@@ -4218,6 +4218,26 @@ def _register_tools(server, workspace: Path) -> None:
                     selection_epoch=selection_epoch, document_id=document_id, expected_revision=expected_revision)
 
     @server.strict_tool
+    def read_corner_rest(operation_id: StrictStr, finish_tool_ref: StrictStr, document_id: StrictStr,
+                         expected_revision: NonNegativeInt) -> dict[str,Any]:
+        """重新计算区域锐角的局部名义补加工见证，仅供离线复核。"""
+        return call("read_corner_rest",operation_id=operation_id,finish_tool_ref=finish_tool_ref,
+                    document_id=document_id,expected_revision=expected_revision)
+
+    @server.strict_tool
+    def read_relief_rest(operation_id: StrictStr, ball_tool_ref: StrictStr,
+                         nx: Annotated[StrictInt,Field(ge=1,le=64)], ny: Annotated[StrictInt,Field(ge=1,le=64)],
+                         stepover_mm: PositiveFiniteFloat, max_span_mm: PositiveFiniteFloat,
+                         safety_z_mm: PositiveFiniteFloat, document_id: StrictStr, expected_revision: NonNegativeInt,
+                         offset: NonNegativeInt=0, limit: Annotated[StrictInt,Field(ge=1,le=100)]=40,
+                         model_hash: StrictStr | None=None) -> dict[str,Any]:
+        """独立生成小球刀备选段，与前序名义残料界核对；已证、未证与无增益分开。无写出。"""
+        return call("read_relief_rest",operation_id=operation_id,ball_tool_ref=ball_tool_ref,nx=nx,ny=ny,
+                    stepover_mm=stepover_mm,max_span_mm=max_span_mm,safety_z_mm=safety_z_mm,
+                    document_id=document_id,expected_revision=expected_revision,offset=offset,limit=limit,
+                    model_hash=model_hash)
+
+    @server.strict_tool
     def read_relief_finish_zones(operation_id: StrictStr, ball_tool_ref: StrictStr, stepover_mm: PositiveFiniteFloat,
                                  max_span_mm: PositiveFiniteFloat, safety_z_mm: PositiveFiniteFloat,
                                  zone: Literal["all","gentle","steep"], grade_threshold: FiniteFloat,

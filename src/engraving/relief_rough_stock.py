@@ -131,7 +131,7 @@ def rough_path(plan, f, radius):
     return moves,layers,cuts,keep,min_margin
 
 
-def review(c, operation_id, nx, ny, view, document_id, expected_revision, offset, limit, model_hash):
+def review(c, operation_id, nx, ny, view, document_id, expected_revision, offset, limit, model_hash, *, _rows_sink=None):
     if (type(nx) is not int or type(ny) is not int or not 1<=nx<=64 or not 1<=ny<=64 or nx*ny>1024
         or view not in ("moves","cells") or type(offset) is not int or offset<0
         or type(limit) is not int or not 1<=limit<=100 or (offset and not model_hash)):
@@ -188,6 +188,8 @@ def review(c, operation_id, nx, ny, view, document_id, expected_revision, offset
         refuse("分页超界或快照变化，请从头复核。")
     if c._write_guard(document_id,expected_revision) is not doc or doc.drawing is not drawing:
         refuse("计算期间工程已改变。")
+    if _rows_sink is not None:
+        _rows_sink.extend(rows)  # Internal A411 consumer only; public pages remain bounded.
     return dict(scope="a409_offline_fixed_plane_rough_stock",operation_id=operation_id,source_grid_id=op.grid_id,
         document_id=document_id,revision=expected_revision,model_hash=digest,source_plan_hash=saved.plan_hash,
         material_ref=f["material_ref"],tool=tool,stock_work_xy_mm=box,stock_bottom_z_mm=float(stock[2]+delta[2]),

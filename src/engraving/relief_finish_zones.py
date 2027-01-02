@@ -156,7 +156,7 @@ def filter_runs(preview, grid, setup, fixture, keepout, zone, grade):
 
 
 def review(c, operation_id, ball_tool_ref, stepover_mm, max_span_mm, safety_z_mm,
-           zone, grade_threshold, document_id, expected_revision, offset, limit, model_hash):
+           zone, grade_threshold, document_id, expected_revision, offset, limit, model_hash, *, _rows_sink=None):
     if (type(grade_threshold) not in (int,float) or not 0<=grade_threshold<=1_000_000
             or zone not in ("all","gentle","steep")
             or any(type(v) not in (int,float) or not 0<v<=1_000_000 for v in (stepover_mm,max_span_mm,safety_z_mm))
@@ -186,6 +186,8 @@ def review(c, operation_id, ball_tool_ref, stepover_mm, max_span_mm, safety_z_mm
         refuse("分页超界或源配方/装夹/过滤条件变化；请从首屏重读。")
     if c._write_guard(document_id,expected_revision) is not doc or doc.drawing is not drawing:
         refuse("试算期间工程变化，弃用结果。")
+    if _rows_sink is not None:
+        _rows_sink.extend(rows)  # Internal A411 consumer only; public pages remain bounded.
     return dict(scope="a410_parallel_ball_offline",operation_id=op.id,source_grid_id=grid.id,
                 model_hash=digest,document_id=document_id,revision=expected_revision,tool=setup["tool"],
                 frame=setup["frame"],bounds_work_mm=setup["bounds_work_mm"],keepout_work_mm=keep,
